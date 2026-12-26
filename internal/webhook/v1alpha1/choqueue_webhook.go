@@ -36,7 +36,7 @@ var choqueuelog = logf.Log.WithName("choqueue-resource")
 // SetupChoQueueWebhookWithManager registers the webhook for ChoQueue in the manager.
 func SetupChoQueueWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoQueue{}).
-		WithValidator(&ChoQueueCustomValidator{}).
+		WithValidator(componentsInPlace(mgr, &ChoQueueCustomValidator{})).
 		Complete()
 }
 

@@ -330,6 +330,12 @@ means:
   `auditRetention` neither shortens nor lengthens how long Loki keeps the audit log. After an update of chorister that
   reads an object differently, the audit log has `ApplicationReadDifferently` once, and the object works on. Limits: an edit before
   chorister has looked counts for everything that changed until then, and the event shows all of it.
+  **A component belongs to the application and domain of its namespace.** Whoever edits a sandbox can write any `spec.application` and `spec.domain`, and with
+  the names of another application could ask for the backup of its database. So the webhooks refuse a component of any kind that names others than its
+  namespace, or that is in a namespace which chorister didn't make, and a promotion of a sandbox with one fails with `NamespaceRefused`. One that came while the webhooks were off is
+  held: chorister starts and changes nothing because of it, its `Ready` is `False` with `WrongNamespace` (a ChoNetwork: `ValidationFailed`, and all its paths are closed), part 2 of the evidence of the
+  application that it is in names it, and events about it are under that application. What its namespace is for says the annotation `chorister.dev/owner`, for a sandbox together with
+  the labels that chorister writes in the same step. The rule `namespaces` of the API server keeps others from all of these.
   **Production runs what a promotion put there.** Each controller compares a component with `status.promoted` of the application right before
   it writes a workload. If somebody changed it by hand, or its kind, it is held: chorister starts and changes nothing because of it, what ran before goes on
   running, and `Ready` is `False` with `NotPromoted`. The next promotion ends that. A new field with a default in a later version of

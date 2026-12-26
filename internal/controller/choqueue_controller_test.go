@@ -97,8 +97,9 @@ var _ = Describe("ChoQueue Controller", func() {
 
 	Context("1A.7 — ChoQueue lifecycle", func() {
 		It("should create credential Secret for NATS connection", func() {
+			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -118,7 +119,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Assert NATS connection Secret exists
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "payments--queue--events-credentials", Namespace: "default",
+				Name: "payments--queue--events-credentials", Namespace: home,
 			}, secret)).To(Succeed())
 			Expect(secret.Data).To(HaveKey("host"))
 			Expect(secret.Data).To(HaveKey("port"))
@@ -126,8 +127,9 @@ var _ = Describe("ChoQueue Controller", func() {
 		})
 
 		It("should create StatefulSet for NATS", func() {
+			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "events-sts", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "events-sts", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -147,7 +149,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Assert StatefulSet created
 			sts := &appsv1.StatefulSet{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "events-sts", Namespace: "default",
+				Name: "events-sts", Namespace: home,
 			}, sts)).To(Succeed())
 			Expect(sts.Spec.Template.Spec.Containers).To(HaveLen(1))
 			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal(natsImage))
@@ -162,20 +164,21 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Assert headless Service created
 			svc := &corev1.Service{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "events-sts-headless", Namespace: "default",
+				Name: "events-sts-headless", Namespace: home,
 			}, svc)).To(Succeed())
 			Expect(svc.Spec.ClusterIP).To(Equal("None"))
 
 			// Assert client Service created
 			clientSvc := &corev1.Service{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "events-sts", Namespace: "default",
+				Name: "events-sts", Namespace: home,
 			}, clientSvc)).To(Succeed())
 		})
 
 		It("should use custom storageSize for PVC", func() {
+			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "events-pvc-size", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "events-pvc-size", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -208,7 +211,7 @@ var _ = Describe("ChoQueue Controller", func() {
 		DescribeTable("says which size it can't read, and leaves what runs alone", func(obj client.Object, setSize func(string), field string, reconciler func() reconcile.Reconciler) {
 			r := reconciler()
 			obj.SetName("bad-size")
-			obj.SetNamespace("default")
+			obj.SetNamespace(homeOf("myapp", "payments"))
 			run := func() {
 				GinkgoHelper()
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
@@ -221,7 +224,7 @@ var _ = Describe("ChoQueue Controller", func() {
 				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(k8sClient.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "bad-size", Namespace: "default"}})).To(Succeed())
+				Expect(k8sClient.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "bad-size", Namespace: obj.GetNamespace()}})).To(Succeed())
 			})
 			run()
 			for bad, problem := range map[string]string{"ten": `"ten" can't be read, write it like "5Gi"`,
@@ -248,8 +251,9 @@ var _ = Describe("ChoQueue Controller", func() {
 		)
 
 		It("should create ConfigMap when JetStream config is specified", func() {
+			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "events-js-config", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "events-js-config", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -263,7 +267,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Somebody put a ConfigMap with the right content there first.
 			content, err := buildJetStreamConfig(queue.Spec.JetStream)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "events-js-config-js-config", Namespace: "default"},
+			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "events-js-config-js-config", Namespace: home},
 				Data: map[string]string{"jetstream.conf": content}})).To(Succeed())
 			Expect(k8sClient.Create(ctx, queue)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, queue) }()
@@ -277,7 +281,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Assert ConfigMap created for JetStream config
 			cm := &corev1.ConfigMap{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "events-js-config-js-config", Namespace: "default",
+				Name: "events-js-config-js-config", Namespace: home,
 			}, cm)).To(Succeed())
 			Expect(cm.Data).To(HaveLen(1))
 			Expect(cm.Data).To(HaveKey("jetstream.conf"))
@@ -312,8 +316,9 @@ var _ = Describe("ChoQueue Controller", func() {
 		})
 
 		It("should update status after reconciliation", func() {
+			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "events-status", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "events-status", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -453,8 +458,9 @@ var _ = Describe("ChoQueue Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("Gap 16 — Streaming queue variant", func() {
 		It("should not create NATS StatefulSet for streaming variant", func() {
+			home := homeOf("myapp", "analytics")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "stream-events", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "stream-events", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "analytics",
@@ -475,7 +481,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Assert no NATS StatefulSet was created
 			sts := &appsv1.StatefulSet{}
 			stsErr := k8sClient.Get(ctx, types.NamespacedName{
-				Name: "stream-events", Namespace: "default",
+				Name: "stream-events", Namespace: home,
 			}, sts)
 			Expect(errors.IsNotFound(stsErr)).To(BeTrue(),
 				"streaming variant should not create a NATS StatefulSet")
@@ -483,7 +489,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			// Assert no NATS headless Service was created
 			svc := &corev1.Service{}
 			svcErr := k8sClient.Get(ctx, types.NamespacedName{
-				Name: "stream-events-headless", Namespace: "default",
+				Name: "stream-events-headless", Namespace: home,
 			}, svc)
 			Expect(errors.IsNotFound(svcErr)).To(BeTrue(),
 				"streaming variant should not create a NATS headless Service")
@@ -501,8 +507,9 @@ var _ = Describe("ChoQueue Controller", func() {
 		})
 
 		It("should still create NATS StatefulSet for nats variant (regression guard)", func() {
+			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
-				ObjectMeta: metav1.ObjectMeta{Name: "nats-regression-queue", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "nats-regression-queue", Namespace: home},
 				Spec: choristerv1alpha1.ChoQueueSpec{
 					Application: "myapp",
 					Domain:      "payments",

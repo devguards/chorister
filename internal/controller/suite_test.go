@@ -22,12 +22,14 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -40,6 +42,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/vouch"
 	// +kubebuilder:scaffold:imports
@@ -245,10 +248,19 @@ func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 
 // asWebhook does with each change of an application what chorister's webhook does, which these tests don't
 // have: it notes what is kept of what was approved. Without that note chorister takes the strictest rules.
-// Of a membership, it notes who wrote it.
+// Of a membership, it notes who wrote it. A sandbox namespace gets the labels that go with its owner.
 type asWebhook struct{ client.Client }
 
 func (c asWebhook) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if ns, ok := obj.(*corev1.Namespace); ok {
+		// The controller of a sandbox writes the labels in one step with the owner. See madeByChorister.
+		production, sandbox, _ := strings.Cut(ns.Name, "-sandbox-")
+		if dash := strings.LastIndex(production, "-"); dash > 0 && ns.Annotations[ownership.Annotation] == "ChoSandbox/default/"+ns.Name && ns.Labels[labelDomain] == "" {
+			metav1.SetMetaDataLabel(&ns.ObjectMeta, labelApplication, production[:dash])
+			metav1.SetMetaDataLabel(&ns.ObjectMeta, labelDomain, production[dash+1:])
+			metav1.SetMetaDataLabel(&ns.ObjectMeta, labelSandbox, sandbox)
+		}
+	}
 	if m, ok := obj.(*choristerv1alpha1.ChoDomainMembership); ok {
 		after := m.DeepCopy()
 		after.Generation = 1

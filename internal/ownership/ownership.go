@@ -154,55 +154,43 @@ func HomeOf(owner string) string {
 // ApplicationOf finds the application whose policy limits a ChoNetwork. That is
 // the one the namespace belongs to. The spec names an application too, but anybody
 // can write a name there, for instance one with a wider allowlist or none at all.
-// Without an application it returns nil: chorister didn't make the namespace.
-// In a sandbox that is being deleted it returns a RefusedError.
+// If they differ, in a namespace that chorister didn't make, and in a sandbox that is being deleted
+// it returns a RefusedError.
 func ApplicationOf(ctx context.Context, reader client.Reader, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, error) {
 	ns := &corev1.Namespace{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: network.Namespace}, ns); err != nil {
 		return nil, err
 	}
-	owner, owned := ns.Annotations[Annotation]
-	if !owned && ns.Labels[LabelApplication] != "" {
-		return nil, &RefusedError{Namespace: ns.Name, Reason: "it has the labels of an application, but no owner: chorister didn't make it"}
+	place, err := placeOf(ns)
+	if err == nil {
+		err = place.Check(network)
 	}
-	places := []string{network.Namespace, "default"}
-	if owned {
-		if ns.Labels[LabelApplication] != network.Spec.Application || ns.Labels[LabelDomain] != network.Spec.Domain {
-			return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("it is for domain %q of application %q, not %q of %q",
-				ns.Labels[LabelDomain], ns.Labels[LabelApplication], network.Spec.Domain, network.Spec.Application)}
-		}
-		places = []string{HomeOf(owner)}
-		// Between the deletion of a sandbox and that of its namespace, nothing in it may be open.
-		if name, ok := strings.CutPrefix(owner, "ChoSandbox/"+places[0]+"/"); ok {
-			sandbox := &choristerv1alpha1.ChoSandbox{}
-			err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: places[0]}, sandbox)
-			if apierrors.IsNotFound(err) { // The last thing before it goes is that its namespace is deleted, which can take minutes.
-				return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("sandbox %q is gone", name)}
-			} else if err != nil {
-				return nil, err
-			}
-			if !sandbox.DeletionTimestamp.IsZero() {
-				return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("sandbox %q is being deleted", name)}
-			}
-		}
+	if err != nil {
+		return nil, err
 	}
-	if network.Spec.Application == "" {
-		return nil, nil
-	}
-	for _, namespace := range places {
-		app := &choristerv1alpha1.ChoApplication{}
-		err := reader.Get(ctx, client.ObjectKey{Name: network.Spec.Application, Namespace: namespace}, app)
-		if err == nil {
-			return app, nil
-		}
-		if !apierrors.IsNotFound(err) {
+	owner := ns.Annotations[Annotation]
+	home := HomeOf(owner)
+	// Between the deletion of a sandbox and that of its namespace, nothing in it may be open.
+	if name, ok := strings.CutPrefix(owner, "ChoSandbox/"+home+"/"); ok {
+		sandbox := &choristerv1alpha1.ChoSandbox{}
+		err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: home}, sandbox)
+		if apierrors.IsNotFound(err) { // The last thing before it goes is that its namespace is deleted, which can take minutes.
+			return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("sandbox %q is gone", name)}
+		} else if err != nil {
 			return nil, err
 		}
+		if !sandbox.DeletionTimestamp.IsZero() {
+			return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("sandbox %q is being deleted", name)}
+		}
 	}
-	if owned {
-		return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", network.Spec.Application, places[0])}
+	app := &choristerv1alpha1.ChoApplication{}
+	err = reader.Get(ctx, client.ObjectKey{Name: place.Application, Namespace: home}, app)
+	if apierrors.IsNotFound(err) {
+		return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", place.Application, home)}
+	} else if err != nil {
+		return nil, err
 	}
-	return nil, nil
+	return app, nil
 }
 
 // Owners maps the names of namespaces to their owners.

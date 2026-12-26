@@ -36,7 +36,7 @@ var chocachelog = logf.Log.WithName("chocache-resource")
 // SetupChoCacheWebhookWithManager registers the webhook for ChoCache in the manager.
 func SetupChoCacheWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoCache{}).
-		WithValidator(&ChoCacheCustomValidator{}).
+		WithValidator(componentsInPlace(mgr, &ChoCacheCustomValidator{})).
 		Complete()
 }
 

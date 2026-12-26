@@ -280,9 +280,9 @@ var _ = Describe("ChoApplication Webhook", func() {
 				{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 80}}},
 				Links: []choristerv1alpha1.LinkSpec{{Name: "l", Target: "bank", TargetDomain: "pay", Port: 80, Consumers: []string{"web"}}}}}
 			for namespace, name := range map[string]string{"namer-web": "prod", "namer-web-sandbox-dana": "new", "namer-auth": "beside"} {
-				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+				place := ownNamespace("default", namespace)
 				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-					Spec: choristerv1alpha1.ChoComputeSpec{Application: "namer", Domain: "web", Image: "good:1"}})).To(Succeed())
+					Spec: choristerv1alpha1.ChoComputeSpec{Application: place.Application, Domain: place.Domain, Image: "good:1"}})).To(Succeed())
 			}
 			named := app.DeepCopy()
 			named.Spec.Domains[0].Consumes[0].Computes, named.Spec.Links[0].Computes = []string{"prod", "new"}, []string{"new"}
@@ -312,9 +312,9 @@ var _ = Describe("ChoApplication Webhook", func() {
 				{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 80}}},
 				Links: []choristerv1alpha1.LinkSpec{{Name: "l", Target: "bank", TargetDomain: "pay", Port: 80, Consumers: []string{"web"}, Computes: []string{"mail"}}}}}
 			compute := func(namespace, name string) {
-				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+				place := ownNamespace("default", namespace)
 				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-					Spec: choristerv1alpha1.ChoComputeSpec{Application: "early", Domain: "web", Image: "good:1"}})).To(Succeed())
+					Spec: choristerv1alpha1.ChoComputeSpec{Application: place.Application, Domain: place.Domain, Image: "good:1"}})).To(Succeed())
 			}
 			compute("early-web-two", "beside") // Domain "web-two", which says nothing about this one.
 			waits := ConsistOf(

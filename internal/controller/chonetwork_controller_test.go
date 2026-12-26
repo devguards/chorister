@@ -38,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("ChoNetwork Controller", func() {
@@ -367,7 +368,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		})
 
 		It("should generate CiliumNetworkPolicy FQDN rules for egress allowlist", func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "egress-allow-payments"}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "egress-app-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/egress-app-payments/egress-app"}}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
 
@@ -401,7 +402,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
+			reconciler := &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
 
@@ -417,7 +418,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 	})
 
 	It("says what only lacks an approval, and what the application doesn't allow", func() {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "network-approval"}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "waits-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/waits-pay/waits"}}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		hosts := func(names ...string) *choristerv1alpha1.AppNetworkPolicy {
 			policy := &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{}}
@@ -450,7 +451,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		ready := func() *metav1.Condition {
 			GinkgoHelper()
 			key := client.ObjectKeyFromObject(network)
-			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			_, err := (&ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
 			return meta.FindStatusCondition(network.Status.Conditions, "Ready")
@@ -479,7 +480,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 	})
 
 	It("closes what a ChoNetwork no longer declares", func() {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "network-closing"}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "closing-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/closing-pay/closing"}}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		app := &choristerv1alpha1.ChoApplication{
 			ObjectMeta: metav1.ObjectMeta{Name: "closing", Namespace: ns.Name},
@@ -526,7 +527,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		}
 		made := func() (names []string) {
 			GinkgoHelper()
-			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			_, err := (&ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			for _, gvk := range []schema.GroupVersionKind{
 				{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicyList"},
@@ -637,9 +638,10 @@ var _ = Describe("ChoNetwork Controller", func() {
 	Context("10.3 — Compile-time guardrails", func() {
 		It("should reject internet ingress without auth block", func() {
 			// Create namespace for the test
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-noauth-payments"}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-noauth-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/guardrail-noauth-payments/guardrail-noauth"}}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
+			newApplication("guardrail-noauth", ns.Name)
 
 			network := &choristerv1alpha1.ChoNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "noauth-ingress", Namespace: "guardrail-noauth-payments"},
@@ -680,7 +682,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		})
 
 		It("should not publish internet ingress whose login nobody checks, and say so", func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-auth-payments"}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-auth-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/guardrail-auth-payments/guardrail-auth"}}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
 
@@ -721,7 +723,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
+			reconciler := &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace},
 			})
@@ -756,9 +758,10 @@ var _ = Describe("ChoNetwork Controller", func() {
 		})
 
 		It("should reject wildcard egress", func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-egress-payments"}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-egress-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/guardrail-egress-payments/guardrail-egress"}}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
+			newApplication("guardrail-egress", ns.Name)
 
 			network := &choristerv1alpha1.ChoNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "wildcard-egress", Namespace: "guardrail-egress-payments"},
@@ -793,9 +796,10 @@ var _ = Describe("ChoNetwork Controller", func() {
 		})
 
 		It("should reject internet ingress where all routes have auth=none", func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-allnone-payments"}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-allnone-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/guardrail-allnone-payments/guardrail-allnone"}}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
+			newApplication("guardrail-allnone", ns.Name)
 
 			network := &choristerv1alpha1.ChoNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "allnone-ingress", Namespace: "guardrail-allnone-payments"},
@@ -913,4 +917,44 @@ func newDomainNamespace(app, domain string) {
 	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name: app + "-" + domain, Annotations: madeByChorister(app + "-" + domain),
 		Labels: map[string]string{labelApplication: app, labelDomain: domain}}})).To(Succeed())
+}
+
+// homeOf returns the namespace of a sandbox, and makes it, its ChoSandbox and its application if they aren't
+// there. A component anywhere else is refused, and in production it needs a promotion.
+func homeOf(app, domain string) string {
+	GinkgoHelper()
+	const home = "homes" // Other tests have applications with these names.
+	sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: app + "-" + domain, Namespace: home},
+		Spec: choristerv1alpha1.ChoSandboxSpec{Application: app, Domain: domain, Name: "dana", Owner: "dana@example.com"}}
+	claim := ownership.ForSandbox(sandbox)
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: claim.Namespace}, &corev1.Namespace{}); err == nil {
+		return claim.Namespace
+	}
+	Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home}}))).To(Succeed())
+	known := &choristerv1alpha1.ChoApplication{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: home, Name: app}, known); err != nil {
+		known = &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app, Namespace: home},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"owner@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: domain}},
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}}}}
+		Expect(k8sClient.Create(ctx, known)).To(Succeed())
+	} else {
+		known.Spec.Domains = append(known.Spec.Domains, choristerv1alpha1.DomainSpec{Name: domain})
+		Expect(k8sClient.Update(ctx, known)).To(Succeed())
+	}
+	approved(known)
+	putOnRecord(known)
+	Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: claim.Namespace, Labels: claim.Labels, Annotations: map[string]string{ownership.Annotation: claim.Owner}}})).To(Succeed())
+	return claim.Namespace
+}
+
+// newApplication makes one with the domain payments, that allows nothing.
+func newApplication(name, home string) {
+	GinkgoHelper()
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: home},
+		Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"owner@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}},
+			Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}}}}
+	Expect(k8sClient.Create(ctx, app)).To(Succeed())
+	putOnRecord(app)
+	DeferCleanup(func() { Expect(k8sClient.Delete(ctx, app)).To(Succeed()) })
 }

@@ -71,11 +71,12 @@ var _ = Describe("A quantity that would keep Go busy without an end", func() {
 
 	// The size of these is a text for the schema, so that says nothing.
 	DescribeTable("is refused in a text", func(kind string, spec map[string]any, set ...string) {
+		namespace := homeOf("default", "busy", "main")
 		for _, value := range []string{"1e2147483648", "1e2147483647"} {
 			spec["application"], spec["domain"] = "busy", "main"
 			Expect(unstructured.SetNestedField(spec, value, set...)).To(Succeed())
 			object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": choristerv1alpha1.GroupVersion.String(), "kind": kind,
-				"metadata": map[string]any{"name": "busy", "namespace": "default"}, "spec": spec}}
+				"metadata": map[string]any{"name": "busy", "namespace": namespace}, "spec": spec}}
 			limited, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := k8sClient.Create(limited, object, client.DryRunAll)
 			cancel()

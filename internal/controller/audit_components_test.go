@@ -74,9 +74,11 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		ExpectWithOffset(1, err).NotTo(HaveOccurred())
 		obj.SetAnnotations(map[string]string{edits.Annotation: edits.Encode(obj, list)})
 	}
+	var named [2]string // Events go by the sandbox, whatever a component says.
+	BeforeEach(func() { named = [2]string{"another", "wrong"} })
 	create := func(user string) {
 		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: sandbox.Status.Namespace},
-			Spec: choristerv1alpha1.ChoComputeSpec{Application: "another", Domain: "wrong", Image: "x:1", Command: []string{"run", "--key=hunter1"}}}
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: named[0], Domain: named[1], Image: "x:1", Command: []string{"run", "--key=hunter1"}}}
 		if user != "" {
 			note(web, edits.Edit{User: user, What: edits.Creation})
 		}
@@ -276,6 +278,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 	// An approver could hide that they wrote a change: with another edit right after the request
 	// it got into one event with that, which had only the time of the last.
 	It("is in the audit log before a request copies it, apart from what comes after", func() {
+		named = [2]string{sandbox.Spec.Application, "d"} // or it isn't promoted
 		create("alice")
 		see()
 		edit("bob", "x:evil") // within componentInterval of the event about alice
@@ -284,7 +287,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		note(net, edits.Edit{User: "carol", What: edits.Spec})
 		Expect(k8sClient.Create(ctx, net)).To(Succeed())
 		gone := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: web.Namespace},
-			Spec: choristerv1alpha1.ChoComputeSpec{Application: "a", Domain: "d", Image: "x:1"}}
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: sandbox.Spec.Application, Domain: "d", Image: "x:1"}}
 		note(gone, edits.Edit{User: "dave", What: edits.Creation})
 		Expect(k8sClient.Create(ctx, gone)).To(Succeed())
 		status(func(s *choristerv1alpha1.ChoSandboxStatus) {
@@ -330,6 +333,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 	})
 
 	It("holds a request back while the audit log can't have who made it", func() {
+		named = [2]string{sandbox.Spec.Application, "d"} // or it isn't promoted
 		create("alice")
 		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: sandbox.Name, Namespace: "default"},
 			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: sandbox.Spec.Application, Domain: "d", Sandbox: "s", RequestedBy: "alice"}}

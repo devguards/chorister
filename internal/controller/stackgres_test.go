@@ -66,6 +66,15 @@ import (
 // withStackGres returns a client that does with an SGCluster what StackGres 1.19.8 did on a
 // real cluster: it fills in what is left out, and refuses an update without that.
 func withStackGres(writes *int, objects ...client.Object) client.Client {
+	if ns, ok := objects[0].(*corev1.Namespace); ok && ns.Annotations[ownership.Annotation] == "ChoApplication/default/bank" {
+		// That of databaseAtWork. What a promotion put there isn't what these tests are about.
+		objects = append(objects, &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "pay", Sensitivity: "internal"}}}, Status: choristerv1alpha1.ChoApplicationStatus{Audited: &choristerv1alpha1.AuditedState{}}})
+		c := withStackGres(writes, append(objects[1:], ns.DeepCopy())...).(client.WithWatch)
+		return interceptor.NewClient(c, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			return everythingPromoted{c}.List(ctx, list, opts...)
+		}})
+	}
 	return fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).
 		WithStatusSubresource(&choristerv1alpha1.ChoDatabase{}, &choristerv1alpha1.ChoCompute{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -127,7 +136,7 @@ func numbered(u *unstructured.Unstructured, first []any, field ...string) {
 }
 
 func databaseAtWork() (*corev1.Namespace, *choristerv1alpha1.ChoDatabase) {
-	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay", Labels: map[string]string{labelApplication: "bank"}}},
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay", Labels: map[string]string{labelApplication: "bank"}, Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/bank"}}},
 		&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "main"},
 			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "bank", Domain: "pay", Engine: "postgres", Size: "small"}}
 }

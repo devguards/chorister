@@ -24,6 +24,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -42,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -1217,4 +1219,52 @@ func TestLongReasonsAreCut(t *testing.T) {
 		Evidence: "Compared. failed: a@sha256:" + strings.Repeat("3", 64) + " is missing; b is missing; c is missing; d is missing; e is missing"}}
 	got := newSummary(&Manifest{}, c).f.holds[0].markdown()
 	expectText(t, got, []string{"a@sha256:333333333333 is missing; b is missing; c is missing; and 2 more, see there (see part 6, rules)"}, nil)
+}
+
+// Anybody who edits a sandbox can write another application into a component. It is still a part of the
+// application of its namespace, and has to be in the evidence of that one only.
+func TestEvidenceGoesByTheNamespace(t *testing.T) {
+	objects := make([]client.Object, 0, 11)
+	objects = append(objects, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}})
+	for _, name := range []string{shop, "hr"} {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "cho-system"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: web}}}}
+		claim := ownership.ForDomain(app, web)
+		objects = append(objects, app, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: claim.Namespace, Labels: claim.Labels, Annotations: map[string]string{ownership.Annotation: claim.Owner}}})
+	}
+	in := metav1.ObjectMeta{Name: "foreign", Namespace: "shop-web"}
+	objects = append(objects,
+		&choristerv1alpha1.ChoNetwork{ObjectMeta: in, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "hr", Domain: web}},
+		&choristerv1alpha1.ChoCompute{ObjectMeta: in, Spec: choristerv1alpha1.ChoComputeSpec{Application: "hr", Domain: web}},
+		&choristerv1alpha1.ChoDatabase{ObjectMeta: in, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "hr", Domain: web}},
+		&choristerv1alpha1.ChoQueue{ObjectMeta: in, Spec: choristerv1alpha1.ChoQueueSpec{Application: "hr", Domain: web}},
+		&choristerv1alpha1.ChoCache{ObjectMeta: in, Spec: choristerv1alpha1.ChoCacheSpec{Application: "hr", Domain: web}},
+		&choristerv1alpha1.ChoStorage{ObjectMeta: in, Spec: choristerv1alpha1.ChoStorageSpec{Application: "hr", Domain: web}})
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objects...).Build()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	of := func(name string) *Bundle {
+		b, err := Collect(context.Background(), c, Request{App: &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "cho-system"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: web}}}}, Collector: "ada@example.com", Now: now, Since: time.Hour,
+			AuditLog: func(context.Context) (*audit.Excerpt, error) {
+				return &audit.Excerpt{From: now.Add(-time.Hour), Read: now, Lines: []audit.Line{}}, nil
+			}})
+		if err != nil || len(b.Manifest.Missing) != 0 {
+			t.Fatal(err, b.Manifest.Missing)
+		}
+		return b
+	}
+	for file, data := range of("hr").Files {
+		if strings.Contains(string(data), "foreign") {
+			t.Errorf("%s of hr has what is in a namespace of shop", file)
+		}
+	}
+	mine := of(shop)
+	if !strings.Contains(string(mine.Files[applicationFile]), "foreign") {
+		t.Error("the ChoNetwork is missing in the evidence of the application that it is in")
+	}
+	for _, kind := range []string{"ChoNetwork", "ChoCompute", "ChoDatabase", "ChoQueue", "ChoCache", "ChoStorage"} {
+		if !regexp.MustCompile(kind + ` shop-web/foreign .*another application or domain`).Match(mine.Files[SummaryFile]) {
+			t.Errorf("the summary doesn't say that a %s names another application", kind)
+		}
+	}
 }

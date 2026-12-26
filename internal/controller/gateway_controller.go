@@ -36,6 +36,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/requirements"
 )
 
@@ -109,8 +110,12 @@ func (r *GatewayReconciler) wanted(ctx context.Context, namespace *corev1.Namesp
 	if err := r.List(ctx, networks, client.InNamespace(namespace.Name)); err != nil {
 		return nil, err
 	}
+	places := ownership.PlacesOf([]corev1.Namespace{*namespace})
 	for i := range networks.Items {
 		network := &networks.Items[i]
+		if !places.Have(network) { // The gateway would answer for the host names of another application.
+			continue
+		}
 		if !network.DeletionTimestamp.IsZero() || network.Spec.Ingress == nil || len(compiler.PublicPaths(network.Spec.Ingress)) == 0 {
 			continue
 		}

@@ -45,6 +45,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/diff"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -88,6 +89,18 @@ func readPromotionContent(ctx context.Context, c client.Reader, namespace string
 		}
 	}
 	return content, nil
+}
+
+// checkPlace refuses content with a component that names another application or domain than the one
+// that it is for. Its approvers aren't those of that application, and chorister would go by the name in
+// production, for instance when it looks for the backup that a database begins with.
+func (content promotionContent) checkPlace(place ownership.Place) error {
+	for _, r := range content {
+		if err := place.Check(r.object); err != nil {
+			return fmt.Errorf("the sandbox can't be promoted because of %s %s: %w", r.kind, r.object.GetName(), err)
+		}
+	}
+	return nil
 }
 
 // summary is what approvers and the audit log get to see. The hash covers

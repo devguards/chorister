@@ -99,9 +99,10 @@ var _ = Describe("ChoStorage Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("D.3 — Volumes", func() {
 		It("should create PVC for block variant and no bucket", func() {
+			home := homeOf("myapp", "data")
 			storageSize := resource.MustParse("5Gi")
 			storage := &choristerv1alpha1.ChoStorage{
-				ObjectMeta: metav1.ObjectMeta{Name: "block-data", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "block-data", Namespace: home},
 				Spec: choristerv1alpha1.ChoStorageSpec{
 					Application: "myapp",
 					Domain:      "data",
@@ -133,7 +134,7 @@ var _ = Describe("ChoStorage Controller", func() {
 
 			// Block variant should create PVC
 			pvc := &corev1.PersistentVolumeClaim{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "block-data", Namespace: "default"}, pvc)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "block-data", Namespace: home}, pvc)).To(Succeed())
 			Expect(pvc.Spec.AccessModes).To(ContainElement(corev1.ReadWriteOnce))
 
 			// Block variant should NOT set bucket name
@@ -248,7 +249,8 @@ var _ = Describe("ChoStorage Controller", func() {
 	})
 
 	It("says that it can't make a volume without a size", func() {
-		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "no-size", Namespace: "default"},
+		home := homeOf("myapp", "data")
+		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "no-size", Namespace: home},
 			Spec: choristerv1alpha1.ChoStorageSpec{Application: "myapp", Domain: "data", Variant: "block"}}
 		Expect(k8sClient.Create(ctx, storage)).To(Succeed())
 		r := &ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}

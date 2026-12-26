@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // Production runs what a promotion put there. Webhooks and admission rules keep others from
@@ -66,8 +67,18 @@ func isPromoted(ctx context.Context, c client.Client, obj client.Object) (bool, 
 	return false, nil
 }
 
+// wrongPlace returns why obj, a component, can't be in its namespace, or nothing.
+func wrongPlace(ctx context.Context, c client.Reader, obj client.Object) (string, error) {
+	err := ownership.Belongs(ctx, c, obj)
+	if !ownership.IsRefused(err) {
+		return "", err
+	}
+	return "chorister starts and changes nothing because of this, as spec.application and spec.domain have to be those of its namespace: " + err.Error(), nil
+}
+
 // holdUnpromoted says in the status of obj, a component with a workload, that nothing is
-// written because of it, if no promotion put it into production like this. It also keeps on
+// written because of it, if it names another application or domain than that of its namespace, or
+// if no promotion put it into production like this. It also keeps on
 // record what somebody edited last, for a promotion of it. The caller has to
 // go on with the same obj: what it reads again can be something else by then. A result that isn't
 // empty means to stop here.
@@ -76,9 +87,17 @@ func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ct
 	if err := noteContent(ctx, c, obj); err != nil {
 		return ctrl.Result{}, err
 	}
-	promoted, err := isPromoted(ctx, c, obj)
-	if err != nil || promoted {
+	reason := ownership.ReasonWrongNamespace
+	message, err := wrongPlace(ctx, c, obj)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if message == "" {
+		promoted, err := isPromoted(ctx, c, obj)
+		if err != nil || promoted {
+			return ctrl.Result{}, err
+		}
+		reason, message = onlyPromoted.reason, notPromotedMessage
 	}
 	var ready *bool
 	var conditions *[]metav1.Condition
@@ -90,6 +109,6 @@ func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ct
 	}
 	*ready = false
 	setCondition(conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
-		Reason: onlyPromoted.reason, Message: notPromotedMessage, ObservedGeneration: obj.GetGeneration()})
+		Reason: reason, Message: message, ObservedGeneration: obj.GetGeneration()})
 	return ctrl.Result{RequeueAfter: uneditedInterval}, c.Status().Update(ctx, obj)
 }

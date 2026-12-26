@@ -36,7 +36,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 	Context("When creating or updating ChoNetwork under Validating Webhook", func() {
 		It("Should refuse ingress from anything but the internet", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "internal-ingress"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "internal-ingress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -52,7 +52,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should deny internet ingress without auth", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "no-auth-internet"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "no-auth-internet"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -69,7 +69,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should admit internet ingress with JWT auth", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "auth-internet"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "auth-internet"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -92,7 +92,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should deny wildcard egress", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "wildcard-egress"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "wildcard-egress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -108,7 +108,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should deny internet ingress where all routes have auth=none", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "all-routes-none"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "all-routes-none"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -148,7 +148,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
 			network := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "partial-none", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "partial-none", Namespace: homeOf("default", app.Name, "payments")},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: app.Name,
 					Domain:      "payments",
@@ -191,7 +191,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should admit specific egress destinations", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "specific-egress"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "specific-egress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -207,7 +207,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should validate on update with same rules", func() {
 			oldObj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "valid-network"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "valid-network"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -217,7 +217,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 				},
 			}
 			newObj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "valid-network"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "valid-network"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",

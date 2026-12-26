@@ -56,6 +56,16 @@ Here is only what somebody would notice, the most important first. Finished line
       something that the approvers didn't see (`gives` in chopromotionrequest_controller.go), and not whether it still deletes what they did see. `sayRestored` stops when `spec.restoreFrom` is empty.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
+- [ ] **First: production can begin empty though a promotion approved a backup** (seen in a test, no real data). It happens when a second promotion without
+      `restoreFrom` comes while chorister makes room for the first. The second has to wait.
+- [ ] **First: a database that runs isn't noted as restored if a promotion took `restoreFrom` out while it was still reading the backup** (seen in a test). If its
+      machine is lost later, its own last backup can't be promoted.
+- [ ] **After a change of the bucket in the ChoCluster, an empty new bucket counts as a sign that a database never ran** (seen in a test). So does a disk with
+      older data whose PersistentVolume somebody wrote by hand after the claim. Either should be a doubt.
+- [ ] **The SGBackup of an earlier try is used again** (seen in a test), also if it names another backup or bucket than the one that people approved.
+- [ ] **Going back to a certain time trusts the clock of the bucket, and takes a backup of which most files are gone** (seen in a test).
+- [ ] **Five conditions for beginning again have no test**: more than one backup folder is a doubt, the UID in the record of the application, the same beginning isn't
+      deleted after the approval, the mark keeps the approval, and a request asks again if its approvers didn't see what goes.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
@@ -89,6 +99,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Too many ways in a promotion.** `status.content.ways` has a line for each service that a link reaches and each program that uses it. If
       the other application supplies some ten thousand names, and its approvers let that through, promotions of this one can't be saved. A limit has
       to tell the approvers what it leaves out. Found by reading, not tried.
+- [ ] **A component with the names of another application.** With the webhooks on it is refused, and with them off its `Ready` is `False` with `WrongNamespace`, nothing is
+      made for it and the promotion fails. Tried only against an API server of the tests.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well

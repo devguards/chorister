@@ -44,6 +44,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -140,6 +141,33 @@ func newAuditEvent(obj client.Object, action, actor, result string, details map[
 	}
 }
 
+// placeEvents puts events about a ChoNetwork under the application and domain of its namespace. Its spec
+// can name others, and then the event would be in the evidence of those, and missing in that of its own.
+func placeEvents(ctx context.Context, c client.Reader, obj client.Object, events []audit.Event) error {
+	network, ok := obj.(*choristerv1alpha1.ChoNetwork)
+	if !ok || len(events) == 0 {
+		return nil
+	}
+	place, err := ownership.PlaceOf(ctx, c, network.Namespace)
+	if err != nil && !ownership.IsRefused(err) {
+		return err
+	}
+	for i := range events {
+		e := &events[i]
+		if e.Resource != kindNetwork+"/"+network.Name || e.Namespace != network.Namespace ||
+			e.Application == place.Application && e.Domain == place.Domain {
+			continue
+		}
+		e.Details = maps.Clone(e.Details)
+		if e.Details == nil {
+			e.Details = map[string]string{}
+		}
+		e.Details["named"] = fmt.Sprintf("domain %q of application %q, which isn't that of its namespace", e.Domain, e.Application)
+		e.Application, e.Domain = place.Application, place.Domain
+	}
+	return nil
+}
+
 func eventID(parts ...string) string {
 	id := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(id[:])
@@ -150,6 +178,9 @@ func eventID(parts ...string) string {
 func writeAudit(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, events ...audit.Event) error {
 	if logger == nil {
 		return errNoAuditLogger
+	}
+	if err := placeEvents(ctx, c, obj, events); err != nil {
+		return err
 	}
 	for _, event := range events {
 		if err := logger.Log(ctx, event); err != nil {
@@ -228,6 +259,9 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 		return errNotOurRecord
 	}
 	if err := refusePending(obj); err != nil {
+		return err
+	}
+	if err := placeEvents(ctx, c, obj, events); err != nil {
 		return err
 	}
 	if network, ok := obj.(*choristerv1alpha1.ChoNetwork); ok {

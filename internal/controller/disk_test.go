@@ -42,6 +42,7 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 		open, secret = "disks-open", "disks-secret"
 		sandbox      = "disks-secret-sandbox-alice"
 	)
+	domains := map[string]string{open: "open", secret: "secret", sandbox: "secret"}
 	class := func(name string, isDefault bool, encrypted string) *storagev1.StorageClass {
 		sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{}}, Provisioner: "example.com/disk"}
 		if isDefault {
@@ -56,20 +57,20 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 	}
 	database := func(namespace, name string) client.Object {
 		return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "disks", Domain: "x", Engine: "postgres", Size: "small"}}
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "disks", Domain: domains[namespace], Engine: "postgres", Size: "small"}}
 	}
 	cache := func(namespace, class string) *choristerv1alpha1.ChoCache {
 		return &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: namespace},
-			Spec: choristerv1alpha1.ChoCacheSpec{Application: "disks", Domain: "x", Size: "small",
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: "disks", Domain: domains[namespace], Size: "small",
 				Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, StorageClass: class}}}
 	}
 	queue := func(namespace, name string) client.Object {
 		return &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			Spec: choristerv1alpha1.ChoQueueSpec{Application: "disks", Domain: "x", Type: "nats", Size: "small"}}
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: "disks", Domain: domains[namespace], Type: "nats", Size: "small"}}
 	}
 	storage := func(namespace, name, class string) client.Object {
 		return &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			Spec: choristerv1alpha1.ChoStorageSpec{Application: "disks", Domain: "x", Variant: "block",
+			Spec: choristerv1alpha1.ChoStorageSpec{Application: "disks", Domain: domains[namespace], Variant: "block",
 				Size: ptr.To(resource.MustParse("1Gi")), StorageClass: class}}
 	}
 	create := func(obj client.Object) {
@@ -109,7 +110,7 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 	made := func(obj client.Object) (string, error) {
 		switch obj.(type) {
 		case *choristerv1alpha1.ChoDatabase: // Without StackGres, all it leaves is its Secret.
-			return "", k8sClient.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: "x--database--" + obj.GetName() + "-credentials"}, &corev1.Secret{})
+			return "", k8sClient.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: domains[obj.GetNamespace()] + "--database--" + obj.GetName() + "-credentials"}, &corev1.Secret{})
 		case *choristerv1alpha1.ChoStorage:
 			claim := &corev1.PersistentVolumeClaim{}
 			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), claim)
@@ -142,9 +143,10 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 			Expect(k8sClient.Delete(ctx, alice)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
 		})
+		labels := map[string]map[string]string{ownership.ForSandbox(alice).Owner: ownership.ForSandbox(alice).Labels}
 		for name, owner := range map[string]string{open: ownership.ApplicationOwner(app), secret: ownership.ApplicationOwner(app), sandbox: ownership.ForSandbox(alice).Owner} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
-				Annotations: map[string]string{ownership.Annotation: owner}}})).To(Succeed())
+				Annotations: map[string]string{ownership.Annotation: owner}, Labels: labels[owner]}})).To(Succeed())
 		}
 	})
 

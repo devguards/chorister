@@ -39,7 +39,7 @@ var chodatabaselog = logf.Log.WithName("chodatabase-resource")
 // SetupChoDatabaseWebhookWithManager registers the webhook for ChoDatabase in the manager.
 func SetupChoDatabaseWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoDatabase{}).
-		WithValidator(&ChoDatabaseCustomValidator{Reader: mgr.GetAPIReader()}).
+		WithValidator(componentsInPlace(mgr, &ChoDatabaseCustomValidator{Reader: mgr.GetAPIReader()})).
 		Complete()
 }
 

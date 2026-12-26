@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -52,9 +53,11 @@ type Input struct {
 	Applications []choristerv1alpha1.ChoApplication
 	Sandboxes    []choristerv1alpha1.ChoSandbox
 	Networks     []choristerv1alpha1.ChoNetwork
-	DNS          choristerv1alpha1.DNSSpec
-	Databases    compiler.Databases
-	Metrics      compiler.Metrics
+	// Components are those of the other kinds, to find the ones that are in the wrong namespace.
+	Components []client.Object
+	DNS        choristerv1alpha1.DNSSpec
+	Databases  compiler.Databases
+	Metrics    compiler.Metrics
 
 	Namespaces      []corev1.Namespace
 	Pods            []corev1.Pod

@@ -39,7 +39,7 @@ var chocomputelog = logf.Log.WithName("chocompute-resource")
 // SetupChoComputeWebhookWithManager registers the webhook for ChoCompute in the manager.
 func SetupChoComputeWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoCompute{}).
-		WithValidator(&ChoComputeCustomValidator{}).
+		WithValidator(componentsInPlace(mgr, &ChoComputeCustomValidator{})).
 		Complete()
 }
 

@@ -50,6 +50,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("Admission policies", Ordered, func() {
@@ -173,12 +174,17 @@ var _ = Describe("Admission policies", Ordered, func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		for name, labels := range map[string]map[string]string{
-			production: {"chorister.dev/application": "guard"},
-			sandbox:    {"chorister.dev/application": "guard", "chorister.dev/sandbox": "dana"},
+			production: {"chorister.dev/application": "guard", "chorister.dev/domain": "pay"},
+			sandbox:    {"chorister.dev/application": "guard", "chorister.dev/domain": "pay", "chorister.dev/sandbox": "dana"},
 			outside:    nil,
 			monitoring: {"chorister.dev/component": "monitoring"},
 		} {
-			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})).To(Succeed())
+			owner := map[string]string{production: "ChoApplication/default/guard", sandbox: "ChoSandbox/default/dana"}[name]
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+			if owner != "" {
+				ns.Annotations = map[string]string{ownership.Annotation: owner}
+			}
+			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "default"}})).To(Succeed())
 		}
 		marked := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early", Labels: map[string]string{"chorister.dev/domain": "pay"}}}
@@ -382,7 +388,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		By("declarations of chorister")
 		declared := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "declared"},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: "guard", Domain: "pay", Image: "busybox:1"}}
-		Expect(as("somebody").Create(ctx, declared)).To(Succeed())
+		Expect(as("somebody").Create(ctx, declared)).To(And(MatchError(ContainSubstring("didn't make it for a domain")), Not(refusedHome)), "a component is refused here, but not by this rule")
 	})
 
 	It("let only the controller change network policies, ingresses and routes", func() {
@@ -767,9 +773,14 @@ var _ = Describe("Admission policies", Ordered, func() {
 		all := as("system:kube-controller-manager")
 		build := map[string]func(namespace, name string) client.Object{
 			"only chorister changes network policies": func(ns, name string) client.Object { return policy(ns, name) },
-			"production changes only by promotion":    func(ns, name string) client.Object { return component(ns, name) },
+			"production changes only by promotion": func(ns, name string) client.Object {
+				made := component(ns, name)
+				made.Spec.Domain = strings.TrimPrefix(ns, "guard-")
+				return made
+			},
 		}
-		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: going, Labels: map[string]string{"chorister.dev/application": "guard"}}})).To(Succeed())
+		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: going, Labels: map[string]string{"chorister.dev/application": "guard"},
+			Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/guard"}}})).To(Succeed())
 		for why, object := range build {
 			for _, namespace := range []string{production, going} {
 				for _, name := range []string{"kept", "kept-too", "owned", "foreground"} {

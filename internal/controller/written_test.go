@@ -48,10 +48,9 @@ import (
 var _ = Describe("What chorister makes for components", func() {
 	It("isn't taken for altered because of what the API server fills in", func() {
 		ctx := context.Background()
-		const namespace = "as-written"
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+		namespace := homeOf("as-written", "web")
 		compute := func(name string, spec choristerv1alpha1.ChoComputeSpec) client.Object {
-			spec.Application, spec.Domain, spec.Image = "shop", "web", "busybox:1.36"
+			spec.Application, spec.Domain, spec.Image = "as-written", "web", "busybox:1.36"
 			spec.Env = []corev1.EnvVar{{Name: "A", Value: "1"}, {Name: "HOST", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}}}
 			spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")}}
 			return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: spec}
@@ -67,12 +66,12 @@ var _ = Describe("What chorister makes for components", func() {
 			compute("web", choristerv1alpha1.ChoComputeSpec{Port: ptr.To(int32(8080)), Autoscaling: &choristerv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 4, TargetCPUPercent: ptr.To(int32(70))}}),
 			compute("once", choristerv1alpha1.ChoComputeSpec{Variant: "job"}),
 			compute("nightly", choristerv1alpha1.ChoComputeSpec{Variant: "cronjob", Schedule: "0 1 * * *"}),
-			&choristerv1alpha1.ChoCache{ObjectMeta: named("plain"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "shop", Domain: "web", Size: "small"}},
-			&choristerv1alpha1.ChoCache{ObjectMeta: named("kept"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "shop", Domain: "web", Size: "small",
+			&choristerv1alpha1.ChoCache{ObjectMeta: named("plain"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "as-written", Domain: "web", Size: "small"}},
+			&choristerv1alpha1.ChoCache{ObjectMeta: named("kept"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "as-written", Domain: "web", Size: "small",
 				Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}},
-			&choristerv1alpha1.ChoQueue{ObjectMeta: named("jobs"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "shop", Domain: "web", Type: "nats", Size: "small",
+			&choristerv1alpha1.ChoQueue{ObjectMeta: named("jobs"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "as-written", Domain: "web", Type: "nats", Size: "small",
 				JetStream: &choristerv1alpha1.JetStreamConfig{MaxBytes: "1Gi"}}},
-			&choristerv1alpha1.ChoStorage{ObjectMeta: named("files"), Spec: choristerv1alpha1.ChoStorageSpec{Application: "shop", Domain: "web", Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}},
+			&choristerv1alpha1.ChoStorage{ObjectMeta: named("files"), Spec: choristerv1alpha1.ChoStorageSpec{Application: "as-written", Domain: "web", Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}},
 		}
 		versions := func() map[string]string {
 			all := map[string]string{}

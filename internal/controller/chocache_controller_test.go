@@ -98,8 +98,9 @@ var _ = Describe("ChoCache Controller", func() {
 
 	Context("1A.7 — ChoCache lifecycle", func() {
 		It("should create Dragonfly Deployment and Service", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "sessions", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "sessions", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -117,17 +118,18 @@ var _ = Describe("ChoCache Controller", func() {
 
 			// Assert Deployment created
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "sessions", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "sessions", Namespace: home}, deploy)).To(Succeed())
 			Expect(deploy.Spec.Template.Spec.Containers).To(HaveLen(1))
 			Expect(deploy.Spec.Template.Spec.Containers[0].Image).To(ContainSubstring("dragonfly"))
 
 			// Assert Service created
 			svc := &corev1.Service{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "sessions", Namespace: "default"}, svc)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "sessions", Namespace: home}, svc)).To(Succeed())
 			Expect(svc.Spec.Ports[0].Port).To(Equal(int32(6379)))
 		})
 
 		It("should map size to correct resource requests", func() {
+			home := homeOf("myapp", "auth")
 			sizes := map[string]string{
 				"small":  "128Mi",
 				"medium": "512Mi",
@@ -136,7 +138,7 @@ var _ = Describe("ChoCache Controller", func() {
 
 			for size, expectedMem := range sizes {
 				cache := &choristerv1alpha1.ChoCache{
-					ObjectMeta: metav1.ObjectMeta{Name: "cache-size-" + size, Namespace: "default"},
+					ObjectMeta: metav1.ObjectMeta{Name: "cache-size-" + size, Namespace: home},
 					Spec: choristerv1alpha1.ChoCacheSpec{
 						Application: "myapp",
 						Domain:      "auth",
@@ -152,7 +154,7 @@ var _ = Describe("ChoCache Controller", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				deploy := &appsv1.Deployment{}
-				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: "default"}, deploy)).To(Succeed())
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: home}, deploy)).To(Succeed())
 				container := deploy.Spec.Template.Spec.Containers[0]
 				memReq := container.Resources.Requests.Memory()
 				Expect(memReq.String()).To(Equal(expectedMem))
@@ -162,8 +164,9 @@ var _ = Describe("ChoCache Controller", func() {
 		})
 
 		It("should create credential Secret for Redis connection", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "sessions-cred", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "sessions-cred", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -181,7 +184,7 @@ var _ = Describe("ChoCache Controller", func() {
 
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "auth--cache--sessions-cred-credentials", Namespace: "default",
+				Name: "auth--cache--sessions-cred-credentials", Namespace: home,
 			}, secret)).To(Succeed())
 			Expect(secret.Data).To(HaveKey("host"))
 			Expect(secret.Data).To(HaveKey("port"))
@@ -190,8 +193,9 @@ var _ = Describe("ChoCache Controller", func() {
 		})
 
 		It("should update status after reconciliation", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "sessions-status", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "sessions-status", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -274,8 +278,9 @@ var _ = Describe("ChoCache Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("D.4.2 — ChoCache persistence", func() {
 		It("should create StatefulSet with PVC when persistence is enabled", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-persist", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-persist", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -297,7 +302,7 @@ var _ = Describe("ChoCache Controller", func() {
 
 			// Should create StatefulSet, not Deployment
 			sts := &appsv1.StatefulSet{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-persist", Namespace: "default"}, sts)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-persist", Namespace: home}, sts)).To(Succeed())
 			Expect(sts.Spec.VolumeClaimTemplates).To(HaveLen(1))
 			Expect(sts.Spec.VolumeClaimTemplates[0].Name).To(Equal("data"))
 
@@ -312,13 +317,14 @@ var _ = Describe("ChoCache Controller", func() {
 
 			// Deployment should NOT exist
 			deploy := &appsv1.Deployment{}
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "cache-persist", Namespace: "default"}, deploy)
+			err = k8sClient.Get(ctx, types.NamespacedName{Name: "cache-persist", Namespace: home}, deploy)
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 		})
 
 		It("should use Deployment without PVC when persistence is disabled", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-no-persist", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-no-persist", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -335,15 +341,16 @@ var _ = Describe("ChoCache Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-no-persist", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-no-persist", Namespace: home}, deploy)).To(Succeed())
 
 			// No volumes should be set
 			Expect(deploy.Spec.Template.Spec.Volumes).To(BeEmpty())
 		})
 
 		It("should use custom StorageClass when specified", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-sc", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-sc", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -365,7 +372,7 @@ var _ = Describe("ChoCache Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			sts := &appsv1.StatefulSet{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-sc", Namespace: "default"}, sts)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-sc", Namespace: home}, sts)).To(Succeed())
 			Expect(sts.Spec.VolumeClaimTemplates[0].Spec.StorageClassName).To(HaveValue(Equal("fast-ssd")))
 		})
 	})
@@ -375,8 +382,9 @@ var _ = Describe("ChoCache Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("D.4.3 — ChoCache HA replicas", func() {
 		It("should create StatefulSet with 2 replicas when HA is enabled", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-ha", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-ha", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -394,7 +402,7 @@ var _ = Describe("ChoCache Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			sts := &appsv1.StatefulSet{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-ha", Namespace: "default"}, sts)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-ha", Namespace: home}, sts)).To(Succeed())
 			Expect(*sts.Spec.Replicas).To(Equal(int32(2)))
 
 			// Should have cluster_mode emulated arg
@@ -403,14 +411,15 @@ var _ = Describe("ChoCache Controller", func() {
 
 			// Should also have headless service
 			svc := &corev1.Service{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-ha-headless", Namespace: "default"}, svc)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-ha-headless", Namespace: home}, svc)).To(Succeed())
 			Expect(svc.Spec.ClusterIP).To(Equal("None"))
 		})
 
 		It("should use explicit replica count when specified", func() {
+			home := homeOf("myapp", "auth")
 			replicas := int32(3)
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-replicas", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-replicas", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -429,13 +438,14 @@ var _ = Describe("ChoCache Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			sts := &appsv1.StatefulSet{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-replicas", Namespace: "default"}, sts)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-replicas", Namespace: home}, sts)).To(Succeed())
 			Expect(*sts.Spec.Replicas).To(Equal(int32(3)))
 		})
 
 		It("should use 1 replica by default (no HA)", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-single", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-single", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -452,7 +462,7 @@ var _ = Describe("ChoCache Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-single", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-single", Namespace: home}, deploy)).To(Succeed())
 			Expect(*deploy.Spec.Replicas).To(Equal(int32(1)))
 		})
 	})
@@ -462,8 +472,9 @@ var _ = Describe("ChoCache Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("Idempotency", func() {
 		It("should produce same result when reconciled twice", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-idempotent", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-idempotent", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -482,7 +493,7 @@ var _ = Describe("ChoCache Controller", func() {
 
 			// Get state after first reconcile
 			deploy1 := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: "default"}, deploy1)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: home}, deploy1)).To(Succeed())
 			rv1 := deploy1.ResourceVersion
 
 			// Second reconcile
@@ -491,7 +502,7 @@ var _ = Describe("ChoCache Controller", func() {
 
 			// Get state after second reconcile — should be unchanged
 			deploy2 := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: "default"}, deploy2)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: home}, deploy2)).To(Succeed())
 			Expect(deploy2.ResourceVersion).To(Equal(rv1), "Deployment should not be updated on second reconcile")
 		})
 	})
@@ -501,8 +512,9 @@ var _ = Describe("ChoCache Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("Owner references", func() {
 		It("should set owner reference on created resources", func() {
+			home := homeOf("myapp", "auth")
 			cache := &choristerv1alpha1.ChoCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache-owner", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cache-owner", Namespace: home},
 				Spec: choristerv1alpha1.ChoCacheSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -519,12 +531,12 @@ var _ = Describe("ChoCache Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-owner", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-owner", Namespace: home}, deploy)).To(Succeed())
 			Expect(deploy.OwnerReferences).To(HaveLen(1))
 			Expect(deploy.OwnerReferences[0].Name).To(Equal("cache-owner"))
 
 			svc := &corev1.Service{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-owner", Namespace: "default"}, svc)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cache-owner", Namespace: home}, svc)).To(Succeed())
 			Expect(svc.OwnerReferences).To(HaveLen(1))
 			Expect(svc.OwnerReferences[0].Name).To(Equal("cache-owner"))
 		})
@@ -534,8 +546,9 @@ var _ = Describe("ChoCache Controller", func() {
 	// Not-found handling
 	// -----------------------------------------------------------------------
 	It("makes an archived cache Deletable once its time is over, and leaves it alone until then", func() {
+		home := homeOf("myapp", "payments")
 		ctx := context.Background()
-		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "archived-cache", Namespace: "default"},
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "archived-cache", Namespace: home},
 			Spec: choristerv1alpha1.ChoCacheSpec{Application: "myapp", Domain: "payments", Size: "small"}}
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cache) })

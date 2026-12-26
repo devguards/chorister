@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,19 +43,19 @@ import (
 // server itself judges the pods, because no controller makes them in envtest.
 var _ = Describe("Workloads in a restricted namespace", func() {
 	It("are let in by the cluster", func() {
-		const ns = "restricted-pods"
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns,
-			Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}})).To(Succeed())
+		ns := homeOf("restricted", "pods")
+		Expect(k8sClient.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, client.RawPatch(types.MergePatchType,
+			[]byte(`{"metadata":{"labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}`)))).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: ns}})).To(Succeed())
 		named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns} }
 		compute := func(name, variant string) client.Object {
 			return &choristerv1alpha1.ChoCompute{ObjectMeta: named(name), Spec: choristerv1alpha1.ChoComputeSpec{
-				Application: "a", Domain: "d", Image: "i:1", Variant: variant, Schedule: "0 0 * * *", RunAsUser: ptr.To(int64(7))}}
+				Application: "restricted", Domain: "pods", Image: "i:1", Variant: variant, Schedule: "0 0 * * *", RunAsUser: ptr.To(int64(7))}}
 		}
 		cache := func(name string, ha bool) client.Object {
-			return &choristerv1alpha1.ChoCache{ObjectMeta: named(name), Spec: choristerv1alpha1.ChoCacheSpec{Application: "a", Domain: "d", Size: "small", HA: ha}}
+			return &choristerv1alpha1.ChoCache{ObjectMeta: named(name), Spec: choristerv1alpha1.ChoCacheSpec{Application: "restricted", Domain: "pods", Size: "small", HA: ha}}
 		}
-		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: named("queue"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "a", Domain: "d", Type: "nats"}}
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: named("queue"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "restricted", Domain: "pods", Type: "nats"}}
 		computes := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 		caches := &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 

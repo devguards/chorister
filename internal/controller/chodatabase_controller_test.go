@@ -111,8 +111,9 @@ var _ = Describe("ChoDatabase Controller", func() {
 
 	Context("1A.6 — ChoDatabase lifecycle", func() {
 		It("should create credential Secret with expected keys", func() {
+			home := homeOf("myapp", "payments")
 			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "main-db", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "main-db", Namespace: home},
 				Spec: choristerv1alpha1.ChoDatabaseSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -132,15 +133,16 @@ var _ = Describe("ChoDatabase Controller", func() {
 			// Assert credential Secret with host/port/username/password/uri keys
 			secretName := "payments--database--main-db-credentials"
 			secret := &corev1.Secret{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: secretName, Namespace: "default"}, secret)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: secretName, Namespace: home}, secret)).To(Succeed())
 			for _, key := range []string{"host", "port", "database", "username", "password", "uri"} {
 				Expect(secret.Data).To(HaveKey(key))
 			}
 		})
 
 		It("should use 2+ instances for ha=true", func() {
+			home := homeOf("myapp", "payments")
 			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "ha-db", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "ha-db", Namespace: home},
 				Spec: choristerv1alpha1.ChoDatabaseSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -164,8 +166,9 @@ var _ = Describe("ChoDatabase Controller", func() {
 		})
 
 		It("should use 1 instance for ha=false", func() {
+			home := homeOf("myapp", "payments")
 			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "single-db", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "single-db", Namespace: home},
 				Spec: choristerv1alpha1.ChoDatabaseSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -294,14 +297,9 @@ var _ = Describe("ChoDatabase Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("Gap 2 — Controller revision filtering", func() {
 		It("should reconcile ChoDatabase in matching-revision namespace", func() {
-			ns := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:   "db-rev-match",
-					Labels: map[string]string{LabelRevision: "1-0"},
-				},
-			}
-			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "db-rev-match"}, ns)).To(Succeed())
+			home := homeOf("db-rev-match", "payments")
+			ns := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: home}, ns)).To(Succeed())
 			if ns.Labels == nil {
 				ns.Labels = map[string]string{}
 			}
@@ -309,9 +307,9 @@ var _ = Describe("ChoDatabase Controller", func() {
 			Expect(k8sClient.Update(ctx, ns)).To(Succeed())
 
 			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-match-db", Namespace: "db-rev-match"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-match-db", Namespace: home},
 				Spec: choristerv1alpha1.ChoDatabaseSpec{
-					Application: "myapp",
+					Application: "db-rev-match",
 					Domain:      "payments",
 					Engine:      "postgres",
 					Size:        "small",
@@ -334,7 +332,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			secret := &corev1.Secret{}
 			err = k8sClient.Get(ctx, types.NamespacedName{
 				Name:      "payments--database--rev-match-db-credentials",
-				Namespace: "db-rev-match",
+				Namespace: home,
 			}, secret)
 			Expect(err).NotTo(HaveOccurred())
 		})
@@ -644,6 +642,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("Gap 11 A — Encrypted StorageClass selection", func() {
 		It("should select encrypted StorageClass for SGCluster volumes", func() {
+			home := homeOf("myapp", "billing")
 			// Create an encrypted StorageClass
 			sc := &storagev1.StorageClass{
 				ObjectMeta:  metav1.ObjectMeta{Name: "enc-gp3-db-test"},
@@ -654,7 +653,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, sc) }()
 
 			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "enc-sc-db", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "enc-sc-db", Namespace: home},
 				Spec: choristerv1alpha1.ChoDatabaseSpec{
 					Application: "myapp",
 					Domain:      "billing",

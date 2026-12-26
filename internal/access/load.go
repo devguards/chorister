@@ -119,6 +119,11 @@ func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespac
 		return nil, err
 	}
 	cluster.applications = apps.Items
+	storages := &choristerv1alpha1.ChoStorageList{}
+	if err := read("ChoStorages", storages); err != nil {
+		return nil, err
+	}
+	in.Components = slices.Concat(objects(in.Databases.Computes), objects(in.Databases.List), objects(in.Databases.Queues), objects(in.Databases.Caches), objects(storages.Items))
 	in.Applications, in.Sandboxes, in.Networks, in.Namespaces, in.Pods = opening.InForceAll(apps.Items, cluster.counts), sandboxes.Items, networks.Items, namespaces.Items, pods.Items
 
 	// Unstructured objects come from the API server and not from the controller's cache,
@@ -361,4 +366,15 @@ func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader, l
 		cluster.managed[endpoints[i].GetNamespace()+"/"+endpoints[i].GetName()] = true
 	}
 	return running, nil
+}
+
+func objects[T any, P interface {
+	*T
+	client.Object
+}](items []T) []client.Object {
+	list := make([]client.Object, len(items))
+	for i := range items {
+		list[i] = P(&items[i])
+	}
+	return list
 }

@@ -475,6 +475,35 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(failure()).To(ContainSubstring("the last changes got into the bucket at 2026-11-26T14:33:00Z"))
 	})
 
+	// Its approvers aren't those of the other application, and nobody there gets asked.
+	for _, k := range promotedKinds {
+		It("promotes no "+k.kind+" that names another application or domain", func() {
+			for _, named := range [][2]string{{"hr", "payroll"}, {app.Name, "payroll"}, {"hr", "api"}} {
+				wrong := componentIn(k.kind, compute.Namespace, named[0], named[1])
+				Expect(k8sClient.Create(ctx, wrong)).To(Succeed())
+				settle()
+				Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed))
+				failed := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionFailed)
+				Expect(failed.Reason).To(Equal(reasonNamespaceRefused))
+				Expect(failed.Message).To(And(ContainSubstring(k.kind+" mine"), ContainSubstring(fmt.Sprintf("not %q of %q", named[1], named[0]))))
+				Expect(pr.Status.Content).To(BeNil(), "nobody can approve it")
+				Expect(k8sClient.Delete(ctx, wrong)).To(Succeed())
+				pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: pr.Name + "x", Namespace: ns}, Spec: pr.Spec}
+				Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			}
+			settle()
+			Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionPending), "the control, without it")
+			By("naming another one after the approval")
+			Expect(k8sClient.Create(ctx, componentIn(k.kind, compute.Namespace, "hr", "payroll"))).To(Succeed())
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed))
+			made := componentIn(k.kind, app.Name+"-api", "", "")
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(made), made))).To(BeTrue())
+		})
+	}
+
 	It("takes a time to go back to only with its zone, and only for a backup", func() {
 		made := func(at, from string) error {
 			spec := map[string]any{"application": "shop", "domain": "pay", "size": "small", "restoreTime": at}

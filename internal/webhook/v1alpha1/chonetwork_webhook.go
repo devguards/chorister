@@ -41,7 +41,7 @@ var chonetworklog = logf.Log.WithName("chonetwork-resource")
 func SetupChoNetworkWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoNetwork{}).
 		// Not from a cache: who just allowed a path without a login can use it at once.
-		WithValidator(&ChoNetworkCustomValidator{Reader: mgr.GetAPIReader()}).
+		WithValidator(componentsInPlace(mgr, &ChoNetworkCustomValidator{Reader: mgr.GetAPIReader()})).
 		Complete()
 }
 

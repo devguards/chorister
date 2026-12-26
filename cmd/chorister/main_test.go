@@ -3374,7 +3374,8 @@ spec:
 		box := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 			Name:        "myproduct-payments-sandbox-alice",
 			Annotations: map[string]string{ownership.Annotation: "ChoSandbox/" + controlPlaneNamespace + "/x"},
-			Labels:      map[string]string{ownership.LabelApplication: "myproduct", ownership.LabelDomain: "payments"}}}
+			Labels: map[string]string{ownership.LabelApplication: "myproduct", ownership.LabelDomain: "payments",
+				ownership.LabelSandbox: "alice"}}}
 		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: controlPlaneNamespace}}
 		server := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app, box, sandbox).Build()
 		hook := &webhookv1alpha1.ChoNetworkCustomValidator{Reader: server}

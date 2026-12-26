@@ -298,7 +298,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			app, sandbox,
 			&choristerv1alpha1.ChoCluster{ObjectMeta: meta},
 			&choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}},
-			&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: in(meta, homeOf("default", "a", "d")), Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
 			&choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: meta, Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "a", Domain: "d", Images: []string{"x:1"}}},
 		} {
 			author := alice
@@ -338,7 +338,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			&choristerv1alpha1.ChoCluster{ObjectMeta: meta},
 			&choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}},
 			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta, Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "a", Domain: "d", Sandbox: "s", RequestedBy: "admin"}},
-			&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: in(meta, homeOf("default", "a", "d")), Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
 			&choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: meta, Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "a", Domain: "d", Images: []string{"x:1"}}},
 		} {
 			born := obj.DeepCopyObject().(client.Object)
@@ -386,20 +386,35 @@ var _ = Describe("The notes about who changed an object", func() {
 		}
 		noted := func(obj client.Object) {
 			Expect(notes(obj)).To(Equal([]string{"alice creation x1"}), "%T: a label isn't content", obj)
+			kind := strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1alpha1.")
+			field, first, second := "size", "medium", "small" // The names of the application and domain can't change.
+			switch kind {
+			case "ChoCompute":
+				field, first, second = "image", "x:2", "x:3"
+			case "ChoStorage":
+				first, second = "2Gi", "3Gi"
+			case "ChoNetwork":
+				field, first, second = "egress", `{"allowlist":["a.example"]}`, `{"allowlist":["b.example"]}`
+			}
+			spec := func(value string) string {
+				if !strings.HasPrefix(value, "{") {
+					value = `"` + value + `"`
+				}
+				return `"spec":{"` + field + `":` + value + `}`
+			}
 			Expect(bob.Patch(ctx, obj, client.RawPatch("application/merge-patch+json",
-				[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":null}},"spec":{"domain":"e"}}`)))).To(Succeed())
+				[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":null}},`+spec(first)+`}`)))).To(Succeed())
 			Expect(notes(obj)).To(Equal([]string{"alice creation x1", "bob spec x1"}), "%T", obj)
-			Expect(edits.Of(obj)[1].Fields).To(Equal([]string{"domain"}))
+			Expect(edits.Of(obj)[1].Fields).To(Equal([]string{field}))
 
 			// The controller has these on record then.
-			kind := strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1alpha1.")
 			sandbox.Status.Components = map[string]choristerv1alpha1.AuditedComponent{kind + "/x": {UID: obj.GetUID(), Edits: 2, At: metav1.Now()}}
 			idle := sandbox.DeepCopy()
 			Expect(controller.Get(ctx, client.ObjectKeyFromObject(idle), idle)).To(Succeed())
 			idle.Status.Components, idle.Status.Deletions = sandbox.Status.Components, nil
 			Expect(controller.Status().Update(ctx, idle)).To(Succeed())
 			time.Sleep(200 * time.Millisecond)
-			Expect(bob.Patch(ctx, obj, client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"domain":"d"}}`)))).To(Succeed())
+			Expect(bob.Patch(ctx, obj, client.RawPatch("application/merge-patch+json", []byte(`{`+spec(second)+`}`)))).To(Succeed())
 			Expect(notes(obj)).To(Equal([]string{"bob spec x1"}), "%T", obj)
 
 			obj = obj.DeepCopyObject().(client.Object)
@@ -423,7 +438,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			Expect(alice.Create(ctx, obj)).To(Succeed(), "for the rest of the test")
 		}
 		home := metav1.ObjectMeta{Name: "x", Namespace: "used-d-sandbox-s"}
-		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home.Namespace}})).To(Succeed())
+		ownNamespace("default", home.Namespace)
 		size := resource.MustParse("1Gi")
 		for _, obj := range []client.Object{
 			&choristerv1alpha1.ChoCompute{ObjectMeta: home, Spec: choristerv1alpha1.ChoComputeSpec{Application: "used", Domain: "d", Image: "x:1"}},
@@ -534,7 +549,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			&choristerv1alpha1.ChoSandbox{ObjectMeta: meta, Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: "s", Owner: "alice"}},
 			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta, Spec: choristerv1alpha1.ChoPromotionRequestSpec{
 				Application: "a", Domain: "d", Sandbox: "s", RequestedBy: "alice"}},
-			&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: in(meta, homeOf("default", "a", "d")), Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
 		} {
 			Expect(alice.Create(ctx, obj)).To(Succeed())
 			Expect(bob.Delete(ctx, obj, client.DryRunAll)).To(Succeed())

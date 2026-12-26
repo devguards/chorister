@@ -580,6 +580,9 @@ func (r *ChoPromotionRequestReconciler) readSandbox(ctx context.Context, pr *cho
 	}
 	content, err := readPromotionContent(ctx, r.Client, sandboxNs)
 	if err == nil {
+		err = content.checkPlace(ownership.Place{Application: pr.Spec.Application, Domain: pr.Spec.Domain})
+	}
+	if err == nil {
 		err = content.checkEdited() // Before the images get their digests.
 	}
 	return sandbox, content, err

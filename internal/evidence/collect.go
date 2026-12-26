@@ -34,6 +34,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -203,6 +204,15 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	if err := c.List(ctx, networks); err != nil {
 		return nil, fmt.Errorf("read the ChoNetworks: %w", err)
 	}
+	namespaces := &corev1.NamespaceList{}
+	if err := c.List(ctx, namespaces); err != nil {
+		return nil, fmt.Errorf("read which application each namespace is for: %w", err)
+	}
+	// By the namespace, as anybody can write another application into the spec. Then the ChoNetwork would be in
+	// the evidence of that one, and missing here.
+	places := ownership.PlacesOf(slices.DeleteFunc(namespaces.Items, func(ns corev1.Namespace) bool {
+		return ownership.HomeOf(ns.Annotations[ownership.Annotation]) != app.Namespace
+	}))
 	// Read again, so that it is as new as the rest.
 	name := client.ObjectKeyFromObject(app)
 	app = &choristerv1alpha1.ChoApplication{}
@@ -226,7 +236,7 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 			return s, s.Spec.Application
 		}),
 		Networks: own(networks.Items, app.Name, func(n *choristerv1alpha1.ChoNetwork) (client.Object, string) {
-			return n, n.Spec.Application
+			return n, places[n.Namespace].Application
 		}),
 	}, nil
 }

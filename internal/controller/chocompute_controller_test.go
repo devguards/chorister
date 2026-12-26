@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("ChoCompute Controller", func() {
@@ -100,15 +101,16 @@ var _ = Describe("ChoCompute Controller", func() {
 
 	Context("1A.5 — ChoCompute lifecycle", func() {
 		It("makes a Service that leads the collector to every pod, while there are metrics", func() {
-			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "measured", Namespace: "default"},
+			home := homeOf("myapp", "payments")
+			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "measured", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments", Image: "nginx:latest", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}}
 			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, compute) }()
-			key := types.NamespacedName{Name: "measured", Namespace: "default"}
+			key := types.NamespacedName{Name: "measured", Namespace: home}
 			reconciler := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			service, name := &corev1.Service{}, types.NamespacedName{Name: "measured--metrics", Namespace: "default"}
+			service, name := &corev1.Service{}, types.NamespacedName{Name: "measured--metrics", Namespace: home}
 			Expect(k8sClient.Get(ctx, name, service)).To(Succeed())
 			Expect(service.Spec.ClusterIP).To(Equal(corev1.ClusterIPNone))
 			Expect(service.Spec.Selector).To(HaveKeyWithValue("app", "measured"))
@@ -123,10 +125,11 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should create Deployment and Service for long-running compute", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(2)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "api-server", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "api-server", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -147,7 +150,7 @@ var _ = Describe("ChoCompute Controller", func() {
 
 			// Assert Deployment created
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "api-server", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "api-server", Namespace: home}, deploy)).To(Succeed())
 			Expect(*deploy.Spec.Replicas).To(Equal(int32(2)))
 			Expect(deploy.Spec.Template.Spec.Containers[0].Image).To(Equal("nginx:latest"))
 			Expect(deploy.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort).To(Equal(int32(8080)))
@@ -156,7 +159,7 @@ var _ = Describe("ChoCompute Controller", func() {
 
 			// Assert Service created
 			svc := &corev1.Service{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "api-server", Namespace: "default"}, svc)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "api-server", Namespace: home}, svc)).To(Succeed())
 			Expect(svc.Spec.Ports[0].Port).To(Equal(int32(8080)))
 			Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeClusterIP))
 		})
@@ -189,9 +192,10 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should create Job for job variant", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(1)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "migrate-job", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "migrate-job", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -212,18 +216,19 @@ var _ = Describe("ChoCompute Controller", func() {
 
 			// Assert Job created (not Deployment)
 			job := &batchv1.Job{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "migrate-job", Namespace: "default"}, job)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "migrate-job", Namespace: home}, job)).To(Succeed())
 			Expect(job.Spec.Template.Spec.Containers[0].Command).To(Equal([]string{"echo", "hello"}))
 
 			// Assert no Deployment was created
 			deploy := &appsv1.Deployment{}
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "migrate-job", Namespace: "default"}, deploy)
+			err = k8sClient.Get(ctx, types.NamespacedName{Name: "migrate-job", Namespace: home}, deploy)
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 		})
 
 		It("should replace the Job when the ChoCompute was edited, after the old one has stopped", func() {
+			home := homeOf("myapp", "payments")
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "edited-job", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "edited-job", Namespace: home},
 				Spec:       choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments", Image: "migrate:1", Variant: "job"},
 			}
 			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
@@ -284,9 +289,10 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should create CronJob for cronjob variant", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(1)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "cleanup-cron", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cleanup-cron", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -306,16 +312,17 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			cronJob := &batchv1.CronJob{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cleanup-cron", Namespace: "default"}, cronJob)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cleanup-cron", Namespace: home}, cronJob)).To(Succeed())
 			Expect(cronJob.Spec.Schedule).To(Equal("0 2 * * *"))
 		})
 
 		It("should create HPA when autoscaling is specified", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(2)
 			port := int32(8080)
 			targetCPU := int32(80)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "api-hpa", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "api-hpa", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -339,7 +346,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			hpaList := &autoscalingv2.HorizontalPodAutoscalerList{}
-			Expect(k8sClient.List(ctx, hpaList, client.InNamespace("default"))).To(Succeed())
+			Expect(k8sClient.List(ctx, hpaList, client.InNamespace(home))).To(Succeed())
 			found := false
 			for _, hpa := range hpaList.Items {
 				if hpa.Name == "api-hpa-hpa" {
@@ -353,8 +360,9 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("lets the autoscaler decide how many pods run", func() {
+			home := homeOf("myapp", "payments")
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "scaled", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "scaled", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp", Domain: "payments", Image: "nginx:latest", Replicas: ptr.To(int32(3)),
 				},
@@ -378,8 +386,8 @@ var _ = Describe("ChoCompute Controller", func() {
 				Expect(k8sClient.Update(ctx, compute)).To(Succeed())
 			}
 			hpa, pdb := &autoscalingv2.HorizontalPodAutoscaler{}, &policyv1.PodDisruptionBudget{}
-			hpaKey := types.NamespacedName{Name: "scaled-hpa", Namespace: "default"}
-			pdbKey := types.NamespacedName{Name: "scaled-pdb", Namespace: "default"}
+			hpaKey := types.NamespacedName{Name: "scaled-hpa", Namespace: home}
+			pdbKey := types.NamespacedName{Name: "scaled-pdb", Namespace: home}
 
 			reconcileNow()
 			Expect(k8sClient.Get(ctx, pdbKey, pdb)).To(Succeed())
@@ -409,10 +417,11 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should create PDB when replicas > 1", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(3)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "api-pdb", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "api-pdb", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -431,7 +440,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			pdbList := &policyv1.PodDisruptionBudgetList{}
-			Expect(k8sClient.List(ctx, pdbList, client.InNamespace("default"))).To(Succeed())
+			Expect(k8sClient.List(ctx, pdbList, client.InNamespace(home))).To(Succeed())
 			found := false
 			for _, pdb := range pdbList.Items {
 				if pdb.Name == "api-pdb-pdb" {
@@ -443,10 +452,11 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should update Deployment when image changes", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "img-update", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "img-update", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -480,9 +490,10 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should create Deployment with GPU limits for gpu variant", func() {
+			home := homeOf("ml-pipeline", "training")
 			replicas := int32(1)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "gpu-worker", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-worker", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "ml-pipeline",
 					Domain:      "training",
@@ -503,7 +514,7 @@ var _ = Describe("ChoCompute Controller", func() {
 
 			// Assert Deployment created
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "gpu-worker", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "gpu-worker", Namespace: home}, deploy)).To(Succeed())
 			Expect(deploy.Spec.Template.Spec.Containers[0].Image).To(Equal("nvidia/cuda:12.0-base"))
 
 			// Assert GPU resource limit
@@ -512,14 +523,15 @@ var _ = Describe("ChoCompute Controller", func() {
 
 			// Assert no Job was created (GPU variant uses Deployment, not Job)
 			job := &batchv1.Job{}
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "gpu-worker", Namespace: "default"}, job)
+			err = k8sClient.Get(ctx, types.NamespacedName{Name: "gpu-worker", Namespace: home}, job)
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 		})
 
 		It("should default GPU type to nvidia.com/gpu when type is omitted", func() {
+			home := homeOf("ml-pipeline", "inference")
 			replicas := int32(1)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "gpu-default-type", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-default-type", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "ml-pipeline",
 					Domain:      "inference",
@@ -539,7 +551,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "gpu-default-type", Namespace: "default"}, deploy)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "gpu-default-type", Namespace: home}, deploy)).To(Succeed())
 
 			// Assert nvidia.com/gpu is used as the default resource name
 			limits := deploy.Spec.Template.Spec.Containers[0].Resources.Limits
@@ -549,10 +561,11 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should clean up Deployment and Service on deletion", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "cleanup-test", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "cleanup-test", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -587,13 +600,14 @@ var _ = Describe("ChoCompute Controller", func() {
 			// Create a namespace with revision label "1-0"
 			ns := &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:   "rev-match-test",
-					Labels: map[string]string{LabelRevision: "1-0"},
+					Name:        "rev-match-test-payments",
+					Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/rev-match-test"},
+					Labels:      map[string]string{LabelRevision: "1-0"},
 				},
 			}
 			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 			// Ensure label is set even if namespace pre-existed
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rev-match-test"}, ns)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rev-match-test-payments"}, ns)).To(Succeed())
 			if ns.Labels == nil {
 				ns.Labels = map[string]string{}
 			}
@@ -603,9 +617,9 @@ var _ = Describe("ChoCompute Controller", func() {
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-match-compute", Namespace: "rev-match-test"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-match-compute", Namespace: "rev-match-test-payments"},
 				Spec: choristerv1alpha1.ChoComputeSpec{
-					Application: "myapp",
+					Application: "rev-match-test",
 					Domain:      "payments",
 					Image:       "nginx:latest",
 					Replicas:    &replicas,
@@ -694,21 +708,22 @@ var _ = Describe("ChoCompute Controller", func() {
 			// Create a namespace without revision label
 			ns := &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "rev-unlabeled-test",
+					Name:        "rev-unlabeled-test-payments",
+					Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/rev-unlabeled-test"},
 				},
 			}
 			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 			// Ensure no revision label
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rev-unlabeled-test"}, ns)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rev-unlabeled-test-payments"}, ns)).To(Succeed())
 			delete(ns.Labels, LabelRevision)
 			Expect(k8sClient.Update(ctx, ns)).To(Succeed())
 
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-unlabeled-compute", Namespace: "rev-unlabeled-test"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-unlabeled-compute", Namespace: "rev-unlabeled-test-payments"},
 				Spec: choristerv1alpha1.ChoComputeSpec{
-					Application: "myapp",
+					Application: "rev-unlabeled-test",
 					Domain:      "payments",
 					Image:       "nginx:latest",
 					Replicas:    &replicas,
@@ -741,10 +756,11 @@ var _ = Describe("ChoCompute Controller", func() {
 
 	Context("Phase 19.3 — Compilation stability tracking", func() {
 		It("should set compiledWithRevision in status", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-tracking-compute", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-tracking-compute", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -772,10 +788,11 @@ var _ = Describe("ChoCompute Controller", func() {
 		})
 
 		It("should show compilation drift when revision changes", func() {
+			home := homeOf("myapp", "payments")
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-drift-compute", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-drift-compute", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -819,10 +836,11 @@ var _ = Describe("ChoCompute Controller", func() {
 	// -----------------------------------------------------------------------
 	Context("Idempotency", func() {
 		It("should not update Deployment on second reconcile with same spec", func() {
+			home := homeOf("myapp", "auth")
 			replicas := int32(2)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "compute-idemp", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "compute-idemp", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "myapp",
 					Domain:      "auth",
@@ -843,7 +861,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			deploy1 := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: "default"}, deploy1)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: home}, deploy1)).To(Succeed())
 			rv1 := deploy1.ResourceVersion
 
 			// Second reconcile — no spec change
@@ -851,7 +869,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			deploy2 := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: "default"}, deploy2)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: home}, deploy2)).To(Succeed())
 			Expect(deploy2.ResourceVersion).To(Equal(rv1), "Deployment should not be updated on idempotent reconcile")
 		})
 	})

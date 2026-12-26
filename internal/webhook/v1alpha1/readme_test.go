@@ -49,8 +49,8 @@ var _ = Describe("The examples in README.md", func() {
 				}
 				obj.SetName("readme")                  // Other tests have an application with the name of the example.
 				if obj.GetKind() != "ChoApplication" { // `chorister apply` adds these.
-					obj.SetNamespace("readme")
-					Expect(unstructured.SetNestedField(obj.Object, "bank", "spec", "application")).To(Succeed())
+					obj.SetNamespace(homeOf("readme", "readers", "payments"))
+					Expect(unstructured.SetNestedField(obj.Object, "readers", "spec", "application")).To(Succeed())
 					Expect(unstructured.SetNestedField(obj.Object, "payments", "spec", "domain")).To(Succeed())
 				}
 				Expect(k8sClient.Create(ctx, obj, client.DryRunAll, client.FieldValidation("Strict"))).To(Succeed(), example)

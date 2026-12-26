@@ -37,7 +37,7 @@ var chostoragelog = logf.Log.WithName("chostorage-resource")
 // SetupChoStorageWebhookWithManager registers the webhook for ChoStorage in the manager.
 func SetupChoStorageWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoStorage{}).
-		WithValidator(&ChoStorageCustomValidator{}).
+		WithValidator(componentsInPlace(mgr, &ChoStorageCustomValidator{})).
 		Complete()
 }
 

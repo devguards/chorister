@@ -57,7 +57,7 @@ func TestNothingIsAllowedInASandboxThatGoesOrIsGone(t *testing.T) {
 	for says, sandbox := range map[string]*choristerv1alpha1.ChoSandbox{"": there, "is being deleted": goes, "is gone": nil} {
 		objects := []client.Object{&choristerv1alpha1.ChoApplication{ObjectMeta: in("x", "shop")},
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: network.Namespace, Annotations: map[string]string{Annotation: "ChoSandbox/x/shop-dana"},
-				Labels: map[string]string{LabelApplication: "shop", LabelDomain: "pay"}}}}
+				Labels: map[string]string{LabelApplication: "shop", LabelDomain: "pay", LabelSandbox: "dana"}}}}
 		if sandbox != nil {
 			objects = append(objects, sandbox)
 		}

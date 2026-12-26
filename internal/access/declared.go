@@ -17,6 +17,7 @@ package access
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -243,6 +244,13 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		}
 	}
 
+	places := ownership.PlacesOf(in.Namespaces)
+	for _, component := range in.Components {
+		if mine[component.GetNamespace()] != "" && !places.Have(component) {
+			notAgreed = append(notAgreed, fmt.Sprintf("%s %s/%s names another application or domain than that of its namespace, so chorister runs nothing because of it",
+				reflect.TypeOf(component).Elem().Name(), component.GetNamespace(), component.GetName()))
+		}
+	}
 	for i := range in.Networks {
 		network := &in.Networks[i]
 		name := fmt.Sprintf("ChoNetwork %s/%s", network.Namespace, network.Name)

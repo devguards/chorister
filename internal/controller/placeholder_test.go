@@ -72,7 +72,8 @@ var _ = Describe("Settings that nothing acts on", func() {
 	})
 
 	It("are named in each component", func() {
-		where := metav1.ObjectMeta{Name: "honest", Namespace: "default"}
+		home := homeOf("a", "d")
+		where := metav1.ObjectMeta{Name: "honest", Namespace: home}
 		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: where, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "a", Domain: "d", Engine: "postgres", Resources: &corev1.ResourceRequirements{}}}
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoCacheSpec{Application: "a", Domain: "d", HA: true}}
 		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoQueueSpec{Application: "a", Domain: "d", Type: "nats", Size: "huge"}}
