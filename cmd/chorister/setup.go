@@ -724,6 +724,7 @@ func (i *installer) waitForAuditLog(ctx context.Context) error {
 	i.say("Waiting for the audit log")
 	var state *metav1.Condition
 	leads := false
+	trouble := "" // of the monitoring stack, where the log goes
 	err := until(ctx, waitForAuditLog, func(ctx context.Context) (string, error) {
 		// Until then the ChoCluster still says what the controller before this one found.
 		if !leads {
@@ -743,11 +744,23 @@ func (i *installer) waitForAuditLog(ctx context.Context) error {
 		switch {
 		case state == nil:
 			return "the controller hasn't looked at the ChoCluster", nil
-		case state.Status != metav1.ConditionTrue:
-			return state.Message, nil
+		case state.Status == metav1.ConditionTrue:
+			return "", nil
 		}
-		return "", nil
+		if running := meta.FindStatusCondition(cluster.Status.Conditions, "MonitoringRunning"); running != nil && running.Status == metav1.ConditionFalse {
+			// The first time a pod can't start, and not that one is still starting.
+			if !strings.Contains(trouble, ": pod ") && strings.Contains(running.Message, ": pod ") {
+				i.say("  %s", running.Message)
+			}
+			trouble = running.Message
+		} else {
+			trouble = ""
+		}
+		return state.Message, nil
 	})
+	if trouble != "" {
+		trouble = " (" + trouble + ")"
+	}
 	const look = "To look again: chorister admin cluster status"
 	if err != nil && !leads {
 		return fmt.Errorf("the new version doesn't do its work, %w. "+
@@ -757,10 +770,10 @@ func (i *installer) waitForAuditLog(ctx context.Context) error {
 	if err != nil {
 		// Without a disk Loki never comes, and chorister works with less. Setup has said so.
 		if state != nil && state.Reason == string(audit.StateStdout) && ctx.Err() == nil {
-			i.say("chorister runs. The audit log isn't there yet: %s. %s", state.Message, look)
+			i.say("chorister runs. The audit log isn't there yet: %s%s. %s", state.Message, trouble, look)
 			return nil
 		}
-		return fmt.Errorf("chorister runs, but its audit log doesn't work, %w. %s", err, look)
+		return fmt.Errorf("chorister runs, but its audit log doesn't work, %w%s. %s", err, trouble, look)
 	}
 	i.say("chorister runs, and its audit log takes events")
 	return nil

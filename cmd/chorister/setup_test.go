@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,6 +245,17 @@ func TestSetup(t *testing.T) {
 	waitForAuditLog = auditLog
 	lease.Spec.HolderIdentity = ptr.To("manager_1")
 	must(c.Update(ctx, lease))
+
+	// A Loki that doesn't start is no error, because it may have no disk. Setup says why, with the pod.
+	noImage := "loki: pod loki-1: ImagePullBackOff: no such image"
+	pretendedCluster.Store(&[]metav1.Condition{
+		{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: string(audit.StateStdout), Message: "No Loki has taken one", LastTransitionTime: metav1.Now()},
+		{Type: "MonitoringRunning", Status: metav1.ConditionFalse, Reason: "NotRunning", Message: noImage, LastTransitionTime: metav1.Now()}})
+	time.Sleep(200 * time.Millisecond) // until the pretended controller has written it
+	waitForAuditLog = time.Second
+	says(run("setup"), "Waiting for the audit log\n  "+noImage, "No Loki has taken one ("+noImage+"). To look again")
+	waitForAuditLog = auditLog
+	pretendedCluster.Store(nil)
 
 	// Another change stops setup, and so does nothing before it.
 	change(d, func() { d.Spec.Template.Spec.ServiceAccountName = "other" })
@@ -474,6 +486,9 @@ func pretendCilium(t *testing.T, cfg *rest.Config, c client.Client) {
 	}
 }
 
+// pretendedCluster has other conditions for the ChoCluster than that all is well.
+var pretendedCluster atomic.Pointer[[]metav1.Condition]
+
 // pretendController says that the Deployment runs and that Loki takes events, writes a
 // certificate into the webhooks as the controller does, and has the API server not call them.
 // When the Deployment is deleted it goes on for a second, and puts back what somebody deletes.
@@ -524,6 +539,9 @@ func pretendController(ctx context.Context, c client.Client, server []byte) {
 		if c.Get(ctx, client.ObjectKey{Name: "default"}, cluster) == nil {
 			cluster.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: metav1.ConditionTrue,
 				Reason: string(audit.StateLoki), Message: "Loki is gone", LastTransitionTime: metav1.Now()}}
+			if other := pretendedCluster.Load(); other != nil {
+				cluster.Status.Conditions = *other
+			}
 			_ = c.Status().Update(ctx, cluster)
 		}
 	}
