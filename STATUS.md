@@ -480,8 +480,9 @@ means:
     listed, and as many bytes of data as StackGres counted. It opens no file, so it doesn't notice one that was changed. If the backup is gone, `BackedUp` is `False` with the reason
     `BackupMissing`, `status.lostBackup` names it, everything counts from the latest one before it that is there, and chorister starts another one, at most
     one an hour. If only its data is gone, or none is left, nobody can restore the database until then, and both conditions say so.
-    Tried on 2026-12-26 with the whole backup deleted, and with only its data: noticed within 70 seconds each time. Not tried on a cluster: that the next backup
-    then begins, and restoring with the one before it. When what was written five minutes
+    Tried on 2026-12-26 with the whole backup deleted, and with only its data: noticed within 70 seconds each time. Tried too, with six minutes in
+    place of the hour: the next backup began by itself when they were over. And with an application that was gone: a restore doesn't start while the latest backup is still listed without its
+    data, and begins with the one before once that note is deleted too, with all 8116 confirmed rows. When what was written five minutes
     ago isn't there, or a file is missing in between, or chorister can't look, the condition is `False` and says why, the audit log has
     `DatabaseChangesNotSaved` (`DatabaseChangesSavedAgain` when it's over), part 1 of the evidence has the time, and `databases-backed-up` fails.
     A file that is missing in between usually never comes: when the primary's machine is lost while the bucket is away, the other instance goes on
