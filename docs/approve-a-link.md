@@ -104,32 +104,47 @@ chorister sees the account of the program and not who wrote the change. So whoev
 
 ## When chorister doesn't know what was approved
 
-chorister puts a seal on each approval and on what is in force. It takes nobody's word for that but its own. So if somebody changed the application while chorister's webhooks were off, changed or removed `status.inForce`, or the key for the seals is new, then **every way of that application in production closes, and the strictest rules hold**:
+chorister puts a seal on each approval and on what is in force. It takes nobody's word for that but its own. So if somebody changed the application while chorister's webhooks were off, changed or removed `status.inForce`, or the key for the seals is new, then **every way of that application in production closes**. The rules from before go on if chorister still knows them, as when somebody changed only `status.inForce`. If not, **the strictest rules hold**:
 
 - every domain is `restricted`, the compliance is `regulated`, and promotions wait for a scan
 - 2 people with the role `org-admin` approve, or more if the application says so
 
-Programs go on running, but don't reach other domains or hosts outside. In a restricted domain a membership without `expiresAt` gives no rights, so people lose their access to production until then, too. The audit log has `InForceRefused`, the condition `OpeningsApproved` says what to do, and nobody has to edit a Secret:
+Programs and databases go on running, but don't reach other domains or hosts outside. A program that uses a database of another domain loses its login there. When the way opens again, it gets a new one and starts again with it.
+
+In a restricted domain a membership without `expiresAt` gives no rights, so people lose their access to production and to their sandboxes until then, too. A database may say that its data has to move to an encrypted volume, and the application that it isn't `Ready`. That is about the strictest rules and ends with them, so don't move anything.
+
+The audit log has `InForceRefused`, the condition `OpeningsApproved` says what to do, and nobody has to edit a Secret:
 
 1. Save what the application declares, and read whether that is what you want. Somebody unknown may have written it:
 
    ```bash
-   echo "{\"spec\": $(kubectl get choapplication shop -n cho-system -o jsonpath='{.spec}')}" > shop.json
+   echo "[{\"op\": \"replace\", \"path\": \"/spec\", \"value\": $(kubectl get choapplication shop -n cho-system -o jsonpath='{.spec}')}]" > shop.json
    ```
 
-2. Take out what opens something: every `consumes` and `supplies`, `links` and `policy.network`. Declare the rules that hold now: `compliance: regulated`, `requiredApprovers: 2`, `allowedRoles: [org-admin]`, `requireSecurityScan: true`, and `sensitivity: restricted` for each domain. The condition lists those that differ. Then wait:
+2. Take out what opens something: every `consumes` and `supplies`, `links` and `policy.network`. If the strictest rules hold, declare them: `compliance: regulated`, `requiredApprovers: 2`, `allowedRoles: [org-admin]`, `requireSecurityScan: true`, and `sensitivity: restricted` for each domain. The condition lists those that differ. Then wait:
 
    ```bash
    kubectl edit choapplication shop -n cho-system
    kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved
    ```
 
-3. See to it that two people other than you are `org-admin` in the application, with an `expiresAt`. An administrator who didn't change the application can make somebody that for a day. If you are only two, it takes a third person for this once.
+3. See to it that two people other than you are `org-admin` in the application, with an `expiresAt`. An administrator who didn't change the application can make somebody that for a day. One domain is enough. If you are only two, it takes a third person for this once.
+
+   A membership that they have already needs an `expiresAt`, too. If the condition says that chorister doesn't know who wrote it, delete it and make it again:
+
+   ```bash
+   kubectl create -f - <<Y
+   apiVersion: chorister.dev/v1alpha1
+   kind: ChoDomainMembership
+   metadata: {name: shop-web-ben, namespace: cho-system}
+   spec: {application: shop, domain: web, identity: ben@example.com, role: org-admin, expiresAt: "2027-01-31T00:00:00Z"}
+   Y
+   ```
 
 4. Declare it again, and let those two approve it as above. Then the rules that you declared hold again:
 
    ```bash
-   kubectl patch choapplication shop -n cho-system --type=merge --patch-file shop.json
+   kubectl patch choapplication shop -n cho-system --type=json --patch-file shop.json
    ```
 
 If a program applies the application from Git, do steps 2 and 4 there.
@@ -138,4 +153,4 @@ If a program applies the application from Git, do steps 2 and 4 there.
 
 The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.
 
-If chorister starts without the Secret, it makes a new key. Then no old seal is good, and all this happens **in all applications**. chorister also doesn't know any more who wrote the memberships. So first delete the ChoDomainMemberships of the approvers and make them again, with an `expiresAt`.
+If chorister starts without the Secret, it makes a new key. Then no old seal is good, and all this happens **in all applications**. Only one that nobody changed since it was made keeps the rules that it declares. chorister also doesn't know any more who wrote the memberships. So first delete the ChoDomainMemberships of the approvers and make them again, with an `expiresAt`.

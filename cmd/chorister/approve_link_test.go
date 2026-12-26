@@ -17,13 +17,20 @@ limitations under the License.
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -109,4 +116,44 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 		}
 	}
 	shows("chorister requests", state.WaitsFor)
+}
+
+// Who gets out of the strictest rules saves the application, declares those rules, and puts back what was saved.
+// Nothing of the strictest rules may stay: promotions would wait for a scan that nobody asked for.
+func TestApproveALinkPutsTheApplicationBackAsItWas(t *testing.T) {
+	text, err := os.ReadFile("../../docs/approve-a-link.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := regexp.MustCompile(`echo .* > shop\.json`).Find(text)
+	patch := regexp.MustCompile(`--type=(\w+) --patch-file shop\.json`).FindSubmatch(text)
+	if save == nil || patch == nil {
+		t.Fatal("the page doesn't say how to save the application and put it back")
+	}
+	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay", Sensitivity: "internal"}}, "", "essential")
+	app.Namespace = controlPlaneNamespace
+	spec, err := json.Marshal(app.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("bash", "-c", `kubectl() { printf %s "$SPEC"; }; `+string(save))
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "SPEC="+string(spec))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	saved, err := os.ReadFile(filepath.Join(dir, "shop.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strict := app.DeepCopy()
+	strict.Spec.Policy.Compliance, strict.Spec.Policy.Promotion.RequireSecurityScan = "regulated", true
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(strict).Build()
+	kind := map[string]types.PatchType{"json": types.JSONPatchType, "merge": types.MergePatchType}[string(patch[1])]
+	if err := c.Patch(t.Context(), strict, client.RawPatch(kind, saved)); err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(strict.Spec, app.Spec) {
+		t.Errorf("the application is %+v, want %+v", strict.Spec, app.Spec)
+	}
 }
