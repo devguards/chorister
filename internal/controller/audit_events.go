@@ -729,6 +729,16 @@ func eventsWait(obj client.Object) bool {
 	return audited != nil && len(audited.Pending) > 0
 }
 
+// changeWaits tells whether one of the events that wait says already that one of these facts changed.
+// Then it says since when the old right is gone, and nobody has the new one yet.
+func changeWaits(obj client.Object, keys ...string) bool {
+	audited := *auditSubjectOf(obj).audited
+	return audited != nil && slices.ContainsFunc(audited.Pending, func(line string) bool {
+		details := eventIn(line).Details
+		return slices.ContainsFunc(keys, func(key string) bool { return details["previous."+key] != "" })
+	})
+}
+
 // givesAccess tells whether somebody has access by the last event about a membership.
 func givesAccess(m *choristerv1alpha1.ChoDomainMembership) bool {
 	return m.Status.Phase == membershipActive && slices.Contains(auditedFacts(m.Status.Audited), "state="+membershipActive)
@@ -741,7 +751,7 @@ func auditReplaced(ctx context.Context, c client.Client, logger audit.Logger, m 
 	facts := givenFacts(m)
 	given, now := factDetails(nil, facts), factDetails(nil, membershipFacts(m))
 	same := func(key string) bool { return given[key] == now[key] }
-	if !givesAccess(m) || same("application") && same("domain") && same("identity") && same("role") {
+	if !givesAccess(m) || changeWaits(m, "application", "domain", "identity", "role") || same("application") && same("domain") && same("identity") && same("role") {
 		return nil
 	}
 	details := map[string]string{"reason": waitsReason}
@@ -862,7 +872,7 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 func auditOwnerless(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
 	facts := withoutAsker(sb)
 	details := factDetails(nil, facts)
-	if details["owner"] == "" || details["owner"] == sb.Spec.Owner || details["state"] != "" {
+	if details["owner"] == "" || details["owner"] == sb.Spec.Owner || details["state"] != "" || changeWaits(sb, "owner") {
 		return nil
 	}
 	details["state"] = strings.TrimPrefix(sandboxOwnerlessFact, "state=")

@@ -1118,21 +1118,40 @@ var _ = Describe("Audit events", func() {
 				"MembershipExpired" + byController + ": ben developer", "MembershipGranted by carl: ben developer"}))
 		})
 
+		give := func(user, owner string) {
+			edit(sb, user, edits.Spec, func() { sb.Spec.Owner = owner })
+			full(sr, sb)
+			settle(r, m)
+			Expect(rights()).To(BeEmpty())
+		}
+
 		It("has the owner of a sandbox who wasn't for a while", func() {
-			for _, step := range []struct {
-				user, owner string
-				rights      []string
-			}{{"ada", "carl", nil}, {"ada", "dora", nil}, {"olga", "ben", nil}} {
-				edit(sb, step.user, edits.Spec, func() { sb.Spec.Owner = step.owner })
-				full(sr, sb)
-				settle(r, m)
-				Expect(rights()).To(Equal(step.rights))
-			}
+			// What people do in the sandbox waits there, too.
+			Expect(saveChange(ctx, k8sClient, sb, *sb.Status.Audited.DeepCopy(),
+				newAuditEvent(sb, "ComponentChanged", "ben", auditResultSuccess, map[string]string{}))).To(Succeed())
+			give("ada", "carl")
+			give("ada", "dora")
+			give("olga", "ben")
 			settle(sr, sb)
 			settle(r, m)
 			Expect(rights()).To(Equal([]string{"ben edit"}))
-			Expect(said()).To(Equal([]string{"SandboxChanged by ada: carl", "SandboxOwnerRemoved by ada: carl",
+			Expect(said()).To(Equal([]string{"ComponentChanged by ben:", "SandboxOwnerRemoved by ada: ben",
 				"SandboxEdited by ada:", "SandboxChanged by olga: ben"}))
+		})
+
+		It("doesn't say that somebody lost what they never had", func() {
+			give("ada", "carl")
+			give("ada", "dora")
+			give("olga", "ben")
+			settle(sr, sb)
+			Expect(said()).To(Equal([]string{"SandboxChanged by ada: carl", "SandboxEdited by ada:", "SandboxChanged by olga: ben"}))
+
+			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "viewer" })
+			full(r, m)
+			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "org-admin" })
+			full(r, m)
+			settle(r, m)
+			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben viewer", "MembershipChanged by ada: ben org-admin"}))
 		})
 	})
 
