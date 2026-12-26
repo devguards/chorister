@@ -238,7 +238,7 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 			"So it asks for all of it again, and took the strictest rules where nothing trustworthy says which ones held.", app.Name, in.Refused))
 	}
 	if needed, holds := Approvers(app), InForce(app).Spec.Policy.Promotion.RequiredApprovers; needed < holds {
-		remarks = append(remarks, fmt.Sprintf("%s asks for %d approvals since somebody raised that, which took nobody's approval. To lower it, %d of them are enough, as before.", app.Name, holds, needed))
+		remarks = append(remarks, fmt.Sprintf("%s asks for %d approvals since somebody raised that, which took nobody's approval. To lower it, as many are enough as before: %d.", app.Name, holds, needed))
 	}
 	for _, other := range Replaced(app) {
 		remarks = append(remarks, other.Reason())

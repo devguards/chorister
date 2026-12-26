@@ -411,7 +411,7 @@ func TestTooManyApprovers(t *testing.T) {
 			if missing := Missing(app); len(missing) != 1 || !strings.Contains(missing[0].Text, "1 instead of 1000 people") {
 				t.Errorf("fewer approvals wait for nobody: %v", missing)
 			}
-			if remarks := Remarks(app); !strings.Contains(remarks, "asks for 1000 approvals") || !strings.Contains(remarks, "2 of them are enough") {
+			if remarks := Remarks(app); !strings.Contains(remarks, "asks for 1000 approvals") || !strings.Contains(remarks, "as many are enough as before: 2.") {
 				t.Errorf("the approvers read %q", remarks)
 			}
 			approve(t, app)
