@@ -594,7 +594,8 @@ means:
     path all rows were there a minute and a half after the approval, and without one it began empty. Refused as they should be: during the first try, with the bucket away, for a database that ran, also while its pod was gone, and
     for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when such a
     promotion is approved, it waits (`DatabasesSettled`), changes nothing, and goes on by itself. The approval is only for the beginning that the approvers read: while chorister deletes on it, a promotion
-    with another one waits, so production can't begin empty in place of the approved backup (both tested, not tried on a cluster). Not tried: `ha`, a volume that an administrator made, and the bucket going away after the deletion has begun.
+    with another one waits, so production can't begin empty in place of the approved backup. Both tried on a cluster on 2026-12-26, also with the bucket away only once the deletion had begun: all rows were there, by count and checksum. While it waits like that, `Ready` says
+    the opposite of what it means ("begins again as soon as chorister can't look into the bucket"). Not tried: `ha`, and a volume that an administrator made.
   - **A few rows, while it runs:** chorister does nothing for that. What an administrator can do is in docs/restore-a-database.md, tried on the same day.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace
