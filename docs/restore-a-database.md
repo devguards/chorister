@@ -31,6 +31,8 @@ If they don't arrive for more than five minutes, the condition `ChangesSaved` is
 
 With the reason `FileMissing`, a file in between isn't there, and a restored database would end before it, without an error. That happens when the machine of the primary is lost while the bucket is away, or when somebody deletes files there (a rule of the bucket can do that too). In the second case `until` goes back to when the last backup started, because nobody knows more. chorister then starts a backup by itself, at most one an hour. Wait for it if you can: after that, `ChangesSaved` is `True` again.
 
+If the condition `BackedUp` has the reason `BackupMissing`, somebody (or a rule of the bucket) deleted the last backup there. `status.lastBackup` then is the one before it, and a restored database begins with that and all changes since. If there is no `status.lastBackup`, nobody can restore the database now. chorister starts another backup by itself, at most one an hour: wait for it.
+
 While the bucket is away, PostgreSQL keeps its changes on its volume. When that is full, the database stops, and it doesn't start again when the bucket is back, only with more room (tried). Nothing that it confirmed is lost. Give it a bigger `size` if its StorageClass lets volumes grow, or let an administrator make the volume bigger. Never delete files in `pg_wal` by hand.
 
 ## When a machine is lost for good

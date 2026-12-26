@@ -50,7 +50,7 @@ func TestList(t *testing.T) {
 		n := 0
 		for _, name := range all {
 			if strings.HasPrefix(name, query.Get("prefix")) && name > query.Get("start-after") && n < 2 {
-				_, _ = fmt.Fprintf(&found, "<Contents><Key>%s</Key></Contents>", name)
+				_, _ = fmt.Fprintf(&found, "<Contents><Key>%s</Key><Size>7</Size></Contents>", name)
 				n++
 			}
 		}
@@ -60,7 +60,7 @@ func TestList(t *testing.T) {
 
 	b := Bucket{Endpoint: server.URL, Name: "safe", AccessKey: "me", SecretKey: "x"}
 	got, err := b.List(t.Context(), "a/", "a/1")
-	if want := []string{"a/2", "a/3", "a/4 5"}; err != nil || !slices.Equal(got, want) {
+	if want := []File{{"a/2", 7}, {"a/3", 7}, {"a/4 5", 7}}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %v, %v, want %v", got, err, want)
 	}
 	b.Name = "other"

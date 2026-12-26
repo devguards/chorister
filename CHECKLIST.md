@@ -42,8 +42,6 @@ Here is only what somebody would notice, the most important first. Finished line
       If the owner agrees: a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only
       if every node has a complete result of the last two weeks and nothing failed; Fail only for a check that saw something (`actual_value`).
       Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
-- [ ] **A backup that somebody deletes in the bucket** isn't noticed: `BackedUp` goes by what StackGres noted, and `ChangesSaved` looks only at the files with
-      the changes since then.
 - [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
@@ -79,6 +77,8 @@ Here is only what somebody would notice, the most important first. Finished line
       does met no refusal.
 - [ ] **A bucket outside the cluster**, over https, and one that is away for long: after a while there is only one file an hour (`archive_timeout`), which was tried
       with a limit of four minutes and not of an hour. A database that writes much still fills its volume.
+- [ ] **After somebody deleted the last backup in the bucket**, that chorister starts another one (an hour after the deleted one began, or at once if that is
+      longer ago), and that a restore works with the backup before it. That it notices was tried.
 - [ ] **A database whose volume is full** says `Ready` now and then, although PostgreSQL doesn't start (seen for a minute), and nothing says that the volume is why.
 - [ ] **After `ha` is added**, `Ready` keeps saying that the latest change waits for the next start of the pods, although both instances run (seen once).
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the

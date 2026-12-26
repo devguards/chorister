@@ -199,6 +199,11 @@ type ChoDatabaseStatus struct {
 	// +optional
 	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
 
+	// lostBackup is a later one that StackGres made, and that isn't in the bucket any more, or not all of it. Then
+	// lastBackup is the one that a restored database would begin with, if there is one. A new backup ends that.
+	// +optional
+	LostBackup *DatabaseBackup `json:"lostBackup,omitempty"`
+
 	// changes says up to when the changes since the last backup are in the bucket too. What came later is
 	// lost with the volume. The condition ChangesSaved says whether that is as it should be.
 	// +optional

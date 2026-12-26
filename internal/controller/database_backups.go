@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,7 +49,9 @@ const (
 	conditionBackedUp = "BackedUp"
 
 	reasonNoBackups = "NoBackups" // Nobody said where to.
-	noBucket        = "spec.databaseBackups of the ChoCluster doesn't say where to"
+	// reasonBackupMissing is that the last one isn't in the bucket any more, or not all of it.
+	reasonBackupMissing = "BackupMissing"
+	noBucket            = "spec.databaseBackups of the ChoCluster doesn't say where to"
 
 	// The events about a database in production from when BackedUp gets False until it isn't any more.
 	actionNotBackedUp     = "DatabaseNotBackedUp"
@@ -284,9 +287,11 @@ func (b *backups) timeout(atLeast time.Duration) time.Duration {
 
 // backups is what there is of the backups of a database.
 type backups struct {
+	complete   []sgBackup // The newest first.
 	last       *choristerv1alpha1.DatabaseBackup
-	lastStart  string        // The first file with changes that the last one needs.
-	lastGiven  time.Duration // How long the last one could have taken.
+	lost       *choristerv1alpha1.DatabaseBackup // a later one that isn't in the bucket any more
+	lastStart  string                            // The first file with changes that the last one needs.
+	lastGiven  time.Duration                     // How long the last one could have taken.
 	unfinished *sgBackup
 	failed     *sgBackup // after the last complete one
 	outdated   []sgBackup
@@ -305,8 +310,12 @@ type sgBackup struct {
 	} `json:"spec"`
 	Status struct {
 		BackupPath  string `json:"backupPath"`
+		Name        string `json:"internalName"` // What wal-g calls it.
 		Information struct {
 			Start string `json:"startWalFile"`
+			Size  struct {
+				Compressed int64 `json:"compressed"`
+			} `json:"size"`
 		} `json:"backupInformation"`
 		Config struct {
 			Storage struct {
@@ -324,6 +333,67 @@ type sgBackup struct {
 			} `json:"timing"`
 		} `json:"process"`
 	} `json:"status"`
+}
+
+// noted returns what chorister notes of a complete one.
+func (b *sgBackup) noted() *choristerv1alpha1.DatabaseBackup {
+	return &choristerv1alpha1.DatabaseBackup{Name: b.Name, StartedAt: *b.Status.Process.Timing.Start, FinishedAt: *b.Status.Process.Timing.Stored,
+		Path: "s3://" + b.Status.Config.Storage.S3.Bucket + "/" + strings.Trim(b.Status.BackupPath, "/")}
+}
+
+// use has one be the last backup.
+func (b *backups) use(one *sgBackup) {
+	b.last, b.lastGiven, b.lastStart = one.noted(), one.given(0), one.Status.Information.Start
+}
+
+// lookForBackup has have.last be the backup that a restored database would begin with. StackGres says of a backup that it is
+// complete for ever, also when somebody deleted it in the bucket. chorister looks when it looks for the changes, and goes
+// by what it saw last until then, or while it can't look.
+func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, have *backups) {
+	last, lost, looks := db.Status.LastBackup, db.Status.LostBackup, looksAgain(db.Status.Changes)
+	have.last, have.lastStart = nil, ""
+	for i := range have.complete {
+		one := &have.complete[i]
+		listed, whole, err := false, false, error(nil)
+		if looks {
+			listed, whole, err = r.inBucket(ctx, plan, one)
+			looks = err == nil // The message of ChangesSaved says why not.
+		}
+		if !looks {
+			at := one.Status.Process.Timing.Start.Truncate(time.Second) // As it is saved.
+			whole = lost == nil || at.After(lost.StartedAt.Time) || last != nil && !at.After(last.StartedAt.Time)
+		}
+		if whole {
+			have.use(one)
+			return
+		}
+		if have.lost == nil {
+			have.lost = one.noted()
+		}
+		if listed {
+			return // A restored database takes the last one that is listed, and fails with this.
+		}
+	}
+}
+
+// inBucket says whether the note with which wal-g lists a backup is in the bucket, and whether all of its data is too.
+func (r *ChoDatabaseReconciler) inBucket(ctx context.Context, plan *backupPlan, one *sgBackup) (listed, whole bool, err error) {
+	if one.Status.Name == "" {
+		return true, true, nil // StackGres doesn't say what to look for.
+	}
+	base := strings.Trim(one.Status.BackupPath, "/") + "/basebackups_005/" + one.Status.Name
+	files, err := r.listBucket(ctx, plan, base, "")
+	if err != nil {
+		return false, false, err
+	}
+	size := int64(0)
+	for _, file := range files {
+		if strings.HasPrefix(file.Name, base+"/tar_partitions/") {
+			size += file.Size
+		}
+		listed = listed || file.Name == base+"_backup_stop_sentinel.json"
+	}
+	return listed, listed && size >= one.Status.Information.Size.Compressed, nil
 }
 
 // readBackups returns the backups that chorister asked for of the SGCluster with this name, in the
@@ -355,12 +425,14 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 			}
 		case one.Labels[labelDatabaseUID] != string(database): // Of one that had its name before, with other data.
 		case process.Timing.Start != nil && process.Timing.Stored != nil && (bucket == "" || in == bucket):
-			if found.last == nil || found.last.StartedAt.Before(process.Timing.Start) {
-				found.last = &choristerv1alpha1.DatabaseBackup{Name: one.Name, StartedAt: *process.Timing.Start, FinishedAt: *process.Timing.Stored,
-					Path: "s3://" + in + "/" + strings.Trim(one.Status.BackupPath, "/")}
-				found.lastGiven, found.lastStart = one.given(0), one.Status.Information.Start
-			}
+			found.complete = append(found.complete, one)
 		}
+	}
+	if len(found.complete) > 0 {
+		slices.SortStableFunc(found.complete, func(a, b sgBackup) int {
+			return b.Status.Process.Timing.Start.Compare(a.Status.Process.Timing.Start.Time)
+		})
+		found.use(&found.complete[0])
 	}
 	for i := range failed {
 		one := &failed[i]
@@ -562,7 +634,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return message, nil
 	}
 	if plan.bucket == nil {
-		db.Status.LastBackup = nil
+		db.Status.LastBackup, db.Status.LostBackup = nil, nil
 		if err := r.saveChanges(ctx, db, plan, ""); err != nil {
 			return "", err
 		}
@@ -572,7 +644,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	if err != nil {
 		return "", err
 	}
-	db.Status.LastBackup = have.last
+	r.lookForBackup(ctx, db, plan, have)
+	db.Status.LastBackup, db.Status.LostBackup = have.last, have.lost
 	if err := r.saveChanges(ctx, db, plan, have.lastStart); err != nil {
 		return "", err
 	}
@@ -583,20 +656,21 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		}
 	}
 	plan.running = have.unfinished != nil
-	since, retry := time.Now().Add(-backupEvery), backupRetry
+	since, retry, pause := time.Now().Add(-backupEvery), backupRetry, backupRetry
 	if have.failed != nil && have.failed.ranOut() {
 		retry += have.failed.given(timeout) // It counts from when the time was over.
 	} else if have.last == nil {
 		retry = lastBackupRetry
 	}
-	if plan.gap {
+	if plan.gap || have.lost != nil {
 		since = time.Now().Add(-backupRetry) // A backup needs no file from before.
 	}
 	asked := plan.leaves(db)
 	if !asked.IsZero() {
-		since, retry = asked, lastBackupRetry
+		since, retry, pause = asked, lastBackupRetry, lastBackupRetry
 	}
-	if runs && !plan.restarts && plan.storage != "" && have.due(since, retry) {
+	tooSoon := have.lost != nil && time.Since(have.lost.StartedAt.Time) < pause
+	if runs && !tooSoon && !plan.restarts && plan.storage != "" && have.due(since, retry) {
 		if err := r.startBackup(ctx, db, have); err != nil {
 			return "", err
 		}
@@ -604,6 +678,14 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	last := "It has no backup yet"
 	if have.last != nil {
 		last = fmt.Sprintf("Its last backup is of %s, in %s", have.last.StartedAt.UTC().Format(time.RFC3339), have.last.Path)
+	}
+	if have.lost != nil {
+		of := have.lost.StartedAt.UTC().Format(time.RFC3339)
+		if have.last == nil {
+			last = fmt.Sprintf("Nobody can restore it: its last backup, of %s, isn't in %s any more, or not all of it", of, have.lost.Path)
+		} else {
+			last += fmt.Sprintf(". The one of %s isn't there any more", of)
+		}
 	}
 	if !asked.IsZero() && (have.last == nil || have.last.StartedAt.Time.Before(asked)) {
 		if !runs {
@@ -622,6 +704,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		}
 		was := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp)
 		switch {
+		case have.lost != nil:
+			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
 		case was != nil && was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
 			return say(was.Status, was.Reason, last+next) // Being archived solves no problem.
 		case have.last == nil:
@@ -653,6 +737,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		}
 		return say(metav1.ConditionFalse, "BackupFailed", fmt.Sprintf("%s. The one of %s failed: %s", last,
 			have.failed.CreationTimestamp.UTC().Format(time.RFC3339), why))
+	case have.lost != nil:
+		return say(metav1.ConditionFalse, reasonBackupMissing, last+". Somebody or something deleted it. While the database runs, chorister starts another one because of that, at most one an hour")
 	case have.last == nil && time.Since(db.CreationTimestamp.Time) < backupTooOld:
 		return say(metav1.ConditionUnknown, "FirstBackup", last)
 	case have.last == nil || time.Since(have.last.StartedAt.Time) >= backupTooOld:

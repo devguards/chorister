@@ -44,8 +44,14 @@ var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) er
 // maxPages is how many times 1000 names List reads. With more it fails, because half a list says that the rest is missing.
 const maxPages = 50
 
-// List returns the names of what is under prefix and comes after the name after, in their order.
-func (b Bucket) List(ctx context.Context, prefix, after string) (names []string, err error) {
+// File is what the bucket says of one.
+type File struct {
+	Name string `xml:"Key"`
+	Size int64
+}
+
+// List returns what is under prefix and comes after the name after, in the order of the names.
+func (b Bucket) List(ctx context.Context, prefix, after string) (files []File, err error) {
 	for range maxPages {
 		query := url.Values{"list-type": {"2"}, "prefix": {prefix}, "start-after": {after}}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -58,20 +64,18 @@ func (b Bucket) List(ctx context.Context, prefix, after string) (names []string,
 		if err != nil {
 			return nil, err
 		}
-		for _, one := range page.Contents {
-			names = append(names, one.Key)
-		}
+		files = append(files, page.Contents...)
 		if !page.IsTruncated || len(page.Contents) == 0 {
-			return names, nil
+			return files, nil
 		}
-		after = names[len(names)-1]
+		after = files[len(files)-1].Name
 	}
 	return nil, fmt.Errorf("there are more than %d files", maxPages*1000)
 }
 
 type page struct {
 	IsTruncated bool
-	Contents    []struct{ Key string }
+	Contents    []File
 }
 
 func read(request *http.Request) (*page, error) {

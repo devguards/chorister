@@ -858,7 +858,7 @@ func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 		}
 	}
 	f.apply(&check, "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete, and "+
-		"when it looked which files with changes are in the bucket. No backup was restored for this")
+		"when it looked whether that and which files with changes are in the bucket. No backup was restored for this")
 	return check
 }
 

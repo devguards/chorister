@@ -1074,6 +1074,11 @@ func (in *ChoDatabaseStatus) DeepCopyInto(out *ChoDatabaseStatus) {
 		*out = new(DatabaseBackup)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.LostBackup != nil {
+		in, out := &in.LostBackup, &out.LostBackup
+		*out = new(DatabaseBackup)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Changes != nil {
 		in, out := &in.Changes, &out.Changes
 		*out = new(SavedChanges)

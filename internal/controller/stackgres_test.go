@@ -21,6 +21,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -603,6 +606,113 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(condition.Status).NotTo(Equal(metav1.ConditionTrue))
 			Expect(w.db.Status.LastBackup).To(BeNil())
 			Expect(list(w, sgBackupGVK)).To(ConsistOf(HaveField("GetName()", "old"), WithTransform(func(b unstructured.Unstructured) string { return b.GetLabels()[labelDatabaseUID] }, Equal("now"))))
+		})
+
+		Describe("whose last backup somebody deleted in the bucket", func() {
+			const note = "_backup_stop_sentinel.json"
+			var (
+				sizes map[string]int64 // of what is in the bucket
+				away  bool
+				real  *choristerv1alpha1.ChoCluster
+			)
+			BeforeEach(func() {
+				away, sizes = false, map[string]int64{}
+				for _, name := range []string{"base_000000010000000000000002", "base_000000010000000000000009"} {
+					name = "folder/basebackups_005/" + name
+					maps.Copy(sizes, map[string]int64{name + "/metadata.json": 300, name + "/tar_partitions/part_001.tar.lz4": 5000, name + "/tar_partitions/pg_control.tar.lz4": 400, name + note: 500})
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+					if away {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					_, _ = fmt.Fprint(w, "<ListBucketResult>")
+					for _, name := range slices.Sorted(maps.Keys(sizes)) {
+						if strings.HasPrefix(name, q.URL.Query().Get("prefix")) {
+							_, _ = fmt.Fprintf(w, "<Contents><Key>%s</Key><Size>%d</Size></Contents>", name, sizes[name])
+						}
+					}
+					_, _ = fmt.Fprint(w, "</ListBucketResult>")
+				}))
+				DeferCleanup(server.Close)
+				real = bucket.DeepCopy()
+				real.Spec.DatabaseBackups.Endpoint = server.URL
+			})
+			// two has a database with two backups, of which the last is so old.
+			two := func(old time.Duration) world {
+				in := func(segment string) func(*unstructured.Unstructured) {
+					return func(b *unstructured.Unstructured) {
+						// StackGres notes parts of a second, and the status of a ChoDatabase has none.
+						at, _, _ := unstructured.NestedString(b.Object, "status", "process", "timing", "start")
+						Expect(unstructured.SetNestedField(b.Object, strings.Replace(at, "Z", ".917092Z", 1), "status", "process", "timing", "start")).To(Succeed())
+						maps.Copy(b.Object["status"].(map[string]any), map[string]any{"backupPath": "folder", "internalName": "base_" + segment,
+							"backupInformation": map[string]any{"startWalFile": segment, "size": map[string]any{"compressed": int64(5400)}}})
+					}
+				}
+				return start(same, real, key, backup("one", 23*time.Hour, done(), in("000000010000000000000002")), backup("two", old, done(), in("000000010000000000000009")))
+			}
+			remove := func(part string) {
+				maps.DeleteFunc(sizes, func(name string, _ int64) bool { return strings.Contains(name, part) })
+			}
+			// later is a round when it is time to look again.
+			later := func(w world) (string, *metav1.Condition) {
+				GinkgoHelper()
+				if w.db.Status.Changes != nil {
+					w.db.Status.Changes.CheckedAt.Time = time.Now().Add(-time.Minute)
+				}
+				return round(w)
+			}
+
+			It("counts from the one before, and gets another one at once", func() {
+				w := two(2 * time.Hour)
+				_, condition := round(w)
+				Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+				Expect(w.db.Status.LastBackup.Name).To(Equal("two"))
+				Expect(list(w, sgBackupGVK)).To(HaveLen(2))
+
+				remove("0009")
+				said, condition := later(w)
+				Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{metav1.ConditionFalse, "BackupMissing"}))
+				Expect(said).To(ContainSubstring("isn't there any more. Somebody or something deleted it"))
+				Expect(w.db.Status.LastBackup.Name).To(Equal("one"))
+				Expect(w.db.Status.LostBackup.Name).To(Equal("two"))
+				Expect(w.db.Status.Changes.File).To(Equal("folder/wal_005/000000010000000000000001"), "from that one on")
+				Expect(list(w, sgBackupGVK)).To(HaveLen(3))
+				Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "DatabaseNotBackedUp"), HaveField("Details", HaveKeyWithValue("reason", "BackupMissing")))))
+
+				By("which it knows until it looks again, and while it can't")
+				Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+				Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				_, condition = round(w)
+				Expect(condition.Reason).To(Equal("BackupMissing"))
+				away = true
+				_, condition = later(w)
+				Expect(condition.Reason).To(Equal("BackupMissing"))
+				Expect(w.db.Status.LastBackup.Name).To(Equal("one"))
+				Expect(list(w, sgBackupGVK)).To(HaveLen(3), "one at a time")
+			})
+
+			DescribeTable("can't be restored", func(gone string) {
+				w := two(2 * time.Hour)
+				remove(gone)
+				said, condition := later(w)
+				Expect(condition.Reason).To(Equal("BackupMissing"))
+				Expect(said).To(HavePrefix("Nobody can restore it"))
+				Expect(w.db.Status.LastBackup).To(BeNil(), "a restored database takes the last one that is listed")
+				Expect(meta.FindStatusCondition(w.db.Status.Conditions, conditionChangesSaved)).To(And(
+					HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "BackupMissing")))
+				Expect(list(w, sgBackupGVK)).To(HaveLen(3))
+			},
+				Entry("when none is left", "base_"),
+				Entry("when only the data of the last one is gone", "0009/tar_partitions/part"),
+			)
+
+			It("gets at most one an hour because of that", func() {
+				w := two(30 * time.Minute)
+				remove("0009")
+				_, condition := later(w)
+				Expect(condition.Reason).To(Equal("BackupMissing"))
+				Expect(list(w, sgBackupGVK)).To(HaveLen(2))
+			})
 		})
 
 		It("is backed up to the bucket, at once and only once", func() {

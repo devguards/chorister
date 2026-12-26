@@ -212,6 +212,9 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 	case lifecycleOf(db).archived():
 		db.Status.Changes = nil
 		return say(metav1.ConditionUnknown, lifecycleArchived, "It is archived, and chorister doesn't look any more. Before it is deleted, it gets a last backup")
+	case last == nil && db.Status.LostBackup != nil:
+		db.Status.Changes = nil
+		return say(metav1.ConditionFalse, reasonBackupMissing, "Nobody can restore the database: changes are of use only with a backup, and the last one isn't in the bucket any more, or not all of it")
 	case last == nil || segmentOf(start) < 1:
 		db.Status.Changes = nil
 		return say(metav1.ConditionUnknown, "FirstBackup", "Changes are of use only with a backup, and it has none yet")
@@ -222,7 +225,7 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 	if is == nil || path.Dir(is.File)+"/" != folder { // Another folder is of the database before it was restored.
 		is = &choristerv1alpha1.SavedChanges{}
 	}
-	if is.File != "" && time.Since(is.CheckedAt.Time) < changesCheck {
+	if is.File != "" && !looksAgain(is) {
 		return nil
 	}
 	// The machine of the backup says when it started. That was after chorister asked for it, by the clock of the API server.
@@ -254,6 +257,11 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		return say(metav1.ConditionFalse, "NotSaved", fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s. PostgreSQL keeps those on its volume until they are sent. A full one stops the database", until, problem))
 	}
 	return say(metav1.ConditionTrue, "Saved", fmt.Sprintf("All changes up to %s are in the bucket", until))
+}
+
+// looksAgain says whether it is time to look into the bucket once more.
+func looksAgain(is *choristerv1alpha1.SavedChanges) bool {
+	return is == nil || time.Since(is.CheckedAt.Time) >= changesCheck
 }
 
 // lookForChanges brings is up to date with what is in the folder of the bucket after the file base. All of it is counted each time,
@@ -304,9 +312,13 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 		is.Waits = &choristerv1alpha1.AwaitedChanges{Segment: writes, Since: metav1.NewTime(now)}
 	}
 
-	names, err := r.listBucket(ctx, plan, path.Dir(base)+"/", base)
+	files, err := r.listBucket(ctx, plan, path.Dir(base)+"/", base)
 	if err != nil {
 		return now, "chorister can't look into it: " + redact.Text(err.Error()), true, nil
+	}
+	names := make([]string, len(files))
+	for i := range files {
+		names[i] = files[i].Name
 	}
 	was := is.File
 	file, latest := inARow(base, names, begins, math.MaxInt64)
@@ -360,8 +372,8 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 	return now, problem, false, nil
 }
 
-// listBucket returns the names in a folder of the bucket after the one named.
-func (r *ChoDatabaseReconciler) listBucket(ctx context.Context, plan *backupPlan, folder, after string) ([]string, error) {
+// listBucket returns what is in the bucket under prefix, after the one named.
+func (r *ChoDatabaseReconciler) listBucket(ctx context.Context, plan *backupPlan, prefix, after string) ([]bucket.File, error) {
 	if plan.key == nil {
 		return nil, fmt.Errorf("it has no key")
 	}
@@ -369,5 +381,5 @@ func (r *ChoDatabaseReconciler) listBucket(ctx context.Context, plan *backupPlan
 	defer cancel()
 	where := bucket.Bucket{Endpoint: plan.bucket.Endpoint, Name: plan.bucket.Bucket, Region: plan.bucket.Region,
 		AccessKey: string(plan.key[backupAccessKey]), SecretKey: string(plan.key[backupSecretKey])}
-	return where.List(ctx, folder, after)
+	return where.List(ctx, prefix, after)
 }
