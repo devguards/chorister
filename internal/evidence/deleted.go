@@ -111,8 +111,8 @@ type home struct {
 	namespace string
 	over      bool // that one was deleted
 	unproven  bool // only events say so that somebody can have written who took a line out, see audit.Record.Unproven
-	// several is set if such events say another namespace than those that chorister wrote for sure. Nobody knows then which
-	// of them is about which application, so all count, and none ends anything.
+	// several is set if such events say another namespace than those that chorister wrote for sure, or than each other. Nobody
+	// knows then which of them is about which application, so all count, and none ends anything.
 	several bool
 }
 
@@ -134,8 +134,8 @@ func (h homes) about(e *audit.Record, application string) bool {
 		now = &home{namespace: e.Namespace, unproven: e.Unproven}
 		h[application] = now
 	}
-	if now.unproven && !e.Unproven {
-		now.unproven, now.several = false, now.several || e.Namespace != now.namespace
+	if now.unproven {
+		now.unproven, now.several = e.Unproven, now.several || e.Namespace != now.namespace
 	}
 	if now.several {
 		return !isEnd(e.Action)
@@ -145,6 +145,35 @@ func (h homes) about(e *audit.Record, application string) bool {
 	}
 	now.over = now.over || isEnd(e.Action) && !e.Unproven
 	return true
+}
+
+// findPlaces names what the log has of the application from another namespace, if only events from before a gap say so.
+func (s *summary) findPlaces(f *findings) {
+	if s.c.log == nil {
+		return
+	}
+	where, places, ends := homes{}, []string{}, []string{}
+	for _, e := range s.linkEvents() {
+		counts := where.about(&e, s.m.Application)
+		if e.Seq == 0 || e.Unsure || e.Resource != "ChoApplication/"+s.m.Application {
+			continue
+		}
+		if place := fmt.Sprintf("%q", e.Namespace); !slices.Contains(places, place) {
+			places = append(places, place)
+		}
+		if isEnd(e.Action) && !counts {
+			ends = append(ends, fmt.Sprintf("event %d (%s, by %s)", e.Seq, words(e.Action), e.Actor))
+		}
+	}
+	if now := where[s.m.Application]; now == nil || !now.several {
+		return
+	}
+	said := fmt.Sprintf("the log has events about application %s in the namespaces %s. Lines after some of them are missing in the log or were changed, so nothing shows which ones chorister wrote, "+
+		"and this summary goes by all of them", s.m.Application, some(places, 5))
+	if len(ends) > 0 {
+		said += ". It leaves out that the application was deleted, says " + some(ends, 5)
+	}
+	f.doubt("In which namespace the application was", said, "part 7")
 }
 
 // lives returns all applications that had the name, the oldest first.
@@ -405,6 +434,9 @@ func (s *summary) findDeleted(f *findings) {
 		} else if lost := s.lostBefore(r); lost != "" {
 			f.doubt("Whether production was changed without an approval", fmt.Sprintf("request %s for domain %s. Event %d says that it was carried out, and no event says that somebody approved it. But %s, and can have said it",
 				nameIn(r.began), r.began.Domain, r.began.Seq, lost), "part 3", "part 7")
+		} else if r.asked != nil && r.began != nil && !r.approved && r.approvedAsOne() {
+			f.doubt("Whether production was changed without an approval", fmt.Sprintf("request %s for domain %s. Event %d says that it was carried out. Somebody approved it before event %d, which says that it was asked for again, "+
+				"but lines after that are missing in the log or were changed, so nothing shows that chorister wrote it", nameIn(r.began), r.began.Domain, r.began.Seq, r.asked.Seq), "part 3", "part 7")
 		} else if r.asked != nil && r.began != nil && !r.approved {
 			f.add(finding{rank: notApproved, title: "Production was changed, and the audit log has no approval", from: r.began.Timestamp, until: r.began.Timestamp,
 				detail: fmt.Sprintf("request %s for domain %s", nameIn(r.began), r.began.Domain), look: []string{"part 3"}, events: []uint64{r.began.Seq}})
@@ -458,6 +490,33 @@ type loggedRequest struct {
 	asked, began *audit.Record
 	approved     bool // before it was carried out
 	gone         bool // says an event
+	// older is the request of the same name before it, if only events from before a gap say that this is another one. Whoever
+	// took a line out can have written that somebody asked again, for another sandbox.
+	older *loggedRequest
+}
+
+// asOne returns what the log says if it is one request with those before it, once by each event that says that somebody asked for it.
+func (r *loggedRequest) asOne() (all []*loggedRequest) {
+	if r.older == nil {
+		return nil
+	}
+	var events []audit.Record
+	for o := r; o != nil; o = o.older {
+		if o.asked != nil {
+			all = append(all, &loggedRequest{asked: o.asked})
+		}
+		events = append(events, o.events...)
+	}
+	slices.SortStableFunc(events, func(a, b audit.Record) int { return cmp.Compare(a.Seq, b.Seq) })
+	for _, one := range all {
+		one.events = events
+	}
+	return all
+}
+
+// approvedAsOne says whether somebody approved it if it is one with those before it.
+func (r *loggedRequest) approvedAsOne() bool {
+	return r.older != nil && (r.older.approved || r.older.approvedAsOne())
 }
 
 // lostBefore says which lines are missing between a request and that it was carried out, if no approval is there, or nothing.
@@ -477,10 +536,14 @@ func (s *summary) requests() (all []*loggedRequest) {
 		}
 		key := e.Namespace + "/" + e.Resource
 		r := open[key]
-		// Nobody asks twice for the same one. So if the log has that, the event that it was deleted in between is missing.
-		again := r != nil && !e.Unproven && r.asked != nil && !r.asked.Unsure
+		// Nobody asks twice for the same one. So if the log has that, the event that it was deleted in between is missing, or somebody wrote it.
+		again := r != nil && r.asked != nil && !r.asked.Unsure
 		if r == nil || (r.gone || again) && e.Action == requested && !e.Unsure {
-			r = &loggedRequest{}
+			next := &loggedRequest{}
+			if e.Unproven {
+				next.older = r
+			}
+			r = next
 			open[key], all = r, append(all, r)
 		}
 		r.events = append(r.events, e)

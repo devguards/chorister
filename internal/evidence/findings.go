@@ -239,6 +239,7 @@ func (s *summary) find() *findings {
 			f.doubt("What follows from events that aren't whole", begin(arentWhole(broken))+". What this summary says by them can be wrong, wherever it names them", "part 7")
 		}
 	}
+	s.findPlaces(f)
 	s.findForeign(f)
 	s.findMemberships(f)
 	s.findUnsure(f)

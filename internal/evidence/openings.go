@@ -54,7 +54,10 @@ type openingRequest struct {
 	name, application string
 	asked, rejected   *audit.Record
 	approvals         []*audit.Record
-	ended             *audit.Record
+	// before are approvals from before an event that says that somebody asked for it again. That is from before a gap, so
+	// somebody can have written it to make them look like those of another request.
+	before []*audit.Record
+	ended  *audit.Record
 	// authors are those who changed the application since nothing waited, going by the events about it.
 	authors []string
 	// wrote is the number of the last event for each of them.
@@ -140,8 +143,14 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 		if name := e.Details[ofRequest]; slices.Contains(asking, e.Action) || slices.Contains(ending, e.Action) {
 			key := e.Application + "/" + name
 			r := current[key]
-			if r == nil || e.Action == actionOpeningAsked {
-				r = &openingRequest{name: name, application: e.Application}
+			if r == nil || r.ended != nil || e.Action == actionOpeningAsked {
+				next := &openingRequest{name: name, application: e.Application}
+				if r != nil && e.Action != actionOpeningAsked { // It goes on, so whoever said that it was over may not be chorister.
+					next.asked, next.rejected, next.approvals, next.before = r.asked, r.rejected, slices.Clone(r.approvals), r.before
+				} else if r != nil && e.Unproven {
+					next.before = slices.Concat(r.before, onlySure(r.approvals))
+				}
+				r = next
 				current[key], all = r, append(all, r)
 			}
 			switch e.Action {
@@ -163,7 +172,9 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 					r.needed, r.rules = app.approved.Needed(app.ChoApplication), rules[e.Application]
 				}
 				r.since = quiet[e.Application]
-				delete(current, key)
+				if !e.Unproven {
+					delete(current, key)
+				}
 			}
 		}
 		if e.Action == actionApplicationEdited && e.Details["change"] == edits.Spec {
@@ -255,13 +266,16 @@ func (s *summary) findOpenings(f *findings) {
 		found := finding{rank: notApproved, from: e.Timestamp, look: []string{"part 2"}, events: []uint64{e.Seq}, about: []string{"request " + r.name},
 			advice: "Take back what nobody else approved, declare it again, and find out how it came into force: chorister counts no such approval"}
 		// The next one that came into force was approved as a whole.
+		after := ""
 		if next := slices.IndexFunc(requests[i+1:], func(o *openingRequest) bool {
 			return mine(o) && o.ended != nil && o.ended.Action == actionInForce && o.ended.Seq > e.Seq
-		}); next >= 0 {
+		}); next >= 0 && requests[i+1+next].ended.Unproven { // Whoever took a line out can have written that, so it ends nothing.
+			after = fmt.Sprintf(". Event %d says that the next one came into force, but lines after it are missing in the log or were changed, so nothing shows that this one is over", requests[i+1+next].ended.Seq)
+		} else if next >= 0 {
 			found.until = requests[i+1+next].ended.Timestamp
 		}
 		add := func(title, format string, args ...any) {
-			found.title, found.detail = title, fmt.Sprintf("request %s of application %s: ", r.name, r.application)+fmt.Sprintf(format, args...)+". It opened: "+e.Details["opens"]
+			found.title, found.detail = title, fmt.Sprintf("request %s of application %s: ", r.name, r.application)+fmt.Sprintf(format, args...)+after+". It opened: "+e.Details["opens"]
 			f.add(found)
 		}
 		// Each line of an event says who did what. So one that has a gap still shows that somebody approved something, even
@@ -307,6 +321,24 @@ func (s *summary) findOpenings(f *findings) {
 			if opening.IsServiceAccount(a.Actor) {
 				add("No person approved a link", "the service account %s did", a.Actor)
 			}
+		}
+		var again []string
+		for _, a := range r.before {
+			at := strings.Index(unseen, ", "+a.Actor+", ")
+			if at < 0 || slices.ContainsFunc(approvals, func(b *audit.Record) bool { return b.Actor == a.Actor }) {
+				continue
+			}
+			unseen, count = unseen[:at]+unseen[at+len(", "+a.Actor):], count+1
+			said := fmt.Sprintf("%s approved it (event %d)", a.Actor, a.Seq)
+			if has(e.Details["writtenBy"], a.Actor) || slices.Contains(r.authors, a.Actor) || slices.Contains(r.perhaps, a.Actor) {
+				said += " and may have changed the application since the last approval"
+			}
+			again = append(again, said)
+		}
+		if len(again) > 0 {
+			f.doubt("The audit log can't confirm the approval of a link", fmt.Sprintf("request %s of application %s is in force, see event %d: %s. Event %d says that somebody asked for it again after that, "+
+				"but lines after it are missing in the log or were changed, so nothing shows that chorister wrote it. It opened: %s",
+				r.name, r.application, e.Seq, strings.Join(again, ", "), r.asked.Seq, e.Details["opens"]), "part 2", "part 7")
 		}
 		if len(r.broken) > 0 {
 			f.doubt("Whether somebody else approved a link", fmt.Sprintf("request %s of application %s is in force, see event %d, but the log can't show who approved what. %s",

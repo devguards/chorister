@@ -94,8 +94,13 @@ var componentVerbs = map[string]string{
 // authorships returns that for each request the log has the beginning of, the oldest first.
 func (s *summary) authorships() (all []*authorship) {
 	requests := s.requests()
+	copies := func(r *loggedRequest) bool {
+		return r.asked != nil && (r.asked.Details["sandbox"] != "" || notWhole(r.asked) != "")
+	}
+	of, followed := map[*loggedRequest]*authorship{}, map[*loggedRequest]bool{} // by one that may be the same
 	for _, r := range requests {
-		if r.asked == nil || r.asked.Details["sandbox"] == "" && notWhole(r.asked) == "" {
+		followed[r.older] = true
+		if !copies(r) {
 			continue
 		}
 		by, others := bySure, []reading{byAll, byProven}
@@ -106,7 +111,21 @@ func (s *summary) authorships() (all []*authorship) {
 		for _, other := range others {
 			a.perhaps = append(a.perhaps, s.authorsOf(r, requests, other))
 		}
-		all = append(all, a)
+		of[r], all = a, append(all, a)
+	}
+	for _, r := range requests {
+		if r.older == nil || followed[r] {
+			continue
+		}
+		last := r
+		for last != nil && of[last] == nil {
+			last = last.older
+		}
+		for _, one := range r.asOne() {
+			if last != nil && copies(one) {
+				of[last].perhaps = append(of[last].perhaps, s.authorsOf(one, requests, byProven))
+			}
+		}
 	}
 	return all
 }
@@ -344,12 +363,11 @@ func (s *summary) unprovenRules(r *loggedRequest) (wanted []int) {
 // worse returns another reading by which it is worse that somebody approved what they had changed, or nil. needed is how many
 // approvals the request needed by that.
 func (s *summary) worse(a *authorship, than ownVerdict) (worse *authorship, needed int) {
-	rules := s.unprovenRules(a.request)
 	for _, other := range append([]*authorship{a}, a.perhaps...) {
 		counts, _ := s.judge(other)
 		own, _ := other.ownApprovers()
 		others := map[string]bool{} // and whether that is proven: somebody can have written the approvals of any of the rest
-		for _, e := range a.request.events {
+		for _, e := range other.request.events {
 			if e.Action == approved && !e.Unsure && !slices.ContainsFunc(other.authors, func(w author) bool { return w.name == e.Actor }) {
 				others[e.Actor] = others[e.Actor] || !e.Unproven
 			}
@@ -360,7 +378,7 @@ func (s *summary) worse(a *authorship, than ownVerdict) (worse *authorship, need
 				proven++
 			}
 		}
-		for _, n := range append([]int{counts}, rules...) {
+		for _, n := range append([]int{counts}, s.unprovenRules(other.request)...) {
 			for some := proven; some <= len(others); some++ {
 				if verdict := verdictOf(len(own), some, n); verdict > than {
 					worse, needed, than = other, n, verdict
