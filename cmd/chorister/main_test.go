@@ -1771,14 +1771,18 @@ func TestApproveALinkSaysBeforeConfirmThatItWillBeRefused(t *testing.T) {
 	app := testApp(member.Spec.Application, []choristerv1alpha1.DomainSpec{{Name: member.Spec.Domain}}, "", "essential")
 	app.Namespace, app.Spec.Policy.Promotion.AllowedRoles = member.Namespace, []string{"org-admin"}
 	saved := false
-	c := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(req).WithObjects(app, member, req).WithInterceptorFuncs(interceptor.Funcs{
-		SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, _ client.Object, opts ...client.SubResourceUpdateOption) error {
-			o := (&client.SubResourceUpdateOptions{}).ApplyOptions(opts)
-			saved = saved || len(o.DryRun) == 0
-			return apierrors.NewForbidden(schema.GroupResource{Resource: "choopeningrequests"}, "r", errors.New("ben changed shop"))
-		}}).Build()
+	refuse := func(_ context.Context, _ client.Client, _ string, _ client.Object,
+		opts ...client.SubResourceUpdateOption) error {
+		o := (&client.SubResourceUpdateOptions{}).ApplyOptions(opts)
+		saved = saved || len(o.DryRun) == 0
+		requests := schema.GroupResource{Resource: "choopeningrequests"}
+		return apierrors.NewForbidden(requests, "r", errors.New("ben changed shop"))
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(req).WithObjects(app, member, req).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: refuse}).Build()
 	_, err := executeCmdAs(c, "ben", "approve", "r", "--namespace", member.Namespace)
-	if err == nil || !strings.Contains(err.Error(), "ben changed shop") || strings.Contains(err.Error(), "--confirm") || saved {
+	if err == nil || saved || !strings.Contains(err.Error(), "ben changed shop") ||
+		strings.Contains(err.Error(), "--confirm") {
 		t.Errorf("says %v, and saved something: %v", err, saved)
 	}
 }
