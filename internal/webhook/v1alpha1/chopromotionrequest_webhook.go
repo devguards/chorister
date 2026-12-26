@@ -165,7 +165,7 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 		if err := approval.CheckRejection(ctx, v.Client, oldPR, rejection, time.Now()); err != nil {
 			return forbidPromotion(newPR, "%w", err)
 		}
-		if !approval.RejectionSealed(newPR) {
+		if !approval.RejectionSealed(newPR) && !wouldHaveSeal(req, rejection.Seal) {
 			return forbidPromotion(newPR, notSealed, "rejection")
 		}
 		allowed.Phase = choristerv1alpha1.PromotionRejected
@@ -270,7 +270,7 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 		if !approval.HasRole(allowed, a.Role) {
 			return forbidPromotion(newPR, "%w", approval.NotCounted(newPR, a.Approver, []string{a.Role}, allowed))
 		}
-		if !approval.Sealed(newPR, a) {
+		if !approval.Sealed(newPR, a) && !wouldHaveSeal(req, a.Seal) {
 			return forbidPromotion(newPR, notSealed, "approval")
 		}
 	}
@@ -311,12 +311,14 @@ func (s *decisionSealer) Handle(ctx context.Context, req admission.Request) admi
 		if err := approval.Seal(ctx, s.validator.Client, after, a); err != nil {
 			return refuse(err)
 		}
+		a.Seal = sealFor(req, a.Seal)
 		path := fmt.Sprintf("/status/approvals/%d/", i)
 		patches = append(patches, jsonpatch.NewOperation("add", path+"applicationGeneration", a.ApplicationGeneration),
 			jsonpatch.NewOperation("add", path+"seal", a.Seal))
 	}
 	if after.Status.Rejection != nil && before.Status.Rejection == nil {
 		approval.SealRejection(after)
+		after.Status.Rejection.Seal = sealFor(req, after.Status.Rejection.Seal)
 		patches = append(patches, jsonpatch.NewOperation("add", "/status/rejection/seal", after.Status.Rejection.Seal))
 	}
 	if len(patches) == 0 {

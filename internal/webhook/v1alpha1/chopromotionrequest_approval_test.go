@@ -27,6 +27,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -150,6 +151,11 @@ func TestDecisionSealer(t *testing.T) {
 		}
 		if got := handler.Handle(context.Background(), request(bob)); !got.Allowed || len(got.Patches) == 0 {
 			t.Errorf("no seal on an %s by the person named: %+v", name, got)
+		}
+		dry := request(bob)
+		dry.DryRun = ptr.To(true)
+		if got := handler.Handle(context.Background(), dry); !got.Allowed || len(got.Patches) == 0 || got.Patches[len(got.Patches)-1].Value != dryRunSeal {
+			t.Errorf("a dry run of an %s: %+v", name, got)
 		}
 		if _, err := v.ValidateUpdate(approvalCtx(bob), before, sealed(t, v, pr)); err != nil {
 			t.Errorf("refused a sealed %s: %v", name, err)

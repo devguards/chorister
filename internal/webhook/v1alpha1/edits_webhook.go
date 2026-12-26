@@ -251,7 +251,7 @@ func writtenBy(req admission.Request, changed bool, generation int64, user strin
 		return "", err
 	}
 	after.Generation = generation
-	return approval.WrittenNote(before, after, user), nil
+	return noteFor(req, approval.WrittenNote(before, after, user))
 }
 
 // sinceApproval returns what became of an application since its last approval, see opening.Annotation.
@@ -272,7 +272,7 @@ func sinceApproval(req admission.Request, changed bool, generation int64, user s
 		return "", err
 	}
 	after.Generation = generation
-	return opening.Note(before, after, user), nil
+	return noteFor(req, opening.Note(before, after, user))
 }
 
 // webhooksOfOthers returns who else may have changed what somebody sent. What chorister sends itself, it
@@ -495,7 +495,7 @@ func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) ad
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
 	}
-	if req.DryRun != nil && *req.DryRun {
+	if isDryRun(req) {
 		return admission.Allowed("")
 	}
 	// The name isn't in the request when many objects are deleted at once.

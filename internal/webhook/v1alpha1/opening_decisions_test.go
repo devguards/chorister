@@ -149,6 +149,60 @@ var _ = Describe("Decisions about an opening request, past the command line", fu
 		Expect(approval.OpeningRejectionSealed(rejected)).To(BeTrue())
 	})
 
+	// What a dry run gives out could be written later, past the webhooks. It has to say what the real one says, but vouch for nothing.
+	It("puts no seal on a dry run, and still says what the real one would", func() {
+		dry := func(user string, change func(*choristerv1alpha1.ChoOpeningRequestStatus)) (*choristerv1alpha1.ChoOpeningRequest, error) {
+			now := &choristerv1alpha1.ChoOpeningRequest{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(req), now)).To(Succeed())
+			change(&now.Status)
+			return now, as(user).Status().Update(ctx, now, client.DryRunAll)
+		}
+		approve := func(user, role string) func(*choristerv1alpha1.ChoOpeningRequestStatus) {
+			return func(s *choristerv1alpha1.ChoOpeningRequestStatus) { s.Approvals = append(s.Approvals, by(user, role)) }
+		}
+		_, err := dry(mallory, approve(mallory, admin))
+		Expect(err).To(MatchError(ContainSubstring("no active ChoDomainMembership")))
+		got, err := dry(ben, approve(ben, admin))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Status.Approvals).To(HaveExactElements(HaveField("Seal", dryRunSeal)))
+		got, err = dry(ben, func(s *choristerv1alpha1.ChoOpeningRequestStatus) {
+			r := rejection(ben, admin)
+			s.Phase, s.Rejection = choristerv1alpha1.OpeningRejected, &r
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Status.Rejection.Seal).To(Equal(dryRunSeal))
+		Expect(approves(ben, choristerv1alpha1.PromotionApproval{Approver: ben, Role: admin, ApprovedAt: metav1.Now(), Seal: dryRunSeal})).To(Succeed())
+		Expect(approval.OpeningSealed(req, decided().Approvals[0])).To(BeTrue(), "the real one has its own")
+
+		warnings := func(user string, change func(*choristerv1alpha1.ChoApplicationSpec), options ...client.UpdateOption) ([]string, *choristerv1alpha1.ChoApplication) {
+			heard := &hears{}
+			config := rest.CopyConfig(cfg)
+			config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+			config.WarningHandler = heard
+			c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+			Expect(err).NotTo(HaveOccurred())
+			now := &choristerv1alpha1.ChoApplication{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), now)).To(Succeed())
+			change(&now.Spec)
+			Expect(c.Update(ctx, now, options...)).To(Succeed())
+			return heard.all, now
+		}
+		more := func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Owners = []string{"p@x"}
+			s.Links = append(s.Links, choristerv1alpha1.LinkSpec{Name: "more", Target: "bank", TargetDomain: "ledger", Port: 8080, Consumers: []string{web}})
+		}
+		said, without := warnings(ann, more, client.DryRunAll)
+		Expect(without.Annotations[opening.Annotation]).To(And(ContainSubstring(dryRunSeal), ContainSubstring(ann)))
+		Expect(opening.Broken(without)).To(BeTrue(), "nothing trustworthy in what the dry run gave out")
+		really, _ := warnings(ann, more)
+		Expect(said).To(And(Equal(really), HaveLen(3)))
+
+		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "dry", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: web, Identity: ben, Role: admin}}
+		Expect(as(ann).Create(ctx, m, client.DryRunAll)).To(Succeed())
+		Expect(m.Annotations[approval.WrittenAnnotation]).To(And(ContainSubstring(dryRunSeal), ContainSubstring(ann)))
+	})
+
 	// Each is a good decision with one thing wrong.
 	DescribeTable("refuses", func(prepare func(), attempt func() error, says string) {
 		if prepare != nil {
@@ -306,3 +360,8 @@ func asController(req *choristerv1alpha1.ChoOpeningRequest, change func(*chorist
 	change(&now.Status)
 	return k8sClient.Status().Update(ctx, now)
 }
+
+// hears keeps the warnings of the API server.
+type hears struct{ all []string }
+
+func (h *hears) HandleWarningHeader(_ int, _, text string) { h.all = append(h.all, text) }

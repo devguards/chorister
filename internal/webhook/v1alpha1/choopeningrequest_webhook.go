@@ -111,7 +111,7 @@ func (v *ChoOpeningRequestValidator) ValidateUpdate(ctx context.Context, before,
 		if err := v.mayApprove(ctx, before, a); err != nil {
 			return nil, forbidOpening(after, "%w", err)
 		}
-		if !approval.OpeningSealed(before, a) {
+		if !approval.OpeningSealed(before, a) && !wouldHaveSeal(req, a.Seal) {
 			return nil, forbidOpening(after, notSealed, "approval")
 		}
 		allowed.Approvals = append(allowed.Approvals, a)
@@ -129,7 +129,7 @@ func (v *ChoOpeningRequestValidator) ValidateUpdate(ctx context.Context, before,
 		if _, err := approval.MayDecide(ctx, v.Client, app, before, username, rejection.Role, false, time.Now()); err != nil {
 			return nil, forbidOpening(after, "%w", err)
 		}
-		if !approval.OpeningRejectionSealed(after) {
+		if !approval.OpeningRejectionSealed(after) && !wouldHaveSeal(req, rejection.Seal) {
 			return nil, forbidOpening(after, notSealed, "rejection")
 		}
 		allowed.Phase, allowed.Rejection = choristerv1alpha1.OpeningRejected, rejection
@@ -203,10 +203,12 @@ func (s *openingSealer) Handle(ctx context.Context, req admission.Request) admis
 			return refuse(err)
 		}
 		approval.SealOpening(before, a)
+		a.Seal = sealFor(req, a.Seal)
 		patches = append(patches, jsonpatch.NewOperation("add", fmt.Sprintf("/status/approvals/%d/remark", i), a.Remark), jsonpatch.NewOperation("add", fmt.Sprintf("/status/approvals/%d/seal", i), a.Seal))
 	}
 	if after.Status.Rejection != nil && before.Status.Rejection == nil {
 		approval.SealOpeningRejection(after)
+		after.Status.Rejection.Seal = sealFor(req, after.Status.Rejection.Seal)
 		patches = append(patches, jsonpatch.NewOperation("add", "/status/rejection/seal", after.Status.Rejection.Seal))
 	}
 	if len(patches) == 0 {

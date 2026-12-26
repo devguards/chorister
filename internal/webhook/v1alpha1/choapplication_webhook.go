@@ -187,7 +187,7 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 	}
 
 	if len(allErrs) == 0 {
-		return append(waiting, closedUntilApproved(app)...), nil
+		return append(waiting, closedUntilApproved(asSaved(ctx, before, app))...), nil
 	}
 	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: applicationKind}, app.Name, allErrs)
 }
