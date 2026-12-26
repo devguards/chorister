@@ -864,6 +864,7 @@ var _ = Describe("Audit events", func() {
 		Expect(k8sClient.Status().Update(ctx, running)).To(Succeed())
 
 		By("while the log is down: rights go, and so does everything as soon as it is on record")
+		before := app.DeepCopy()
 		edit(app, "frank", edits.Deletion, func() {})
 		refused(r, app)
 		for _, obj := range []client.Object{sandbox, member, waiting, running} {
@@ -877,6 +878,7 @@ var _ = Describe("Audit events", func() {
 		log.Events = nil
 		settle(r, app)
 		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by frank"}))
+		mr.Client = &lagging{Client: k8sClient, one: before} // As after a new start of chorister, when nothing is newer yet.
 		settle(mr, member)
 		settle(pr, waiting)
 		settle(pr, running)

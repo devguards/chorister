@@ -317,7 +317,8 @@ func (r *ChoDatabaseReconciler) endPasswordRequest(ctx context.Context, db *chor
 	}
 
 	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: loginSecret(db)}, secret); client.IgnoreNotFound(err) != nil {
+	// The note goes when the password works. In an old one from the cache it would still be there.
+	if err := liveGet(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: loginSecret(db)}, secret); client.IgnoreNotFound(err) != nil {
 		return false, err
 	}
 	if askedBy, claimed := passwordAsker(secret); askedBy != "" {

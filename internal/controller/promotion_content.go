@@ -780,6 +780,17 @@ func liveGet(ctx context.Context, c client.Client, key client.ObjectKey, object 
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.UnstructuredContent(), object)
 }
 
+// liveClient gets one object from the API server too. After a new start, the cache can have been filled by an API server that
+// is behind the others, and what the audit log says for good must not come from that.
+type liveClient struct{ liveReader }
+
+func (c liveClient) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if _, ok := object.(runtime.Unstructured); ok {
+		return c.Client.Get(ctx, key, object, opts...)
+	}
+	return liveGet(ctx, c.Client, key, object)
+}
+
 func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
 	// Read before and after the components, so that those of a promotion that copies right
 	// now are known in both states.

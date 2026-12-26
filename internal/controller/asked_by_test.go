@@ -117,7 +117,7 @@ func TestANoteOfAPromotionIsAboutOneChangeOfTheNetwork(t *testing.T) {
 	made := func(change func(n *v1.ChoNetwork)) *v1.ChoNetwork {
 		n := &v1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "ways"}, Spec: v1.ChoNetworkSpec{Application: "shop", Domain: "pay"}}
 		notePromotion(n, pr, false)
-		n.UID, n.Generation, n.CreationTimestamp = "one", 1, now
+		n.UID, n.Generation, n.CreationTimestamp = "ways-1", 1, now
 		change(n)
 		return n
 	}
@@ -148,7 +148,7 @@ func TestANoteOfAPromotionIsAboutOneChangeOfTheNetwork(t *testing.T) {
 		"made, and deleted since":         {made(func(n *v1.ChoNetwork) { n.Generation, n.DeletionTimestamp = 2, &now }), false},
 		"changed":                         {updated(nothing), true},
 		"changed, and once more since":    {updated(func(n *v1.ChoNetwork) { n.Generation = 3 }), false},
-		"changed, on another one":         {updated(func(n *v1.ChoNetwork) { n.UID = "two" }), false},
+		"changed, on another one":         {updated(func(n *v1.ChoNetwork) { n.UID = "ways-2" }), false},
 		"changed, and deleted since":      {updated(func(n *v1.ChoNetwork) { n.Generation, n.DeletionTimestamp = 3, &now }), false},
 		"deleted":                         {deleted(nothing), true},
 		"to be deleted, but changed":      {deleted(func(n *v1.ChoNetwork) { n.Generation, n.DeletionTimestamp = 2, nil }), false},

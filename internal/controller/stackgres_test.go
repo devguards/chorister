@@ -2070,6 +2070,21 @@ var _ = Describe("A database with StackGres", func() {
 			By("another one takes over between two looks")
 			Expect(look(1, "pay-main-0", at(20), now, false)).To(Equal([]string{"DatabasePrimaryChanged unknown " + at(20) + "  pay-main-1 pay-main-0"}))
 
+			By("a cache that is behind after a new start of chorister says something else")
+			behind := func(ready int32) {
+				old := set.DeepCopy()
+				old.Status.ReadyReplicas = ready
+				databases.Client = &lagging{Client: c, one: old}
+			}
+			behind(0)
+			Expect(look(1, "pay-main-0", at(20), now, false)).To(BeEmpty(), "it runs")
+			databases.Client = c
+			Expect(look(0, "pay-main-0", at(20), at(21), false)).To(HaveExactElements(HavePrefix("DatabaseAway unknown ")))
+			behind(1)
+			Expect(look(0, "pay-main-0", at(20), at(21), false)).To(BeEmpty(), "it is still away")
+			databases.Client = c
+			Expect(look(1, "pay-main-0", at(20), now, false)).To(HaveExactElements(HavePrefix("DatabaseAwayOver unknown ")))
+
 			By("a restart for another size")
 			why := "chorister has it start again to get the size small, which promotion req-7 brought"
 			Expect(look(1, "pay-main-0", at(20), now, true)).To(BeEmpty())
@@ -2386,6 +2401,10 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(app.Annotations).To(HaveKeyWithValue(choristerv1alpha1.NewPasswordAnnotation, "web/main"))
 			_, said = archived()
 			Expect(said).To(Equal(want), "once")
+			databases.Client = &lagging{Client: databases.Client, one: made}
+			_, said = archived()
+			databases.Client = databases.Client.(*lagging).Client
+			Expect(said).To(Equal(want), "also when the cache still has the Secret from before, after a new start of chorister")
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
 			db.Status = active.Status
 			Expect(c.Status().Update(ctx, db)).To(Succeed())

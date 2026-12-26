@@ -298,7 +298,8 @@ func endedBy(ctx context.Context, c client.Client, obj client.Object, details ma
 	}
 	app := &choristerv1alpha1.ChoApplication{}
 	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: s.application}
-	if err := c.Get(ctx, key, app); client.IgnoreNotFound(err) != nil {
+	// An old one from the cache isn't being deleted yet, and then it would look as if somebody had used chorister's account.
+	if err := liveGet(ctx, c, key, app); client.IgnoreNotFound(err) != nil {
 		return actor, err
 	}
 	if app.DeletionTimestamp.IsZero() || obj.GetDeletionTimestamp().Before(app.DeletionTimestamp) {

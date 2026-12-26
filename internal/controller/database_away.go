@@ -66,23 +66,19 @@ func (r *ChoDatabaseReconciler) recordAway(ctx context.Context, app *choristerv1
 			return nil
 		}
 	}
-	problem, _, err := awayProblem(ctx, r.Client, db)
-	if err != nil {
-		return err
-	}
-	noted, err := primaryNote(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
-	if err != nil {
-		return err
-	}
-	if problem == "" && noted["leader"] == "" {
-		problem = "no instance is the primary one any more" // It gave that up between the two looks above.
-	}
-	problem, _, _ = strings.Cut(problem, howToLook)
 	domain := strings.TrimPrefix(db.Namespace, app.Name+"-")
 	name := domain + "/" + db.Name
 	was, known := app.Status.Databases[name]
 	if known && was.UID != string(db.UID) {
 		return nil // forgetDatabases comes first.
+	}
+	problem, noted, err := awayNow(ctx, r.Client, db)
+	if err == nil && known && (problem == "") == (was.AwaySince != nil) {
+		// That is news, and it goes on record for good. So look again, and not into the cache.
+		problem, noted, err = awayNow(ctx, liveClient{liveReader{r.Client}}, db)
+	}
+	if err != nil {
+		return err
 	}
 	now, next := metav1.Now().Rfc3339Copy(), was
 	var events []audit.Event
@@ -124,6 +120,21 @@ func (r *ChoDatabaseReconciler) recordAway(ctx context.Context, app *choristerv1
 	}
 	app.Status.Databases[name] = next
 	return saveChange(ctx, r.Client, app, *app.Status.Audited.DeepCopy(), events...)
+}
+
+// awayNow returns why nobody can use db, or nothing, and what its primary instance noted.
+func awayNow(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem string, noted map[string]string, err error) {
+	if problem, _, err = awayProblem(ctx, c, db); err != nil {
+		return "", nil, err
+	}
+	if noted, err = primaryNote(ctx, c, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}); err != nil {
+		return "", nil, err
+	}
+	if problem == "" && noted["leader"] == "" {
+		problem = "no instance is the primary one any more" // It gave that up between the two looks above.
+	}
+	problem, _, _ = strings.Cut(problem, howToLook)
+	return problem, noted, nil
 }
 
 // lastSign returns when the primary instance last said that it is one, or now if that isn't known.
