@@ -254,9 +254,33 @@ func (r *ChoDatabaseReconciler) settleLogins(ctx context.Context, app *chorister
 	return pending, err
 }
 
-// endLogins takes the users of all consumers out of a database that is archived or being deleted. Their
-// Secrets are gone by then, see closeLogins. stopped says that the database itself is gone.
-func (r *ChoDatabaseReconciler) endLogins(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, stopped bool) error {
+// endGoneLogins takes those users out of a database whose way is gone, while it is left as it is in all
+// else. A login that ends doesn't wait for a disk that is encrypted. The others stay as they are.
+func (r *ChoDatabaseReconciler) endGoneLogins(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase) error {
+	var stay []*consumerLogin
+	gone := false
+	for _, one := range db.Status.Consumers {
+		gone = gone || one.Gone
+		if one.Gone || one.Secret == "" { // Without a Secret, PostgreSQL doesn't know it yet.
+			continue
+		}
+		secret, err := r.consumerSecret(ctx, db, &one)
+		if err != nil {
+			return err
+		}
+		if password := string(secret.Data["password"]); usablePassword.MatchString(password) {
+			stay = append(stay, &consumerLogin{status: one, secret: secret, password: password})
+		}
+	}
+	if !gone {
+		return nil
+	}
+	return r.endLogins(ctx, app, db, stay, false)
+}
+
+// endLogins takes the users of all consumers but stay out of a database that is archived, being deleted
+// or left as it is. Their Secrets are gone by then, see closeLogins. stopped says that the database itself is gone.
+func (r *ChoDatabaseReconciler) endLogins(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, stay []*consumerLogin, stopped bool) error {
 	if len(db.Status.Consumers) == 0 {
 		return nil
 	}
@@ -265,7 +289,7 @@ func (r *ChoDatabaseReconciler) endLogins(ctx context.Context, app *choristerv1a
 		if err := liveGet(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: loginSecret(db)}, secret); err != nil {
 			return err
 		}
-		if _, err := r.ensureSGScript(ctx, db, string(secret.Data["password"]), nil); err != nil {
+		if _, err := r.ensureSGScript(ctx, db, string(secret.Data["password"]), stay); err != nil {
 			return err
 		}
 		problem, err := consumersProblem(ctx, r.Client, db)
@@ -275,7 +299,7 @@ func (r *ChoDatabaseReconciler) endLogins(ctx context.Context, app *choristerv1a
 		stopped = problem == ""
 	}
 	before := db.DeepCopy()
-	_, err := r.settleLogins(ctx, app, db, nil, stopped)
+	_, err := r.settleLogins(ctx, app, db, stay, stopped)
 	return stderrors.Join(err, r.Status().Patch(ctx, db, client.MergeFrom(before)))
 }
 

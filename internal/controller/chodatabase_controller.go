@@ -152,7 +152,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if lifecycleOf(db).archived() {
-		if err := r.endLogins(ctx, production.app, db, false); err != nil {
+		if err := r.endLogins(ctx, production.app, db, nil, false); err != nil {
 			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
 		}
 		if done, err := r.endPasswordRequest(ctx, db, "archived"); err != nil {
@@ -201,11 +201,20 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if where.refused { // This saves the status, so it comes before what isn't saved yet.
+		if err := r.endGoneLogins(ctx, production.app, db); err != nil {
+			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
+		}
+	}
 	setCondition(&db.Status.Conditions, where.condition)
 	if where.refused {
 		db.Status.Ready = false
 		setCondition(&db.Status.Conditions, where.ready())
-		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, db)
+		again := diskCheckInterval
+		if slices.ContainsFunc(db.Status.Consumers, func(c choristerv1alpha1.DatabaseConsumer) bool { return c.Gone }) {
+			again = appliedCheck
+		}
+		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, db)
 	}
 
 	secretName := loginSecret(db)
@@ -439,7 +448,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	// The data of production goes only with a last backup, or if an administrator said so.
 	var unsaved *lastbackup.Error
 	if err := lastbackup.OfDatabase(ctx, liveReader{r.Client}, db, sgClusterName(db)); stderrors.As(err, &unsaved) {
-		if err := r.endLogins(ctx, plan.app, db, false); err != nil {
+		if err := r.endLogins(ctx, plan.app, db, nil, false); err != nil {
 			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
 		}
 		wait := deletionCheckInterval
@@ -467,7 +476,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.endLogins(ctx, plan.app, db, true); err != nil {
+	if err := r.endLogins(ctx, plan.app, db, nil, true); err != nil {
 		return ctrl.Result{}, err
 	}
 	if plan.app != nil && plan.app.DeletionTimestamp.IsZero() {

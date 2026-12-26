@@ -2243,6 +2243,26 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(db.Status.Consumers).To(HaveExactElements(HaveField("User", "shop.web")))
 			Expect(events()[7:]).To(ConsistOf("DatabaseLoginGone bank.web read dana"))
 
+			By("another one going, while the database is left as it is because its volume isn't encrypted")
+			consents := bank.Spec.Domains[0].Supplies.Consumers
+			edit(func() { bank.Spec.Domains[0].Sensitivity = "confidential" })
+			Expect(look()).To(HaveKey("shop-web"))
+			Expect(script).To(ContainSubstring("ARRAY['shop.web']::text[]"), "it isn't about the ways that stay")
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready")).To(HaveField("Reason", "DiskNotEncrypted"))
+			edit(func() { bank.Spec.Domains[0].Supplies.Consumers = nil })
+			Expect(look()).To(BeEmpty())
+			Expect(script).To(ContainSubstring("ARRAY[]::text[]"))
+			runs()
+			look()
+			Expect(events()[8:]).To(ConsistOf("DatabaseLoginGone shop.web read dana"))
+			edit(func() {
+				bank.Spec.Domains[0].Sensitivity, bank.Spec.Domains[0].Supplies.Consumers = "internal", consents
+			})
+			look()
+			runs()
+			look()
+			Expect(events()[9:]).To(ConsistOf("DatabaseLoginMade shop.web read dana"))
+
 			By("archiving the database")
 			db.Status.Lifecycle = lifecycleArchived
 			Expect(c.Status().Update(ctx, db)).To(Succeed())
@@ -2251,7 +2271,7 @@ var _ = Describe("A database with StackGres", func() {
 			runs()
 			look()
 			Expect(db.Status.Consumers).To(BeEmpty())
-			Expect(events()[8:]).To(ConsistOf("DatabaseLoginGone shop.web read dana"))
+			Expect(events()[10:]).To(ConsistOf("DatabaseLoginGone shop.web read dana"))
 		})
 
 		It("which approvers of a new size know beforehand, and one that the volume can't have is refused", func() {
