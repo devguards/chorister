@@ -27,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -101,26 +102,26 @@ const Later = "If an update of chorister runs right now, it counts when that is 
 
 // openingRoles returns, for each domain that req is about, the roles that identity has now to
 // decide about it. "" stands for the whole application, where any of its domains will do. To approve
-// what app wants, a membership may not be the work of its authors: refused says so, and remark what
-// an approver should know. app is nil if that isn't for the caller to say.
-func openingRoles(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest, identity string, now time.Time) (roles map[string][]string, remark string, refused, err error) {
+// what app wants, a membership may not be the work of its authors: refused says so, and said what
+// an approver should know. v is nil if that isn't for the caller to say.
+func openingRoles(ctx context.Context, c client.Client, v *opening.View, req *choristerv1alpha1.ChoOpeningRequest, identity string, now time.Time) (roles map[string][]string, said remark, refused *reason, err error) {
 	memberships, err := readableMemberships(ctx, c, req.Namespace)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return nil, said, nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	roles = map[string][]string{}
 	for _, m := range memberships {
 		if m.Spec.Application != req.Spec.Application || m.Spec.Identity != identity || ended(&m, now) != "" || waitsForLog(&m) {
 			continue
 		}
-		if app != nil && vouch.HasKey() { // Without the key, the webhook judges.
-			said, no := byAuthor(changedBy(app), &m)
+		if v != nil {
+			remark, no := byAuthor(changedBy(*v), &m, v.Checked)
 			if no != nil {
 				refused = no
 				continue
 			}
-			if said != "" {
-				remark = said
+			if remark.full != "" {
+				said = remark
 			}
 		}
 		for _, domain := range req.Spec.Domains() {
@@ -129,13 +130,22 @@ func openingRoles(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			}
 		}
 	}
-	return roles, remark, refused, nil
+	return roles, said, refused, nil
 }
 
-// RemarkOn returns what others should know about the approval of identity, or nothing.
-func RemarkOn(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest, identity string) (string, error) {
-	_, remark, _, err := openingRoles(ctx, c, app, req, identity, time.Now())
-	return remark, err
+// judges returns what openingRoles goes by to refuse the work of authors, or nil without the key: then the webhook judges.
+func judges(app *choristerv1alpha1.ChoApplication) *opening.View {
+	if app == nil || !vouch.HasKey() {
+		return nil
+	}
+	return ptr.To(opening.Look(app))
+}
+
+// RemarkOn returns what others should know about the approval of identity, or nothing: told is for the request, and
+// full names the membership and who wrote it, for the audit log.
+func RemarkOn(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest, identity string) (told, full string, err error) {
+	_, said, _, err := openingRoles(ctx, c, judges(app), req, identity, time.Now())
+	return said.told, said.full, err
 }
 
 func pendingOpening(req *choristerv1alpha1.ChoOpeningRequest) error {
@@ -162,11 +172,11 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 			return "", fmt.Errorf("%q has already approved this", identity)
 		}
 	}
-	judges := app
-	if !approves {
-		judges = nil
+	var by *opening.View
+	if approves {
+		by = judges(app)
 	}
-	roles, _, refused, err := openingRoles(ctx, c, judges, req, identity, now)
+	roles, _, refused, err := openingRoles(ctx, c, by, req, identity, now)
 	if err != nil {
 		return "", err
 	}
@@ -205,19 +215,29 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 // NotAuthor refuses those who wrote what waits. It is the same whatever they have changed: chorister
 // knows who saved the application, and not which part of it was whose.
 func NotAuthor(app *choristerv1alpha1.ChoApplication, identity string) error {
-	authors, known := opening.Authors(app)
-	switch {
-	case !known:
+	v := opening.Look(app)
+	if !v.Known {
 		return fmt.Errorf("%s", opening.UnknownAuthors(app))
-	case isOneOf(authors, identity):
-		for name, other := range opening.ChangedOther(app) {
-			if SamePerson(name, identity) && !isOneOf(opening.ChangedBy(app), identity) {
-				return fmt.Errorf("%q made or changed the application %q that %s has a link with, and nobody approved a link with that one yet, so somebody else has to approve", identity, other, app.Name)
-			}
-		}
-		return fmt.Errorf("%q changed application %q since the last approval, so somebody else has to approve", identity, app.Name)
+	}
+	if no := isAuthor(v, identity); no != nil { // not a nil *reason in an error
+		return no
 	}
 	return nil
+}
+
+// isAuthor says what part identity has in what waits, or returns nil.
+func isAuthor(v opening.View, identity string) *reason {
+	if !isOneOf(v.Authors, identity) {
+		return nil
+	}
+	for name, other := range v.Others {
+		if SamePerson(name, identity) && !isOneOf(v.ChangedBy(), identity) {
+			return &reason{fmt.Sprintf("they made or changed the application %s that %s has a link with", other, v.App.Name),
+				fmt.Sprintf("%q made or changed the application %q that %s has a link with, and nobody approved a link with that one yet, so somebody else has to approve", identity, other, v.App.Name)}
+		}
+	}
+	return &reason{fmt.Sprintf("they changed %s since the last approval", v.App.Name),
+		fmt.Sprintf("%q changed application %q since the last approval, so somebody else has to approve", identity, v.App.Name)}
 }
 
 // ApproveOpening adds the approval of identity to req, for the caller to save, and returns the
@@ -286,27 +306,54 @@ func applicationFor(ctx context.Context, c client.Client, req *choristerv1alpha1
 type OpeningState struct {
 	// By are those whose approval counts.
 	By []string
-	// Remarks are what everybody should know about them.
-	Remarks []string
-	// WaitsFor says what is missing, or is empty.
+	// Remarks are what everybody should know about them. FullRemarks name memberships and who wrote them, for the audit log.
+	Remarks, FullRemarks []string
+	// WaitsFor says what is missing, or is empty. Members of other applications read it in the request. So it says how
+	// many can't approve and why, and not who.
 	WaitsFor string
+	// Cant says who can't approve if WaitsFor says how many, one text for each, for those who may read the memberships.
+	Cant []string
 }
 
 // StateOf counts the approvals of req that are in the audit log, under the rules that app has in
 // force. Each domain that something opens for needs enough people who may decide about it.
 func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest, now time.Time) (OpeningState, error) {
-	rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
+	return stateOf(ctx, c, opening.Look(app), req, now)
+}
+
+// WhoCant is OpeningState.Cant for a program without the key, such as the command line. It is empty for somebody who may
+// not list the memberships.
+func WhoCant(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest, now time.Time) ([]string, error) {
+	if err := c.List(ctx, &choristerv1alpha1.ChoDomainMembershipList{}, client.InNamespace(req.Namespace), client.Limit(1)); err != nil {
+		if apierrors.IsForbidden(err) { // They may read their own, see readableMemberships, and that isn't enough to say who can't.
+			err = nil
+		}
+		return nil, err
+	}
+	state, err := stateOf(ctx, c, opening.LookUnverified(app), req, now)
+	return state.Cant, err
+}
+
+// mayCount tells whether a is an approval of somebody who has no part in what waits. Their membership is another question.
+func mayCount(v opening.View, req *choristerv1alpha1.ChoOpeningRequest, a choristerv1alpha1.PromotionApproval) bool {
+	return (!v.Checked || OpeningSealed(req, a)) && v.Known && isAuthor(v, a.Approver) == nil
+}
+
+func stateOf(ctx context.Context, c client.Client, v opening.View, req *choristerv1alpha1.ChoOpeningRequest, now time.Time) (OpeningState, error) {
+	app := v.App
+	rules, needed := v.InForce.Spec.Policy.Promotion, v.Approvers()
 	var state OpeningState
 	count := map[string]int{}
-	var ignored, later []string
+	var later []string
+	var ignored []*reason
 	for i, a := range req.Status.Approvals {
 		if OpeningOfLater(req, a) {
 			later = append(later, WhyOpeningUnsealed(req, a)+". "+Later+". Whoever gave it can also approve again")
 		}
-		if i >= req.Status.Recorded || !OpeningSealed(req, a) || NotAuthor(app, a.Approver) != nil || isOneOf(state.By, a.Approver) {
+		if i >= req.Status.Recorded || !mayCount(v, req, a) || isOneOf(state.By, a.Approver) {
 			continue
 		}
-		roles, remark, refused, err := openingRoles(ctx, c, app, req, a.Approver, now)
+		roles, said, refused, err := openingRoles(ctx, c, &v, req, a.Approver, now)
 		if err != nil {
 			return state, err
 		}
@@ -319,17 +366,17 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 		}
 		if counts {
 			state.By = append(state.By, a.Approver)
-			if remark != "" {
-				state.Remarks = append(state.Remarks, remark)
+			if said.full != "" {
+				state.Remarks, state.FullRemarks = append(state.Remarks, said.told), append(state.FullRemarks, said.full)
 			}
 		} else if refused != nil {
-			ignored = append(ignored, refused.Error())
+			ignored = append(ignored, refused)
 		}
 	}
 	slices.Sort(state.By)
-	if _, known := opening.Authors(app); !known {
-		renew, err := toRenew(ctx, c, app, now)
-		state.WaitsFor = opening.UnknownAuthors(app) + renew
+	if !v.Known {
+		renew, which, err := toRenew(ctx, c, v, now)
+		state.WaitsFor, state.Cant = opening.UnknownAuthors(app)+renew, which
 		return state, err
 	}
 	var waits []string
@@ -359,14 +406,15 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 		state.WaitsFor += ". The same org-admin counts for each of these, whatever domain they have the role in"
 	}
 	if len(waits) > 0 && len(ignored) > 0 {
-		state.WaitsFor += ". One approval doesn't count: " + opening.Some(ignored, "; ")
+		state.WaitsFor += ". Some approvals don't count: " + kinds(ignored)
 	}
 	if len(waits) > 0 && len(later) == 1 {
 		state.WaitsFor += ". One approval doesn't count here: " + later[0]
 	} else if len(waits) > 0 && len(later) > 1 {
 		state.WaitsFor += fmt.Sprintf(". %d approvals don't count here. The first: %s", len(later), later[0])
 	}
-	cant, err := whyTooFew(ctx, c, app, missing, state.By, ignored, now)
-	state.WaitsFor += cant
+	why, cant, err := whyTooFew(ctx, c, v, missing, state.By, ignored, now)
+	state.WaitsFor += why
+	state.Cant = cant
 	return state, err
 }

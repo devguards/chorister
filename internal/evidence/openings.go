@@ -275,7 +275,7 @@ func (s *summary) waits() (items []string) {
 			for _, a := range r.approvals {
 				who := a.Actor
 				if a.Details["remarks"] != "" {
-					who += " (remark: " + a.Details["remarks"] + ")"
+					who += " (remark: " + s.remarkOn(a) + ")"
 				}
 				said += fmt.Sprintf(". Approved by %s at %s (event %d), which isn't enough", text(who), at(a.Timestamp), a.Seq)
 			}

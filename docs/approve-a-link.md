@@ -44,11 +44,20 @@ Warning: until somebody else approves, production stays as it was. See who can: 
 1 more person with the role org-admin in any domain of shop
 ```
 
-If too few of those who have the role can approve, it goes on with why, by name, and with what helps:
+If too few of those who have the role can approve, it goes on with how many can't, why, and what helps:
 
 ```
-1 more person with the role org-admin in domain web. Too few of those who have the role can approve this: the membership olga of "olga@example.com" doesn't count for this: ann@example.com wrote it, and also changed application "shop", before that. Somebody whom no author made an approver has to approve. What helps: somebody other than ann@example.com gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again
+1 more person with the role org-admin in any domain of shop. Too few of those who have the role can approve this: 1 because somebody who has a part in what waits wrote the membership after that. What helps: somebody who has no part in what waits gives one more person the role (chorister admin member add), or deletes one of these memberships and makes it again. Whoever may read shop and the memberships sees which: chorister requests --app shop --namespace cho-system
 ```
+
+It gives no names, because members of all applications in the namespace can read a request. If you may read the ChoApplication and list the memberships, the same command names them below the table:
+
+```
+These can't approve shop-opens-68c6550855:
+  the membership olga of "olga@example.com" doesn't count for this: ann@example.com wrote it, and also changed application "shop", before that. Somebody whom no author made an approver has to approve
+```
+
+The condition `OpeningsApproved` of the ChoApplication gives no names either, because a role that lets somebody read one application often lets them read all of its namespace.
 
 **3. Look at it.** Olga runs `chorister approve shop-opens-68c6550855`. That approves nothing yet:
 
@@ -94,13 +103,13 @@ Somebody with an active membership in the domain, in one of the roles in `policy
 
 - **Whoever changed the application since the last approval**, whatever they changed. If that is everybody who could approve, take the change back, wait for `kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved`, and let somebody else declare it.
 - **A service account.** It takes a person.
-- **Somebody whom the author made an approver after the change**, if the author is a person. If the author did it before the change, the approval counts, and the request says who wrote that membership. So write the memberships before the links, or let another administrator write them. One person who sets up an application alone can't open its links.
+- **Somebody whom the author made an approver after the change**, if the author is a person. If the author did it before the change, the approval counts, and the request says that an author wrote that membership. The audit log says which membership and who. So write the memberships before the links, or let another administrator write them. One person who sets up an application alone can't open its links.
 
 For a promotion the same holds. Its authors are whoever asked for it, and everybody who changed or deleted something in the sandbox since the last promotion from it was completed. `chorister approve` shows their names. So a pipeline may ask for a promotion, but not approve one, and two people who both work in one sandbox need a third. If there is none, let one of them put the change into a new sandbox, and the other one approve that.
 
 ## With Argo CD, Flux or another program that applies from Git
 
-chorister sees the account of the program and not who wrote the change. So whoever wrote it can approve it. The request says that: `Written by the service account …: chorister can't tell whether the approver wrote it.` If the same account also made the approver, with a membership from the repository, the approval counts too, whenever that was. Beside it stands: `The same service account changed application "shop" and made … an approver …: chorister can't tell who was behind it. A required review in the repository does.` So require a review by somebody else in the repository, for the files of the ChoApplications and of the ChoDomainMemberships.
+chorister sees the account of the program and not who wrote the change. So whoever wrote it can approve it. The request says that: `Written by the service account …: chorister can't tell whether the approver wrote it.` If the same account also made the approver, with a membership from the repository, the approval counts too, whenever that was. Beside it stands: `The same service account changed application "shop" and made somebody an approver who approved: chorister can't tell who was behind it. A required review in the repository does.` So require a review by somebody else in the repository, for the files of the ChoApplications and of the ChoDomainMemberships.
 
 ## What chorister can't prevent
 

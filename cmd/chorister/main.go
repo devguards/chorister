@@ -1380,6 +1380,14 @@ to open in production, with who has to approve it. Supports filtering by applica
 			td = report.OpeningListReport(openings)
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nWhat applications want to open in production:")
 			renderTable(cmd.OutOrStdout(), &td)
+			for _, o := range openings {
+				if len(o.Cant) > 0 {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nThese can't approve %s:\n", safeText(o.Name))
+				}
+				for _, why := range o.Cant {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", safeText(why))
+				}
+			}
 			return nil
 		},
 	}

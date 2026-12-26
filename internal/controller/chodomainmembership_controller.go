@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -205,7 +206,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("The access waits until domain %s has its namespace %s", spec.Domain, domainNs),
 			ObservedGeneration: membership.Generation,
 		})
-		return ctrl.Result{RequeueAfter: time.Minute}, r.Status().Update(ctx, membership)
+		return ctrl.Result{RequeueAfter: time.Minute}, r.saveStatus(ctx, membership)
 	}
 	if ownership.IsRefused(err) {
 		return ctrl.Result{RequeueAfter: time.Minute}, r.revokeMembership(ctx, membership, "", reasonNamespaceRefused, err.Error())
@@ -222,7 +223,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name),
 			ObservedGeneration: membership.Generation,
 		})
-		return ctrl.Result{RequeueAfter: r.nextCheck(spec.Source, end)}, r.Status().Update(ctx, membership)
+		return ctrl.Result{RequeueAfter: r.nextCheck(spec.Source, end)}, r.saveStatus(ctx, membership)
 	}
 
 	// Update status
@@ -257,7 +258,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			check = uneditedInterval
 		}
 	}
-	if err := r.Status().Update(ctx, membership); err != nil {
+	if err := r.saveStatus(ctx, membership); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -635,6 +636,12 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 	return stderrors.Join(errs...)
 }
 
+// saveStatus also says whether approvals can count by membership, see approval.WritersKnown.
+func (r *ChoDomainMembershipReconciler) saveStatus(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership) error {
+	approval.SayWritersKnown(membership)
+	return r.Status().Update(ctx, membership)
+}
+
 // revokeMembership removes all access of a membership that no longer counts and
 // says why in its status.
 func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, phase, reason, message string) error {
@@ -660,7 +667,7 @@ func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, me
 		Message:            message,
 		ObservedGeneration: membership.Generation,
 	})
-	if err := r.Status().Update(ctx, membership); err != nil {
+	if err := r.saveStatus(ctx, membership); err != nil {
 		return err
 	}
 	logf.FromContext(ctx).Info("Revoked ChoDomainMembership access",

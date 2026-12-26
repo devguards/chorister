@@ -93,14 +93,14 @@ func TestForgedApprovalKeepsNobodyAway(t *testing.T) {
 func TestAuthorsDidWhatIsSaid(t *testing.T) {
 	const zoe = "zoe"
 	app, _ := waits(t)
-	if a := changedBy(app); len(a) != 1 || a[0].name != "ann" || a[0].did != `changed application "shop"` {
+	if a := changedBy(opening.Look(app)); len(a) != 1 || a[0].name != "ann" || a[0].did != `changed application "shop"` {
 		t.Errorf("ann wrote it: %+v", a)
 	}
 	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Text(), Generation: 1, Others: []choristerv1alpha1.OtherApplication{{Name: "bank", UID: "b1", WrittenBy: []string{zoe}, Since: metav1.Now()}}}
 	if err := opening.Seal(app, app.Status.InForce); err != nil {
 		t.Fatal(err)
 	}
-	if a := changedBy(app); len(a) != 1 || a[0].name != zoe || a[0].did != `made or changed application "bank", which "shop" has a link with` {
+	if a := changedBy(opening.Look(app)); len(a) != 1 || a[0].name != zoe || a[0].did != `made or changed application "bank", which "shop" has a link with` {
 		t.Errorf("zoe only made bank: %+v", a)
 	}
 }
@@ -172,47 +172,51 @@ func TestStateOfSaysWhyNobodyWhoIsThereCanApprove(t *testing.T) {
 	annMadeOlga := func() { olga.Annotations[WrittenAnnotation] = WrittenNote(nil, olga, "ann") }
 	finn := admin("finn", nil)
 	finn.Status.Audited = nil
-	const helps = ". What helps: somebody other than ann gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again"
+	const helps = ". What helps: somebody who has no part in what waits gives one more person the role (chorister admin member add), or deletes one of these memberships and makes it again. " +
+		"Whoever may read shop and the memberships sees which: chorister requests --app shop --namespace " + ns
+	const few = ". Too few of those who have the role can approve this: "
 	for name, test := range map[string]struct {
 		members []*choristerv1alpha1.ChoDomainMembership
-		says    []string
-		not     []string
+		says    string   // the request, to everybody
+		names   []string // to those who may read the memberships
 	}{
 		"made by the author afterwards": {
 			members: []*choristerv1alpha1.ChoDomainMembership{olga},
-			says:    []string{`the membership m-olga of "olga" doesn't count for this: ann wrote it, and also changed application "shop", before that`, helps},
+			says:    few + "1 because somebody who has a part in what waits wrote the membership after that" + helps,
+			names:   []string{`the membership m-olga of "olga" doesn't count for this: ann wrote it, and also changed application "shop", before that. Somebody whom no author made an approver has to approve`},
 		},
 		"the author": {
 			members: []*choristerv1alpha1.ChoDomainMembership{admin("ann", nil)},
-			says:    []string{`"ann" changed application "shop" since the last approval`, helps},
+			says:    few + "1 because they changed shop since the last approval" + helps,
+			names:   []string{`"ann" changed application "shop" since the last approval, so somebody else has to approve`},
 		},
 		"all sorts": {
 			members: []*choristerv1alpha1.ChoDomainMembership{admin("ann", nil), olga, admin("eve", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = past }),
-				finn, admin("system:serviceaccount:ci:bot", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-bot" }),
+				admin("ida", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = past }), finn, admin("system:serviceaccount:ci:bot", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-bot" }),
 				admin("gus", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "db" }), admin("hal", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = viewer })},
-			says: []string{"ann", "m-olga", `the membership m-eve of "eve" ended at`, `the membership m-finn of "finn" gives no role until`, `"system:serviceaccount:ci:bot" is a service account`},
-			not:  []string{"gus", "hal"},
+			says: few + "1 because a service account has the role, and this takes a person; 1 because somebody who has a part in what waits wrote the membership after that; " +
+				"1 because the audit log doesn't have the latest change of the membership yet; 2 because the membership ended or gives no rights; 1 because they changed shop since the last approval" + helps,
+			names: []string{`"ann" changed`, `"system:serviceaccount:ci:bot" is a service account`, `the membership m-eve of "eve" ended at`, `the membership m-finn of "finn" gives no role until`,
+				`the membership m-ida of "ida" ended at`, "the membership m-olga"},
 		},
-		"somebody else can": {members: []*choristerv1alpha1.ChoDomainMembership{olga, admin("ben", nil), admin("Ben", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-ben2" })}, not: []string{"olga", "What helps"}},
-		"nobody has it":     {not: []string{"What helps"}},
+		"somebody else can": {members: []*choristerv1alpha1.ChoDomainMembership{olga, admin("ben", nil), admin("Ben", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-ben2" })}},
+		"nobody has it":     {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			app, req := waits(t)
 			app.Spec.Policy.Promotion.RequiredApprovers = 1
 			app.Annotations[opening.Annotation] = opening.Note(nil, app, "ann")
 			annMadeOlga() // after ann changed shop
-			state, err := StateOf(context.Background(), newClient(t, test.members...).Build(), app, req, time.Now())
-			if err != nil || !strings.HasPrefix(state.WaitsFor, "1 more person with the role org-admin or domain-admin in domain web") {
-				t.Fatalf("waits for %q, %v", state.WaitsFor, err)
+			c := newClient(t, test.members...).Build()
+			state, err := StateOf(context.Background(), c, app, req, time.Now())
+			if want := "1 more person with the role org-admin or domain-admin in domain web" + test.says; err != nil || state.WaitsFor != want {
+				t.Fatalf("waits for %q, %v, want %q", state.WaitsFor, err, want)
 			}
-			for _, want := range test.says {
-				if !strings.Contains(state.WaitsFor, want) {
-					t.Errorf("%q doesn't say %q", state.WaitsFor, want)
-				}
-			}
-			for _, no := range test.not {
-				if strings.Contains(state.WaitsFor, no) {
-					t.Errorf("%q says %q", state.WaitsFor, no)
+			vouch.Use(nil) // The command line has no key.
+			who, err := WhoCant(context.Background(), c, app, req, time.Now())
+			for _, names := range [][]string{state.Cant, who} {
+				if err != nil || !slices.EqualFunc(names, test.names, strings.HasPrefix) {
+					t.Errorf("names %q, %v, want %q", names, err, test.names)
 				}
 			}
 		})
@@ -222,8 +226,11 @@ func TestStateOfSaysWhyNobodyWhoIsThereCanApprove(t *testing.T) {
 	annMadeOlga()
 	admitted(req, "ben", "olga")
 	state, err := StateOf(context.Background(), newClient(t, admin("ben", nil), olga).Build(), app, req, time.Now())
-	if err != nil || strings.Count(state.WaitsFor, "m-olga") != 1 || strings.Contains(state.WaitsFor, `"ben"`) || !strings.Contains(state.WaitsFor, helps) {
-		t.Errorf("waits for %q, %v", state.WaitsFor, err)
+	if want := "1 more person with the role org-admin or domain-admin in domain web. Some approvals don't count: 1 because somebody who has a part in what waits wrote the membership after that" + helps; err != nil || state.WaitsFor != want {
+		t.Errorf("waits for %q, %v, want %q", state.WaitsFor, err, want)
+	}
+	if len(state.Cant) != 1 || !strings.HasPrefix(state.Cant[0], "the membership m-olga") {
+		t.Errorf("names %q", state.Cant)
 	}
 }
 
@@ -367,10 +374,14 @@ func TestStateOfNamesMembershipsToRenew(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"2 people with the role org-admin who didn't change shop", "need an expiresAt", "sensitivity: restricted for web",
-		"doesn't know who wrote them: m-dora, m-dora2. These have no expiresAt yet: m-cleo. Somebody who doesn't change shop has to do that"} {
-		if !strings.Contains(state.WaitsFor, want) {
-			t.Errorf("no %q in: %s", want, state.WaitsFor)
+		"make them again if chorister doesn't know who wrote them, which is so for 2. Memberships without an expiresAt yet: 1. Somebody who doesn't change shop has to do that. Whoever may read"} {
+		if !strings.Contains(state.WaitsFor, want) || strings.Contains(state.WaitsFor, "m-") {
+			t.Errorf("no %q in, or a name: %s", want, state.WaitsFor)
 		}
+	}
+	names := []string{`the membership m-cleo of "cleo" has no expiresAt yet`, `the membership m-dora of "dora": chorister doesn't know who wrote it`, `the membership m-dora2 of "dora": chorister doesn't know who wrote it`}
+	if who, err := WhoCant(t.Context(), c, app, req, time.Now()); err != nil || !slices.Equal(state.Cant, names) || !slices.Equal(who, names) {
+		t.Errorf("names %q and to the command line %q, %v", state.Cant, who, err)
 	}
 	for i := range app.Spec.Domains { // Somebody did the first half of it.
 		app.Spec.Domains[i].Sensitivity = "restricted"
@@ -394,7 +405,7 @@ func TestStateOfNamesMembershipsWithoutAnEndInARegulatedApplication(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"need an expiresAt", "These have no expiresAt yet: m-ben"} {
+	for _, want := range []string{"need an expiresAt", "Memberships without an expiresAt yet: 1"} {
 		if !strings.Contains(state.WaitsFor, want) {
 			t.Errorf("no %q in: %s", want, state.WaitsFor)
 		}
@@ -416,5 +427,51 @@ func TestMayDecideSaysWhyAMembershipGivesNoRole(t *testing.T) {
 	c = newClient(t, changed).Build()
 	if _, err := MayDecide(t.Context(), c, app, req, "ben", "", true, time.Now()); err == nil || !strings.Contains(err.Error(), "The membership m-ben gives no role until the audit log has its latest change") {
 		t.Errorf("says %v", err)
+	}
+}
+
+// The command line can't check the seal under the note about who wrote a membership. The controller can, and says so there.
+func TestWhoCantKnowsWhatTheControllerSaidOfANote(t *testing.T) {
+	app, req := waits(t)
+	olga := admin("olga", nil)
+	SayWritersKnown(olga)
+	if len(olga.Status.Conditions) > 0 {
+		t.Errorf("says of a good note %v", olga.Status.Conditions)
+	}
+	olga.Annotations[WrittenAnnotation] = strings.Replace(olga.Annotations[WrittenAnnotation], `"root"`, `"ruth"`, 1)
+	cant := func() []string {
+		who, err := WhoCant(t.Context(), newClient(t, olga).Build(), app, req, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return who
+	}
+	if who := cant(); len(who) > 0 {
+		t.Errorf("names %q before the controller has looked", who)
+	}
+	SayWritersKnown(olga)
+	if who := cant(); len(who) != 1 || !strings.HasPrefix(who[0], "chorister doesn't know everybody who wrote the membership m-olga") {
+		t.Errorf("names %q", who)
+	}
+	olga.Generation = 2 // Somebody changed it, and the controller hasn't looked at that.
+	olga.Annotations[WrittenAnnotation] = WrittenNote(nil, olga, "root")
+	olga.Status.Audited.Generation = 2
+	if who := cant(); len(who) > 0 {
+		t.Errorf("goes by what was said of an older version: %q", who)
+	}
+	SayWritersKnown(olga)
+	if len(olga.Status.Conditions) > 0 {
+		t.Errorf("still says %v", olga.Status.Conditions)
+	}
+}
+
+// Somebody of another application may read their own membership and all requests, and no list of the memberships.
+func TestWhoCantSaysNothingToWhoMayNotListTheMemberships(t *testing.T) {
+	app, req := waits(t)
+	c := newClient(t, admin("ann", nil)).WithInterceptorFuncs(interceptor.Funcs{List: func(_ context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "chodomainmemberships"}, "", nil)
+	}}).Build()
+	if who, err := WhoCant(t.Context(), c, app, req, time.Now()); err != nil || len(who) > 0 {
+		t.Errorf("names %q, %v", who, err)
 	}
 }

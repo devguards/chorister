@@ -30,78 +30,87 @@ import (
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
-// toRenew names the memberships of app that make nobody an approver as they are, and what to do with
-// them, or returns "". Otherwise people learn that from a refusal when they have done all the rest.
-func toRenew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, now time.Time) (string, error) {
-	memberships, err := readableMemberships(ctx, c, app.Namespace)
-	if err != nil {
-		return "", fmt.Errorf("list ChoDomainMemberships: %w", err)
+// whoCan is where those who may read the memberships see which ones a request means.
+func whoCan(app *choristerv1alpha1.ChoApplication) string {
+	text := ". Whoever may read " + app.Name + " and the memberships sees which: chorister requests --app " + app.Name
+	if app.Namespace != "" {
+		text += " --namespace " + app.Namespace
 	}
-	inForce := opening.InForce(app)
-	var again, undated []string
+	return text
+}
+
+// toRenew says how many memberships of the application of v make nobody an approver as they are, and what to do with
+// them, or returns "". Otherwise people learn that from a refusal when they have done all the rest. which names them.
+func toRenew(ctx context.Context, c client.Client, v opening.View, now time.Time) (text string, which []string, err error) {
+	memberships, err := readableMemberships(ctx, c, v.App.Namespace)
+	if err != nil {
+		return "", nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+	}
+	again, undated := 0, 0
 	for i := range memberships {
 		m := &memberships[i]
-		if m.Spec.Application != app.Name || !HasRole(inForce.Spec.Policy.Promotion.AllowedRoles, m.Spec.Role) ||
+		if m.Spec.Application != v.App.Name || !HasRole(v.InForce.Spec.Policy.Promotion.AllowedRoles, m.Spec.Role) ||
 			!m.DeletionTimestamp.IsZero() || m.Spec.ExpiresAt != nil && m.Spec.ExpiresAt.Time.Before(now) {
 			continue
 		}
-		if _, known := writersOf(m); !known {
-			again = append(again, m.Name)
-		} else if m.Spec.ExpiresAt == nil && validation.EndRequired(inForce, m.Spec.Domain) != "" {
-			undated = append(undated, m.Name)
+		if _, known := writersOf(m, v.Checked); !known {
+			again++
+			which = append(which, fmt.Sprintf("the membership %s of %q: chorister doesn't know who wrote it", m.Name, m.Spec.Identity))
+		} else if m.Spec.ExpiresAt == nil && validation.EndRequired(v.InForce, m.Spec.Domain) != "" {
+			undated++
+			which = append(which, fmt.Sprintf("the membership %s of %q has no expiresAt yet", m.Name, m.Spec.Identity))
 		}
 	}
-	slices.Sort(again) // The cache lists them in another order each time, and the status would change with it.
-	slices.Sort(undated)
-	text := ""
-	if len(again) > 0 {
-		text += ". Delete the memberships of those who shall approve and make them again if they are among these, because chorister doesn't know who wrote them: " + some(again)
+	slices.Sort(which) // The cache lists them in another order each time.
+	if again > 0 {
+		text += fmt.Sprintf(". Delete the memberships of those who shall approve and make them again if chorister doesn't know who wrote them, which is so for %d", again)
 	}
-	if len(undated) > 0 {
-		text += ". These have no expiresAt yet: " + some(undated)
+	if undated > 0 {
+		text += fmt.Sprintf(". Memberships without an expiresAt yet: %d", undated)
 	}
 	if text != "" {
-		text += ". Somebody who doesn't change " + app.Name + " has to do that"
+		text += ". Somebody who doesn't change " + v.App.Name + " has to do that" + whoCan(v.App)
 	}
-	return text, nil
+	return text, which, nil
 }
 
-// whyTooFew says why those who have a role that counts can't approve what waits in app, and what helps, or
-// returns "" if enough of them can. missing is how many more it takes for each domain, or for "" in any of
-// them. The approvals of those in by count already, and the reasons in said stand there already.
-func whyTooFew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, missing map[string]int, by, said []string, now time.Time) (string, error) {
+// whyTooFew says how many of those who have a role that counts can't approve what waits in the application of v, why,
+// and what helps, or returns "" if enough of them can. which names them. missing is how many more it takes for each
+// domain, or for "" in any of them. The approvals of those in by count already, and the reasons in said stand there already.
+func whyTooFew(ctx context.Context, c client.Client, v opening.View, missing map[string]int, by []string, said []*reason, now time.Time) (text string, which []string, err error) {
 	if len(missing) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	memberships, err := readableMemberships(ctx, c, app.Namespace)
+	memberships, err := readableMemberships(ctx, c, v.App.Namespace)
 	if err != nil {
-		return "", fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return "", nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
 	}
-	// The cache lists them in another order each time, and the status would change with it.
-	slices.SortFunc(memberships, func(a, b choristerv1alpha1.ChoDomainMembership) int { return strings.Compare(a.Name, b.Name) })
-	allowed := opening.InForce(app).Spec.Policy.Promotion.AllowedRoles
+	allowed := v.InForce.Spec.Policy.Promotion.AllowedRoles
 	can := map[string][]string{}
-	var cant []string
+	var cant []*reason
+	has := func(reasons []*reason, why *reason) bool {
+		return slices.ContainsFunc(reasons, func(r *reason) bool { return r.text == why.text })
+	}
 	for i := range memberships {
 		m := &memberships[i]
-		if m.Spec.Application != app.Name || !HasRole(allowed, m.Spec.Role) || isOneOf(by, m.Spec.Identity) {
+		if m.Spec.Application != v.App.Name || !HasRole(allowed, m.Spec.Role) || isOneOf(by, m.Spec.Identity) {
 			continue
 		}
-		var why error
+		var why *reason
 		concerns := false
 		for domain := range missing {
 			if domain != "" && m.Spec.Domain != domain && m.Spec.Role != "org-admin" {
 				continue
 			}
 			if !concerns {
-				concerns, why = true, whyNot(app, m, now)
+				concerns, why = true, whyNot(v, m, now)
 			}
 			if why == nil && !isOneOf(can[domain], m.Spec.Identity) {
 				can[domain] = append(can[domain], m.Spec.Identity)
 			}
 		}
-		if why != nil && !slices.Contains(cant, why.Error()) && !slices.Contains(said, why.Error()) {
-			cant = append(cant, why.Error())
+		if why != nil && !has(cant, why) && !has(said, why) {
+			cant = append(cant, why)
 		}
 	}
 	enough := true
@@ -109,31 +118,34 @@ func whyTooFew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 		enough = enough && len(can[domain]) >= left
 	}
 	if enough || len(cant)+len(said) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	text := ""
+	for _, why := range slices.Concat(said, cant) {
+		which = append(which, why.text)
+	}
+	slices.Sort(which) // The cache lists them in another order each time.
 	if len(cant) > 0 {
-		text = ". Too few of those who have the role can approve this: " + opening.Some(cant, "; ")
+		text = ". Too few of those who have the role can approve this: " + kinds(cant)
 	}
-	authors, _ := opening.Authors(app)
-	return text + ". What helps: somebody other than " + some(authors) + " gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again", nil
+	return text + ". What helps: somebody who has no part in what waits gives one more person the role (chorister admin member add), " +
+		"or deletes one of these memberships and makes it again" + whoCan(v.App), which, nil
 }
 
-// whyNot says why m makes nobody an approver of what waits in app at now, or returns nil.
-func whyNot(app *choristerv1alpha1.ChoApplication, m *choristerv1alpha1.ChoDomainMembership, now time.Time) error {
+// whyNot says why m makes nobody an approver of what waits in the application of v at now, or returns nil.
+func whyNot(v opening.View, m *choristerv1alpha1.ChoDomainMembership, now time.Time) *reason {
 	if opening.IsServiceAccount(m.Spec.Identity) {
-		return fmt.Errorf("%q is a service account, and this takes a person", m.Spec.Identity)
+		return &reason{isAccount, fmt.Sprintf("%q is a service account, and this takes a person", m.Spec.Identity)}
 	}
-	if err := NotAuthor(app, m.Spec.Identity); err != nil {
-		return err
+	if no := isAuthor(v, m.Spec.Identity); no != nil {
+		return no
 	}
 	if why := ended(m, now); why != "" {
-		return fmt.Errorf("the membership %s of %q %s", m.Name, m.Spec.Identity, why)
+		return &reason{hasEnded, fmt.Sprintf("the membership %s of %q %s", m.Name, m.Spec.Identity, why)}
 	}
 	if waitsForLog(m) {
-		return fmt.Errorf("the membership %s of %q gives no role until the audit log has its latest change", m.Name, m.Spec.Identity)
+		return &reason{isNotLogged, fmt.Sprintf("the membership %s of %q gives no role until the audit log has its latest change", m.Name, m.Spec.Identity)}
 	}
-	_, refused := byAuthor(changedBy(app), m)
+	_, refused := byAuthor(changedBy(v), m, v.Checked)
 	return refused
 }
 
@@ -165,6 +177,3 @@ func whyNone(ctx context.Context, c client.Client, namespace string, about func(
 func WhyNoRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) string {
 	return whyNone(ctx, c, pr.Namespace, func(m *choristerv1alpha1.ChoDomainMembership) bool { return isFor(m, pr, identity) }, approves, now)
 }
-
-// some names the first of names, and how many more there are.
-func some(names []string) string { return opening.Some(names, ", ") }

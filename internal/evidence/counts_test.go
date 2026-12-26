@@ -80,6 +80,31 @@ func TestTheRemarkStandsBesideTheApprover(t *testing.T) {
 	}
 }
 
+// The evidence of shop shows the approvals at the other end of its links too. Who has which membership in stats, and who
+// wrote it, is nothing for its readers.
+func TestTheRemarkAboutAnApproverOfAnotherApplicationStaysThere(t *testing.T) {
+	const ben, appStats, request = "ben@example.com", "ChoApplication/stats", "stats-opens-1"
+	const remark = "ben@example.com may approve because of the membership stats-night-ben, which carl@example.com wrote, who also changed the application."
+	about := func(actor, action string, details ...string) audit.Event {
+		return inStats(logged(actor, action, appStats, append([]string{"request", request}, details...)...))
+	}
+	waits := []audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
+		inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))),
+		about(dana, actionOpeningAsked), about(ben, actionOpeningApproved, "remarks", remark)}
+	for name, test := range map[string]struct {
+		events []audit.Event
+		want   string
+	}{
+		"not enough yet": {waits, "Approved by ben@example.com (remark: in the evidence of application stats, event 5) at 2025-03-05 12:00:00 (event 5), which isn't enough"},
+		"in force": {append(waits[:len(waits):len(waits)], about("chorister", actionInForce, "approvedBy", ben, "remarks", remark)),
+			"by ben@example.com (remark: in the evidence of application stats, event 5) with request stats-opens-1 of application stats"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			expectText(t, headAndLinks(t, 200, nil, test.events...), []string{test.want}, []string{"stats-night-ben", "carl"})
+		})
+	}
+}
+
 // A link is approved with an application. After that was deleted, anybody can make another one with its name.
 func TestAnotherApplicationWithTheNameOfTheLinkedOne(t *testing.T) {
 	const mallory, ben, appStats = "mallory@example.com", "ben@example.com", "ChoApplication/stats"

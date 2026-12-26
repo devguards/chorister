@@ -99,7 +99,11 @@ func byPromoter(pr *choristerv1alpha1.ChoPromotionRequest, m *choristerv1alpha1.
 	if !vouch.HasKey() {
 		return "", nil
 	}
-	return byAuthor(promotedBy(pr), m)
+	said, no := byAuthor(promotedBy(pr), m, true)
+	if no != nil { // not a nil *reason in an error
+		return "", no
+	}
+	return said.full, nil
 }
 
 // isFor tells whether m is about identity and the application and domain of pr.

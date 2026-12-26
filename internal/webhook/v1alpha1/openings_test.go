@@ -794,6 +794,22 @@ var _ = Describe("Approval of what an application opens", func() {
 		return m
 	}
 
+	// namesNoMembership looks at all that members of other applications can read of req. people may not stand there either.
+	namesNoMembership := func(req any, people ...string) {
+		text, err := json.Marshal(req)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		list := &choristerv1alpha1.ChoDomainMembershipList{}
+		ExpectWithOffset(1, chorister.List(ctx, list, client.InNamespace("default"))).To(Succeed())
+		for i := range list.Items {
+			if list.Items[i].Spec.Application == shop.Name {
+				people = append(people, list.Items[i].Name)
+			}
+		}
+		for _, name := range people {
+			ExpectWithOffset(1, string(text)).NotTo(ContainSubstring(name))
+		}
+	}
+
 	It("counts no approver whom an author made after the change", func() {
 		edit(ann, shop, link)
 		settle()
@@ -824,13 +840,20 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(approves("eve@x", shop)).To(Succeed())
 		later(ann, eve)
 		settle()
-		Expect(waiting(shop).Status.WaitsFor).To(ContainSubstring("One approval doesn't count: the membership eve-" + shop.Name))
+		Expect(waiting(shop).Status.WaitsFor).To(ContainSubstring("Some approvals don't count: 1 because somebody who has a part in what waits wrote the membership after that"))
+		namesNoMembership(waiting(shop), "cat@x", "Ann@X")
 
 		By("making a membership while the webhooks are off")
 		var dan *choristerv1alpha1.ChoDomainMembership
+		noted := func() *metav1.Condition {
+			ExpectWithOffset(1, chorister.Get(ctx, client.ObjectKeyFromObject(dan), dan)).To(Succeed())
+			return meta.FindStatusCondition(dan.Status.Conditions, approval.WritersKnown)
+		}
 		withoutWebhooks(func() { dan = gives(ann, "dan@x", "dan") })
 		Expect(approves("dan@x", shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")))
+		Expect(noted()).To(HaveField("Status", metav1.ConditionFalse), "for the command line, which can't check the note")
 		later("admin@x", dan)
+		Expect(noted()).To(HaveField("ObservedGeneration", dan.Generation))
 		Expect(approves("dan@x", shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")), "somebody else wrote it too")
 
 		By("letting somebody approve whom no author made one")
@@ -844,12 +867,15 @@ var _ = Describe("Approval of what an application opens", func() {
 		edit(account, shop, link)
 		settle()
 		cat := gives(account, "cat@x", "cat")
-		says := And(ContainSubstring("The same service account changed application \""+shop.Name+"\" and made cat@x an approver"), ContainSubstring("can't tell who was behind it"))
+		says := And(ContainSubstring("The same service account changed application \""+shop.Name+"\" and made somebody an approver who approved"), ContainSubstring("can't tell who was behind it"))
+		names := And(ContainSubstring("The same service account changed application \""+shop.Name+"\" and made cat@x an approver"), ContainSubstring("membership cat-"+shop.Name))
 		Expect(approves("cat@x", shop)).To(Succeed())
 		settle()
 		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"cat@x"}))
 		Expect(requests(shop)[0].Status.Approvals[0].Remark).To(says)
-		Expect(actions("OpeningInForce")[0].Details).To(HaveKeyWithValue("remarks", says))
+		Expect(requests(shop)[0].Status.Remarks).To(says)
+		namesNoMembership(requests(shop)[0])
+		Expect(actions("OpeningInForce")[0].Details).To(HaveKeyWithValue("remarks", names))
 
 		By("letting a person who changed the application write the membership too")
 		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Port = 9090 })
@@ -870,11 +896,13 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(approves("cat@x", shop)).To(Succeed())
 		settle()
 		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"cat@x"}))
-		says := ContainSubstring("cat@x may approve because of the membership cat-" + shop.Name + ", which ann@x wrote")
+		says := ContainSubstring("Somebody who approved is an approver because of a membership that was written by somebody who also changed application")
+		names := ContainSubstring("cat@x may approve because of the membership cat-" + shop.Name + ", which ann@x wrote")
 		req := requests(shop)[0]
 		Expect(req.Status.Approvals[0].Remark).To(says)
 		Expect(req.Status.Remarks).To(says)
-		Expect(actions("OpeningApproved")[0].Details).To(HaveKeyWithValue("remarks", says))
-		Expect(actions("OpeningInForce")[0].Details).To(HaveKeyWithValue("remarks", says))
+		namesNoMembership(req)
+		Expect(actions("OpeningApproved")[0].Details).To(HaveKeyWithValue("remarks", names))
+		Expect(actions("OpeningInForce")[0].Details).To(HaveKeyWithValue("remarks", names))
 	})
 })

@@ -17,7 +17,9 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,10 +30,13 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
@@ -155,5 +160,87 @@ func TestApproveALinkPutsTheApplicationBackAsItWas(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(strict.Spec, app.Spec) {
 		t.Errorf("the application is %+v, want %+v", strict.Spec, app.Spec)
+	}
+}
+
+// Members of all applications read a request, so it says only how many can't approve. The command line says who, to
+// those who may read the application and the memberships. It has no key.
+func TestRequestsSaysWhoCantApproveOnlyToWhoMayReadTheMemberships(t *testing.T) {
+	text, err := os.ReadFile("../../docs/approve-a-link.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vouch.Use([]byte("the key of this test, 32 bytes long"))
+	t.Cleanup(func() { vouch.Use(nil) })
+	app := testApp("shop", []choristerv1alpha1.DomainSpec{
+		{Name: "pay", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+		{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"api"}, Port: 8080}}},
+	}, "", "essential")
+	app.Namespace, app.Generation, app.CreationTimestamp = controlPlaneNamespace, 1, metav1.Now()
+	app.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{
+		RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}
+	app.Annotations = map[string]string{opening.Annotation: opening.Note(nil, app, "ann@example.com")}
+	olga := testApproverMembership("olga@example.com", "org-admin")
+	olga.Name, olga.Spec.Application, olga.Spec.Domain = "olga", "shop", "pay"
+	olga.Generation, olga.CreationTimestamp, olga.Status.Audited.Generation = 1, metav1.Now(), 1
+	olga.Annotations = map[string]string{approval.WrittenAnnotation: approval.WrittenNote(nil, olga, "ann@example.com")}
+	req := &choristerv1alpha1.ChoOpeningRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-opens-68c6550855", Namespace: controlPlaneNamespace},
+		Spec:       opening.Request(app)}
+	all := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(req).WithObjects(app, req, olga).Build()
+	state, err := approval.StateOf(t.Context(), all, app, req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Status.WaitsFor = state.WaitsFor
+	if err := all.Status().Update(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	vouch.Use(nil)
+
+	no := func(resource string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: resource}, "", errors.New("no access"))
+	}
+	without := func(apps, memberships bool) client.WithWatch {
+		return interceptor.NewClient(all, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
+				if _, is := obj.(*choristerv1alpha1.ChoApplication); is && apps {
+					return no("choapplications")
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, is := list.(*choristerv1alpha1.ChoDomainMembershipList); is && memberships {
+					return no("chodomainmemberships")
+				}
+				return c.List(ctx, list, opts...)
+			}})
+	}
+	names := "These can't approve shop-opens-68c6550855:\n  " + state.Cant[0] + "\n"
+	for name, test := range map[string]struct {
+		c     client.WithWatch
+		names bool
+	}{
+		"an administrator":                {all, true},
+		"a member of any application":     {without(true, true), false},
+		"somebody who reads applications": {without(false, true), false},
+		"somebody who writes memberships": {without(true, false), false},
+	} {
+		for _, output := range []string{"table", "json"} {
+			out, err := executeCmdAs(test.c, "bob@example.com", "requests", "--app", "shop", "-o", output)
+			if err != nil ||
+				!strings.Contains(out, "1 because somebody who has a part in what waits wrote the membership after that") {
+				t.Fatalf("%s, %s: %v\n%s", name, output, err, out)
+			}
+			if strings.Contains(out, "olga") != test.names || output == "table" && strings.Contains(out, names) != test.names {
+				t.Errorf("%s, %s: got\n%s", name, output, out)
+			}
+		}
+	}
+	for _, line := range []string{state.WaitsFor, strings.TrimSpace(names)} {
+		if !strings.Contains(string(text), line) {
+			t.Errorf("the page doesn't have this:\n%s", line)
+		}
 	}
 }

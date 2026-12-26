@@ -52,8 +52,18 @@ func (s *summary) sayRemarks() {
 	s.line("Approvals of what the application opens, given in the period: %s.\n", said)
 }
 
+// remarkOn returns what chorister remarked about the approver in e. That names a membership and who wrote it, which is
+// nothing for the readers of the evidence of another application.
+func (s *summary) remarkOn(e *audit.Record) string {
+	if e.Application != s.m.Application {
+		return fmt.Sprintf("in the evidence of application %s, event %d", e.Application, e.Seq)
+	}
+	return e.Details["remarks"]
+}
+
 // approversOf names those who approved what came into force with e, each with what chorister remarked
-// about them when they did. rest is what else it remarked about the request.
+// about them when they did. rest is what else it remarked about the request. Remarks about the approvers of another
+// application stay in its own evidence, see remarkOn.
 func (s *summary) approversOf(e *audit.Record) (who, rest string) {
 	who, rest = ", "+e.Details["approvedBy"]+", ", e.Details["remarks"]
 	for _, a := range append(s.c.log.EarlierRecords(), s.c.log.Records()...) {
@@ -61,7 +71,10 @@ func (s *summary) approversOf(e *audit.Record) (who, rest string) {
 		if a.Seq == 0 || a.Seq > e.Seq || a.Action != actionOpeningApproved || a.Application != e.Application || a.Details[ofRequest] != e.Details[ofRequest] || remark == "" {
 			continue
 		}
-		who = strings.Replace(who, ", "+a.Actor+", ", ", "+a.Actor+" (remark: "+remark+"), ", 1)
+		who = strings.Replace(who, ", "+a.Actor+", ", ", "+a.Actor+" (remark: "+s.remarkOn(&a)+"), ", 1)
+		if a.Application != s.m.Application {
+			rest = "" // It can name the membership too, in other words if somebody changed it since.
+		}
 		rest = strings.Replace(rest, remark, "", 1)
 	}
 	return text(strings.TrimSuffix(strings.TrimPrefix(who, ", "), ", ")), text(strings.Join(strings.Fields(rest), " "))

@@ -19,10 +19,14 @@ package approval
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
@@ -55,14 +59,36 @@ func (w *written) parts(m *choristerv1alpha1.ChoDomainMembership) vouch.Parts {
 		m.Spec.Application, m.Spec.Domain, m.Spec.Identity, m.Spec.Role, string(by), strconv.FormatBool(w.Unknown)}}
 }
 
-// writersOf returns who wrote m, and whether that is all of them.
-func writersOf(m *choristerv1alpha1.ChoDomainMembership) (by []writer, known bool) {
+// writersOf returns who wrote m, and whether that is all of them. Without checked, for a program without the key, it
+// believes the note, unless the controller said of it that it isn't good.
+func writersOf(m *choristerv1alpha1.ChoDomainMembership, checked bool) (by []writer, known bool) {
 	var w written
-	if json.Unmarshal([]byte(m.Annotations[WrittenAnnotation]), &w) != nil || w.Generation != m.Generation || !vouch.Good(w.Seal, w.parts(m)) ||
+	good := func() bool {
+		if checked {
+			return vouch.Good(w.Seal, w.parts(m))
+		}
+		said := meta.FindStatusCondition(m.Status.Conditions, WritersKnown)
+		return said == nil || said.Status != metav1.ConditionFalse || said.ObservedGeneration != m.Generation
+	}
+	if json.Unmarshal([]byte(m.Annotations[WrittenAnnotation]), &w) != nil || w.Generation != m.Generation || !good() ||
 		w.Generation == 1 && (len(w.By) != 1 || !opening.Created(m, w.By[0].At)) {
 		return nil, false
 	}
 	return w.By, !w.Unknown
+}
+
+// WritersKnown is the condition of a ChoDomainMembership that is False if chorister doesn't know everybody who wrote it.
+// The command line can't check the seal of the note, and shall name such a membership to those who have to make it again.
+const WritersKnown = "WritersKnown"
+
+// SayWritersKnown puts the condition WritersKnown into the status of m, for the controller to save, or takes it out.
+func SayWritersKnown(m *choristerv1alpha1.ChoDomainMembership) {
+	if _, known := writersOf(m, true); known {
+		meta.RemoveStatusCondition(&m.Status.Conditions, WritersKnown)
+		return
+	}
+	meta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{Type: WritersKnown, Status: metav1.ConditionFalse, Reason: "NoGoodNote", ObservedGeneration: m.Generation,
+		Message: "chorister doesn't know everybody who wrote this membership, so nobody can approve by it. The access that it gives goes on. If it shall count for approvals, delete it and make it again"})
 }
 
 // WrittenNote returns the annotation for after, which user makes of before. before is nil for a new
@@ -70,7 +96,7 @@ func writersOf(m *choristerv1alpha1.ChoDomainMembership) (by []writer, known boo
 func WrittenNote(before, after *choristerv1alpha1.ChoDomainMembership, user string) string {
 	w := written{Generation: after.Generation}
 	if before != nil {
-		by, known := writersOf(before)
+		by, known := writersOf(before, true)
 		w.By, w.Unknown = slices.DeleteFunc(slices.Clone(by), func(b writer) bool { return b.User == user }), !known
 	}
 	w.By = append(w.By, writer{user, time.Now().UTC()})
@@ -96,16 +122,52 @@ type author struct {
 	since time.Time // since when
 }
 
-// byAuthor says why m makes nobody an approver of what waits, because one of its authors wrote m
-// afterwards. If they did before, m counts, and remark is what the approvers should know. So it
-// does if the author is a service account: with GitOps the same one writes everything, whoever wanted it.
-func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership) (remark string, refused error) {
-	by, known := writersOf(m)
-	if !known {
-		return "", fmt.Errorf("chorister doesn't know everybody who wrote the membership %s of %q, because its webhook was off or its key is new. Delete that membership and make it again",
-			m.Name, m.Spec.Identity)
+// reason says why somebody who has a role that counts can't approve something. More people read a request than the
+// memberships, so only its kind stands there, and how many it is true of.
+type reason struct {
+	kind string // goes on after "3 because"
+	text string // with names
+}
+
+func (r *reason) Error() string { return r.text }
+
+const (
+	isAccount      = "a service account has the role, and this takes a person"
+	hasEnded       = "the membership ended or gives no rights"
+	isNotLogged    = "the audit log doesn't have the latest change of the membership yet"
+	unknownWriters = "chorister doesn't know everybody who wrote the membership, which helps nobody approve until it is deleted and made again"
+	byAnAuthor     = "somebody who has a part in what waits wrote the membership after that"
+)
+
+// kinds counts reasons, for those who may not read the names.
+func kinds(reasons []*reason) string {
+	count := map[string]int{}
+	for _, r := range reasons {
+		count[r.kind]++
 	}
-	var remarks []string
+	texts := make([]string, 0, len(count))
+	for _, kind := range slices.Sorted(maps.Keys(count)) {
+		texts = append(texts, fmt.Sprintf("%d because %s", count[kind], kind))
+	}
+	return opening.Some(texts, "; ") // one kind for each other application
+}
+
+// remark is what others should know about an approver.
+type remark struct {
+	full string // names the membership and who wrote it
+	told string // is for the request
+}
+
+// byAuthor says why m makes nobody an approver of what waits, because one of its authors wrote m
+// afterwards. If they did before, m counts, and said is what the approvers should know. So it
+// does if the author is a service account: with GitOps the same one writes everything, whoever wanted it.
+func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership, checked bool) (said remark, refused *reason) {
+	by, known := writersOf(m, checked)
+	if !known {
+		return remark{}, &reason{unknownWriters, fmt.Sprintf("chorister doesn't know everybody who wrote the membership %s of %q, because its webhook was off or its key is new. Delete that membership and make it again",
+			m.Name, m.Spec.Identity)}
+	}
+	var remarks, told []string
 	for _, w := range by {
 		i := slices.IndexFunc(authors, func(a author) bool { return SamePerson(a.name, w.User) })
 		if i < 0 {
@@ -115,29 +177,29 @@ func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership) (remar
 		if opening.IsServiceAccount(w.User) { // It writes all that is in Git, again and again, so the times say nothing.
 			remarks = append(remarks, fmt.Sprintf("The same service account %s and made %s an approver (%s, membership %s): chorister can't tell who was behind it. A required review in the repository does.",
 				a.did, m.Spec.Identity, w.User, m.Name))
+			told = append(told, fmt.Sprintf("The same service account %s and made somebody an approver who approved: chorister can't tell who was behind it. A required review in the repository does.", a.did))
 			continue
 		}
 		if !w.At.Before(a.since) {
-			return "", fmt.Errorf("the membership %s of %q doesn't count for this: %s wrote it, and also %s, before that. Somebody whom no author made an approver has to approve",
-				m.Name, m.Spec.Identity, w.User, a.did)
+			return remark{}, &reason{byAnAuthor, fmt.Sprintf("the membership %s of %q doesn't count for this: %s wrote it, and also %s, before that. Somebody whom no author made an approver has to approve",
+				m.Name, m.Spec.Identity, w.User, a.did)}
 		}
 		remarks = append(remarks, fmt.Sprintf("%s may approve because of the membership %s, which %s wrote, who also %s. The membership was there before.", m.Spec.Identity, m.Name, w.User, a.did))
+		told = append(told, fmt.Sprintf("Somebody who approved is an approver because of a membership that was written by somebody who also %s. The membership was there before.", a.did))
 	}
-	return strings.Join(remarks, " "), nil
+	return remark{strings.Join(remarks, " "), strings.Join(told, " ")}, nil
 }
 
-// changedBy returns the authors of what waits in app: those who changed it since the last approval, and
-// those who made another application that it has a link with.
-func changedBy(app *choristerv1alpha1.ChoApplication) []author {
-	names, _ := opening.Authors(app)
-	others := opening.ChangedOther(app)
-	authors := make([]author, 0, len(names))
-	for _, name := range names {
-		did := fmt.Sprintf("changed application %q", app.Name)
-		if other := others[name]; other != "" {
-			did = fmt.Sprintf("made or changed application %q, which %q has a link with", other, app.Name)
+// changedBy returns the authors of what waits in the application of v: those who changed it since the last approval,
+// and those who made another application that it has a link with.
+func changedBy(v opening.View) []author {
+	authors := make([]author, 0, len(v.Authors))
+	for _, name := range v.Authors {
+		did := fmt.Sprintf("changed application %q", v.App.Name)
+		if other := v.Others[name]; other != "" {
+			did = fmt.Sprintf("made or changed application %q, which %q has a link with", other, v.App.Name)
 		}
-		authors = append(authors, author{name, did, opening.ChangedSince(app)})
+		authors = append(authors, author{name, did, v.Since})
 	}
 	return authors
 }

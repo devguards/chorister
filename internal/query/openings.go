@@ -22,7 +22,11 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 )
 
 // OpeningInfo is what chorister asks somebody to approve because an application wants to open it.
@@ -34,7 +38,9 @@ type OpeningInfo struct {
 	WaitsFor    string
 	WrittenBy   []string
 	Remarks     string
-	CreatedAt   time.Time
+	// Cant says who can't approve, for somebody who may read the application and the memberships.
+	Cant      []string `json:",omitempty" yaml:",omitempty"`
+	CreatedAt time.Time
 }
 
 // ListOpeningRequests returns the opening requests that filters let through.
@@ -55,6 +61,16 @@ func (q *Querier) ListOpeningRequests(ctx context.Context, filters PromotionFilt
 			filters.Domain != "" && !slices.Contains(req.Spec.Domains(), filters.Domain) ||
 			filters.Status != "" && filters.Status != "all" && !strings.EqualFold(info.Phase, filters.Status) {
 			continue
+		}
+		if info.Phase == choristerv1alpha1.OpeningPending {
+			app := &choristerv1alpha1.ChoApplication{}
+			err := q.client.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: req.Spec.Application}, app)
+			if err == nil {
+				info.Cant, err = approval.WhoCant(ctx, q.client, app, req, time.Now())
+			}
+			if err != nil && !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) {
+				return nil, wrapError("ChoApplication", req.Spec.Application, req.Namespace, err)
+			}
 		}
 		for _, o := range req.Spec.Opens {
 			info.Opens = append(info.Opens, o.Text)

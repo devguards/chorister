@@ -391,6 +391,11 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 			details["role"], details["approvedAt"] = a.Role, a.ApprovedAt.UTC().Format(time.RFC3339)
 			if a.Remark != "" {
 				details["remarks"] = a.Remark
+				if _, full, err := approval.RemarkOn(ctx, r.Client, app, req, a.Approver); err != nil {
+					return err
+				} else if full != "" { // It is empty if the membership or the application changed since.
+					details["remarks"] = full
+				}
 			}
 			if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, actionOpeningApproved, a.Approver, auditResultSuccess, details,
 				string(req.UID), a.Approver, details["approvedAt"], a.Seal)); err != nil {
@@ -495,8 +500,13 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	if err != nil {
 		return err
 	}
-	remarks := []string{opening.Remarks(app), opensNothing, opening.Some(state.Remarks, " ")}
-	req.Status.Remarks = strings.Join(slices.DeleteFunc(remarks, func(remark string) bool { return remark == "" }), " ")
+	remarks := func(onApprovals []string) string {
+		all := []string{opening.Remarks(app), opensNothing, opening.Some(onApprovals, " ")}
+		return strings.Join(slices.DeleteFunc(all, func(remark string) bool { return remark == "" }), " ")
+	}
+	// Both before anything is put in force: after that nothing waits, and there is nothing to remark.
+	inLog := remarks(state.FullRemarks) // Fewer people read the audit log than the request.
+	req.Status.Remarks = remarks(state.Remarks)
 	if state.WaitsFor == "" {
 		rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
 		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy()),
@@ -511,8 +521,8 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		})
 		details := openingDetails(req)
 		details["approvedBy"], details["writtenBy"] = strings.Join(state.By, ", "), strings.Join(authors, ", ")
-		if req.Status.Remarks != "" {
-			details["remarks"] = req.Status.Remarks
+		if inLog != "" {
+			details["remarks"] = inLog
 		}
 		details["rules"] = fmt.Sprintf("%d of %s, for each domain", needed, strings.Join(rules.AllowedRoles, ", "))
 		if err := r.recordOpening(ctx, app, newAuditEvent(app, actionOpeningInForce, edits.Controller, auditResultSuccess, details)); err != nil {

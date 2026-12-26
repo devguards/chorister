@@ -192,8 +192,11 @@ means:
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link
-  closed until somebody approved it. The author, a member, and an account made an approver after the change were refused. The request says by name why too few of
-  those who have the role can approve, and what helps (tested, not on a cluster). How to use it, and
+  closed until somebody approved it. The author, a member, and an account made an approver after the change were refused. The request says how many of
+  those who have the role can't approve, why, and what helps, without names of people or memberships: members of all applications in the namespace read it.
+  `chorister requests` names them to whoever may read the application and list the memberships, and the audit log has the memberships behind an approval.
+  The command has no key for the seals, so the condition `WritersKnown` of a ChoDomainMembership is False if chorister doesn't know who wrote it. A request still names who changed
+  the applications (`writtenBy`, `remarks`), because an approver has to know that (tested, not on a cluster). How to use it, and
   what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md). The evidence names who approved each link, each host and each public
   path in the application, and the promotion that brought the ChoNetwork, with what chorister remarked about an approver. It says when an approval counted no
   more and why, and after `InForceRefused` which rules held from when to when, and who approved easier ones (tested with events, not on a cluster).

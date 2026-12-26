@@ -208,15 +208,9 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 	return string(data)
 }
 
-// ChangedSince returns when the first of the Authors changed app.
-func ChangedSince(app *choristerv1alpha1.ChoApplication) time.Time {
-	return standing(app, !Broken(app)).since
-}
-
 // ChangedBy returns those of the Authors who changed app itself.
 func ChangedBy(app *choristerv1alpha1.ChoApplication) []string {
-	was := standing(app, !Broken(app))
-	return slices.DeleteFunc(slices.Clone(was.authors), func(author string) bool { return was.others[author] != "" })
+	return Look(app).ChangedBy()
 }
 
 // ChangedOther returns those of the Authors who didn't change app itself, with the name of the application that
@@ -231,4 +225,39 @@ func ChangedOther(app *choristerv1alpha1.ChoApplication) map[string]string {
 func Authors(app *choristerv1alpha1.ChoApplication) (authors []string, known bool) {
 	was := standing(app, !Broken(app))
 	return was.authors, !was.unknown
+}
+
+// View is what a program sees of an application: what is in force, and who changed it since.
+type View struct {
+	App *choristerv1alpha1.ChoApplication
+	// Checked tells whether seals count here. The command line has no key and takes the notes as they are.
+	Checked bool
+	// InForce, Authors and Others are what the functions with these names say. Known is false if Authors aren't all.
+	InForce *choristerv1alpha1.ChoApplication
+	Authors []string
+	Others  map[string]string
+	Since   time.Time
+	Known   bool
+	needed  int
+}
+
+// Look returns what is certain about app.
+func Look(app *choristerv1alpha1.ChoApplication) View { return view(app, true) }
+
+// LookUnverified is Look for a program that doesn't have the key, as in InForceUnverified. Nothing may be decided by it.
+func LookUnverified(app *choristerv1alpha1.ChoApplication) View { return view(app, false) }
+
+func view(app *choristerv1alpha1.ChoApplication, checked bool) View {
+	was := standing(app, !checked || !Broken(app))
+	inForce, _ := Within(app, was.content)
+	counts, _ := both(app.Name, Wanted(app), was.content)
+	return View{App: app, Checked: checked, InForce: inForce, Authors: was.authors, Others: was.others, Since: was.since, Known: !was.unknown, needed: counts.Needed(app)}
+}
+
+// Approvers returns how many people have to approve what waits.
+func (v View) Approvers() int { return v.needed }
+
+// ChangedBy returns those of the Authors who changed the application itself.
+func (v View) ChangedBy() []string {
+	return slices.DeleteFunc(slices.Clone(v.Authors), func(author string) bool { return v.Others[author] != "" })
 }

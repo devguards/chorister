@@ -211,7 +211,7 @@ func (s *openingSealer) Handle(ctx context.Context, req admission.Request) admis
 	for i := len(before.Status.Approvals); i < len(after.Status.Approvals); i++ {
 		a := &after.Status.Approvals[i]
 		var err error
-		if a.Remark, err = approval.RemarkOn(ctx, s.validator.Client, app, before, a.Approver); err != nil {
+		if a.Remark, _, err = approval.RemarkOn(ctx, s.validator.Client, app, before, a.Approver); err != nil {
 			return refuse(err)
 		}
 		approval.SealOpening(before, a)
