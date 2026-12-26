@@ -207,9 +207,11 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 
 		app.Spec.Domains[1].Sensitivity = "internal"
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app) // Without that, it is as sensitive as before.
 		DeferCleanup(func() {
 			app.Spec = *before
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 		})
 		objects := []client.Object{cache(secret, ""), queue(secret, "less"), storage(secret, "less", ""), cache(sandbox, "disks-plain")}

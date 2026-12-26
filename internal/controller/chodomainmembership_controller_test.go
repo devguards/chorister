@@ -832,12 +832,16 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(access()).To(ConsistOf(prod+" alice@example.com view", promotions, role))
 			})
 
-			// change edits an object without telling the audit log, and looks what comes of it.
+			// change edits an object without telling the audit log, and looks what comes of it. What gets
+			// easier in an application counts once somebody else approved it, so it does that too.
 			change := func(obj client.Object, edit func()) *metav1.Condition {
 				GinkgoHelper()
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 				edit()
 				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+				if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
+					approved(app)
+				}
 				Expect(run()).To(Succeed())
 				refetch()
 				return meta.FindStatusCondition(membership.Status.Conditions, "Ready")

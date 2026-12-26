@@ -28,6 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -99,6 +100,7 @@ var _ = BeforeSuite(func() {
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
+	k8sClient = asWebhook{k8sClient}
 })
 
 // newAPIServer returns an API server of our kinds that isn't running yet.
@@ -220,4 +222,36 @@ func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 	live.Status.InForce = in
 	Expect(c.Status().Patch(ctx, live, client.MergeFrom(before))).To(Succeed()) // The controllers may run and write too.
 	app.Status.InForce, app.ResourceVersion = in, live.ResourceVersion
+}
+
+// asWebhook does with each change of an application what chorister's webhook does, which these tests don't
+// have: it notes what is kept of what was approved. Without that note chorister takes the strictest rules.
+type asWebhook struct{ client.Client }
+
+func (c asWebhook) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	app, ok := obj.(*choristerv1alpha1.ChoApplication)
+	before, after := &choristerv1alpha1.ChoApplication{}, app.DeepCopy()
+	if ok && c.Get(ctx, client.ObjectKeyFromObject(app), before) == nil && c.Client.Update(ctx, after, client.DryRunAll) == nil { // This one has the defaults.
+		note := before.Annotations[opening.Annotation]
+		if !equality.Semantic.DeepEqual(before.Spec, after.Spec) {
+			after.Generation = before.Generation + 1
+			note = opening.Note(before, after, "somebody@example.com")
+		}
+		if note != "" {
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, opening.Annotation, note)
+		}
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func (c asWebhook) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	app, ok := obj.(*choristerv1alpha1.ChoApplication)
+	before := &choristerv1alpha1.ChoApplication{}
+	ok = ok && c.Get(ctx, client.ObjectKeyFromObject(app), before) == nil
+	if err := c.Client.Patch(ctx, obj, patch, opts...); err != nil || !ok || equality.Semantic.DeepEqual(before.Spec, app.Spec) {
+		return err
+	}
+	saved := app.DeepCopy()
+	metav1.SetMetaDataAnnotation(&app.ObjectMeta, opening.Annotation, opening.Note(before, app, "somebody@example.com"))
+	return c.Client.Patch(ctx, app, client.MergeFrom(saved), opts...)
 }

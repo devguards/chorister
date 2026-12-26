@@ -52,6 +52,7 @@ import (
 // work together, as they do in a cluster, and the network policies say what is open.
 var _ = Describe("Approval of what an application opens", func() {
 	const ann, ben, bob, account = "ann@x", "ben@x", "bob@x", "system:serviceaccount:argocd:argocd"
+	const restricted = "restricted"
 	var chorister client.Client // Without the limit that a client has. The suite's own user is what the webhooks take for the controller.
 	var log *audit.MemoryLogger
 	var apps *controller.ChoApplicationReconciler
@@ -254,7 +255,7 @@ var _ = Describe("Approval of what an application opens", func() {
 			s.Links, s.Policy.Network, s.Policy.Compliance = nil, nil, "regulated"
 			s.Policy.Promotion = choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}, RequireSecurityScan: true}
 			for i := range s.Domains {
-				s.Domains[i].Consumes, s.Domains[i].Supplies, s.Domains[i].Sensitivity = nil, nil, "restricted"
+				s.Domains[i].Consumes, s.Domains[i].Supplies, s.Domains[i].Sensitivity = nil, nil, restricted
 			}
 		})
 		settle()
@@ -439,8 +440,8 @@ var _ = Describe("Approval of what an application opens", func() {
 	It("lets no rule get easier without an approval when what is in force is gone from the status", func() {
 		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) {
 			s.Policy.Promotion.RequiredApprovers, s.Policy.Compliance = 2, "standard"
-			s.Domains[1].Sensitivity = "restricted"
-			s.Domains = append(s.Domains, choristerv1alpha1.DomainSpec{Name: "safe", Sensitivity: "restricted"})
+			s.Domains[1].Sensitivity = restricted
+			s.Domains = append(s.Domains, choristerv1alpha1.DomainSpec{Name: "safe", Sensitivity: restricted})
 		})
 		settle()
 		easier := func(s *choristerv1alpha1.ChoApplicationSpec) {
@@ -461,7 +462,7 @@ var _ = Describe("Approval of what an application opens", func() {
 			counts := opening.InForce(shop).Spec
 			Expect(counts.Policy.Promotion).To(Equal(choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}, RequireSecurityScan: true}))
 			Expect(counts.Policy.Compliance).To(Equal("regulated"))
-			Expect(counts.Domains[1].Sensitivity).To(Equal("restricted"))
+			Expect(counts.Domains[1].Sensitivity).To(Equal(restricted))
 		}
 		holds()
 		refused := actions("InForceRefused")
@@ -627,7 +628,7 @@ var _ = Describe("Approval of what an application opens", func() {
 	})
 
 	It("keeps a domain that leaves and comes back as sensitive as it was, until its namespace is gone", func() {
-		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[1].Sensitivity = "restricted" })
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[1].Sensitivity = restricted })
 		settle()
 		db := shop.Spec.Domains[1]
 		db.Sensitivity = "internal"
@@ -645,7 +646,7 @@ var _ = Describe("Approval of what an application opens", func() {
 		edit(ann, shop, comesBack)
 		settle()
 		Expect(namespace().UID).To(Equal(uid), "the same namespace, with everything in it")
-		Expect(opening.InForce(shop).Spec.Domains[1].Sensitivity).To(Equal("restricted"))
+		Expect(opening.InForce(shop).Spec.Domains[1].Sensitivity).To(Equal(restricted))
 		Expect(waiting(shop).Spec.Opens).To(HaveExactElements(HaveField("Text", ContainSubstring("goes down from restricted to internal"))))
 
 		By("waiting until chorister deleted the namespace, but it isn't gone")
@@ -656,7 +657,7 @@ var _ = Describe("Approval of what an application opens", func() {
 		again := shop.DeepCopy()
 		comesBack(&again.Spec)
 		Expect(writes(ann).Update(ctx, again, client.DryRunAll)).To(Succeed())
-		Expect(opening.InForce(again).Spec.Domains[1].Sensitivity).To(Equal("restricted"))
+		Expect(opening.InForce(again).Spec.Domains[1].Sensitivity).To(Equal(restricted))
 
 		By("waiting until it is gone")
 		ns.Spec.Finalizers = nil

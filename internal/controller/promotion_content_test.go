@@ -1312,12 +1312,14 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(failure()).To(ContainSubstring("ask again"))
 	})
 
-	// change edits the application without telling the audit log.
+	// change edits the application without telling the audit log. Easier rules count once somebody else
+	// approved them, so it does that too.
 	change := func(edit func()) {
 		GinkgoHelper()
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 		edit()
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 	}
 	waits := func() {
 		GinkgoHelper()
