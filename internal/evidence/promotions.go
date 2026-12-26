@@ -34,9 +34,11 @@ const (
 	ownApproval = "An approval takes a person who neither asked for the promotion nor is on record as having changed the sandbox since the last one from it: chorister refuses any other now."
 
 	editorsColumn = "Changed the sandbox"
-	editorsLine   = "\"" + editorsColumn + "\" has everybody who did since the last promotion from it was complete, as chorister had it on record when somebody asked. " +
-		"\"" + choristerv1alpha1.UnknownEditor + "\" is somebody whom it didn't see, because its webhooks were off.\n"
-	notNoted = "not on record"
+	editorsLine   = "\"" + editorsColumn + "\" has everybody who did since it was made, or since the last promotion from it was complete, as the request itself names them. " +
+		"The authors named below for each request are the same people as the audit log has them, with what they did. " +
+		"A change counts even if it was undone again, so a request can name somebody whose change it no longer has. " +
+		"\"" + choristerv1alpha1.UnknownEditor + "\" is somebody whom chorister didn't see, because its webhooks were off.\n"
+	notNoted = "the request doesn't say, see its authors below"
 )
 
 // approverCheck is what an event says about whether chorister looked at who changed the sandbox.

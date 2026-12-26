@@ -18,8 +18,10 @@ package evidence
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -186,12 +188,16 @@ func (s *summary) sayRefused(first uint64) {
 		}
 		said := fmt.Sprintf("In application %s, nothing trustworthy said any more at %s (event %d) what was approved. chorister closed all of its ways then, and ",
 			text(e.Application), at(e.Timestamp), e.Seq)
+		held := "hold since then"
+		if l.over != nil {
+			held = "held from then on"
+		}
 		if rules, err := opening.Parse(e.Details["inForce"]); err != nil {
-			said += "the event doesn't show which rules hold since"
+			said += "the event doesn't show which rules " + held
 		} else if rules, strictest := rulesText(rules); strictest {
-			said += "the strictest rules hold since: " + text(rules)
+			said += "the strictest rules " + held + ": " + text(rules)
 		} else {
-			said += "these rules hold since: " + text(rules)
+			said += "these rules " + held + ": " + text(rules)
 		}
 		what := text(strings.Join(l.what, "; "))
 		switch over := l.over; {
@@ -211,12 +217,52 @@ func (s *summary) sayRefused(first uint64) {
 		default:
 			said += fmt.Sprintf(". They held until %s (event %d), when it happened again", at(over.Timestamp), over.Seq)
 		}
+		if why := s.whyRefused(e); why != "" {
+			said += ". " + why
+		}
 		items = append(items, said)
 	}
 	if len(items) > 0 {
-		s.line("When what was approved counted no more:\n")
+		s.line("**When what was approved counted no more**: chorister keeps in the status of the application what was approved, under a seal that only chorister can make. " +
+			"If no seal fits, nobody can rely on it: somebody changed it or took it out, or the key for the seals was lost, or a new version of chorister seals more than the old one did. " +
+			"chorister then closes all links and asks for the approval of everything again.\n")
 		s.list(items)
 	}
+}
+
+var keyMade = regexp.MustCompile(`the key for the seals was lost\. The key was new then, made at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC`)
+
+// whyRefused says what the log knows about the reason why no seal fitted at e, which is about an application. chorister
+// itself only knows that a new key can be the reason, or a new version.
+func (s *summary) whyRefused(e *audit.Record) string {
+	var sealed, updated *audit.Record
+	records := append(s.c.log.EarlierRecords(), s.c.log.Records()...)
+	for i := range records {
+		a := &records[i]
+		switch {
+		case a.Seq == 0 || a.Seq >= e.Seq:
+		case a.Application == e.Application && (a.Action == actionInForce || a.Action == actionInForceRefused):
+			sealed, updated = a, nil
+		case strings.HasPrefix(a.Details["reason"], "this is another version of chorister"):
+			updated = a
+		}
+	}
+	if sealed == nil {
+		return ""
+	}
+	key := keyMade.FindStringSubmatch(e.Details["reason"])
+	lost := false
+	if key != nil {
+		made, err := time.Parse(time.DateTime, key[1])
+		lost = err != nil || !sealed.Timestamp.After(made)
+	}
+	switch {
+	case updated != nil:
+		return fmt.Sprintf("chorister was another version since %s (event %d), which can be the reason. Then it was the same for every application", at(updated.Timestamp), updated.Seq)
+	case key != nil && !lost:
+		return fmt.Sprintf("A lost key isn't the reason here: chorister sealed what was approved with the new key already, at %s (event %d). So somebody changed that or took it out, or changed the application while the webhooks were off", at(sealed.Timestamp), sealed.Seq)
+	}
+	return ""
 }
 
 // sayReplaced lists the links that closed because another application has the name of the one they were approved for.

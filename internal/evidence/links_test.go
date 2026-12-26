@@ -24,6 +24,7 @@ import (
 
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 )
 
 // spec is an application as the audit log shows it: what its domains and links say.
@@ -247,4 +248,24 @@ func TestADifferenceIsAboutTheLinkThatItNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A database that is offered at the port of something else opens nothing, but the approval of it is on record. The bundle
+// said that whoever declared it had used chorister's own account, because it looked for the offer of a program.
+func TestWhoDeclaredADatabaseAtAnotherPort(t *testing.T) {
+	const reads = `{"name":"web","consumes":[{"domain":"data","services":["ledger"],"port":8080}]}`
+	const sells = `{"name":"data","supplies":{"services":["ledger"],"port":8080,"databases":[{"name":"ledger","access":"write"}]}}`
+	expectText(t, linksOf(t, 200, logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone+","+dataAlone, "")),
+		logged(ada, actionApplicationChanged, appShop, "spec", spec(reads+","+sells, "")), logged(edits.Controller, actionInForce, appShop, "approvedBy", "ben@example.com", "request", "r")),
+		[]string{"| by ada@example.com at 2025-03-02 12:00:00 (event 2) | by ben@example.com"}, []string{"chorister's own account"})
+}
+
+// A link that closed and was approved again has a line for each time. The top must not count these as so many links.
+func TestTheTopCountsLinksAndHowOftenTheyOpened(t *testing.T) {
+	both := spec(webReads+","+dataWrite, "")
+	log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop, "spec", both), inForce("a"), logged("unknown", actionInForceRefused, appShop), inForce("b"),
+		logged(ada, actionApplicationChanged, appShop, "spec", spec(webAlone+","+dataAlone, "")), logged(ada, actionApplicationChanged, appShop, "spec", both), inForce("c"))
+	s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
+	s.sayChanges()
+	expectText(t, s.String(), []string{"in the period: 1 link, opened 3 times in all (1 ended because somebody took it back or changed it; 1 ended because chorister closed it: what was approved counted no more; 1 not taken back). "}, nil)
 }

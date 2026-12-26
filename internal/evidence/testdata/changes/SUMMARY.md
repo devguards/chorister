@@ -11,7 +11,7 @@ How often chorister looks: while it runs, it compares what is open with what is 
 
 What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period. Nor who read a Secret (the login of a database, for instance) or used `kubectl exec`: look for that in the audit log of the Kubernetes API server, if it is on.
 
-Links between domains that were opened or taken back in the period: 2 links, 1 of them taken back or changed. The table of links in part 2 says by whom and when.
+Links between domains that were opened or taken back in the period: 2 links (1 ended because somebody took it back or changed it; 1 not taken back). The table of links in part 2 says by whom and when.
 
 **1 request waits for approval now**, and what is asked for is closed until then. Part 2 says what it is and who asked.
 
@@ -119,7 +119,11 @@ To know when reading this:
 
 ### Links opened or taken back in the period
 
-**A link opens only after somebody else approved it**, who has a role for that and changed nothing in the application since the last approval. Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one request is about both. A link between two applications needs an approval in both, which can be of the same person. Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way. What chorister can't tell: whether two accounts belong to one person, and who wrote what a service account declared, for example from Git. The right to change an application comes from an administrator of the cluster, not from chorister, and this bundle doesn't show who has it. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.
+**A link opens only after somebody else approved it**, who has a role for that and changed nothing in the application since the last approval. Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one request is about both. A link between two applications needs an approval in both, which can be of the same person.
+
+Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way.
+
+What chorister can't tell: whether two accounts belong to one person, and who wrote what a service account declared, for example from Git. The right to change an application comes from an administrator of the cluster, not from chorister, and this bundle doesn't show who has it. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.
 
 From `audit-log.json` alone, so links that are gone today are here too. A link is there while both sides declare it and that is approved: one domain asks for something, and the other one offers it.
 
@@ -154,9 +158,7 @@ Each request is compared with the audit log: who asked, who approved in which ro
 | 2026-12-26 05:52:02 | reports | erin@example.com (event 19) | erin@example.com | approved by olga@example.com (org-admin) at 2026-12-26 05:52:03 (event 20) | Completed | ChoCompute/web registry.example.com/web:2@sha256:222222222222 | bank-reports-first |
 | 2026-12-26 05:52:05 | payments | dana@example.com (event 26) | dana@example.com, erin@example.com | approved by olga@example.com (org-admin) at 2026-12-26 05:52:05 (event 27) | Completed | ChoCompute/api registry.example.com/api:3@sha256:333333333333; ChoDatabase/ledger | bank-payments-second |
 
-"Changed the sandbox" has everybody who did since the last promotion from it was complete, as chorister had it on record when somebody asked. "unknown" is somebody whom it didn't see, because its webhooks were off.
-
-The authors of a request are those who changed what it copies in the sandbox, since the sandbox was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
+"Changed the sandbox" has everybody who did since it was made, or since the last promotion from it was complete, as the request itself names them. The authors named below for each request are the same people as the audit log has them, with what they did. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
 
 Other programs could change what these people wrote before it was stored, with these mutating webhooks or policies: mutating-webhook-configuration (5 events from 11 to 25). chorister can't tell whether they did, so what they changed has the name of the person here.
 
@@ -309,6 +311,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 27 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 28 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

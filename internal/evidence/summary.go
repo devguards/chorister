@@ -65,6 +65,8 @@ type summary struct {
 	differences []*difference
 	// strays are the network policies of others, those that are gone too.
 	strays []stray
+	// notes are what lines of the table of links have in common.
+	notes []string
 }
 
 // render makes the summary from the other files and nothing else, so that anybody can
@@ -510,6 +512,9 @@ func (s *summary) promotionSection() {
 		state := text(p.Status.Phase)
 		if c := meta.FindStatusCondition(p.Status.Conditions, choristerv1alpha1.PromotionReplaced); c != nil && p.Status.Phase == c.Type {
 			state += ". " + text(c.Message)
+		}
+		if failed := whyFailed(p); failed != "" {
+			state += ". The reason: " + text(failed)
 		}
 		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy),
 			text(cmp.Or(editors, notNoted)), strings.Join(decided, "; "), state, texts(what), text(p.Name)})

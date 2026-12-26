@@ -60,7 +60,7 @@ func TestWhoApprovedAPromotionChangedNothingOfIt(t *testing.T) {
 			[]string{start + "1. **For 1 of them chorister doesn't know everybody who changed the sandbox**, because its webhooks were off, so whoever approved can be one of them. **1 of them has a remark"}, []string{"chorister checked"}},
 		"from before the check": {200, []audit.Event{event(dana, requested, ""), approves(ben, "", "")},
 			[]string{start + "1. **For 1 of them the events don't show whether chorister looked at who changed the sandbox**, as it does now. None has a remark",
-				"(event 2) | not on record | approved by"}, []string{"chorister checked"}},
+				"(event 2) | the request doesn't say, see its authors below | approved by"}, []string{"chorister checked"}},
 		"asked for before the check, and approved after it": {200, []audit.Event{event(dana, requested, ""), approves(ben, "nobody", "")},
 			[]string{start + "1. **For 1 of them the events don't show"}, []string{"chorister checked"}},
 		"asked for before the period": {99, []audit.Event{event(dana, requested, bob), approves(ben, bob, "")},
@@ -116,4 +116,14 @@ func TestAnEventSaysThatNobodyChangedTheSandbox(t *testing.T) {
 	if got := content.Details()[choristerv1alpha1.EditorsDetail]; got != "nobody" {
 		t.Errorf("the event has the editors %q", got)
 	}
+}
+
+// That a promotion failed says little without the reason, and two of them in a row look like something hidden.
+func TestAPromotionThatFailedSaysWhy(t *testing.T) {
+	s := newSummary(&Manifest{Application: shop}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Status: choristerv1alpha1.ChoPromotionRequestStatus{
+		Phase:      choristerv1alpha1.PromotionFailed,
+		Conditions: []metav1.Condition{{Type: choristerv1alpha1.PromotionFailed, Status: metav1.ConditionTrue, Message: "host pay.example isn't allowed"}},
+	}}}})
+	s.promotionSection()
+	expectText(t, s.String(), []string{"| Failed. The reason: host pay.example isn't allowed |"}, nil)
 }

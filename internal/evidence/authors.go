@@ -251,9 +251,6 @@ func (s *summary) authorSection(about *aboutRequests) {
 		about.add(nameIn(a.request.asked), text("Authors: "+strings.Join(parts, "; ")))
 	}
 	if len(all) > 0 {
-		s.line("The authors of a request are those who changed what it copies in the sandbox, since the sandbox was made or since the last promotion from it that was complete when they were asked for. " +
-			"A change counts even if it was undone again, so a request can name somebody whose change it no longer has. " +
-			"\"unknown\" is somebody whom chorister didn't see, because its webhooks were off.\n")
 		if slices.ContainsFunc(all, func(a *authorship) bool {
 			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == edits.Controller })
 		}) {

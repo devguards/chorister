@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -521,6 +522,7 @@ func (s *summary) findingsSection() {
 	}
 	part(now, f.holds)
 	part("Wrong for a while in the period, and over, the worst first:", f.ended)
+	s.sayNewKeys(f)
 	part("Allowed, but look at it:", f.allowed)
 	paths, rest := []finding{}, []finding{}
 	for _, one := range f.unknown {
@@ -555,6 +557,27 @@ var abouts = map[rank]string{
 	vulnerable:   "vulnerabilities",
 	checkFailed:  "checks",
 	changeFailed: "other changes",
+}
+
+// sayNewKeys says which findings can have one cause: chorister recognises nothing that it sealed with a key that is gone.
+func (s *summary) sayNewKeys(f *findings) {
+	var made []string
+	for _, all := range [][]finding{f.holds, f.ended} {
+		for i := range all {
+			for _, one := range append(slices.Clone(all[i].times), all[i]) {
+				if key := keyMade.FindStringSubmatch(one.detail); key != nil && !slices.Contains(made, key[1]) {
+					made = append(made, key[1])
+				}
+			}
+		}
+	}
+	if len(made) == 0 {
+		return
+	}
+	slices.Sort(made)
+	s.line("**A new key for the seals, made at %s, can be the one reason for several of these lines**: those about the audit log, records and notes that did not come from chorister, and what was approved, right after that time. "+
+		"chorister makes a new key if the Secret chorister-seal-key is gone, and then recognises nothing that it sealed before. That looks the same as if somebody forged it, so it counts for nothing. "+
+		"Who deleted that Secret, only the log of the Kubernetes API server can say.\n", strings.Join(made, " and at "))
 }
 
 // sayEarlier says how much was over before the application was made. The lines themselves would bury what
@@ -1311,7 +1334,14 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.detail = fmt.Sprintf("in the name of %s in request %s, which ended as failed. The reason: %s", e.Details["named"], name, e.Details["reason"])
 		case actionInForceRefused:
 			found.title = "Nothing trustworthy said any more what was approved in an application"
-			found.detail = fmt.Sprintf("The status of %s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], strings.TrimSuffix(e.Details["reason"], "."))
+			claims := e.Details["claims"]
+			if strings.HasPrefix(claims, "{") {
+				claims = "what \"claims\" has in the event" // It can be the whole application.
+			}
+			found.detail = fmt.Sprintf("The status of %s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, claims, strings.TrimSuffix(e.Details["reason"], "."))
+			if why := s.whyRefused(e); why != "" {
+				found.detail += ". " + why
+			}
 			if mine {
 				found.detail += ". Part 2 says which rules held after that, and who approved easier ones"
 				found.look = []string{"part 2"}
@@ -1734,7 +1764,7 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 	if client := e.detail("client"); client != "" {
 		one.detail += ". Changed with " + client
 	}
-	one.about, one.advice = []string{title}, advice+". "+whoDidIt
+	one.advice = advice + ". " + whoDidIt // Without what it is about, together says what the first was.
 	e.asTold(&one)
 	if e.first != nil && e.first.Details["from"] == "" && e.first.Details["reason"] != "" {
 		one.noStart = true
@@ -2154,6 +2184,14 @@ func scannedAt(r *choristerv1alpha1.ChoVulnerabilityReport) time.Time {
 	return r.Status.ScannedAt.Time
 }
 
+// whyFailed returns what chorister said when a promotion failed.
+func whyFailed(p *choristerv1alpha1.ChoPromotionRequest) string {
+	if c := meta.FindStatusCondition(p.Status.Conditions, choristerv1alpha1.PromotionFailed); c != nil && c.Status == metav1.ConditionTrue && p.Status.Phase == c.Type {
+		return c.Message
+	}
+	return ""
+}
+
 // findFailures finds promotions that failed. One that got through later ends that.
 func (s *summary) findFailures(f *findings) {
 	for i := range s.c.promotions {
@@ -2162,12 +2200,15 @@ func (s *summary) findFailures(f *findings) {
 			continue
 		}
 		found := finding{rank: changeFailed, title: "A change to production failed", from: p.CreationTimestamp.Time,
-			detail: fmt.Sprintf("request %s for domain %s", p.Name, p.Spec.Domain), look: []string{"part 3"}, about: []string{"request " + p.Name}}
+			detail: fmt.Sprintf("request %s for domain %s. Part 3 has the reason", p.Name, p.Spec.Domain), look: []string{"part 3"}, about: []string{"request " + p.Name}}
 		for j := range s.c.promotions {
 			if q := &s.c.promotions[j]; q.Spec.Domain == p.Spec.Domain && q.Status.Phase == choristerv1alpha1.PromotionCompleted &&
 				q.CreationTimestamp.After(p.CreationTimestamp.Time) && (found.until.IsZero() || q.CreationTimestamp.Time.Before(found.until)) {
 				found.until = q.CreationTimestamp.Time
 			}
+		}
+		if !found.until.IsZero() {
+			found.detail += ". It counts as over since somebody asked for the next one for this domain that got through"
 		}
 		f.add(found)
 	}

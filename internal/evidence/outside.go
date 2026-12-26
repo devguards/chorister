@@ -105,7 +105,7 @@ func whyOpen(e *audit.Record) string {
 	case promotion != "":
 		return fmt.Sprintf("by promotion %s, which %s asked for and %s approved, %s", text(promotion), text(e.Details["requestedBy"]), text(e.Details["approvedBy"]), when)
 	case e.Action == actionPathsChanged:
-		return when + ", because the application or the ChoNetwork changed. Who changed it is in the events before"
+		return when + ", because the application or the ChoNetwork changed. Who changed it is in an event next to this one"
 	}
 	return when + ". chorister did it, and the event names no promotion"
 }
@@ -145,11 +145,11 @@ func (s *summary) outside(first uint64) {
 		for _, a := range order {
 			what := text(strings.Join(approved[a], "; "))
 			if a == nil {
-				said = append(said, fmt.Sprintf("Who approved in the application that %s, the events here don't say", what))
+				said = append(said, fmt.Sprintf("The events here don't say who approved this in the application: %s", what))
 				continue
 			}
-			said = append(said, fmt.Sprintf("That %s was approved in the application by %s with request %s at %s (event %d)",
-				what, text(a.Details["approvedBy"]), text(a.Details[ofRequest]), at(a.Timestamp), a.Seq))
+			said = append(said, fmt.Sprintf("In the application, %s approved this with request %s at %s (event %d): %s",
+				text(a.Details["approvedBy"]), text(a.Details[ofRequest]), at(a.Timestamp), a.Seq, what))
 		}
 		items = append(items, strings.Join(said, ". "))
 	})

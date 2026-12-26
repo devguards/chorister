@@ -442,9 +442,7 @@ func (a applications) links(application string) (asks []ask, ways []way) {
 			for _, service := range p.Services {
 				to := place{app.Name, p.Supplier}
 				w := way{ask: ask{place{app.Name, p.Consumer}, to, p.Compute, service, p.Port}, kind: p.Kind}
-				if p.Kind == compiler.KindDatabase {
-					w.writes = a.writable(to, []string{service})
-				}
+				w.writes = a.writable(to, []string{service}) // Also at a port that isn't the one of the database, to find its offer.
 				declared(w)
 			}
 		}
@@ -639,6 +637,9 @@ func (s *summary) approvedBy(l *link) string {
 	all := make([]string, 0, len(l.approved))
 	for _, e := range l.approved {
 		who, remarks := s.approversOf(e)
+		if remarks != "" {
+			remarks = fmt.Sprintf("See note %d below the table", s.note(remarks))
+		}
 		said := fmt.Sprintf("by %s with request %s of application %s at %s (event %d)", who, text(e.Details["request"]), text(e.Application), at(e.Timestamp), e.Seq)
 		if remarks != "" {
 			said += ". " + remarks
@@ -841,11 +842,7 @@ func (s *summary) sayChanges() {
 	changed, _ := s.inPeriod(s.linkHistory())
 	said := "none"
 	if len(changed) > 0 {
-		said = number(len(changed), "link", "links")
-		if back := len(slices.DeleteFunc(slices.Clone(changed), func(w *link) bool { return w.ended == nil })); back > 0 {
-			said += fmt.Sprintf(", %d of them taken back or changed", back)
-		}
-		said += ". The table of links in part 2 says by whom and when"
+		said = sayTimes(changed) + ". The table of links in part 2 says by whom and when"
 	}
 	s.line("Links between domains that were opened or taken back in the period: %s.\n", said)
 	if waits := len(s.waits()); waits > 0 {
@@ -853,6 +850,47 @@ func (s *summary) sayChanges() {
 	}
 	s.sayRemarks()
 	s.sayPromotionApprovals()
+}
+
+// sayTimes counts links, and how each time ended that one was open: one that closed and was approved again has a line
+// for each time.
+func sayTimes(changed []*link) string {
+	links := map[ask]bool{}
+	var back, closed, lasting int
+	for _, w := range changed {
+		links[w.ask] = true
+		switch {
+		case w.ended == nil:
+			lasting++
+		case w.ended.Action == actionInForceRefused || w.ended.Action == actionOtherReplaced:
+			closed++
+		default:
+			back++
+		}
+	}
+	said := number(len(links), "link", "links")
+	if len(changed) > len(links) {
+		said += fmt.Sprintf(", opened %d times in all", len(changed))
+	}
+	var ends []string
+	for _, one := range []struct {
+		n    int
+		what string
+	}{{back, "ended because somebody took it back or changed it"}, {closed, "ended because chorister closed it: what was approved counted no more"}, {lasting, "not taken back"}} {
+		if one.n > 0 {
+			ends = append(ends, fmt.Sprintf("%d %s", one.n, one.what))
+		}
+	}
+	return said + " (" + strings.Join(ends, "; ") + ")"
+}
+
+// note keeps something that lines of a table have in common, and returns the number that they name it by.
+func (s *summary) note(about string) int {
+	if at := slices.Index(s.notes, about); at >= 0 {
+		return at + 1
+	}
+	s.notes = append(s.notes, about)
+	return len(s.notes)
 }
 
 // linkApproval is said wherever the bundle says how production changes.
@@ -863,8 +901,8 @@ func (s *summary) sayApproval() {
 	s.line("**A link opens only after somebody else approved it**, who has a role for that and changed nothing in the application since the last approval. " +
 		"Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. " +
 		"Both sides of a link between two domains of this application are in the same object, so one request is about both. " +
-		"A link between two applications needs an approval in both, which can be of the same person. " +
-		"Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way. " +
+		"A link between two applications needs an approval in both, which can be of the same person.\n\n" +
+		"Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way.\n\n" +
 		"What chorister can't tell: whether two accounts belong to one person, and who wrote what a service account declared, for example from Git. " +
 		"The right to change an application comes from an administrator of the cluster, not from chorister, and this bundle doesn't show who has it. " +
 		"A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.\n")
@@ -896,6 +934,13 @@ func (s *summary) linksSection() {
 	}
 	if len(rows) > 0 {
 		s.table([]string{"From", "To", "Declared", "Approved", "Taken back", "Open at most"}, rows)
+		if len(s.notes) > 0 {
+			s.line("Notes to the table. The generation of an application is the number of its version: Kubernetes counts up when somebody changes what it declares.\n")
+			for i, note := range s.notes {
+				s.line("%d. %s", i+1, note)
+			}
+			s.line("")
+		}
 	} else {
 		s.line("No link was opened or taken back.\n")
 	}

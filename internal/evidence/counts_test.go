@@ -64,7 +64,7 @@ func TestTheRemarkStandsBesideTheApprover(t *testing.T) {
 		"in force": {nil, []audit.Event{declared, asked, about(ben, actionOpeningApproved, "remarks", remark), about(eve, actionOpeningApproved),
 			about("chorister", actionInForce, "approvedBy", ben+", "+eve, "writtenBy", dana, "remarks", raised+" "+remark)},
 			[]string{"Approvals of what the application opens, given in the period: 2. **1 of them has a remark about the approver**",
-				"| by " + beside + ", Smith, Eve with request shop-opens-1 of application shop at 2025-03-05 12:00:00 (event 5). " + raised + " |"}, nil},
+				"| by " + beside + ", Smith, Eve with request shop-opens-1 of application shop at 2025-03-05 12:00:00 (event 5). See note 1 below the table |", "\n1. " + raised + "\n"}, nil},
 		"not enough yet": {nil, []audit.Event{declared, asked, about(ben, actionOpeningApproved, "remarks", remark)},
 			[]string{"**1 of them has a remark", "Approved by " + beside + " at 2025-03-03 12:00:00 (event 3), which isn't enough"}, nil},
 		"no remark": {nil, []audit.Event{declared, asked, about(ben, actionOpeningApproved), about("chorister", actionInForce, "approvedBy", ben)},
@@ -138,8 +138,9 @@ func TestTheStrictestRulesHoldAfterARefusal(t *testing.T) {
 	}
 	restricted := strings.NewReplacer(`"web"`, `"web","sensitivity":"restricted"`, `{"name":"data"`, `{"name":"data","sensitivity":"restricted"`)
 	const easier = "1 instead of 2 people have to approve what changes in shop; promotions in shop don't wait for a scan of their images any more; everybody with the role developer can approve what changes in shop"
-	const holds = "- In application shop, nothing trustworthy said any more at 2025-03-05 12:00:00 (event 5) what was approved. chorister closed all of its ways then, and the strictest rules hold since: " +
+	const holds = "- In application shop, nothing trustworthy said any more at 2025-03-05 12:00:00 (event 5) what was approved. chorister closed all of its ways then, and the strictest rules hold since then: " +
 		"2 approvals for each domain, by somebody with one of these roles: org-admin; a scan before each promotion; compliance regulated; restricted: web, data. "
+	held := strings.Replace(holds, "hold since then", "held from then on", 1)
 	about := func(actor, action, request string, details ...string) audit.Event {
 		return logged(actor, action, appShop, append([]string{"request", request}, details...)...)
 	}
@@ -169,11 +170,11 @@ func TestTheStrictestRulesHoldAfterARefusal(t *testing.T) {
 			"chorister closed it at 2025-03-05 12:00:00 (event 5)"}, wrong},
 		"the application asks for nothing easier": {200, []audit.Event{declaresStrict}, []string{holds + "Nobody has approved easier ones since then, and the application asks for none"}, wrong},
 		"two approved easier ones": {200, append(asksAgain, approves("2 of org-admin, for each domain", cleo, dora)...),
-			[]string{holds + "They held until 2025-03-11 12:00:00 (event 11). Then cleo@example.com, dora@example.com had approved easier ones with request shop-opens-2, by the rules \"2 of org-admin, for each domain\": the compliance of shop goes down from regulated to standard; " + easier,
+			[]string{held + "They held until 2025-03-11 12:00:00 (event 11). Then cleo@example.com, dora@example.com had approved easier ones with request shop-opens-2, by the rules \"2 of org-admin, for each domain\": the compliance of shop goes down from regulated to standard; " + easier,
 				"| by cleo@example.com, dora@example.com with request shop-opens-2 of application shop at 2025-03-11 12:00:00 (event 11) | no | since 2025-03-11 12:00:00",
 				"Part 2 says which rules held after that"}, append(wrong, "Nobody has approved")},
 		"one alone approved them": {200, append(asksAgain, approves("2 of org-admin, for each domain", cleo)...), []string{"the log has 1 approval of 2 that it took"}, nil},
-		"again":                   {200, []audit.Event{begins[4]}, []string{holds + "They held until 2025-03-06 12:00:00 (event 6), when it happened again", "said any more at 2025-03-06 12:00:00 (event 6)"}, wrong},
+		"again":                   {200, []audit.Event{begins[4]}, []string{held + "They held until 2025-03-06 12:00:00 (event 6), when it happened again", "said any more at 2025-03-06 12:00:00 (event 6)"}, wrong},
 		"they hold since before the period, and the application declares them": {93, append(asksAgain[:1:1], logged(ada, "NothingElse", appShop), logged(ada, "NothingElse", appShop), asksAgain[1], asksAgain[2]),
 			[]string{holds + "Nobody has approved easier ones since then. These wait"}, wrong},
 		"over before the period": {86, append(append(asksAgain, approves("2 of org-admin", cleo, dora)...), logged(ada, "NothingElse", appShop), logged(ada, "NothingElse", appShop), logged(ada, "NothingElse", appShop)),
@@ -182,6 +183,36 @@ func TestTheStrictestRulesHoldAfterARefusal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			log := chainOf(t, test.days, append(begins[:5:5], test.later...)...)
 			log.Earlier = stillOpen(log, shop, nil)
+			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
+			s.findingsSection()
+			s.linksSection()
+			expectText(t, s.String(), test.want, test.never)
+		})
+	}
+}
+
+// A reader wants to know why nothing trustworthy said any more what was approved: chorister alone can't tell a forgery
+// from a key that is gone or from a new version, but the log around it can say which of them it wasn't.
+func TestWhyNoSealFitted(t *testing.T) {
+	refused := func(claims, made string) audit.Event {
+		return logged("unknown", actionInForceRefused, appShop, "claims", claims,
+			"reason", "none fits here, or the key for the seals was lost. The key was new then, made at "+made+" UTC, and what chorister sealed before that looks the same")
+	}
+	const newKey, notTheKey, newVersion = "**A new key for the seals, made at 2025-03-02 18:00:00, can be the one reason", "A lost key isn't the reason here: chorister sealed what was approved with the new key already, at 2025-03-02 12:00:00 (event 2)",
+		"chorister was another version since 2025-03-03 12:00:00 (event 3), which can be the reason"
+	made := logged(dana, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, ""))
+	update := logged("unknown", "SchemasUpdated", "ChoCluster/default", "reason", "this is another version of chorister, with other rules")
+	for name, test := range map[string]struct {
+		events      []audit.Event
+		want, never []string
+	}{
+		"the key was lost":   {[]audit.Event{made, inForce("a"), refused("all of it", "2025-03-02 18:00:00")}, []string{newKey, "this is approved: all of it"}, []string{notTheKey, "another version since"}},
+		"sealed with it":     {[]audit.Event{made, inForce("a"), refused(`{"domains":[{"name":"web"}]}`, "2025-03-02 06:00:00")}, []string{notTheKey, `this is approved: what "claims" has in the event`}, []string{`{"domains"`, "another version since"}},
+		"a new version":      {[]audit.Event{made, inForce("a"), update, refused("all of it", "2025-03-02 06:00:00")}, []string{newVersion}, []string{notTheKey}},
+		"an update long ago": {[]audit.Event{update, made, inForce("a"), refused("all of it", "2025-03-01 06:00:00")}, []string{"A lost key isn't the reason"}, []string{"another version since"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := chainOf(t, 200, test.events...)
 			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
 			s.findingsSection()
 			s.linksSection()
