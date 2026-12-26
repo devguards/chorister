@@ -227,3 +227,38 @@ func TestDomainThatComesBackIsAsSensitiveAsBefore(t *testing.T) {
 		t.Errorf("db was confidential and is now %s, and what waits is %v", InForce(app).Spec.Domains[1].Sensitivity, missing)
 	}
 }
+
+// Who approves a new service has to read who gets it, because most of them aren't asked again.
+func TestApproverReadsWhoGetsIn(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	for name, test := range map[string]struct {
+		change func(*v1.ChoApplicationSpec)
+		says   []string
+	}{
+		"new service": {func(s *v1.ChoApplicationSpec) {
+			s.Domains[1].Supplies.Services = append(s.Domains[1].Supplies.Services, "admin")
+		}, []string{"may reach admin in shop/db", "None declares it now", "needs an approval for itself only", "for other applications too: bank/x."}},
+		"other port": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Port = 22 },
+			[]string{"may reach main, rest in shop/db", "Those that declare it now: shop/web.", "too: bank/x."}},
+		"nobody else": {func(s *v1.ChoApplicationSpec) {
+			s.Domains[0].Supplies = &v1.SupplySpec{Services: []string{"x"}, Port: 1}
+		}, []string{"may reach x in shop/web, on port 1 if it is a ChoCompute. None declares it now. One that declares it later needs an approval for itself only"}},
+		"write": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Databases[0].Access = "write" }, []string{"Those let in now: shop/web, bank/x"}},
+		"consumer": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Consumers[0].Domain = "y" },
+			[]string{"bank/y, of another application, may reach all that shop/db supplies (main, rest)"}},
+		"link": {func(s *v1.ChoApplicationSpec) { s.Links[0].Target = "farm" }, []string{"also what farm adds later"}},
+	} {
+		app := shop()
+		approve(t, app)
+		test.change(&app.Spec)
+		missing := Missing(app)
+		if len(missing) != 1 {
+			t.Fatalf("%s: %v", name, missing)
+		}
+		for _, says := range test.says {
+			if !strings.Contains(missing[0].Text, says) {
+				t.Errorf("%s: %q doesn't say %q", name, missing[0].Text, says)
+			}
+		}
+	}
+}

@@ -579,4 +579,19 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(opening.Missing(shop)).To(BeEmpty(), "this one is new")
 		Expect(opening.InForce(shop).Spec.Domains[1].Sensitivity).To(Equal("internal"))
 	})
+
+	It("tells the approver of a new service which other applications get it", func() {
+		opened()
+		edit(ann, bank, func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Domains[0].Supplies.Services = []string{"api", "vault"}
+		})
+		settle()
+		Expect(policies(bank.Name + "-api")).NotTo(ContainSubstring("vault"))
+		Expect(waiting(bank).Spec.Opens).To(HaveExactElements(HaveField("Text", ContainSubstring("It opens for other applications too: "+shop.Name+"/web."))))
+		Expect(approves(bob, bank)).To(Succeed())
+		settle()
+		Expect(policies(bank.Name + "-api")).To(ContainSubstring("vault"))
+		Expect(policies(shop.Name + "-web")).To(ContainSubstring("vault"))
+		Expect(requests(shop)).To(HaveLen(1), "nobody there is asked again")
+	})
 })

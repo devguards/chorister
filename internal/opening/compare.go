@@ -28,7 +28,7 @@ import (
 // both returns what is in wanted and in approved, and what wanted has beyond that. The same test
 // decides about both, so nothing can stay closed without anybody being asked. app is for the text.
 func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Opening) {
-	c := &comparison{app: app}
+	c := &comparison{app: app, wanted: wanted}
 	counts := Content{Policy: c.policy(wanted.Policy, approved.Policy)}
 	known := slices.Concat(approved.Domains, approved.Left)
 	for _, d := range wanted.Domains {
@@ -49,6 +49,7 @@ func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Op
 
 type comparison struct {
 	app     string
+	wanted  Content
 	missing []choristerv1alpha1.Opening
 }
 
@@ -219,6 +220,23 @@ func (c *comparison) consume(domain string, wanted choristerv1alpha1.ConsumeRef,
 	return counts
 }
 
+// reach returns the domains of the application that declare one of services, which domain supplies, and
+// those of other applications that the domain lets in. Whether these have a link, the application
+// doesn't know.
+func (c *comparison) reach(domain string, supplies *choristerv1alpha1.SupplySpec, services ...string) (inside, outside []string) {
+	for _, d := range c.wanted.Domains {
+		if slices.ContainsFunc(d.Consumes, func(consume choristerv1alpha1.ConsumeRef) bool {
+			return consume.Domain == domain && slices.ContainsFunc(consume.Services, func(s string) bool { return slices.Contains(services, s) })
+		}) {
+			inside = append(inside, c.app+"/"+d.Name)
+		}
+	}
+	for _, consumer := range supplies.Consumers {
+		outside = append(outside, consumer.Application+"/"+consumer.Domain)
+	}
+	return inside, outside
+}
+
 func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1.SupplySpec) *choristerv1alpha1.SupplySpec {
 	if wanted == nil {
 		return nil
@@ -240,14 +258,30 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 		return !known
 	})
 	if len(missing) > 0 {
-		c.add(domain, "other domains of %s that declare it may reach %s in %s/%s, on port %d if it is a ChoCompute", c.app, strings.Join(missing, ", "), c.app, domain, wanted.Port)
+		inside, outside := c.reach(domain, wanted, missing...)
+		text := fmt.Sprintf("other domains of %s that declare it may reach %s in %s/%s, on port %d if it is a ChoCompute", c.app, strings.Join(missing, ", "), c.app, domain, wanted.Port)
+		if len(inside) > 0 {
+			text += fmt.Sprintf(". Those that declare it now: %s", strings.Join(inside, ", "))
+		} else {
+			text += ". None declares it now"
+		}
+		text += ". One that declares it later needs an approval for itself only"
+		if len(outside) > 0 {
+			text += fmt.Sprintf(". It opens for other applications too: %s. A link reaches all that a domain supplies, so nobody there is asked again", strings.Join(outside, ", "))
+		}
+		c.add(domain, "%s", text)
 	}
 	for i := range counts.Databases {
 		db := &counts.Databases[i]
 		if db.Access == choristerv1alpha1.AccessWrite && !slices.ContainsFunc(approved.Databases, func(a choristerv1alpha1.SuppliedDatabase) bool {
 			return a.Name == db.Name && a.Access == choristerv1alpha1.AccessWrite
 		}) {
-			c.add(domain, "whoever reaches the database %s in %s/%s may change what is in it, not only read", db.Name, c.app, domain)
+			inside, outside := c.reach(domain, wanted, db.Name)
+			who := "nobody yet"
+			if all := append(inside, outside...); len(all) > 0 {
+				who = strings.Join(all, ", ")
+			}
+			c.add(domain, "whoever reaches the database %s in %s/%s may change what is in it, not only read. Those let in now: %s", db.Name, c.app, domain, who)
 			db.Access = choristerv1alpha1.AccessRead
 		}
 	}
@@ -255,8 +289,8 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 		if slices.Contains(approved.Consumers, consumer) {
 			return false
 		}
-		c.add(domain, "%s/%s, of another application, may reach what %s/%s supplies, once %s declares a link that somebody approved there",
-			consumer.Application, consumer.Domain, c.app, domain, consumer.Application)
+		c.add(domain, "%s/%s, of another application, may reach all that %s/%s supplies (%s), once %s declares a link that somebody approved there",
+			consumer.Application, consumer.Domain, c.app, domain, strings.Join(wanted.Services, ", "), consumer.Application)
 		return true
 	})
 	return counts
@@ -276,7 +310,8 @@ func (c *comparison) links(wanted, approved []choristerv1alpha1.LinkSpec) []chor
 			}
 			computes, missing, ok := users(link.Computes, before)
 			if len(missing) > 0 {
-				c.add(consumer, "%s may reach %s/%s on port %d, once %s lets it in too", c.who(consumer, missing), link.Target, link.TargetDomain, link.Port, link.Target)
+				c.add(consumer, "%s may reach %s/%s on port %d, once %s lets it in too. That is all that is supplied there, also what %s adds later",
+					c.who(consumer, missing), link.Target, link.TargetDomain, link.Port, link.Target, link.Target)
 			}
 			if !ok {
 				continue

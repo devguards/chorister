@@ -289,8 +289,9 @@ var _ = Describe("ChoApplication Webhook", func() {
 				And(ContainSubstring(`domain "web" has no ChoCompute yet`), ContainSubstring(`the way of "cart" stays closed`)),
 				ContainSubstring(`the way of "mail" stays closed`),
 				"waits for approval: cart in early/web may reach api in early/auth on port 80",
-				"waits for approval: other domains of early that declare it may reach api in early/auth, on port 80 if it is a ChoCompute",
-				"waits for approval: mail in early/web may reach bank/pay on port 80, once bank lets it in too",
+				"waits for approval: other domains of early that declare it may reach api in early/auth, on port 80 if it is a ChoCompute. "+
+					"Those that declare it now: early/web. One that declares it later needs an approval for itself only",
+				"waits for approval: mail in early/web may reach bank/pay on port 80, once bank lets it in too. That is all that is supplied there, also what bank adds later",
 				"until somebody else approves, production stays as it was. See who can: chorister requests --app early")
 			warnings, err := validator.ValidateCreate(ctx, app)
 			Expect(err).NotTo(HaveOccurred())
