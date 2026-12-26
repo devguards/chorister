@@ -40,6 +40,8 @@ import (
 type unborn struct {
 	// with is the SGBackup that it was to begin with.
 	with string
+	// from is the bucket with that backup, or empty if nobody knows it.
+	from string
 	// folder is where its files are in the bucket.
 	folder string
 	// claims are its volume claims, if chorister is sure that nothing ever ran in it.
@@ -163,7 +165,7 @@ func (content promotionContent) asRead(ctx context.Context, target client.Client
 			if err != nil {
 				return err
 			}
-			if !given && left != nil && (left.unread || left.doubt == "" && left.with != wantedBeginning(db)) {
+			if !given && left != nil && (left.unread || left.doubt == "" && !left.isWanted(db)) {
 				return &notAsRead{waits: true, message: fmt.Sprintf("The approvers read that ChoDatabase %s begins again, and chorister has to be sure first that it never began: %s. "+
 					"The promotion waits for that, and changes nothing before", db.Name, cmp.Or(left.doubt, "it looks again"))}
 			}
@@ -199,6 +201,13 @@ func wantedBeginning(db *choristerv1alpha1.ChoDatabase) string {
 	return restoredName(db)
 }
 
+// isWanted tells whether db, the database as somebody wants it, begins with the same backup. The same folder in another bucket is another one: somebody
+// copied it there, perhaps because the first bucket is lost.
+func (left *unborn) isWanted(db *choristerv1alpha1.ChoDatabase) bool {
+	in, _, err := compiler.RestoreFolder(db)
+	return left.with == wantedBeginning(db) && (left.from == "" || err != nil || left.from == in)
+}
+
 // neverBegan looks whether anything ever ran in db, a database in production, or returns nil if it is no question: it didn't begin with a
 // backup, or chorister saw it run with that.
 //
@@ -217,6 +226,11 @@ func neverBegan(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoD
 	if left.with == "" || db.Status.Restored != nil {
 		return nil, nil
 	}
+	began, err := sgBackupNow(ctx, c, client.ObjectKey{Namespace: db.Namespace, Name: left.with})
+	if err != nil {
+		return nil, err
+	}
+	left.from, _, _ = placeOf(began)
 	if left.doubt, err = ranOnce(ctx, c, db, cluster.(*unstructured.Unstructured)); err != nil || left.doubt != "" {
 		return left, err
 	}
@@ -355,6 +369,16 @@ func noTry(ctx context.Context, c client.Client, key client.ObjectKey, claims []
 	return "", nil
 }
 
+// sgBackupNow returns the SGBackup key, or an empty one if it isn't there.
+func sgBackupNow(ctx context.Context, c client.Client, key client.ObjectKey) (*unstructured.Unstructured, error) {
+	backup := &unstructured.Unstructured{}
+	backup.SetGroupVersionKind(sgBackupGVK)
+	if err := c.Get(ctx, key, backup); client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("read SGBackup %s: %w", key.Name, err)
+	}
+	return backup, nil
+}
+
 // placeOf returns where the backup that an SGBackup stands for is: its bucket with its endpoint, and its folder there. What isn't known is empty.
 func placeOf(backup *unstructured.Unstructured) (in, endpoint, folder string) {
 	storage := []string{"status", "sgBackupConfig", "storage", "s3Compatible"}
@@ -375,10 +399,9 @@ func sentFiles(ctx context.Context, c client.Client, with client.ObjectKey, fold
 	if in == nil || folder == "" {
 		return "nobody knows which folder in the bucket is its own", false, nil
 	}
-	began := &unstructured.Unstructured{}
-	began.SetGroupVersionKind(sgBackupGVK)
-	if err := c.Get(ctx, with, began); client.IgnoreNotFound(err) != nil {
-		return "", false, fmt.Errorf("read which bucket %s is in: %w", with.Name, err)
+	began, err := sgBackupNow(ctx, c, with)
+	if err != nil {
+		return "", false, err
 	}
 	switch name, endpoint, _ := placeOf(began); {
 	case name == "":

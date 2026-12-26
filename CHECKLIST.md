@@ -58,7 +58,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Nobody looked at a promotion that archives a database while it is being replaced** (its sandbox doesn't have the database any more). It doesn't wait, and no test covers it.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
-- [ ] **The SGBackup of an earlier try is used again** (seen in a test), also if it names another backup or bucket than the one that people approved.
 - [ ] **Going back to a certain time trusts the clock of the bucket, and takes a backup of which most files are gone** (seen in a test).
 - [ ] **Four conditions for beginning again have no test**: more than one backup folder is a doubt, the UID in the record of the application, the same beginning isn't
       deleted after the approval, and a request asks again if its approvers didn't see what goes.

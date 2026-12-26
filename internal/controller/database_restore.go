@@ -27,6 +27,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -188,7 +189,7 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	if err := r.Status().Patch(ctx, db, client.MergeFrom(before)); err != nil {
 		return err
 	}
-	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
+	if err := r.tellOf(ctx, backup); err != nil {
 		return fmt.Errorf("tell StackGres of the backup %s: %w", db.Spec.RestoreFrom, err)
 	}
 	from := map[string]any{"name": backup.GetName()}
@@ -196,6 +197,25 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 		from["pointInTimeRecovery"] = map[string]any{"restoreToTimestamp": at.UTC().Format(time.RFC3339)}
 	}
 	return unstructured.SetNestedField(own.Object, from, "spec", "initialData", "restore", "fromBackup")
+}
+
+// tellOf writes backup, an SGBackup, as it is here, also over one that has its name. An earlier try can have made that, and its name says neither which
+// backup it took for a certain time nor in which bucket. Only while there is no SGCluster that reads it.
+func (r *ChoDatabaseReconciler) tellOf(ctx context.Context, backup *unstructured.Unstructured) error {
+	err := r.Create(ctx, backup.DeepCopy())
+	if !errors.IsAlreadyExists(err) {
+		return err
+	}
+	there := &unstructured.Unstructured{}
+	there.SetGroupVersionKind(sgBackupGVK)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(backup), there); err != nil {
+		return err
+	}
+	if equality.Semantic.DeepEqual(there.Object["status"], backup.Object["status"]) {
+		return nil
+	}
+	there.Object["status"] = backup.Object["status"]
+	return r.Update(ctx, there)
 }
 
 // beganWith returns the backup that cluster, the SGCluster of db, was made to begin with, or nil if it began empty or nobody can say it any more. It goes by the
@@ -213,10 +233,9 @@ func (r *ChoDatabaseReconciler) beganWith(ctx context.Context, db *choristerv1al
 		}
 		began.Time = &metav1.Time{Time: to}
 	}
-	backup := &unstructured.Unstructured{}
-	backup.SetGroupVersionKind(sgBackupGVK)
-	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, backup); client.IgnoreNotFound(err) != nil {
-		return nil, fmt.Errorf("read which backup %s took: %w", cluster.GetName(), err)
+	backup, err := sgBackupNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: name})
+	if err != nil {
+		return nil, err
 	}
 	switch in, _, folder := placeOf(backup); {
 	case folder != "" && in != "":
@@ -262,7 +281,7 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		if db.Spec.RestoreFrom == "" {
 			return nil
 		}
-		if from := beginningOf(cluster); from != restoredName(db) {
+		if from := beginningOf(cluster); from != restoredName(db) || began.Path != db.Spec.RestoreFrom {
 			ready.Status, ready.Reason = metav1.ConditionFalse, "NotRestored"
 			if left, err := neverBegan(ctx, r.Client, db); err != nil {
 				return err
@@ -304,7 +323,7 @@ func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *chorist
 	}
 	last := app.Status.Promoted[db.Spec.Domain].Resources
 	if i := slices.IndexFunc(last, func(c choristerv1alpha1.PromotedComponent) bool { return c.Kind == kindDatabase && c.Name == db.Name }); i >= 0 && last[i].Request != "" &&
-		beginningOf(cluster) == wantedBeginning(db) { // Else a promotion after the one that brought it.
+		began.Path == db.Spec.RestoreFrom && began.Time.Equal(db.Spec.RestoreTime) { // Else a promotion after the one that brought it.
 		details["request"] = last[i].Request
 	}
 	event := newAuditEvent(app, "DatabaseRestored", auditActorController, auditResultSuccess, details, string(db.UID), string(cluster.GetUID()))
@@ -512,7 +531,7 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 func (r *ChoDatabaseReconciler) leftOf(ctx context.Context, db *choristerv1alpha1.ChoDatabase, begins bool) (*unborn, error) {
 	if !begins {
 		left, err := neverBegan(ctx, r.Client, db)
-		if left != nil && left.with == wantedBeginning(db) {
+		if left != nil && left.isWanted(db) {
 			return nil, err
 		}
 		return left, err
@@ -553,7 +572,7 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 		if left, err := neverBegan(ctx, target, there); err != nil {
 			return nil, err
 		} else if left != nil && left.doubt == "" {
-			if left.with != wantedBeginning(db) {
+			if !left.isWanted(db) {
 				one := givenUp{says: fmt.Sprintf("%s%s. What production has of it is deleted: %s", beginsAgain(db.Name), inWords(howBegins(db)), left.says(sgClusterName(db)))}
 				for i := range left.claims {
 					one.uids = append(one.uids, string(left.claims[i].UID))
@@ -620,7 +639,7 @@ func isBrought(ctx context.Context, target client.Client, namespace string, db *
 	}
 	same := there.Spec.RestoreFrom == db.Spec.RestoreFrom && there.Spec.RestoreTime.Equal(db.Spec.RestoreTime)
 	if left != nil {
-		same = left.with == wantedBeginning(db) // The spec can name another one, if chorister wasn't sure any more after the approval.
+		same = left.isWanted(db) // The spec can name another one, if chorister wasn't sure any more after the approval.
 	}
 	if !same {
 		return false, nil

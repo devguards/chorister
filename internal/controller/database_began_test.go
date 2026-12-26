@@ -862,4 +862,74 @@ var _ = Describe("A database that never began with its backup", func() {
 		Entry("noted as restored", true),
 		Entry("not noted as restored", false),
 	)
+
+	Describe("with an SGBackup from before that has the same name", func() {
+		folder := strings.TrimPrefix(unbornFrom, "s3://safe/")
+		var c client.Client
+		took := func() (backup, in, path string) {
+			GinkgoHelper()
+			one := &unstructured.Unstructured{}
+			one.SetGroupVersionKind(sgBackupGVK)
+			_, with := begins(c)
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: with}, one)).To(Succeed())
+			backup, _, _ = unstructured.NestedString(one.Object, "status", "internalName")
+			in, _, path = placeOf(one)
+			return backup, in, path
+		}
+		It("begins with the backup that the approvers read", func() {
+			// The first try took ...05. Somebody deleted its note in the bucket, and the same time is approved again.
+			w.db.Spec.RestoreTime = &metav1.Time{Time: at("10:30:00").Time}
+			w.files = []string{folder + "/basebackups_005/base_000000010000000000000002/tar_partitions/1", folder + "/basebackups_005/base_000000010000000000000002" + backupNote,
+				folder + "/wal_005/000000010000000000000002.lz4", folder + "/wal_005/000000010000000000000003.lz4"}
+			before := ofStackGres(w.db, sgBackupGVK, map[string]any{"sgCluster": "bank-pay.pay-main", "managedLifecycle": false})
+			before.SetName(restoredName(w.db))
+			before.Object["status"] = map[string]any{"internalName": "base_000000010000000000000005", "backupPath": folder}
+			w.more = []client.Object{before}
+			w.cluster, w.claim, w.volume, w.pod, w.leader, w.config = nil, nil, nil, nil, nil, nil
+			c = starts()
+			points, warns, err := wants(unbornFrom, w.db.Spec.RestoreTime).restorePoints(ctx, c, "bank-pay", nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warns).To(BeEmpty())
+			Expect(points).To(ConsistOf(HaveField("Backup", "base_000000010000000000000002")), "what the approvers read")
+			Expect(round(c)).To(Succeed())
+			backup, in, path := took()
+			Expect([]string{backup, in, path}).To(Equal([]string{"base_000000010000000000000002", "safe", folder}), "what StackGres gets")
+
+			By("and nothing changes it once an SGCluster is made with it")
+			w.files = append(w.files, folder+"/basebackups_005/base_000000010000000000000003/tar_partitions/1", folder+"/basebackups_005/base_000000010000000000000003"+backupNote)
+			Expect(round(c)).To(Succeed())
+			backup, _, _ = took()
+			Expect(backup).To(Equal("base_000000010000000000000002"))
+		})
+
+		It("takes the bucket that its spec names", func() {
+			w.db.Spec.RestoreTime = nil
+			w.storage = map[string]any{"bucket": "lost"}
+			Expect(unstructured.SetNestedField(w.cluster.Object, restoredName(w.db), "spec", "initialData", "restore", "fromBackup", "name")).To(Succeed())
+			c = starts()
+			Expect(c.Delete(ctx, w.cluster.DeepCopy())).To(Succeed())
+			Expect(c.Delete(ctx, w.claim.DeepCopy())).To(Succeed())
+			Expect(round(c)).To(Succeed())
+			_, in, _ := took()
+			Expect(in).To(Equal("safe"))
+		})
+	})
+
+	It("doesn't count the same folder in another bucket as what it tries already", func() {
+		// The first bucket is lost. Somebody copied its files, and the ChoCluster names the copy.
+		w.storage, w.db.Spec.RestoreTime = map[string]any{"bucket": "lost"}, nil
+		w.db.Spec.RestoreFrom = strings.Replace(unbornFrom, "safe", "lost", 1)
+		Expect(unstructured.SetNestedField(w.cluster.Object, restoredName(w.db), "spec", "initialData", "restore", "fromBackup", "name")).To(Succeed())
+		c := starts()
+		gives, _, problem := asks(c, wants(unbornFrom, nil))
+		Expect(gives).To(BeEmpty())
+		Expect(problem).To(And(ContainSubstring("and it isn't: the ChoCluster names another bucket now")), "else the request says nothing, and the database goes on trying the lost one")
+
+		By("and says so if it was promoted all the same")
+		w.db.Spec.RestoreFrom = unbornFrom
+		Expect(notes(c, metav1.ConditionFalse)).To(And(HaveField("Reason", "NotRestored"), HaveField("Message", ContainSubstring("goes on to begin with SGBackup"))))
+		Expect(notes(c, metav1.ConditionTrue).Reason).To(Equal("NotRestored"))
+		Expect(w.db.Status.Restored).To(HaveField("Path", ContainSubstring("s3://lost/")))
+		Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("backup", ContainSubstring("s3://lost/")), Not(HaveKey("request"))))))
+	})
 })
