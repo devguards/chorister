@@ -128,9 +128,9 @@ const maxClockSkew = 5 * time.Minute
 
 // validateTime refuses a time that isn't now. Approvals and rejections carry the
 // time their author sent, and it goes into the audit log.
-func validateTime(pr *choristerv1alpha1.ChoPromotionRequest, name string, at metav1.Time) error {
+func validateTime(name string, at metav1.Time) error {
 	if now := time.Now(); now.Sub(at.Time).Abs() > maxClockSkew {
-		return forbidPromotion(pr, "%s is %s, but it is %s now: send the current time, or check the clock of your machine",
+		return fmt.Errorf("%s is %s, but it is %s now: send the current time, or check the clock of your machine",
 			name, at.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
 	return nil
@@ -159,8 +159,8 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 		if rejection == nil || rejection.RejectedBy != username {
 			return forbidPromotion(newPR, "a rejection must name the authenticated user %q in status.rejection", username)
 		}
-		if err := validateTime(newPR, "rejectedAt", rejection.RejectedAt); err != nil {
-			return err
+		if err := validateTime("rejectedAt", rejection.RejectedAt); err != nil {
+			return forbidPromotion(newPR, "%w", err)
 		}
 		if err := approval.CheckRejection(ctx, v.Client, oldPR, rejection, time.Now()); err != nil {
 			return forbidPromotion(newPR, "%w", err)
@@ -244,8 +244,8 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 				newPR.Name, fmt.Errorf("duplicate approval by %q in a single update", a.Approver))
 		}
 		seen[a.Approver] = true
-		if err := validateTime(newPR, "approvedAt", a.ApprovedAt); err != nil {
-			return err
+		if err := validateTime("approvedAt", a.ApprovedAt); err != nil {
+			return forbidPromotion(newPR, "%w", err)
 		}
 
 		if err := approval.CanApprove(oldPR, a.Approver); err != nil {

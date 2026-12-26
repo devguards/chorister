@@ -1,0 +1,202 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package opening
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	v1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+func shop() *v1.ChoApplication {
+	app := &v1.ChoApplication{}
+	app.Name, app.Namespace, app.UID, app.Generation = "shop", "default", "1", 1
+	app.Spec = v1.ChoApplicationSpec{
+		Owners: []string{"a@example.com"},
+		Policy: v1.ApplicationPolicy{Compliance: "standard",
+			Promotion: v1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin", "domain-admin"}, RequireSecurityScan: true},
+			Network: &v1.AppNetworkPolicy{Egress: &v1.EgressPolicy{Allowlist: []v1.EgressTarget{{Host: "a.example.com", Port: 443}}},
+				Ingress: &v1.IngressPolicy{AllowedIdPs: []v1.IdPReference{{Issuer: "https://idp", JWKSUri: "https://idp/keys"}}}}},
+		Domains: []v1.DomainSpec{
+			{Name: "web", Consumes: []v1.ConsumeRef{{Domain: "db", Services: []string{"main"}, Port: 5432, Computes: []string{"api"}}}},
+			{Name: "db", Sensitivity: "confidential", Supplies: &v1.SupplySpec{Services: []string{"main", "rest"}, Port: 8080,
+				Databases: []v1.SuppliedDatabase{{Name: "main", Access: "read"}}, Consumers: []v1.SupplyConsumer{{Application: "bank", Domain: "x"}}}},
+		},
+		Links: []v1.LinkSpec{{Name: "pay", Target: "bank", TargetDomain: "api", Port: 443, Consumers: []string{"web"}, Computes: []string{"api"}}},
+	}
+	return app
+}
+
+// approve puts what app wants in force.
+func approve(t *testing.T, app *v1.ChoApplication) {
+	t.Helper()
+	app.Status.InForce = &v1.InForce{Spec: Wanted(app).Text(), Generation: 1}
+	if err := Seal(app, app.Status.InForce); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every change that opens something has to be missing, and closed until it is approved.
+func TestWhatOpensWaits(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	for name, test := range map[string]struct {
+		change func(*v1.ChoApplicationSpec)
+		domain string
+		says   string
+	}{
+		"link":             {func(s *v1.ChoApplicationSpec) { s.Links[0].Target = "evil" }, "web", "evil/api"},
+		"link to domain":   {func(s *v1.ChoApplicationSpec) { s.Links[0].TargetDomain = "b" }, "web", "bank/b"},
+		"link on port":     {func(s *v1.ChoApplicationSpec) { s.Links[0].Port = 80 }, "web", "port 80,"},
+		"link for all":     {func(s *v1.ChoApplicationSpec) { s.Links[0].Computes = nil }, "web", "everything in shop/web may reach bank/api"},
+		"link for one":     {func(s *v1.ChoApplicationSpec) { s.Links[0].Computes = []string{"api", "job"} }, "web", "job in shop/web"},
+		"link consumer":    {func(s *v1.ChoApplicationSpec) { s.Links[0].Consumers = []string{"web", "db"} }, "db", "shop/db may reach"},
+		"consumes":         {func(s *v1.ChoApplicationSpec) { s.Domains[0].Consumes[0].Services = []string{"main", "rest"} }, "web", "rest in shop/db"},
+		"consumes on port": {func(s *v1.ChoApplicationSpec) { s.Domains[0].Consumes[0].Port = 8080 }, "web", "port 8080"},
+		"consumes for all": {func(s *v1.ChoApplicationSpec) { s.Domains[0].Consumes[0].Computes = nil }, "web", "everything in"},
+		"supplies": {func(s *v1.ChoApplicationSpec) {
+			s.Domains[0].Supplies = &v1.SupplySpec{Services: []string{"x"}, Port: 1}
+		}, "web", "x in shop/web"},
+		"supplies on port": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Port = 22 }, "db", "port 22"},
+		"write":            {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Databases[0].Access = "write" }, "db", "change what is in it"},
+		"consumer": {func(s *v1.ChoApplicationSpec) {
+			s.Domains[1].Supplies.Consumers = append(s.Domains[1].Supplies.Consumers, v1.SupplyConsumer{Application: "evil", Domain: "y"})
+		}, "db", "evil/y"},
+		"sensitivity": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Sensitivity = "" }, "db", "from confidential to internal"},
+		"compliance":  {func(s *v1.ChoApplicationSpec) { s.Policy.Compliance = "essential" }, "", "from standard to essential"},
+		"approvers":   {func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 1 }, "", "1 instead of 2"},
+		"role": {func(s *v1.ChoApplicationSpec) {
+			s.Policy.Promotion.AllowedRoles = append(s.Policy.Promotion.AllowedRoles, "viewer")
+		}, "", "role viewer"},
+		"other role": {func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.AllowedRoles = []string{"viewer"} }, "", "role viewer"},
+		"scan":       {func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.RequireSecurityScan = false }, "", "scan"},
+		"egress": {func(s *v1.ChoApplicationSpec) {
+			s.Policy.Network.Egress.Allowlist = append(s.Policy.Network.Egress.Allowlist, v1.EgressTarget{Host: "b.example.com", Port: 443})
+		}, "", "b.example.com"},
+		"egress on port": {func(s *v1.ChoApplicationSpec) { s.Policy.Network.Egress.Allowlist[0].Port = 25 }, "", "port 25"},
+		"login":          {func(s *v1.ChoApplicationSpec) { s.Policy.Network.Ingress.AllowedIdPs[0].JWKSUri = "https://evil" }, "", "https://evil"},
+		"no login":       {func(s *v1.ChoApplicationSpec) { s.Policy.Network.Ingress.AllowAnonymousRoutes = true }, "", "without a login"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := shop()
+			approve(t, app)
+			test.change(&app.Spec)
+			missing := Missing(app)
+			if len(missing) != 1 || missing[0].Domain != test.domain || !strings.Contains(missing[0].Text, test.says) {
+				t.Fatalf("missing %v, want one for %q with %q", missing, test.domain, test.says)
+			}
+			counts := InForce(app)
+			counts.Status.InForce = app.Status.InForce
+			if left := Missing(counts); len(left) != 0 {
+				t.Errorf("what counts has more than what is approved: %v", left)
+			}
+			if equality.Semantic.DeepEqual(counts.Spec, app.Spec) {
+				t.Error("it counts already")
+			}
+			approve(t, app)
+			if counts := InForce(app); len(Missing(app)) != 0 || !equality.Semantic.DeepEqual(counts.Spec, app.Spec) {
+				t.Errorf("it is approved and counts as %+v", counts.Spec)
+			}
+		})
+	}
+}
+
+// Whatever closes or narrows counts at once, whatever is in force.
+func TestWhatClosesDoesntWait(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	for name, change := range map[string]func(*v1.ChoApplicationSpec){
+		"no links":       func(s *v1.ChoApplicationSpec) { s.Links = nil },
+		"no consumes":    func(s *v1.ChoApplicationSpec) { s.Domains[0].Consumes = nil },
+		"no supplies":    func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies = nil },
+		"no consumers":   func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Consumers = nil },
+		"fewer services": func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Services = []string{"main"} },
+		"no domain":      func(s *v1.ChoApplicationSpec) { s.Domains = s.Domains[:1] },
+		"no network":     func(s *v1.ChoApplicationSpec) { s.Policy.Network = nil },
+		"more approvers": func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 3 },
+		"fewer roles":    func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.AllowedRoles = []string{"org-admin"} },
+		"regulated":      func(s *v1.ChoApplicationSpec) { s.Policy.Compliance = "regulated" },
+		"restricted":     func(s *v1.ChoApplicationSpec) { s.Domains[1].Sensitivity = "restricted" },
+		"new domain":     func(s *v1.ChoApplicationSpec) { s.Domains = append(s.Domains, v1.DomainSpec{Name: "new"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := shop()
+			approve(t, app)
+			change(&app.Spec)
+			if missing := Missing(app); len(missing) != 0 || !equality.Semantic.DeepEqual(InForce(app).Spec, app.Spec) {
+				t.Errorf("missing %v, counts %+v", missing, InForce(app).Spec)
+			}
+		})
+	}
+}
+
+func TestChangedStatusOpensNothing(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	closed := func(t *testing.T, app *v1.ChoApplication) {
+		t.Helper()
+		counts := InForce(app)
+		if len(counts.Spec.Links) != 0 || counts.Spec.Domains[0].Consumes != nil || len(counts.Spec.Domains[1].Supplies.Services) != 0 ||
+			len(counts.Spec.Policy.Network.Egress.Allowlist) != 0 || len(counts.Spec.Policy.Network.Ingress.AllowedIdPs) != 0 {
+			t.Errorf("open: %+v", counts.Spec)
+		}
+	}
+	t.Run("never approved", func(t *testing.T) { closed(t, shop()) })
+	t.Run("another spec in it", func(t *testing.T) {
+		app := shop()
+		app.Spec.Links = nil
+		approve(t, app)
+		app.Spec = shop().Spec
+		app.Status.InForce.Spec = Wanted(app).Text()
+		closed(t, app)
+	})
+	t.Run("of another application", func(t *testing.T) {
+		app := shop()
+		approve(t, app)
+		app.UID = "2"
+		closed(t, app)
+	})
+	t.Run("lost key", func(t *testing.T) {
+		app := shop()
+		approve(t, app)
+		app.Spec.Policy.Promotion.RequiredApprovers = 1
+		vouch.Use([]byte("another key"))
+		closed(t, app)
+		if rules := InForce(app).Spec.Policy.Promotion; rules.RequiredApprovers != 2 {
+			t.Errorf("a broken seal makes approving easier: %+v", rules)
+		}
+	})
+}
+
+// The API server counts a deletion as a change. It takes nothing back, but an edit past the webhook still does.
+func TestDeletionTakesNothingBack(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	app := shop()
+	app.Generation = 1
+	approve(t, app)
+	app.DeletionTimestamp, app.Generation = &metav1.Time{Time: time.Now()}, 2
+	if missing := Missing(app); len(missing) > 0 {
+		t.Errorf("a deletion takes back %v", missing)
+	}
+	app.Generation = 3
+	if len(Missing(app)) == 0 {
+		t.Error("an edit that nobody noted leaves everything open")
+	}
+}

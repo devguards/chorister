@@ -854,6 +854,51 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              inForce:
+                description: |-
+                  inForce is what of the spec somebody approved. The ways that chorister opens are those that
+                  are in here and that the spec still wants.
+                properties:
+                  approvedBy:
+                    description: approvedBy are those who approved it.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  generation:
+                    description: |-
+                      generation is the one of the application when nothing waited for approval the last time, or 0.
+                      For a later one, the annotation chorister.dev/since-approval says what is left of this and
+                      who changed the application.
+                    format: int64
+                    type: integer
+                  refused:
+                    description: |-
+                      refused is the generation at which chorister found something here that it hadn't written. All
+                      that was in force until then is closed.
+                    format: int64
+                    type: integer
+                  request:
+                    description: request is the ChoOpeningRequest that was approved
+                      last.
+                    type: string
+                  seal:
+                    description: seal is chorister's own.
+                    type: string
+                  since:
+                    description: since is when that came in force.
+                    format: date-time
+                    type: string
+                  spec:
+                    description: |-
+                      spec is the part of the spec of the application that opens ways or says who approves, as
+                      JSON. It is a text so that a new version of the kind can't change what the seal is for.
+                    type: string
+                required:
+                - generation
+                - seal
+                - spec
+                type: object
               missing:
                 additionalProperties:
                   type: string

@@ -84,9 +84,21 @@ var _ = Describe("A secret in a place where people put them", func() {
 			}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 		}
+		openings := func() []choristerv1alpha1.ChoOpeningRequest {
+			list := &choristerv1alpha1.ChoOpeningRequestList{}
+			Expect(k8sClient.List(ctx, list, client.MatchingLabels{labelApplication: name})).To(Succeed())
+			return list.Items
+		}
+		reconcileApp()
+		asked := openings() // Members may read them, who may not read the application.
+		Expect(asked).To(HaveLen(1))
+		approved(app)
 		reconcileApp()
 		app.Spec.Policy.Network.Ingress.AllowedIdPs[0].Issuer = login("changed-issuer")
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		reconcileApp()
+		asked = append(asked, openings()...)
+		approved(app)
 
 		create(&choristerv1alpha1.ChoCompute{ObjectMeta: meta(name+"-auth", "api"),
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: name, Domain: "auth", Image: "evil:1",
@@ -153,7 +165,10 @@ var _ = Describe("A secret in a place where people put them", func() {
 		bundle.Files["manifest without a log"] = withoutLog.Files[evidence.ManifestFile]
 		bundle.Files["summary without a log"] = withoutLog.Files[evidence.SummaryFile]
 		// Both ends of the way of an event: the log, and the status it waits in.
-		stored, err := json.Marshal([]any{loki.Texts(), app.Status, request.Status.Audited})
+		// What is in force repeats the spec that it stands next to.
+		status := app.Status.DeepCopy()
+		status.InForce = nil
+		stored, err := json.Marshal([]any{loki.Texts(), asked, status, request.Status.Audited})
 		Expect(err).NotTo(HaveOccurred())
 		bundle.Files["log"] = stored
 
@@ -171,7 +186,7 @@ var _ = Describe("A secret in a place where people put them", func() {
 		Expect(slices.Sorted(maps.Keys(leaks))).To(BeEmpty())
 		// The names say that the planted things were there to be found.
 		for file, names := range map[string][]string{
-			"log":              {"DB_PASSWORD", "X-Token", "X-Key", "idp.example.com/keys?sig=", "externalRef", "NetworkCreated", "ForeignRoleBindingFound"},
+			"log":              {"DB_PASSWORD", "X-Token", "X-Key", "idp.example.com/keys?sig=", "externalRef", "NetworkCreated", "ForeignRoleBindingFound", "OpeningRequested", "may let in people from the internet who log in at https://"},
 			"policies.json":    {"by-hand", "X-Token", "X-Key"},
 			"access.json":      {"X-Token", "X-Key"},
 			"application.json": {"idp.example.com/keys?sig="},

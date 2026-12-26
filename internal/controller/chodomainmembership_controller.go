@@ -45,6 +45,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -180,7 +181,8 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Restricted domains require expiresAt
-	if app.Spec.Domains[domain].Sensitivity == sensitivityRestricted && spec.ExpiresAt == nil {
+	counts := opening.InForce(app)
+	if counts.Spec.Domains[domain].Sensitivity == sensitivityRestricted && spec.ExpiresAt == nil {
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ExpiryRequired",
 			"Restricted domain membership requires expiresAt to be set")
 	}
@@ -419,7 +421,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
 	desired = append(desired, membershipRoleBinding(membership, prodRbName, domainNs, "view"))
 
-	promotions := promotionRole(membership, app.Spec.Policy.Promotion.AllowedRoles, own)
+	promotions := promotionRole(membership, opening.InForce(app).Spec.Policy.Promotion.AllowedRoles, own)
 	if promotions != nil {
 		rb := membershipRoleBinding(membership, promotions.Name, promotions.Namespace, promotions.Name)
 		rb.RoleRef.Kind = "Role"
@@ -499,9 +501,13 @@ func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRo
 		requests.Verbs = append(requests.Verbs, "create")
 	}
 	rules := []rbacv1.PolicyRule{requests,
+		{APIGroups: requests.APIGroups, Resources: []string{"choopeningrequests"}, Verbs: []string{"get", "list"}},
 		{APIGroups: requests.APIGroups, Resources: []string{"chopromotionrequests/status"}, Verbs: []string{"update"}},
 		// An approval names the role it is given in, and that is in the membership.
 		{APIGroups: requests.APIGroups, Resources: []string{"chodomainmemberships"}, ResourceNames: []string{membership.Name}, Verbs: []string{"get"}}}
+	if slices.Contains(approverRoles, membership.Spec.Role) { // Nobody asks for what opens: chorister does.
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"choopeningrequests/status"}, Verbs: []string{"update"}})
+	}
 	if len(sandboxes) > 0 {
 		slices.Sort(sandboxes)
 		rules = append(rules, rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"chosandboxes"}, ResourceNames: sandboxes, Verbs: []string{"get"}})
@@ -782,7 +788,7 @@ func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj 
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	onChange := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))
+	onChange := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord, comesInForce))
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoDomainMembership{}).

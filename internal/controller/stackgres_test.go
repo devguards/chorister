@@ -76,6 +76,12 @@ func withStackGres(writes *int, objects ...client.Object) client.Client {
 				}
 				return c.SubResource(name).Update(ctx, o, opts...)
 			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, name string, o client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := o.(*choristerv1alpha1.ChoApplication); ok {
+					return c.Patch(ctx, o, patch)
+				}
+				return c.SubResource(name).Patch(ctx, o, patch, opts...)
+			},
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 				u, ok := o.(*unstructured.Unstructured)
 				if ok && u.GetCreationTimestamp() == (metav1.Time{}) {
@@ -2081,6 +2087,8 @@ var _ = Describe("A database with StackGres", func() {
 			request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank-pay-x"}, Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: "dana"}}
 			writes := 0
 			c := withStackGres(&writes, namespace, owned("bank-web", "bank"), owned("shop-web", "shop"), db, bank, shop, request, cart("bank-web"), cart("shop-web"))
+			approvedIn(c, bank)
+			approvedIn(c, shop)
 			log := &switchLogger{without: "DatabaseNotBackedUp DatabaseFirstSeen"}
 			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
 
@@ -2173,6 +2181,7 @@ var _ = Describe("A database with StackGres", func() {
 				bank.Generation++
 				bank.Status.Audited.Generation++
 				Expect(c.Update(ctx, bank)).To(Succeed())
+				approvedIn(c, bank)
 			}
 			edit(func() {
 				bank.Annotations = map[string]string{choristerv1alpha1.NewPasswordAnnotation: "pay/main/shop.web",

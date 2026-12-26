@@ -146,6 +146,7 @@ var _ = Describe("Changes by others", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		return app
 	}
 	newSandbox := func(app string) *choristerv1alpha1.ChoSandbox {
@@ -302,12 +303,15 @@ var _ = Describe("Changes by others", func() {
 		app := newApp()
 		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "old"})
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "auth": "true"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		app.Spec.Domains = app.Spec.Domains[:2] // The namespace of the third one stays until the log has that.
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		log.broken = true
 		waits := MatchError(ContainSubstring("audit write failed"))
 		Expect(reconcileOnce(app)).To(waits)
@@ -406,13 +410,16 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		app.Spec.Domains[0].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		app.Annotations = nil
 		app.Spec.Domains = app.Spec.Domains[1:]
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		Expect(said()).To(BeEmpty())
 
@@ -421,6 +428,7 @@ var _ = Describe("Changes by others", func() {
 		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "web",
 			Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}})
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		whole := c
 		killed := 0
 		for lives := range 12 {
@@ -447,6 +455,7 @@ var _ = Describe("Changes by others", func() {
 		old := app.DeepCopy()
 		app.Spec.Domains[0].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		open(deny(app.Name + "-pay")) // The old version would explain this, but not only this.
 
@@ -532,6 +541,7 @@ var _ = Describe("Changes by others", func() {
 		consumes := app.Spec.Domains[0].Consumes
 		app.Spec.Domains[0].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		log.broken = true
 		Expect(reconcileOnce(app)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, rule, policy)).NotTo(Succeed())
@@ -541,6 +551,7 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyGone" + what}))
 		app.Spec.Domains[0].Consumes = consumes
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyFound" + what}))
 
@@ -756,6 +767,7 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Update(ctx, network)).To(Succeed())
 		app.Spec.Domains[0].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		for range 2 {
 			Expect(reconcileOnce(network)).To(MatchError(ContainSubstring("audit write failed")))
 			Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("audit write failed")))
@@ -1131,6 +1143,7 @@ var _ = Describe("Changes by others", func() {
 		app := newApp()
 		app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("4")}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(app)
 		log.Events = nil
 		namespace := app.Name + "-auth"
@@ -1204,6 +1217,7 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 		app.Spec.Policy.Quotas = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		check()
 		quotas, ranges := &corev1.ResourceQuotaList{}, &corev1.LimitRangeList{}
 		Expect(k8sClient.List(ctx, quotas, client.InNamespace(namespace))).To(Succeed())
@@ -1385,6 +1399,7 @@ var _ = Describe("Changes by others", func() {
 			comesAndGoes("mine")
 			app.Labels = map[string]string{"by": "somebody"}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			Expect(reconcileOnce(app)).To(refused)
 			refuse, log.broken = false, false
 			settle(app)
@@ -1407,6 +1422,7 @@ var _ = Describe("Changes by others", func() {
 			namespace := app.Name + "-pay"
 			app.Spec.Domains = app.Spec.Domains[1:]
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			whole := c
 			c = interceptor.NewClient(whole, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
 				if _, ok := o.(*corev1.Namespace); ok {
@@ -1497,6 +1513,7 @@ var _ = Describe("Changes by others", func() {
 			each = write(app)
 			app.Spec.Domains[0].Consumes = nil
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			Expect(reconcileOnce(app)).To(Succeed())
 			Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "allow-egress-to-auth-8080"), &networkingv1.NetworkPolicy{})).NotTo(Succeed())
 			Expect(app.Status.Audited.Generation).To(Equal(app.Generation))
@@ -1561,6 +1578,7 @@ var _ = Describe("Changes by others", func() {
 			settle(app)
 			app.Spec.Domains[0].Consumes = nil
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			always = write(app)
 			Expect(k8sClient.Create(ctx, cilium("CiliumNetworkPolicy", app.Name+"-pay", "mine"))).To(Succeed())
 			Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("others change the ChoApplication too often")))

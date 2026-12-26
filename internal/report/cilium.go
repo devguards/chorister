@@ -38,6 +38,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -74,6 +75,7 @@ type declaredPolicy struct {
 // now: a label on a policy proves nothing, because whoever writes the policy also writes
 // its labels.
 func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, networks []choristerv1alpha1.ChoNetwork) (map[string]declaredPolicy, error) {
+	app = opening.InForceUnverified(app) // Nobody approved the rest, so chorister writes nothing for it.
 	owners, err := ownership.ListOwners(ctx, c)
 	if err != nil {
 		return nil, err
@@ -97,7 +99,7 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 	others := map[string]*choristerv1alpha1.ChoApplication{}
 	for i := range apps.Items {
 		if apps.Items[i].Name != app.Name {
-			others[apps.Items[i].Name] = &apps.Items[i]
+			others[apps.Items[i].Name] = opening.InForceUnverified(&apps.Items[i])
 		}
 	}
 	declared := map[string]declaredPolicy{}

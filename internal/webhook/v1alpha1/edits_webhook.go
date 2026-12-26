@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
@@ -111,7 +112,7 @@ func byController(self string, user authenticationv1.UserInfo) bool {
 		(!strings.HasPrefix(self, "system:serviceaccount:") || len(user.Extra[podOfToken]) > 0)
 }
 
-// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests;chovulnerabilityreports;chovulnerabilityreports/status;chocomputes;chodatabases;choqueues;chocaches;chostorages,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
+// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests;choopeningrequests;chovulnerabilityreports;chovulnerabilityreports/status;chocomputes;chodatabases;choqueues;chocaches;chostorages,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
 
 // editRecorder notes who changes the spec, or isolates a domain, in an annotation
 // that nobody else can write. What it doesn't note is what the audit log doesn't
@@ -218,7 +219,34 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 			return admission.Denied(err.Error())
 		}
 	}
-	return patchNotes(&after.Metadata, notes)
+	annotations := map[string]string{edits.Annotation: notesText(notes)}
+	if req.Kind.Kind == "ChoApplication" {
+		if annotations[opening.Annotation], err = sinceApproval(req, slices.Contains(changes, edits.Spec), generation, user); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	return patchAnnotations(&after.Metadata, annotations)
+}
+
+// sinceApproval returns what became of an application since its last approval, see opening.Annotation.
+// What somebody sends there themselves doesn't count.
+func sinceApproval(req admission.Request, changed bool, generation int64, user string) (string, error) {
+	var before *choristerv1alpha1.ChoApplication
+	if len(req.OldObject.Raw) > 0 {
+		before = &choristerv1alpha1.ChoApplication{}
+		if err := json.Unmarshal(req.OldObject.Raw, before); err != nil {
+			return "", err
+		}
+		if !changed {
+			return before.Annotations[opening.Annotation], nil
+		}
+	}
+	after := &choristerv1alpha1.ChoApplication{}
+	if err := json.Unmarshal(req.Object.Raw, after); err != nil {
+		return "", err
+	}
+	after.Generation = generation
+	return opening.Note(before, after, user), nil
 }
 
 // webhooksOfOthers returns who else may have changed what somebody sent. What chorister sends itself, it
@@ -282,19 +310,37 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 
 // patchNotes changes the annotation and nothing else.
 func patchNotes(meta *metav1.ObjectMeta, notes []edits.Edit) admission.Response {
-	const path = "/metadata/annotations"
-	key := path + "/" + strings.ReplaceAll(edits.Annotation, "/", "~1")
-	have, exists := meta.Annotations[edits.Annotation]
-	switch want := edits.Encode(notes); {
-	case len(notes) == 0 && !exists, len(notes) > 0 && have == want:
-		return admission.Allowed("")
-	case len(notes) == 0:
-		return admission.Patched("", jsonpatch.NewOperation("remove", key, nil))
-	case meta.Annotations == nil:
-		return admission.Patched("", jsonpatch.NewOperation("add", path, map[string]any{edits.Annotation: want}))
-	default:
-		return admission.Patched("", jsonpatch.NewOperation("add", key, want))
+	return patchAnnotations(meta, map[string]string{edits.Annotation: notesText(notes)})
+}
+
+func notesText(notes []edits.Edit) string {
+	if len(notes) == 0 {
+		return ""
 	}
+	return edits.Encode(notes)
+}
+
+// patchAnnotations changes the annotations in want and nothing else. An empty one goes away.
+func patchAnnotations(meta *metav1.ObjectMeta, want map[string]string) admission.Response {
+	const path = "/metadata/annotations"
+	var patches []jsonpatch.Operation
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		key := path + "/" + strings.ReplaceAll(name, "/", "~1")
+		have, exists := meta.Annotations[name]
+		switch text := want[name]; {
+		case text == "" && !exists, text != "" && have == text:
+		case text == "":
+			patches = append(patches, jsonpatch.NewOperation("remove", key, nil))
+		case meta.Annotations == nil && len(patches) == 0:
+			patches = append(patches, jsonpatch.NewOperation("add", path, map[string]any{name: text}))
+		default:
+			patches = append(patches, jsonpatch.NewOperation("add", key, text))
+		}
+	}
+	if len(patches) == 0 {
+		return admission.Allowed("")
+	}
+	return admission.Patched("", patches...)
 }
 
 // changedBetween returns what an update changed, as the notes call it. The empty
@@ -392,7 +438,7 @@ func (o *auditedObject) domains() map[string]bool {
 	return names
 }
 
-// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chonetworks;chopromotionrequests,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chonetworks;chopromotionrequests;choopeningrequests,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // deletionRecorder notes who deletes an object. Admission can't change an object
 // that is being deleted, so it writes the note itself, before it lets the deletion

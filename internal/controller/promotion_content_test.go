@@ -337,6 +337,7 @@ var _ = Describe("What was approved is what runs", func() {
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
 			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{
 			ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace},
@@ -571,6 +572,7 @@ var _ = Describe("What was approved is what runs", func() {
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{
 			{Host: "a.example", Port: 443}, {Host: "b.example", Port: 443}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		production := &corev1.Namespace{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: app.Name + "-api"}, production)).To(Succeed())
@@ -889,7 +891,9 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(k8sClient.Create(ctx, user)).To(Succeed())
 		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, other))).To(Succeed()) })
+		approved(other)
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		settle()
 		if uses == "" {
@@ -955,6 +959,7 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: app.Name + "-shop"},
 			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "shop"}})).To(Succeed())
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		settle()
 		Expect(pr.Status.Content.Ways).To(ConsistOf(
@@ -968,6 +973,7 @@ var _ = Describe("What was approved is what runs", func() {
 		By("asking again when somebody opens a way that nobody saw")
 		app.Spec.Domains[0].Consumes[0].Computes = []string{"cart", "mail"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		settle()
 		Expect(failure()).To(ContainSubstring("may reach pay in domain shop, port 80: ChoCompute mail of domain api"))
@@ -984,6 +990,7 @@ var _ = Describe("What was approved is what runs", func() {
 				owner.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: app.Name, Domain: "api"}}
 			}
 			Expect(k8sClient.Create(ctx, owner)).To(Succeed())
+			approved(owner)
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, owner))).To(Succeed()) })
 		} else {
 			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "api"},
@@ -1012,6 +1019,7 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(k8sClient.Create(ctx, before)).To(Succeed())
 		}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		settle()
 		if !agree || already || !archived {
@@ -1892,6 +1900,7 @@ var _ = Describe("What was approved is what runs", func() {
 			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
 				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "allowed.example", Port: 443}}}}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			domain := &corev1.Namespace{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: inProd}, domain)).To(Succeed())

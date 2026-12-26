@@ -53,6 +53,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/loader"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -917,7 +918,17 @@ With a domain argument, shows production resource health and all active sandboxe
 			}
 
 			td := report.DomainListReport(domains)
-			return renderOutput(cmd.OutOrStdout(), format, domains, &td)
+			if err := renderOutput(cmd.OutOrStdout(), format, domains, &td); err != nil || format != "table" {
+				return err
+			}
+			app, err := q.GetApplication(cmd.Context(), appName)
+			if err != nil {
+				return err
+			}
+			if waits := meta.FindStatusCondition(app.Status.Conditions, opening.Condition); waits != nil && waits.Status == metav1.ConditionFalse {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", waits.Message)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().String("app", "", "Application name")
@@ -1053,17 +1064,20 @@ func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.Ch
 
 func newApproveCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "approve [promotion-id]",
-		Short: "Approve a ChoPromotionRequest",
-		Long: `Records your approval on a pending ChoPromotionRequest. When the required number of
-approvals is reached, the controller begins executing the promotion.
+		Use:   "approve [request]",
+		Short: "Approve a promotion, or what an application wants to open",
+		Long: `Records your approval on a pending request, see chorister requests. When the required number of
+approvals is reached, the controller begins executing the promotion, or opens what the request says.
+
+Whoever changed an application since the last approval can't approve what it opens.
 
 Without --confirm it only shows what you would approve: the resources and images that the sandbox held when the
 promotion was requested. If the sandbox changes after that, the promotion fails and has to be requested again.
 
 You need an active membership in the domain with one of the roles that the application's promotion policy counts.`,
 		Example: `  chorister approve myproduct-payments-abc123
-  chorister approve myproduct-payments-abc123 --confirm`,
+  chorister approve myproduct-payments-abc123 --confirm
+  chorister approve myproduct-opens-68c6550855 --confirm`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -1083,7 +1097,9 @@ You need an active membership in the domain with one of the roles that the appli
 			}
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{}
-			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); err != nil {
+			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); apierrors.IsNotFound(err) {
+				return decideOpening(cmd, c, namespace, name, approver, true)
+			} else if err != nil {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
 
@@ -1112,6 +1128,55 @@ You need an active membership in the domain with one of the roles that the appli
 	cmd.Flags().String("namespace", "", "Namespace of the promotion request (defaults to cho-system)")
 	cmd.Flags().Bool("confirm", false, "Confirm the approval")
 	return cmd
+}
+
+// decideOpening approves or rejects what an application wants to open.
+func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user string, approve bool) error {
+	req := &choristerv1alpha1.ChoOpeningRequest{}
+	if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, req); apierrors.IsNotFound(err) {
+		return fmt.Errorf("there is no request %q in namespace %s: chorister requests lists them", name, namespace)
+	} else if err != nil {
+		return fmt.Errorf("get ChoOpeningRequest %q: %w", name, err)
+	}
+	var role string
+	decide := func() (err error) {
+		if approve {
+			role, err = approval.ApproveOpening(cmd.Context(), c, req, user, time.Now())
+			return err
+		}
+		return approval.RejectOpening(cmd.Context(), c, req, user, time.Now())
+	}
+	if err := decide(); err != nil {
+		return err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Application %q wants to open in production:\n", req.Spec.Application)
+	for _, o := range req.Spec.Opens {
+		fmt.Fprintf(&b, "  %s\n", o.Text)
+	}
+	if len(req.Status.WrittenBy) > 0 {
+		fmt.Fprintf(&b, "Changed since the last approval by: %s\n", strings.Join(req.Status.WrittenBy, ", "))
+	}
+	if req.Status.Remarks != "" {
+		fmt.Fprintf(&b, "Note: %s\n", req.Status.Remarks)
+	}
+	if _, err := io.WriteString(cmd.OutOrStdout(), b.String()); err != nil {
+		return err
+	}
+	if approve {
+		if confirm, _ := cmd.Flags().GetBool("confirm"); !confirm {
+			return fmt.Errorf("nothing is approved yet. If this is what should open, run it again with --confirm")
+		}
+	}
+	if err := approval.SaveOpening(cmd.Context(), c, req, decide); err != nil {
+		return fmt.Errorf("update ChoOpeningRequest status: %w", err)
+	}
+	done := fmt.Sprintf("Rejected by %s: it stays closed", user)
+	if approve {
+		done = fmt.Sprintf("Approval recorded by %s (role: %s). It opens as soon as nothing more is missing: chorister requests --app %s", user, role, req.Spec.Application)
+	}
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), done)
+	return err
 }
 
 // printPromotionContent shows what a promotion request covers.
@@ -1166,12 +1231,13 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 
 func newRejectCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "reject [promotion-id]",
-		Short: "Reject a ChoPromotionRequest",
-		Long: `Permanently rejects a pending ChoPromotionRequest and records who did it.
+		Use:   "reject [request]",
+		Short: "Reject a promotion, or what an application wants to open",
+		Long: `Permanently rejects a pending request and records who did it.
 You need an active membership in a role that counts, as for an approval, or be the
 requester withdrawing your own request. The sandbox remains intact; a new
-promotion request must be created to try again.`,
+promotion request must be created to try again. What an application wants to open stays closed
+until it wants something else, or somebody deletes the request.`,
 		Example: "  chorister reject myproduct-payments-abc123",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1186,14 +1252,16 @@ promotion request must be created to try again.`,
 				return err
 			}
 
-			pr := &choristerv1alpha1.ChoPromotionRequest{}
-			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); err != nil {
-				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
-			}
-
 			user, err := currentUsername(cmd)
 			if err != nil {
 				return fmt.Errorf("resolving caller identity: %w", err)
+			}
+
+			pr := &choristerv1alpha1.ChoPromotionRequest{}
+			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); apierrors.IsNotFound(err) {
+				return decideOpening(cmd, c, namespace, name, user, false)
+			} else if err != nil {
+				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
 			reject := func() error { return approval.Reject(cmd.Context(), c, pr, user, "CLI", time.Now()) }
 			if err := reject(); err != nil {
@@ -1217,8 +1285,9 @@ promotion request must be created to try again.`,
 func newRequestsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "requests",
-		Short: "List promotion requests",
-		Long:  `Lists ChoPromotionRequests with their current phase, approval count, and age. Supports filtering by application, domain, and status.`,
+		Short: "List promotion requests, and what applications want to open",
+		Long: `Lists ChoPromotionRequests with their current phase, approval count, and age, and then what applications want to
+open in production, with who has to approve it. Supports filtering by application, domain, and status.`,
 		Example: `  chorister requests
   chorister requests --status pending
   chorister requests --domain payments --app myproduct`,
@@ -1244,15 +1313,29 @@ func newRequestsCmd() *cobra.Command {
 				return err
 			}
 
+			openings, err := q.ListOpeningRequests(cmd.Context(), filters)
+			if err != nil {
+				return err
+			}
+
 			td := report.PromotionListReport(promotions)
 			format := getOutputFormat(cmd)
-			return renderOutput(cmd.OutOrStdout(), format, promotions, &td)
+			if err := renderOutput(cmd.OutOrStdout(), format, struct {
+				Promotions []query.PromotionInfo
+				Openings   []query.OpeningInfo
+			}{promotions, openings}, &td); err != nil || format != "table" || len(openings) == 0 {
+				return err
+			}
+			td = report.OpeningListReport(openings)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nWhat applications want to open in production:")
+			renderTable(cmd.OutOrStdout(), &td)
+			return nil
 		},
 	}
 	cmd.Flags().String("app", "", "Filter by application name")
 	cmd.Flags().String("domain", "", "Filter by domain name")
 	cmd.Flags().String("status", "",
-		"Filter by status: pending, approved, executing, completed, rejected, failed, replaced, all")
+		"Filter by status: pending, approved, executing, completed, rejected, failed, replaced, inforce, all")
 	addOutputFlag(cmd)
 	return cmd
 }

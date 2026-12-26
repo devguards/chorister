@@ -371,6 +371,15 @@ func PromotionListReport(promotions []query.PromotionInfo) TableData {
 	return td
 }
 
+// OpeningListReport produces a table of what applications want to open.
+func OpeningListReport(openings []query.OpeningInfo) TableData {
+	td := TableData{Headers: []string{"NAME", "APPLICATION", "STATUS", "AGE", "WAITS-FOR", "OPENS"}, Rows: make([][]string, 0, len(openings))}
+	for _, o := range openings {
+		td.Rows = append(td.Rows, []string{o.Name, o.Application, o.Phase, FormatAge(o.CreatedAt), o.WaitsFor, strings.Join(o.Opens, "; ")})
+	}
+	return td
+}
+
 // VulnSummaryReport produces a table for the vulnerability list command.
 // Columns: DOMAIN, SCAN-OF, CRITICAL, HIGH, SCANNER, LAST-SCAN, STATUS
 func VulnSummaryReport(reports []query.VulnReportInfo) TableData {

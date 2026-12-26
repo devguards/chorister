@@ -155,6 +155,9 @@ var _ = BeforeSuite(func() {
 	err = SetupEditsWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = SetupChoOpeningRequestWebhookWithManager(mgr)
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

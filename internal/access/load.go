@@ -34,6 +34,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 )
 
 // Check reads the cluster and compares. It returns an error if it can't read what it needs.
@@ -59,6 +60,9 @@ func Load(ctx context.Context, c client.Reader, logs *AgentLogs, app *choristerv
 // Cluster is what a cluster looked like at one moment. Whoever compares many applications
 // reads it once.
 type Cluster struct {
+	applications []choristerv1alpha1.ChoApplication
+	// counts returns what is in force of an application.
+	counts func(*choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication
 	shared Input // without what is only about one application
 	// managed are the pods that Cilium looks after, if checkPods says that this is known.
 	managed   map[string]bool
@@ -73,7 +77,10 @@ type Cluster struct {
 // ReadCluster reads everything that a comparison needs, for the applications in a
 // namespace, or in all of them if it is empty.
 func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespace string) (*Cluster, error) {
-	cluster := &Cluster{}
+	cluster := &Cluster{counts: opening.InForce}
+	if logs != nil && logs.Unverified {
+		cluster.counts = opening.InForceUnverified
+	}
 	in := &cluster.shared
 	read := func(what string, list client.ObjectList, opts ...client.ListOption) error {
 		if err := c.List(ctx, list, opts...); err != nil {
@@ -111,7 +118,8 @@ func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespac
 	if in.Metrics, err = compiler.ReadMetrics(ctx, c); err != nil {
 		return nil, err
 	}
-	in.Applications, in.Sandboxes, in.Networks, in.Namespaces, in.Pods = apps.Items, sandboxes.Items, networks.Items, namespaces.Items, pods.Items
+	cluster.applications = apps.Items
+	in.Applications, in.Sandboxes, in.Networks, in.Namespaces, in.Pods = opening.InForceAll(apps.Items, cluster.counts), sandboxes.Items, networks.Items, namespaces.Items, pods.Items
 
 	// Unstructured objects come from the API server and not from the controller's cache,
 	// which can miss a policy that was just written.
@@ -145,12 +153,12 @@ func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespac
 }
 
 // Applications returns the applications that were read.
-func (c *Cluster) Applications() []choristerv1alpha1.ChoApplication { return c.shared.Applications }
+func (c *Cluster) Applications() []choristerv1alpha1.ChoApplication { return c.applications }
 
 // Input returns what the comparison of one application needs.
 func (c *Cluster) Input(app *choristerv1alpha1.ChoApplication) *Input {
 	in := c.shared
-	in.App, in.Unchecked = app, slices.Clone(c.shared.Unchecked)
+	in.App, in.wants, in.Unchecked = c.counts(app), app, slices.Clone(c.shared.Unchecked)
 	mine, _ := ownNamespaces(&in)
 	unchecked := func(format string, args ...any) { in.Unchecked = append(in.Unchecked, fmt.Sprintf(format, args...)) }
 	for i := range c.onNodes {

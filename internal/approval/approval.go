@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 )
 
 // rolePreference orders membership roles from most to least privileged.
@@ -46,12 +47,13 @@ var rolePreference = []string{"org-admin", "domain-admin", "developer", "viewer"
 // StrictCompliance tells whether the policy of an application is standard or
 // regulated. Both ask for images with a digest that are scanned, also later.
 func StrictCompliance(app *choristerv1alpha1.ChoApplication) bool {
-	return app.Spec.Policy.Compliance == "standard" || app.Spec.Policy.Compliance == "regulated"
+	compliance := opening.InForce(app).Spec.Policy.Compliance
+	return compliance == "standard" || compliance == "regulated"
 }
 
 // NeedsSecurityScan tells whether a promotion has to wait for a scan of its images.
 func NeedsSecurityScan(app *choristerv1alpha1.ChoApplication) bool {
-	return app.Spec.Policy.Promotion.RequireSecurityScan || StrictCompliance(app)
+	return opening.InForce(app).Spec.Policy.Promotion.RequireSecurityScan || StrictCompliance(app)
 }
 
 // ConditionImagesResolved says whether a request is for images with a digest.
@@ -317,13 +319,13 @@ func countedRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.Cho
 }
 
 // AllowedRoles returns the roles whose approvals and rejections count for pr, from the
-// promotion policy of its application.
+// promotion policy that its application has in force.
 func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) ([]string, error) {
 	app, err := applicationOf(ctx, c, pr)
 	if err != nil {
 		return nil, err
 	}
-	return app.Spec.Policy.Promotion.AllowedRoles, nil
+	return opening.InForce(app).Spec.Policy.Promotion.AllowedRoles, nil
 }
 
 func applicationOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) (*choristerv1alpha1.ChoApplication, error) {

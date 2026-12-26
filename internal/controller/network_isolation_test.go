@@ -169,6 +169,7 @@ var _ = Describe("Application isolation", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		return app
 	}
 	reconcileWith := func(logger audit.Logger, app *choristerv1alpha1.ChoApplication) error {
@@ -266,6 +267,7 @@ var _ = Describe("Application isolation", func() {
 
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "auth", Supplies: app.Spec.Domains[1].Supplies}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(app)).To(Succeed())
 
 		Expect(policyNames("prune-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
@@ -289,12 +291,14 @@ var _ = Describe("Application isolation", func() {
 		shop := newApp("l7shop", choristerv1alpha1.DomainSpec{Name: "web"})
 		shop.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "a", Target: "l7", TargetDomain: "auth", Port: 8080, Consumers: []string{"web"}}}
 		Expect(k8sClient.Update(ctx, shop)).To(Succeed())
+		approved(shop)
 		Expect(reconcileApp(shop)).To(Succeed())
 		Expect(reconcileApp(app)).To(Succeed())
 		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "allow-ingress-from-pay-8080", "link-ingress-from-l7shop-web-8080"))
 
 		app.Spec.Domains[1].Sensitivity = "restricted"
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(app)).To(Succeed())
 		// A plain policy for a caller would cancel the HTTP rule for that caller.
 		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
@@ -320,9 +324,11 @@ var _ = Describe("Application isolation", func() {
 		app.Spec.Domains[0].Consumes[0].Services = []string{"api", "db"}
 		app.Spec.Domains[1].Supplies.Services = []string{"api", "db"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(app)).To(Succeed())
 		app.Spec.Domains[0].Consumes[0].Services = []string{"db"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileWith(audit.NewFailingLogger(errors.New("loki is down")), app)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fromPay), fromPay)).To(Succeed())
 		Expect(serviceSelector(fromPay.Object["spec"])["values"]).To(Equal([]any{"db"}))
@@ -340,6 +346,7 @@ var _ = Describe("Application isolation", func() {
 		By("closing internet ingress that moves to the port of the declared consumers")
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "l7-auth"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "l7", Domain: "auth",
@@ -388,6 +395,7 @@ var _ = Describe("Application isolation", func() {
 		log := &switchLogger{}
 		app.Spec.Domains[0].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		_, err = (&ChoApplicationReconciler{Client: slow, Scheme: k8sClient.Scheme(), AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(seen["swift-pay"]).To(And(ContainElement("default-deny"), Not(ContainElement(out))))
@@ -414,6 +422,7 @@ var _ = Describe("Application isolation", func() {
 
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "a-b"}, {Name: "pay"}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(app)).NotTo(Succeed())
 		Expect(policyNames("joint-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		// Never reached a successful reconcile, and still not forgotten.
@@ -433,6 +442,7 @@ var _ = Describe("Application isolation", func() {
 		app := newApp("lshop", choristerv1alpha1.DomainSpec{Name: "web"}, choristerv1alpha1.DomainSpec{Name: "pay"})
 		app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "p", Target: "lbank", TargetDomain: "pricing", Port: 8080, Consumers: []string{"web"}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		target := newApp("lbank", choristerv1alpha1.DomainSpec{Name: "pricing", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}})
 		reconcileBoth := func() *metav1.Condition {
 			Expect(reconcileApp(target)).To(Succeed())
@@ -458,6 +468,7 @@ var _ = Describe("Application isolation", func() {
 		By("opening when it does")
 		target.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "lshop", Domain: "web"}}
 		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		approved(target)
 		Expect(reconcileBoth().Status).To(Equal(metav1.ConditionTrue))
 		Expect(policyNames("lshop-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
 
@@ -482,10 +493,12 @@ var _ = Describe("Application isolation", func() {
 		consent := target.Spec.Domains[0].Supplies.Consumers
 		target.Spec.Domains[0].Supplies.Consumers = nil
 		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		approved(target)
 		Expect(reconcileWith(audit.NewFailingLogger(errors.New("loki is down")), target)).NotTo(Succeed())
 		Expect(policyNames("lbank-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		target.Spec.Domains[0].Supplies.Consumers = consent
 		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		approved(target)
 		Expect(reconcileBoth().Status).To(Equal(metav1.ConditionTrue))
 
 		By("closing the target's side while the consumer is being deleted")
@@ -546,6 +559,7 @@ var _ = Describe("Application isolation", func() {
 			change := func(computes ...string) {
 				app.Spec.Domains[1].Consumes = consume(computes...)
 				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+				approved(app)
 			}
 			down := audit.NewFailingLogger(errors.New("loki is down"))
 			Expect(reconcileApp(app)).To(Succeed())
@@ -617,6 +631,7 @@ var _ = Describe("Application isolation", func() {
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{auth,
 			{Name: "pay", Consumes: consume("api", "cache")}, {Name: "web"}, {Name: "new", Consumes: consume("api")}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		down := audit.NewFailingLogger(errors.New("loki is down"))
 		for range 2 {
 			Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
@@ -633,6 +648,7 @@ var _ = Describe("Application isolation", func() {
 		By("saying so when a path can't be closed either")
 		app.Spec.Domains[1].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		stuck := &ChoApplicationReconciler{Scheme: k8sClient.Scheme(), AuditLogger: down, Client: interceptor.NewClient(base, interceptor.Funcs{
@@ -646,6 +662,7 @@ var _ = Describe("Application isolation", func() {
 		Expect(meta.FindStatusCondition(app.Status.Conditions, "AuditReady").Reason).To(Equal("AuditWriteFailed"))
 		app.Spec.Domains[1].Consumes = consume("api", "cache")
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 
 		By("waiting with everything else")
 		old := &corev1.Namespace{}
@@ -673,8 +690,10 @@ var _ = Describe("Application isolation", func() {
 		bank := newApp("isobank", choristerv1alpha1.DomainSpec{Name: "till"})
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		bank.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "p", Target: "isoshop", TargetDomain: "pay", Port: 8080, Consumers: []string{"till"}}}
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
+		approved(bank)
 		Expect(reconcileApp(bank)).To(Succeed())
 		Expect(reconcileApp(app)).To(Succeed())
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "isoshop-pay"}, Spec: choristerv1alpha1.ChoNetworkSpec{
@@ -702,6 +721,7 @@ var _ = Describe("Application isolation", func() {
 		isolate := func(value string) {
 			app.Annotations = map[string]string{"chorister.dev/isolate-pay": value}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 		}
 
 		By("closing both sides while the audit log is down")
@@ -758,6 +778,7 @@ var _ = Describe("Application isolation", func() {
 		impostor := inNamespace("sameteam", app)
 		impostor.Spec.Domains = append(impostor.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "evil", Consumes: consumesPricing})
 		Expect(k8sClient.Create(ctx, impostor)).To(Succeed())
+		approved(impostor)
 
 		Expect(reconcileApp(app)).To(Succeed())
 		Expect(ownerOf("same-pricing")).To(Equal("ChoApplication/default/same"))
@@ -775,6 +796,7 @@ var _ = Describe("Application isolation", func() {
 		By("not letting it stand in for a domain the first one declares later")
 		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "evil", Consumes: consumesPricing})
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("already belongs to ChoApplication/sameteam/same")))
 		Expect(policyNames("same-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
 
@@ -796,6 +818,7 @@ var _ = Describe("Application isolation", func() {
 		app := newApp("ishop", choristerv1alpha1.DomainSpec{Name: "web"})
 		app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "p", Target: "ibank", TargetDomain: "pricing", Port: 8080, Consumers: []string{"web"}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		agreed := supplies.DeepCopy()
 		agreed.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "ishop", Domain: "web"}}
 		target := newApp("ibank", choristerv1alpha1.DomainSpec{Name: "pricing", Supplies: agreed})
@@ -830,6 +853,7 @@ var _ = Describe("Application isolation", func() {
 			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}},
 		}}
 		Expect(k8sClient.Create(ctx, owner)).To(Succeed())
+		approved(owner)
 		putOnRecord(owner)
 		createNamespace("net-pay", map[string]string{labelApplication: "net", labelDomain: "pay"},
 			map[string]string{ownership.Annotation: ownership.ApplicationOwner(owner)})

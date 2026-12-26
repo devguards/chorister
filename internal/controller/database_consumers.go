@@ -34,6 +34,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -78,7 +79,7 @@ func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv
 		if err != nil {
 			return nil, err
 		}
-		open = compiler.LoginsOf(app, others, owners, databases, db.Spec.Domain, db.Name)
+		open = compiler.LoginsOf(opening.InForce(app), others, owners, databases, db.Spec.Domain, db.Name)
 	}
 	before := db.DeepCopy()
 	have := map[string]bool{}

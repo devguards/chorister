@@ -25,6 +25,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 )
 
 // consumer is a domain that both sides declare as a user of the one that a promotion changes.
@@ -176,6 +177,7 @@ func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv
 	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
 		return nil, client.IgnoreNotFound(err) // The promotion fails for that later on.
 	}
+	app = opening.InForce(app)
 	neighbours, err := neighboursOf(ctx, r.Client, app)
 	if err != nil {
 		return nil, err

@@ -253,6 +253,10 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			notAgreed = append(notAgreed, name+" is in the namespace of another application or domain than it says")
 			continue
 		}
+		app := app
+		if in.wants != nil && network.Namespace != app.Name+"-"+network.Spec.Domain {
+			app = in.wants
+		}
 		// That also closes the ChoNetworks in the sandboxes of an isolated domain.
 		suspended := isolated(app, network.Spec.Domain)
 		objects, problems := validation.CompileNetwork(network, withoutIsolation(app), in.DNS)

@@ -38,6 +38,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/vouch"
 	// +kubebuilder:scaffold:imports
@@ -200,4 +201,23 @@ func decided(pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoPr
 		approval.SealRejection(pr)
 	}
 	return pr
+}
+
+// approved puts all in force that app declares now, as if a second person had approved it: what an
+// application opens in production stays closed until then. For tests about something else: they
+// call it after each change of the spec that opens a way. How an approval comes about, and that
+// nothing opens without one, is in internal/webhook/v1alpha1/openings_test.go.
+func approved(app *choristerv1alpha1.ChoApplication) { approvedIn(k8sClient, app) }
+
+func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
+	GinkgoHelper()
+	in := &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: app.Generation}
+	Expect(opening.Seal(app, in)).To(Succeed())
+	live := &choristerv1alpha1.ChoApplication{}
+	Expect(c.Get(ctx, client.ObjectKeyFromObject(app), live)).To(Succeed())
+	Expect(live.Generation).To(Equal(app.Generation), "save the spec first")
+	before := live.DeepCopy()
+	live.Status.InForce = in
+	Expect(c.Status().Patch(ctx, live, client.MergeFrom(before))).To(Succeed()) // The controllers may run and write too.
+	app.Status.InForce, app.ResourceVersion = in, live.ResourceVersion
 }

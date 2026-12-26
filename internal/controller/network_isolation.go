@@ -45,6 +45,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -543,6 +544,10 @@ func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *ch
 
 // domainObjects returns everything the application wants in the namespace of a domain.
 func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, metrics compiler.Metrics) []*unstructured.Unstructured {
+	app = opening.InForce(app)
+	if i := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }); i >= 0 {
+		domain = app.Spec.Domains[i]
+	}
 	var objects []*unstructured.Unstructured
 	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners, dns, databases), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners, databases)...)
 	policies = append(policies, compiler.CompileMetricsAccess(app, domain.Name, metrics)...)
@@ -583,7 +588,7 @@ const encryptionCheckInterval = 5 * time.Minute
 // confidential or restricted domains, and returns it. Without such a domain it returns nil.
 func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, app *choristerv1alpha1.ChoApplication) *metav1.Condition {
 	var names []string
-	for _, domain := range app.Spec.Domains {
+	for _, domain := range opening.InForce(app).Spec.Domains {
 		if isSensitive(domain) {
 			names = append(names, domain.Name)
 		}
@@ -684,6 +689,7 @@ func (r *ChoApplicationReconciler) neighbours(ctx context.Context, app *choriste
 	return neighboursOf(ctx, r.Client, app)
 }
 
+// neighboursOf returns the other applications in the namespace of app, each with what counts of it.
 func neighboursOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (map[string]*choristerv1alpha1.ChoApplication, error) {
 	list := &choristerv1alpha1.ChoApplicationList{}
 	if err := c.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
@@ -692,7 +698,7 @@ func neighboursOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.C
 	others := make(map[string]*choristerv1alpha1.ChoApplication, len(list.Items))
 	for i := range list.Items {
 		if list.Items[i].Name != app.Name {
-			others[list.Items[i].Name] = &list.Items[i]
+			others[list.Items[i].Name] = opening.InForce(&list.Items[i])
 		}
 	}
 	return others, nil
@@ -795,6 +801,7 @@ const linkCheckInterval = 5 * time.Second
 // waiting for the audit log, or fail.
 func (r *ChoApplicationReconciler) waitingLinks(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases) (map[string]bool, error) {
 	waiting := map[string]bool{}
+	app = opening.InForce(app)
 	for _, link := range app.Spec.Links {
 		for _, consumer := range link.Consumers {
 			target := neighbours[link.Target]
@@ -849,6 +856,7 @@ const conditionDataLinks = "DataLinks"
 // Secret has the login to a database, and that a cache or a queue asks for none. What is closed is in
 // the conditions Valid and LinksReady.
 func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases, waiting map[string]bool, failed bool) {
+	counts := opening.InForce(app)
 	condition := metav1.Condition{Type: conditionDataLinks, Status: metav1.ConditionTrue, Reason: "LoginReady", ObservedGeneration: app.Generation}
 	waits, away := false, false
 	var messages []string
@@ -891,16 +899,16 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 		}
 	}
 	if owners != nil {
-		for _, path := range compiler.OpenPaths(app, owners, databases) {
+		for _, path := range compiler.OpenPaths(counts, owners, databases) {
 			add(app, path.Consumer, path)
 		}
-		for _, link := range app.Spec.Links {
+		for _, link := range counts.Spec.Links {
 			for _, consumer := range link.Consumers {
 				target := neighbours[link.Target]
-				if waiting[linkPath(link, consumer)] || compiler.LinkProblem(app, link, consumer, target, owners, databases) != "" {
+				if waiting[linkPath(link, consumer)] || compiler.LinkProblem(counts, link, consumer, target, owners, databases) != "" {
 					continue
 				}
-				paths, _ := compiler.LinkPaths(app, link, target, databases)
+				paths, _ := compiler.LinkPaths(counts, link, target, databases)
 				for _, path := range paths {
 					add(target, consumer, path)
 				}
@@ -931,7 +939,8 @@ func linkPath(link choristerv1alpha1.LinkSpec, consumer string) string {
 // waiting comes from waitingLinks. failed tells that the policies may not be in place,
 // so no link counts as open.
 func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases, waiting map[string]bool, failed bool) {
-	if len(app.Spec.Links) == 0 {
+	counts := opening.InForce(app)
+	if len(counts.Spec.Links) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
 		return
 	}
@@ -946,18 +955,18 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonReconcileFailed
 		first = []string{"The last reconcile failed, see Ready, so what is said here about links may not be true yet"}
 	}
-	links := app.Spec.Links
+	links := counts.Spec.Links
 	if owners == nil {
 		links = nil // Nobody knows who owns what, and every link depends on that.
 	}
 	for _, link := range links {
 		for _, consumer := range link.Consumers {
 			path := linkPath(link, consumer)
-			problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners, databases)
+			problem := compiler.LinkProblem(counts, link, consumer, neighbours[link.Target], owners, databases)
 			var not []string
 			if problem == "" {
 				var paths []compiler.Path
-				paths, not = compiler.LinkPaths(app, link, neighbours[link.Target], databases)
+				paths, not = compiler.LinkPaths(counts, link, neighbours[link.Target], databases)
 				opens := false
 				for _, p := range paths {
 					admitted, waits := databases.Admitted(p, neighbours[link.Target], compiler.Login{Application: app.Name, Domain: consumer})

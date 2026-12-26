@@ -169,3 +169,10 @@ func NoSeal(now time.Time) string {
 		return fmt.Sprintf("%s. A lost key for the seals would look the same, but chorister has had this one since %s", seal, since.UTC().Format("2006-01-02 15:04:05 UTC"))
 	}
 }
+
+// HasKey tells whether this program can tell a good seal from a bad one. The controller can, as it
+// doesn't start without the key. The command line can't.
+func HasKey() bool {
+	k := key.Load()
+	return k != nil && len(*k) > 0
+}

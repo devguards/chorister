@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -229,7 +230,7 @@ func sensitivityOf(ctx context.Context, c client.Client, namespace string) (sens
 	} else if err != nil {
 		return "", false, err
 	}
-	for _, d := range app.Spec.Domains {
+	for _, d := range opening.InForce(app).Spec.Domains {
 		if (d.Name == domain || app.Name+"-"+d.Name == namespace) && isSensitive(d) {
 			return d.Sensitivity, true, nil
 		}

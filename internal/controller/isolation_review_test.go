@@ -91,6 +91,7 @@ var _ = Describe("Isolation in unusual states", func() {
 			},
 		}
 		ExpectWithOffset(1, k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		return app
 	}
 	reconcileWith := func(c client.Client, app *application) error {
@@ -184,6 +185,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		}
 		app.Spec.Domains[0].Consumes = []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: services, Port: 8080}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(target)).To(Succeed())
 		Expect(reconcileApp(app)).To(Succeed())
 		Expect(reconcileApp(target)).To(Succeed()) // It opens its side once the consumer has a namespace.
@@ -239,6 +241,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		createNamespace("failshop-taken", nil)
 		app.Spec.Domains = append(app.Spec.Domains, domainSpec{Name: "taken"})
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(reconcileApp(app)).NotTo(Succeed())
 		links := condition(app, "LinksReady")
 		Expect(links.Status).To(Equal(metav1.ConditionUnknown))
@@ -247,6 +250,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		By("saying that it closed")
 		target.Spec.Domains[0].Supplies.Consumers = nil
 		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		approved(target)
 		Expect(reconcileApp(app)).NotTo(Succeed())
 		Expect(policyNames("failshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		links = condition(app, "LinksReady")
@@ -276,12 +280,15 @@ var _ = Describe("Isolation in unusual states", func() {
 		agree := func(consumers []choristerv1alpha1.SupplyConsumer) {
 			target.Spec.Domains[0].Supplies.Consumers = consumers
 			ExpectWithOffset(1, k8sClient.Update(ctx, target)).To(Succeed())
+			approved(target)
+			approved(target)
 		}
 		open()
 
 		By("waiting with a change of its own when the consent is withdrawn")
 		app.Spec.Owners = []string{"b@example.com"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(linksWithoutLog().Status).To(Equal(metav1.ConditionUnknown))
 		agree(nil)
 		links := linksWithoutLog()
@@ -334,6 +341,7 @@ var _ = Describe("Isolation in unusual states", func() {
 
 		a.Spec.Domains[0].Sensitivity = ""
 		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		approved(a)
 		Expect(reconcileApp(a)).To(Succeed())
 		Expect(apierrors.IsNotFound(get("tra-auth"))).To(BeTrue())
 		Expect(get("trb-auth")).To(Succeed())
@@ -523,6 +531,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Delete(ctx, elsewhere)).To(Succeed())
 		elsewhere = &application{ObjectMeta: metav1.ObjectMeta{Name: "farbank", Namespace: "default"}, Spec: elsewhere.Spec}
 		Expect(k8sClient.Create(ctx, elsewhere)).To(Succeed())
+		approved(elsewhere)
 		app := newApp("farshop", linkTo("farbank"), domainSpec{Name: "web"})
 		Expect(reconcileApp(elsewhere)).To(Succeed())
 		Expect(reconcileApp(app)).To(Succeed())
@@ -573,6 +582,7 @@ var _ = Describe("Isolation in unusual states", func() {
 			}
 			app := in(template)
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
 			return app
 		}
 
@@ -649,11 +659,13 @@ var _ = Describe("Isolation in unusual states", func() {
 		before := bank.DeepCopy() // A patch, because the controllers write to these too.
 		bank.Spec.Domains[0].Supplies.Services = []string{"api", "main"}
 		Expect(k8sClient.Patch(ctx, bank, client.MergeFrom(before))).To(Succeed())
+		approved(bank)
 		shop := &application{}
 		Expect(k8sClient.Get(ctx, keyOf(home, "wshop"), shop)).To(Succeed())
 		before = shop.DeepCopy()
 		shop.Spec.Links = append(shop.Spec.Links, choristerv1alpha1.LinkSpec{Name: "d", Target: "wbank", TargetDomain: "pricing", Port: 5432, Consumers: []string{"web"}})
 		Expect(k8sClient.Patch(ctx, shop, client.MergeFrom(before))).To(Succeed())
+		approved(shop)
 		db := newDatabase("wbank", "pricing", "main")
 		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ContainElement("database-link-egress-to-wbank-pricing-5432"))
 		settle()
@@ -667,6 +679,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
 		bank.Spec.Domains[0].Supplies.Consumers = nil
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
+		approved(bank)
 		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ConsistOf("default-deny", "allow-same-namespace"))
 
 		By("putting back policies that somebody deleted")
@@ -816,6 +829,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
 		bank.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
+		approved(bank)
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "wbank-pricing"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "wbank", Domain: "pricing",
 			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}},
@@ -827,6 +841,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
 		bank.Spec.Domains[0].Sensitivity = "restricted"
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
+		approved(bank)
 		Eventually(ciliumPolicyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("public-ingress"))
 
 		By("removing what poses as the rule of a ChoNetwork that doesn't exist")

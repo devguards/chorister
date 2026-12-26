@@ -43,7 +43,11 @@ const (
 
 // Input is everything the comparison needs. It reads nothing itself.
 type Input struct {
+	// App is the application with what is in force of it. What somebody declared and nobody
+	// approved is closed on purpose.
 	App *choristerv1alpha1.ChoApplication
+	// wants is the application as it is declared. That is enough in a sandbox.
+	wants *choristerv1alpha1.ChoApplication
 	// Applications are the others in the namespace of App, for links.
 	Applications []choristerv1alpha1.ChoApplication
 	Sandboxes    []choristerv1alpha1.ChoSandbox

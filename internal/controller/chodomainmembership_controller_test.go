@@ -601,9 +601,11 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			defer gone(watches)
 			Expect(rights("watches")).To(BeEmpty())
 			Expect(rights("asks")).To(ConsistOf("[get list create] [chopromotionrequests] []",
-				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-asks]"), "to withdraw a request; the webhook allows nothing else")
+				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-asks]",
+				"[get list] [choopeningrequests] []"), "the update is to withdraw a request; the webhook allows nothing else")
 			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []",
-				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]"))
+				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]",
+				"[get list] [choopeningrequests] []", "[update] [choopeningrequests/status] []"))
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "rights", Namespace: ns},
 				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: name, Domain: "eng", Sandbox: "s", RequestedBy: "asks"}}
@@ -627,11 +629,15 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			By("following the policy of the application")
 			app := &choristerv1alpha1.ChoApplication{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, app)).To(Succeed())
+			approved(app)
 			app.Spec.Policy.Promotion.AllowedRoles = []string{"org-admin"}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			settle(approves)
+			Expect(rights("approves")).To(ContainElement("[update] [choopeningrequests/status] []"), "somebody has to approve the new role")
+			approved(app)
+			settle(approves)
 			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []",
-				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]"))
+				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]", "[get list] [choopeningrequests] []"))
 
 			gone(approves)
 			Expect(rights("approves")).To(BeEmpty())

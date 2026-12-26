@@ -460,7 +460,7 @@ var losesData = predicate.Funcs{
 }
 
 // componentWakers are the changes of an application that matter to what holds data.
-var componentWakers = builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord, losesData))
+var componentWakers = builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord, comesInForce, losesData))
 
 // holderDetail is the detail of an event that names what had the data.
 func holderDetail(key string) string {

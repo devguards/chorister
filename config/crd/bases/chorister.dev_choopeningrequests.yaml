@@ -1,0 +1,194 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: choopeningrequests.chorister.dev
+spec:
+  group: chorister.dev
+  names:
+    kind: ChoOpeningRequest
+    listKind: ChoOpeningRequestList
+    plural: choopeningrequests
+    singular: choopeningrequest
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.application
+      name: Application
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.opens[*].text
+      name: Opens
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ChoOpeningRequest asks a second person to approve what an application opens in production.
+          chorister makes it as soon as the spec of the application asks for more than is in force.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ChoOpeningRequestSpec says what an application wants to open and nobody has approved yet.
+              chorister writes it, and it can't change: approvers approve exactly what they read.
+            properties:
+              application:
+                description: application is the name of the ChoApplication.
+                type: string
+              checksum:
+                description: |-
+                  checksum is the same as long as the application wants the same, also in what is hidden in
+                  wanted. chorister makes it with its key.
+                type: string
+              opens:
+                description: opens lists what opens, or makes approving easier, once
+                  this is approved.
+                items:
+                  description: Opening is one thing that opens.
+                  properties:
+                    domain:
+                      description: |-
+                        domain is the domain whose approvers decide about it. Without one it is about the whole
+                        application, and those of any of its domains do.
+                      type: string
+                    text:
+                      description: text says what opens.
+                      type: string
+                  required:
+                  - text
+                  type: object
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              wanted:
+                description: |-
+                  wanted is the part of the spec of the application that this is about, as JSON. What
+                  may be a secret is hidden, like a login in an address.
+                type: string
+            required:
+            - application
+            - checksum
+            - opens
+            - wanted
+            type: object
+            x-kubernetes-validations:
+            - message: an opening request cannot be changed, change the application
+                and chorister makes a new one
+              rule: self == oldSelf
+          status:
+            description: ChoOpeningRequestStatus says who decided what.
+            properties:
+              approvals:
+                description: approvals are the approvals so far. chorister's webhook
+                  seals them, and no other counts.
+                items:
+                  description: PromotionApproval represents a single approval for
+                    a promotion request.
+                  properties:
+                    applicationGeneration:
+                      description: |-
+                        applicationGeneration is the generation of the application whose rules let the
+                        approver decide. The webhook fills it in.
+                      format: int64
+                      type: integer
+                    approvedAt:
+                      description: approvedAt is when the approval was granted.
+                      format: date-time
+                      type: string
+                    approver:
+                      description: approver is the identity of the approver.
+                      type: string
+                    role:
+                      description: role is the role of the approver.
+                      type: string
+                    seal:
+                      description: |-
+                        seal shows that chorister's webhook admitted this approval, for this request and
+                        its content. The webhook makes it with a key that only chorister has. An approval
+                        without it doesn't count.
+                      type: string
+                  required:
+                  - approvedAt
+                  - approver
+                  - role
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              phase:
+                description: phase is Pending, InForce, Rejected or Replaced.
+                type: string
+              recorded:
+                description: recorded is how many of the approvals are in the audit
+                  log.
+                type: integer
+              rejection:
+                description: rejection says who turned this down.
+                properties:
+                  rejectedAt:
+                    description: rejectedAt is when the request was rejected.
+                    format: date-time
+                    type: string
+                  rejectedBy:
+                    description: rejectedBy is the identity of the person who rejected
+                      the request.
+                    type: string
+                  role:
+                    description: |-
+                      role is the membership role that allowed the rejection. Empty when
+                      requesters withdraw their own request.
+                    type: string
+                  seal:
+                    description: seal shows that chorister's webhook admitted this
+                      rejection, like that of an approval.
+                    type: string
+                required:
+                - rejectedAt
+                - rejectedBy
+                type: object
+              remarks:
+                description: remarks says what else approvers should know, such as
+                  that a service account wrote it.
+                type: string
+              waitsFor:
+                description: waitsFor says what is missing until it is in force.
+                type: string
+              writtenBy:
+                description: |-
+                  writtenBy are those who changed the application since the last approval. Their own approvals
+                  don't count.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

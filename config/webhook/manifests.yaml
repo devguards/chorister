@@ -73,6 +73,7 @@ webhooks:
     - chonetworks
     - chonetworks/status
     - chopromotionrequests
+    - choopeningrequests
     - chovulnerabilityreports
     - chovulnerabilityreports/status
     - chocomputes
@@ -80,6 +81,26 @@ webhooks:
     - choqueues
     - chocaches
     - chostorages
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /mutate-chorister-dev-v1alpha1-opening-decisions
+  failurePolicy: Fail
+  name: mopeningdecisions-v1alpha1.kb.io
+  reinvocationPolicy: IfNeeded
+  rules:
+  - apiGroups:
+    - chorister.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - UPDATE
+    resources:
+    - choopeningrequests/status
   sideEffects: None
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -260,6 +281,27 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-chorister-dev-v1alpha1-choopeningrequest
+  failurePolicy: Fail
+  name: vchoopeningrequest-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - chorister.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - choopeningrequests
+    - choopeningrequests/status
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-chorister-dev-v1alpha1-chopromotionrequest
   failurePolicy: Fail
   name: vchopromotionrequest-v1alpha1.kb.io
@@ -398,4 +440,5 @@ webhooks:
     - chosandboxes
     - chonetworks
     - chopromotionrequests
+    - choopeningrequests
   sideEffects: NoneOnDryRun

@@ -120,6 +120,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			defer func() {
 				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
@@ -385,6 +386,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
@@ -433,6 +435,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 
 		key := types.NamespacedName{Name: "shop", Namespace: ns.Name}
@@ -510,15 +513,18 @@ var _ = Describe("ChoNetwork Controller", func() {
 		allowed := app.Spec.Policy.Network.DeepCopy()
 		app.Spec.Policy.Network.Egress = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(made()).To(ConsistOf(ingress))
 
 		By("forbidding paths without a login, which closes them before the audit log knows")
 		app.Spec.Policy.Network = allowed.DeepCopy()
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		Expect(made()).To(ConsistOf(both))
 		app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = false
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(made()).To(ConsistOf(egress))
 		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
 		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Message).To(ContainSubstring(`path "/healthz" has auth "none", but the application doesn't allow`))
@@ -526,6 +532,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		By("allowing them again, which waits for the audit log")
 		app.Spec.Policy.Network = allowed
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		Expect(made()).To(ConsistOf(egress))
 		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
 		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Reason).To(Equal("WaitingForAuditLog"))
@@ -628,6 +635,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 

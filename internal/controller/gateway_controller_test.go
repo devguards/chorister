@@ -78,6 +78,7 @@ var _ = Describe("The gateway to the internet", func() {
 				Network: &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
 					AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}}}}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		putOnRecord(app)
 		dana := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "dana", Namespace: home},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "gate", Domain: "web", Name: "dana", Owner: "dana@example.com"}}

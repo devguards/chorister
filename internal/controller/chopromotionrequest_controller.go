@@ -43,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -262,9 +263,10 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil || !proceed {
 			return res, err
 		}
-		approvals := len(validApprovals(pr, app.Spec.Policy.Promotion.AllowedRoles))
+		rules := opening.InForce(app).Spec.Policy.Promotion
+		approvals := len(validApprovals(pr, rules.AllowedRoles))
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionApproved, "ApprovalsComplete",
-			fmt.Sprintf("%d of %d required approvals received, by %s", approvals, app.Spec.Policy.Promotion.RequiredApprovers, rulesOf(app))); err != nil {
+			fmt.Sprintf("%d of %d required approvals received, by %s", approvals, rules.RequiredApprovers, rulesOf(app))); err != nil {
 			return ctrl.Result{}, err
 		}
 		log.Info("Promotion request approved", "name", pr.Name, "approvals", approvals)
@@ -386,7 +388,7 @@ const (
 // log yet, the promotion waits: that change may be what lets it through, by asking for
 // fewer approvals or no scan, or by ending an isolation.
 func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, content promotionContent) (bool, ctrl.Result, error) {
-	policy := app.Spec.Policy.Promotion
+	policy := opening.InForce(app).Spec.Policy.Promotion
 	valid := validApprovals(pr, policy.AllowedRoles)
 	recorded, waits, until, err := r.recordedApprovals(ctx, pr, valid)
 	if err != nil {
@@ -447,7 +449,7 @@ func (r *ChoPromotionRequestReconciler) notAllowed(ctx context.Context, pr *chor
 	}
 	for _, one := range content {
 		if network, ok := one.object.(*choristerv1alpha1.ChoNetwork); ok {
-			ingress, egress := validation.ValidateNetwork(network, app)
+			ingress, egress := validation.ValidateNetwork(network, opening.InForce(app))
 			problems = slices.Concat(problems, ingress, egress)
 		}
 	}
@@ -956,7 +958,7 @@ func (r *ChoPromotionRequestReconciler) SetupWithManager(mgr ctrl.Manager) error
 		For(&choristerv1alpha1.ChoPromotionRequest{}).
 		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(r.requestsOfMember)).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.requestsOfApplication),
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, comesInForce))).
 		Named("chopromotionrequest").
 		Complete(r)
 }

@@ -107,6 +107,8 @@ func auditSubjectOf(obj client.Object) auditSubject {
 		return auditSubject{"ChoDomainMembership", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoPromotionRequest:
 		return auditSubject{"ChoPromotionRequest", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
+	case *choristerv1alpha1.ChoOpeningRequest: // Its events are about the application.
+		return auditSubject{"ChoOpeningRequest", o.Spec.Application, "", new([]metav1.Condition), new(*choristerv1alpha1.AuditedState)}
 	case *choristerv1alpha1.ChoNetwork:
 		return auditSubject{kindNetwork, o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoSandbox:

@@ -44,6 +44,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -113,6 +114,10 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 	app, err := ownership.ApplicationOf(ctx, r.Client, network)
+	allowed := app
+	if app != nil && sandboxOf(network) == "" {
+		allowed = opening.InForce(app) // What is in a sandbox isn't production, and needs nobody's approval.
+	}
 	refused := ownership.IsRefused(err)
 	if err != nil && !refused {
 		return ctrl.Result{}, err
@@ -127,16 +132,16 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
-		wanted, validationErrors = validation.CompileNetwork(network, app, dns)
+		wanted, validationErrors = validation.CompileNetwork(network, allowed, dns)
 		// What is still declared of the paths that the audit log has.
-		known, knownApp := onlyPaths(network, app, pathsOnRecord(network))
+		known, knownApp := onlyPaths(network, allowed, pathsOnRecord(network))
 		left, _ = validation.CompileNetwork(known, knownApp, dns)
 		if app != nil && !onRecord(app) {
 			// The latest change of the application may be what allows the others.
-			declared := openedBy(network, app, wanted)
-			open, app = known, knownApp
-			wanted, _ = validation.CompileNetwork(open, app, dns)
-			paths := openedBy(open, app, wanted)
+			declared := openedBy(network, allowed, wanted)
+			open, allowed = known, knownApp
+			wanted, _ = validation.CompileNetwork(open, allowed, dns)
+			paths := openedBy(open, allowed, wanted)
 			waiting = slices.DeleteFunc(declared, func(path string) bool { return slices.Contains(paths, path) })
 		}
 	}
@@ -168,7 +173,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		})
 		open, wanted = network, left
 	}
-	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(open, app, wanted)); err != nil {
+	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(open, allowed, wanted)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -374,7 +379,7 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
 			// Isolating a domain is an annotation. What waits for the audit log goes on when
 			// the application is on record.
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord))).
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord, comesInForce))).
 		// The paths of a sandbox close when it is being deleted, which counts as a new generation.
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.networksOfSandbox),
 															builder.WithPredicates(predicate.GenerationChangedPredicate{})).

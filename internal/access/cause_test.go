@@ -45,7 +45,7 @@ func clusterOf(in *Input) *Cluster {
 			in.Applications[i].Status.Rules = &choristerv1alpha1.NetworkRules{Written: written}
 		}
 	}
-	return &Cluster{shared: *in}
+	return &Cluster{shared: *in, counts: func(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication { return app }}
 }
 
 func TestCauses(t *testing.T) {

@@ -207,6 +207,7 @@ rules:
   - chodatabases
   - chodomainmemberships
   - chonetworks
+  - choopeningrequests
   - chopromotionrequests
   - choqueues
   - chosandboxes
@@ -246,6 +247,7 @@ rules:
   - chodatabases/status
   - chodomainmemberships/status
   - chonetworks/status
+  - choopeningrequests/status
   - chopromotionrequests/status
   - choqueues/status
   - chosandboxes/status

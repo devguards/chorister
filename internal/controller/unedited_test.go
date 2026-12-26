@@ -167,6 +167,7 @@ var _ = Describe("Content that changed without an edit", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		return app
 	}
 	injected := []choristerv1alpha1.ConsumeRef{{Domain: "b", Services: []string{"web"}, Port: 8080}}
@@ -284,6 +285,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		cure()
 		app.Spec.Owners = []string{"other@example.com"}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(r, app)
 		Expect(app.Spec.Domains[0].Consumes).NotTo(BeEmpty())
 		Expect(policyNames(name + "-a")).NotTo(link)
@@ -296,6 +298,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		Eventually(func() []choristerv1alpha1.ConsumeRef { // The API server needs a moment for the kind.
 			app.Spec.Domains[0].Consumes, app.Spec.Domains[1].Consumes = nil, nil
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			return app.Spec.Domains[0].Consumes
 		}).Should(BeEmpty())
 		settle(r, app)
@@ -308,6 +311,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		By("and an ordinary edit opens the same link at once")
 		app.Spec.Domains[0].Consumes = injected
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(r, app)
 		Expect(policyNames(name + "-a")).To(link)
 	})
@@ -333,6 +337,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{
 			AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://i.example"}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		ar := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		settle(ar, app)
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: name + "-a"},
@@ -354,6 +359,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		cure := addDefault("chonetworks", map[string]any{"allowlist": []string{"evil.example"}}, "egress")
 		cureApp := addDefault("choapplications", map[string]any{"allowlist": []map[string]any{{"host": "evil.example", "port": 443}}}, "policy", "network", "egress")
 		Eventually(func() string { settle(ar, app); return ready(app) }).Should(Equal("False ChangedWithoutEdit"))
+		approved(app) // It isn't on record all the same.
 		Eventually(func() string { settle(r, network); return ready(network) }).Should(Equal("False ChangedWithoutEdit"))
 		Expect(network.Spec.Egress.Allowlist).To(Equal([]string{"evil.example"}))
 		Expect(network.Status.Ready).To(BeFalse())
@@ -381,6 +387,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		cureApp()
 		app.Spec.Policy.Network.Egress.Allowlist[0].Port = 8443
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(ar, app)
 		settle(r, network)
 		Expect(rules()).To(ConsistOf("shop-ingress", "shop-egress"))
@@ -522,6 +529,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		app.Spec.Domains[0].Consumes = injected
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
 		settle(r, app)
 		Expect(policyNames(name + "-a")).To(ContainElement(ContainSubstring("allow-egress-to-b")))
 	})

@@ -1,0 +1,374 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+// +kubebuilder:rbac:groups=chorister.dev,resources=choopeningrequests,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=chorister.dev,resources=choopeningrequests/status,verbs=get;update;patch
+
+// What an application opens in production waits for a second person. These are the events about it.
+const (
+	actionOpeningAsked    = "OpeningRequested"
+	actionOpeningApproved = "OpeningApproved"
+	actionOpeningIgnored  = "OpeningApprovalIgnored"
+	actionOpeningInForce  = "OpeningInForce"
+	actionOpeningRejected = "OpeningRejected"
+	actionOpeningReplaced = "OpeningReplaced"
+	actionOpeningDeleted  = "OpeningRequestDeleted"
+	actionInForceRefused  = "InForceRefused"
+)
+
+// settleOpenings brings what is in force up to date, and asks for what is missing. Nothing here
+// opens or closes a way by itself: everything that does goes by opening.InForce. The audit log has
+// the spec of app already.
+func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	if opening.Broken(app) {
+		if err := r.refuseInForce(ctx, app); err != nil {
+			return err
+		}
+	}
+	counts, missing := opening.Counts(app)
+	in := app.Status.InForce.DeepCopy()
+	if in == nil {
+		in = &choristerv1alpha1.InForce{Spec: counts.Text()} // The rules that it begins with.
+	}
+	if len(missing) == 0 {
+		in.Spec, in.Generation = counts.Text(), app.Generation
+	}
+	if err := opening.Seal(app, in); err != nil {
+		return err
+	}
+	if !equality.Semantic.DeepEqual(app.Status.InForce, in) {
+		app.Status.InForce = in
+		if err := r.Status().Update(ctx, app); err != nil {
+			return err
+		}
+	}
+
+	wanted := opening.Request(app)
+	name := fmt.Sprintf("%s-opens-%.10s", app.Name, vouch.Seal("request",
+		string(app.UID), wanted.Checksum, openingTexts(missing), in.Spec, in.Request, strconv.FormatInt(in.Generation, 10)))
+	list := &choristerv1alpha1.ChoOpeningRequestList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return err
+	}
+	var current *choristerv1alpha1.ChoOpeningRequest
+	for i := range list.Items {
+		req := &list.Items[i]
+		if req.Spec.Application != app.Name {
+			continue
+		}
+		if !req.DeletionTimestamp.IsZero() {
+			if err := r.recordDeletion(ctx, app, req); err != nil {
+				return err
+			}
+			continue // If something waits, there is a new one below.
+		}
+		if err := r.recordDecisions(ctx, app, req); err != nil {
+			return err
+		}
+		if len(missing) > 0 && req.Name == name && equality.Semantic.DeepEqual(req.Spec, wanted) && metav1.IsControlledBy(req, app) &&
+			req.Status.Phase != choristerv1alpha1.OpeningReplaced && req.Status.Phase != choristerv1alpha1.OpeningInForce {
+			current = req
+			continue
+		}
+		if err := r.endOpening(ctx, app, req); err != nil {
+			return err
+		}
+		if req.Name == name { // Its approvals were for another time, so it doesn't come back to life.
+			if err := r.Delete(ctx, req, client.Preconditions{UID: ptr.To(req.UID)}); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+			if len(missing) > 0 {
+				return nil // It wakes this when it goes, and then there is room for the new one.
+			}
+		}
+	}
+	if len(missing) == 0 {
+		setCondition(&app.Status.Conditions, metav1.Condition{
+			Type: opening.Condition, Status: metav1.ConditionTrue, Reason: "Approved", ObservedGeneration: app.Generation,
+			Message: "Nothing that the application wants to open waits for approval",
+		})
+		return nil
+	}
+	if current == nil {
+		var err error
+		if current, err = r.askForOpening(ctx, app, name, wanted); err != nil {
+			return err
+		}
+	}
+	return r.decideOpening(ctx, app, current)
+}
+
+// refuseInForce takes back what stands in the status without a good seal. Nobody knows then who wrote
+// the application since the last approval.
+func (r *ChoApplicationReconciler) refuseInForce(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	claims := app.Status.InForce.DeepCopy()
+	if claims == nil {
+		claims = &choristerv1alpha1.InForce{Spec: "nothing, although something was in force before"}
+	}
+	counts, _ := opening.Counts(app) // The rules only, and the stricter ones.
+	in := &choristerv1alpha1.InForce{Spec: counts.Text(), Refused: app.Generation}
+	if err := opening.Seal(app, in); err != nil {
+		return err
+	}
+	app.Status.InForce = in
+	return r.recordOpening(ctx, app, newAuditEvent(app, actionInForceRefused, auditActorUnknown, auditResultFailure, map[string]string{
+		"reason":  vouch.NoSeal(time.Now()),
+		"claims":  redact.Text(claims.Spec),
+		"request": claims.Request,
+		"effect":  "all ways of the application are closed until somebody approves them again",
+	}))
+}
+
+// recordOpening saves the status of app together with an event about what is in it.
+func (r *ChoApplicationReconciler) recordOpening(ctx context.Context, app *choristerv1alpha1.ChoApplication, e audit.Event) error {
+	return recordChange(ctx, r.Client, r.AuditLogger, app, choristerv1alpha1.AuditedState{
+		Generation: app.Status.Audited.Generation, Facts: auditedFacts(app.Status.Audited)}, e)
+}
+
+func openingTexts(opens []choristerv1alpha1.Opening) string {
+	all := make([]string, 0, len(opens))
+	for _, o := range opens {
+		all = append(all, o.Text)
+	}
+	return strings.Join(all, "; ")
+}
+
+func openingDetails(req *choristerv1alpha1.ChoOpeningRequest) map[string]string {
+	return map[string]string{"request": req.Name, "opens": openingTexts(req.Spec.Opens), "checksum": req.Spec.Checksum}
+}
+
+func (r *ChoApplicationReconciler) askForOpening(ctx context.Context, app *choristerv1alpha1.ChoApplication, name string, spec choristerv1alpha1.ChoOpeningRequestSpec) (*choristerv1alpha1.ChoOpeningRequest, error) {
+	req := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace, Labels: map[string]string{labelApplication: app.Name},
+		Finalizers: []string{choristerv1alpha1.OpeningFinalizer}}, Spec: spec}
+	if err := controllerutil.SetControllerReference(app, req, r.Scheme); err != nil {
+		return nil, err
+	}
+	if err := r.Create(ctx, req); err != nil {
+		return nil, err
+	}
+	authors, known := opening.Authors(app)
+	if !known {
+		authors = append(authors, "unknown")
+	}
+	logf.FromContext(ctx).Info("Created ChoOpeningRequest", "name", req.Name)
+	details := openingDetails(req)
+	if remarks := opening.Remarks(app); remarks != "" {
+		details["remarks"] = remarks
+	}
+	return req, writeAudit(ctx, r.Client, r.AuditLogger, app,
+		newAuditEvent(app, actionOpeningAsked, strings.Join(authors, ", "), auditResultSuccess, details, string(req.UID)))
+}
+
+const rejectedText = "Rejected"
+
+// recordDecisions puts what people decided about req into the audit log. Before that, it doesn't count.
+func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
+	before := req.DeepCopy()
+	for _, a := range req.Status.Approvals[max(0, min(req.Status.Recorded, len(req.Status.Approvals))):] {
+		action, details := actionOpeningApproved, openingDetails(req)
+		details["role"], details["approvedAt"] = a.Role, a.ApprovedAt.UTC().Format(time.RFC3339)
+		if !approval.OpeningSealed(req, a) {
+			action, details["reason"] = actionOpeningIgnored, vouch.NoSeal(time.Now())
+		}
+		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, action, a.Approver, auditResultSuccess, details,
+			string(req.UID), a.Approver, details["approvedAt"], a.Seal)); err != nil {
+			return err
+		}
+	}
+	req.Status.Recorded = len(req.Status.Approvals)
+	if req.Status.Phase == choristerv1alpha1.OpeningRejected && !approval.OpeningRejectionSealed(req) {
+		req.Status.Phase, req.Status.Rejection = choristerv1alpha1.OpeningPending, nil // The webhook never let that in.
+	}
+	if rejection := req.Status.Rejection; rejection != nil && !strings.HasPrefix(req.Status.WaitsFor, rejectedText) {
+		details := openingDetails(req)
+		details["role"] = rejection.Role
+		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, actionOpeningRejected, rejection.RejectedBy, auditResultSuccess, details, string(req.UID))); err != nil {
+			return err
+		}
+		req.Status.WaitsFor = fmt.Sprintf(rejectedText+" by %s. Change the application, and chorister asks for that. To ask for the same again, delete this request", rejection.RejectedBy)
+	}
+	if equality.Semantic.DeepEqual(before.Status, req.Status) {
+		return nil
+	}
+	return r.Status().Update(ctx, req)
+}
+
+// recordDeletion puts it on record that somebody deleted req, and lets it go. Its approvals go with it.
+func (r *ChoApplicationReconciler) recordDeletion(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
+	if !controllerutil.ContainsFinalizer(req, choristerv1alpha1.OpeningFinalizer) {
+		return nil
+	}
+	if err := r.recordDecisions(ctx, app, req); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	details := openingDetails(req)
+	details["phase"] = req.Status.Phase
+	var approvers []string
+	for _, a := range req.Status.Approvals {
+		approvers = append(approvers, a.Approver)
+	}
+	if len(approvers) > 0 {
+		details["approvedBy"] = strings.Join(approvers, ", ")
+	}
+	actor := deleter(req, details)
+	if !app.DeletionTimestamp.IsZero() && (actor == auditActorController || actor == auditActorUnknown) {
+		details["reason"] = reasonOfApplication
+		delete(details, actorUnknownDetail)
+		actor = deleter(app, details)
+	}
+	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, actionOpeningDeleted, actor, auditResultSuccess, details, string(req.UID))); err != nil {
+		return err
+	}
+	return client.IgnoreNotFound(patchFinalizer(ctx, r.Client, req, choristerv1alpha1.OpeningFinalizer, controllerutil.RemoveFinalizer))
+}
+
+// recordDeletions does it for all requests of an application that is gone, or about to go.
+func (r *ChoApplicationReconciler) recordDeletions(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	list := &choristerv1alpha1.ChoOpeningRequestList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		if req := &list.Items[i]; req.Spec.Application == app.Name && !req.DeletionTimestamp.IsZero() {
+			if err := r.recordDeletion(ctx, app, req); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// endOpening ends a request that isn't about what app wants now.
+func (r *ChoApplicationReconciler) endOpening(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
+	if req.Status.Phase != "" && req.Status.Phase != choristerv1alpha1.OpeningPending {
+		return nil
+	}
+	req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningReplaced, ""
+	if app.Status.InForce.Request == req.Name {
+		req.Status.Phase = choristerv1alpha1.OpeningInForce // chorister ended before it could say so.
+	} else if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, actionOpeningReplaced, edits.Controller, auditResultSuccess,
+		openingDetails(req), string(req.UID))); err != nil {
+		return err
+	}
+	return client.IgnoreNotFound(r.Status().Update(ctx, req))
+}
+
+// decideOpening puts what req asks for in force if enough people approved it, and says what it waits for.
+func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
+	before := req.DeepCopy()
+	waiting := metav1.Condition{Type: opening.Condition, Status: metav1.ConditionFalse, Reason: "WaitsForApproval", ObservedGeneration: app.Generation}
+	if req.Status.Phase == choristerv1alpha1.OpeningRejected {
+		waiting.Reason = "Rejected"
+		waiting.Message = shortened(fmt.Sprintf("Closed: %s. Request %s: %s", openingTexts(req.Spec.Opens), req.Name, req.Status.WaitsFor))
+		setCondition(&app.Status.Conditions, waiting)
+		return nil
+	}
+	state, err := approval.StateOf(ctx, r.Client, app, req, time.Now())
+	if err != nil {
+		return err
+	}
+	authors, _ := opening.Authors(app)
+	req.Status.WrittenBy, req.Status.Remarks = authors, opening.Remarks(app)
+	if state.WaitsFor == "" {
+		rules := opening.InForce(app).Spec.Policy.Promotion
+		in := &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy())}
+		if err := opening.Seal(app, in); err != nil {
+			return err
+		}
+		app.Status.InForce = in
+		setCondition(&app.Status.Conditions, metav1.Condition{
+			Type: opening.Condition, Status: metav1.ConditionTrue, Reason: "Approved", ObservedGeneration: app.Generation,
+			Message: fmt.Sprintf("Approved by %s with request %s", strings.Join(state.By, ", "), req.Name),
+		})
+		details := openingDetails(req)
+		details["approvedBy"], details["writtenBy"] = strings.Join(state.By, ", "), strings.Join(authors, ", ")
+		if req.Status.Remarks != "" {
+			details["remarks"] = req.Status.Remarks
+		}
+		details["rules"] = fmt.Sprintf("%d of %s, for each domain", rules.RequiredApprovers, strings.Join(rules.AllowedRoles, ", "))
+		if err := r.recordOpening(ctx, app, newAuditEvent(app, actionOpeningInForce, edits.Controller, auditResultSuccess, details)); err != nil {
+			return err
+		}
+		logf.FromContext(ctx).Info("Put ChoOpeningRequest in force", "name", req.Name)
+		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningInForce, ""
+	} else {
+		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningPending, state.WaitsFor
+		waiting.Message = shortened(fmt.Sprintf("Closed until somebody else approves: %s. Waits for %s. To approve: chorister approve %s", openingTexts(req.Spec.Opens), state.WaitsFor, req.Name))
+		setCondition(&app.Status.Conditions, waiting)
+	}
+	if equality.Semantic.DeepEqual(before.Status, req.Status) {
+		return nil
+	}
+	return r.Status().Update(ctx, req)
+}
+
+// shortened fits a message into a condition.
+func shortened(message string) string {
+	const most = 8 << 10
+	if len(message) <= most {
+		return message
+	}
+	return strings.ToValidUTF8(message[:most], "") + "..."
+}
+
+// applicationOfOpening maps an opening request to its application.
+func applicationOfOpening(_ context.Context, object client.Object) []reconcile.Request {
+	req, ok := object.(*choristerv1alpha1.ChoOpeningRequest)
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: req.Namespace, Name: req.Spec.Application}}}
+}
+
+// comesInForce lets through that more or less of an application is in force. It wakes what goes by that.
+var comesInForce = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*choristerv1alpha1.ChoApplication)
+		after, ok2 := e.ObjectNew.(*choristerv1alpha1.ChoApplication)
+		return ok && ok2 && !equality.Semantic.DeepEqual(before.Status.InForce, after.Status.InForce)
+	},
+}

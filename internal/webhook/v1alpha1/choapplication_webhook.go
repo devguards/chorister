@@ -33,6 +33,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -184,9 +185,27 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 	}
 
 	if len(allErrs) == 0 {
-		return waiting, nil
+		return append(waiting, closedUntilApproved(app)...), nil
 	}
 	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, allErrs)
+}
+
+// closedUntilApproved tells whoever saves app, with kubectl apply too, what of it doesn't open yet.
+func closedUntilApproved(app *choristerv1alpha1.ChoApplication) admission.Warnings {
+	const most = 5 // kubectl shows them all, and an application can open a hundred things.
+	missing := opening.Missing(app)
+	if len(missing) == 0 {
+		return nil
+	}
+	warnings := make(admission.Warnings, 0, most+2)
+	for i, m := range missing {
+		if i == most {
+			warnings = append(warnings, fmt.Sprintf("and %d more", len(missing)-most))
+			break
+		}
+		warnings = append(warnings, "waits for approval: "+m.Text)
+	}
+	return append(warnings, "until somebody else approves, production stays as it was. See who can: chorister requests --app "+app.Name)
 }
 
 // unknownComputes refuses to name a compute for a way into another domain that is neither in

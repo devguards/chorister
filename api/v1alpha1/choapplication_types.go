@@ -373,6 +373,11 @@ type LinkCircuitBreaker struct {
 
 // ChoApplicationStatus defines the observed state of ChoApplication.
 type ChoApplicationStatus struct {
+	// inForce is what of the spec somebody approved. The ways that chorister opens are those that
+	// are in here and that the spec still wants.
+	// +optional
+	InForce *InForce `json:"inForce,omitempty"`
+
 	// conditions represent the current state of the ChoApplication.
 	// +listType=map
 	// +listMapKey=type
@@ -451,6 +456,39 @@ type ChoApplicationStatus struct {
 	// Nobody fills it in yet.
 	// +optional
 	SandboxSummary map[string]DomainSandboxSummary `json:"sandboxSummary,omitempty"`
+}
+
+// InForce is what of an application counts. The seal shows that chorister wrote it.
+type InForce struct {
+	// spec is the part of the spec of the application that opens ways or says who approves, as
+	// JSON. It is a text so that a new version of the kind can't change what the seal is for.
+	Spec string `json:"spec"`
+
+	// generation is the one of the application when nothing waited for approval the last time, or 0.
+	// For a later one, the annotation chorister.dev/since-approval says what is left of this and
+	// who changed the application.
+	Generation int64 `json:"generation"`
+
+	// refused is the generation at which chorister found something here that it hadn't written. All
+	// that was in force until then is closed.
+	// +optional
+	Refused int64 `json:"refused,omitempty"`
+
+	// request is the ChoOpeningRequest that was approved last.
+	// +optional
+	Request string `json:"request,omitempty"`
+
+	// approvedBy are those who approved it.
+	// +listType=atomic
+	// +optional
+	ApprovedBy []string `json:"approvedBy,omitempty"`
+
+	// since is when that came in force.
+	// +optional
+	Since *metav1.Time `json:"since,omitempty"`
+
+	// seal is chorister's own.
+	Seal string `json:"seal"`
 }
 
 // DatabaseState is which instance of a database takes writes, or since when none does.

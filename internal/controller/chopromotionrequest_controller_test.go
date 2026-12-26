@@ -800,6 +800,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 

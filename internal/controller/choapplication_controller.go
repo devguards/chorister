@@ -112,7 +112,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
 		if errors.IsNotFound(err) {
-			return ctrl.Result{}, nil
+			app.Name, app.Namespace = req.Name, req.Namespace
+			return ctrl.Result{}, r.recordDeletions(ctx, app)
 		}
 		return ctrl.Result{}, err
 	}
@@ -142,6 +143,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				return ctrl.Result{}, inspectErr
 			}
 			closeErr := goerrors.Join(inspectErr, r.closePaths(ctx, app, nil, owners))
+			if err := r.recordDeletions(ctx, app); err != nil {
+				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
+			}
 			left, dependentsErr := r.deleteDependents(ctx, app)
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, goerrors.Join(closeErr, dependentsErr), err)
@@ -231,6 +235,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if len(unedited(app)) > 0 {
 		return r.holdBack(ctx, app, neighbours, owners, closeErr)
+	}
+	if err := r.settleOpenings(ctx, app); err != nil {
+		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
 
 	// Before anything that can fail, so that a failure can't leave behind what was true before it.
@@ -499,7 +506,7 @@ func (r *ChoApplicationReconciler) deleteDependents(ctx context.Context, app *ch
 		reader = r.APIReader
 	}
 	var errs []error
-	for _, list := range []client.ObjectList{&choristerv1alpha1.ChoDomainMembershipList{},
+	for _, list := range []client.ObjectList{&choristerv1alpha1.ChoDomainMembershipList{}, &choristerv1alpha1.ChoOpeningRequestList{},
 		&choristerv1alpha1.ChoPromotionRequestList{}, &choristerv1alpha1.ChoSandboxList{}} {
 		if err := reader.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
 			errs = append(errs, err)
@@ -833,7 +840,8 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&choristerv1alpha1.ChoApplication{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
 			// Isolating a domain is an annotation, and it closes the links to it.
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, databasesGo))).
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, databasesGo, comesInForce))).
+		Watches(&choristerv1alpha1.ChoOpeningRequest{}, handler.EnqueueRequestsFromMapFunc(applicationOfOpening)).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.applicationOfPod), builder.WithPredicates(podChanges)).
 		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState(alteredChanges)).

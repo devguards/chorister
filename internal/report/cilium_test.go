@@ -34,8 +34,15 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
+
+// approvedBySomebody says that a second person approved all that app declares. The seal is missing: only the
+// controller checks it, see opening.InForceUnverified.
+func approvedBySomebody(app *choristerv1alpha1.ChoApplication) {
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: app.Generation}
+}
 
 // ciliumFixture is a restricted domain "payments" with one declared consumer "shop"
 // in the application, another one over a link, and the policies chorister writes.
@@ -48,6 +55,8 @@ func ciliumFixture(t *testing.T) (app *choristerv1alpha1.ChoApplication, objects
 	})
 	partner := testReportApp("partner", "essential", []choristerv1alpha1.DomainSpec{{Name: "web"}})
 	partner.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "l", Target: "myproduct", TargetDomain: "payments", Port: 8080, Consumers: []string{"web"}}}
+	approvedBySomebody(app)
+	approvedBySomebody(partner)
 	objects = append(objects, app, partner)
 	owners := ownership.Owners{}
 	for namespace, owner := range map[string]*choristerv1alpha1.ChoApplication{"myproduct-payments": app, "myproduct-shop": app, "partner-web": partner} {
@@ -161,6 +170,16 @@ func TestComplianceReport_CiliumPolicies(t *testing.T) {
 	}
 }
 
+// A way that waits for approval is no reason for a policy that opens it.
+func TestComplianceReport_CiliumOpenWithoutApproval(t *testing.T) {
+	app, objects := ciliumFixture(t)
+	app.Status.InForce = nil // Nobody approved anything of it.
+	got := findCheck(t, testCluster(objects...).Build(), app, "network-default-deny")
+	if want := "allow-ingress-from-shop-8080 allows some ingress that chorister didn't declare"; got.Status != CheckUnknown || !strings.Contains(got.Evidence, want) {
+		t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, CheckUnknown, want)
+	}
+}
+
 // A policy can hold a list of specs next to the one chorister wrote.
 func TestComplianceReport_CiliumSpecs(t *testing.T) {
 	app, objects := ciliumFixture(t)
@@ -224,6 +243,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 		approved := []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}}
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{
 			Egress: &choristerv1alpha1.EgressPolicy{Allowlist: approved}, Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
+		approvedBySomebody(app)
 		network := &choristerv1alpha1.ChoNetwork{
 			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-payments"},
 			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "payments",

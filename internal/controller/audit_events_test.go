@@ -129,6 +129,7 @@ var _ = Describe("Audit events", func() {
 			app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: d})
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
 		return app
 	}
 	newNamespace := func(n string) {
@@ -471,6 +472,7 @@ var _ = Describe("Audit events", func() {
 			settle(r, m)
 			app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			m.Spec.Role = "viewer"
 			m.Spec.ExpiresAt = nil
 			Expect(k8sClient.Update(ctx, m)).To(Succeed())
@@ -512,11 +514,12 @@ var _ = Describe("Audit events", func() {
 		It("takes away what a smaller role may no longer do about promotions, also without a record", func() {
 			app.Spec.Policy.Promotion.AllowedRoles = []string{"developer", "viewer"}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			mayDo := func() []string {
 				role := &rbacv1.Role{}
 				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "membership-" + name + "-promotions"}, role)).To(Succeed())
-				Expect(role.Rules).To(HaveLen(3))
+				Expect(role.Rules).To(HaveLen(5))
 				return role.Rules[0].Verbs
 			}
 			settle(r, m)
@@ -1009,6 +1012,7 @@ var _ = Describe("Audit events", func() {
 					{Host: "a.example", Port: 443}, {Host: "a.example", Port: 8443}, {Host: "b.example", Port: 443}}},
 			}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			newDomainNamespace(name, "api")
 			network = &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: name + "-api"},
@@ -1091,6 +1095,7 @@ var _ = Describe("Audit events", func() {
 			log.Events = nil
 			app.Spec.Policy.Network.Egress.Allowlist = app.Spec.Policy.Network.Egress.Allowlist[:2]
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			refused(r, network)
 			Expect(open()).To(Equal([]string{"/open", "/new", "443", "8443", "a.example"}))
 			settle(r, network)
@@ -1118,6 +1123,7 @@ var _ = Describe("Audit events", func() {
 				GinkgoHelper()
 				app.Spec.Policy.Network.Egress.Allowlist = targets
 				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+				approved(app)
 			}
 			ready := func() *metav1.Condition {
 				GinkgoHelper()
@@ -1229,6 +1235,7 @@ var _ = Describe("Audit events", func() {
 				app.Spec.Policy.Network.Egress.Allowlist = append(app.Spec.Policy.Network.Egress.Allowlist, choristerv1alpha1.EgressTarget{Host: hosts[i], Port: 443})
 			}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
 			putOnRecord(app)
 			network.Spec.Egress.Allowlist = hosts
 			Expect(k8sClient.Update(ctx, network)).To(Succeed())

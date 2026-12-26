@@ -45,9 +45,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/controller"
 	"github.com/chorister-dev/chorister/internal/evidence"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/scanning"
@@ -175,7 +177,26 @@ var _ = Describe("The evidence of changes to production", func() {
 				sandbox[who.domain] = ownership.SandboxNamespace("bank", who.domain, name)
 			}
 		}
-		settle(apps, app)
+		// approve lets olga approve what app opens now, as chorister approve does it.
+		approve := func() {
+			settle(apps, app)
+			boss, list, waiting := as(olga), &choristerv1alpha1.ChoOpeningRequestList{}, 0
+			ExpectWithOffset(1, boss.List(ctx, list, client.InNamespace(system))).To(Succeed())
+			for i := range list.Items {
+				req := &list.Items[i]
+				if req.Status.Phase != choristerv1alpha1.OpeningPending {
+					continue
+				}
+				waiting++
+				_, err := approval.ApproveOpening(ctx, boss, req, olga, time.Now())
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+				ExpectWithOffset(1, boss.Status().Update(ctx, req)).To(Succeed())
+			}
+			ExpectWithOffset(1, waiting).To(Equal(1), "requests that wait")
+			settle(apps, app)
+			ExpectWithOffset(1, opening.Missing(app)).To(BeEmpty())
+		}
+		approve()
 
 		image := func(name, digit string) string {
 			return "registry.example.com/" + name + ":" + digit + "@sha256:" + strings.Repeat(digit, 64)
@@ -241,7 +262,7 @@ var _ = Describe("The evidence of changes to production", func() {
 		app.Spec.Domains[0].Supplies.Services, app.Spec.Domains[0].Supplies.Port = []string{"ledger", "api"}, 8080
 		app.Spec.Domains[1].Consumes = append(app.Spec.Domains[1].Consumes, choristerv1alpha1.ConsumeRef{Domain: "payments", Services: []string{"api"}, Port: 8080, Computes: []string{"web"}})
 		Expect(ada.Update(ctx, app)).To(Succeed())
-		settle(apps, app)
+		approve()
 		app.Spec.Domains = alone
 		Expect(as(olga, developers).Update(ctx, app)).To(Succeed())
 		settle(apps, app)
