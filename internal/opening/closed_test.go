@@ -2,6 +2,7 @@ package opening
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -85,5 +86,17 @@ func TestClosedSince(t *testing.T) {
 		if err != nil || !slices.Equal(closed, test.closed) || all != test.all {
 			t.Errorf("%s: closed are %q (all: %v, %v), want %q (all: %v)", name, closed, all, err, test.closed, test.all)
 		}
+	}
+}
+
+// Somebody could hide what matters behind a lot that doesn't: what has no room in the request, no approver sees.
+func TestNobodyApprovesWhatIsntShown(t *testing.T) {
+	content := &choristerv1alpha1.PromotionContent{Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web"}, {Kind: "ChoCompute", Name: "api"}}}
+	if err := ContentTooBig(content); err != nil {
+		t.Errorf("all of it is shown: %v", err)
+	}
+	content.Changes[0].NotShown, content.Changes[1].NotShown = 1, 2
+	if err := ContentTooBig(content); err == nil || !strings.Contains(err.Error(), "3 changed fields have no room in the request") {
+		t.Errorf("want how much isn't shown, got %v", err)
 	}
 }

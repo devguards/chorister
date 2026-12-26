@@ -589,7 +589,7 @@ func (r *ChainReport) checkParts(t *trail, chain string, events map[uint64][]lin
 		switch {
 		case !gap && first <= early:
 			r.note("event %d (%q on %q) has %d lines, and %d of them are only in the controller's output, because there was no Loki yet", first, one.Action, one.Resource, one.Parts, missing)
-		case gap || first >= oldest && events[first] == nil || len(versions) > 1:
+		case gap || len(versions) > 1:
 			r.problem("incomplete", "event %d (%q on %q) has %d lines, and %d of them are not in the log, or not as chorister wrote them. Nobody knows all that it said",
 				first, one.Action, one.Resource, one.Parts, missing)
 		case first < oldest:

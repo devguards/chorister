@@ -1773,6 +1773,20 @@ var _ = Describe("Audit events", func() {
 			Expect(created.Details["spec"] == shown && strings.Contains(shown, c.Spec.Env[len(c.Spec.Env)-1].Name)).To(BeTrue(), "the component isn't whole")
 		}
 
+		By("keeping a change in little room while the log is away: a quotation mark takes eight bytes in a status otherwise")
+		app.Spec.Owners = []string{strings.Repeat(`"`, most/2), "owner@example.com"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		away := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewFailingLogger(errors.New("loki is down"))}
+		_, err = away.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).To(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		Expect(app.Status.Audited.Pending).To(HaveLen(1))
+		Expect(len(app.Status.Audited.Pending[0])).To(BeNumerically("<", most/10))
+		settle(r, app)
+		spec, err = json.Marshal(app.Spec)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(recorded("ApplicationChanged", "ChoApplication/"+app.Name).Details["spec"]).To(Equal(string(spec)))
+
 		By("saying why a change isn't in force that came past the webhook and has no room in the status")
 		app.Spec.Owners = append(noise(1000<<10), "owner@example.com")
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())

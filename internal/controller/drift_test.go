@@ -1306,6 +1306,44 @@ var _ = Describe("Changes by others", func() {
 			Expect(fmt.Sprint(policy.Object["spec"])).To(ContainSubstring("pay-ledger-patroni"))
 		})
 
+		// An event about what comes again and again waits, and is late then. It must not be there twice with two times.
+		It("have one event if it waited, and chorister died after it wrote that one", func() {
+			app := newApp()
+			settle(app)
+			mine := cilium("CiliumNetworkPolicy", app.Name+"-pay", "mine")
+			for range 2*maxRepeats + 2 {
+				mine.SetResourceVersion("")
+				mine.SetUID("")
+				Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+				Expect(reconcileOnce(app)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
+				Expect(reconcileOnce(app)).To(Succeed())
+			}
+			log.Events = nil
+			for thing, r := range app.Status.Rules.Repeated {
+				r.Last = metav1.NewTime(time.Now().Add(-repeatInterval))
+				app.Status.Rules.Repeated[thing] = r
+			}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			restart()
+			refuse = true
+			Expect(reconcileOnce(app)).To(refused)
+			Expect(log.GetEvents()).NotTo(BeEmpty(), "it isn't in the log yet, so this shows nothing")
+
+			restart()
+			refuse = false
+			app.Annotations = map[string]string{"somebody": "changed it"} // The application has another version now.
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			settle(app)
+			waited := map[string]int{}
+			for _, e := range log.GetEvents() {
+				if e.Details[repeatedDetail] != "" {
+					waited[e.ID]++
+				}
+			}
+			Expect(waited).To(HaveLen(1), "each ID is an event of its own for whoever reads the log")
+		})
+
 		for _, dies := range []bool{false, true} {
 			for _, kind := range []string{"domain", "sandbox", "ChoNetwork"} {
 				It(fmt.Sprintf("are undone at once and have one event each in a %s, dies: %v", kind, dies), func() {

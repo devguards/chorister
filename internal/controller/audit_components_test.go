@@ -19,11 +19,13 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -414,6 +416,32 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		Expect(events()).To(Equal([]string{"SandboxComponentCreated by alice", "SandboxComponentChanged by bob",
 			"SandboxComponentDeleted by carol", "SandboxComponentCreated by carol"}))
 		Expect(log.GetEvents()[len(log.GetEvents())-3].Details).To(HaveKeyWithValue("edits", "30"))
+	})
+
+	// Loki was away for a while, for instance, and many made big components in that time. They don't have room in one status.
+	It("gets into the audit log also when many big ones wait", func() {
+		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "none", Namespace: "default"}} // for the cleanup
+		const many = 10
+		changes, want := make([]componentChange, 0, many), make([]string, 0, many)
+		for i := range many {
+			var spec strings.Builder // Letters that nobody can pack.
+			for spec.Len() < 200<<10 {
+				spec.WriteString(rand.Text())
+			}
+			name := fmt.Sprintf("ChoCompute/big-%d", i)
+			want = append(want, name)
+			changes = append(changes, componentChange{component: name, record: &choristerv1alpha1.AuditedComponent{At: metav1.Now()},
+				events: []audit.Event{{Action: actionComponentCreated, Resource: name, Details: map[string]string{"spec": spec.String()}}}})
+		}
+		r := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		Expect(r.recordComponents(ctx, sandbox, changes)).To(Succeed())
+		var got []string
+		for _, e := range log.GetEvents() {
+			if e.Action == actionComponentCreated {
+				got = append(got, e.Resource)
+			}
+		}
+		Expect(got).To(Equal(want))
 	})
 
 	// An approver could hide that they wrote a change: with another edit right after the request

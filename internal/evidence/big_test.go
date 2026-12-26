@@ -18,6 +18,7 @@ package evidence
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,18 @@ func TestBundleHasBigEventsWhole(t *testing.T) {
 		t.Errorf("the bundle hasn't got the whole event: %d events", len(records))
 	}
 
+	// The period begins in the middle of it. The lines from before are needed too, though nothing was wrong when it began.
+	late := excerpt(texts[4:])
+	late.Whole = false
+	for _, text := range texts[:4] {
+		late.Earlier = append(late.Earlier, audit.Line{Time: late.From.Add(-time.Second), Text: text})
+	}
+	late.Connect(&audit.Steps{})
+	late.Keep(stillOpen(late, shop, nil))
+	if records := late.Records(); len(records) != 2 || records[0].Details["spec"] != spec {
+		t.Errorf("the bundle hasn't got the event whole that goes on in the period: %d events", len(records))
+	}
+
 	less := excerpt(append(texts[:4:4], texts[5:]...))
 	if _, err := collectDeleted(t, less, shop, 0); err == nil || !strings.Contains(err.Error(), "event 5 is not in the log") {
 		t.Errorf("a line is missing, and nothing says so: %v", err)
@@ -90,5 +103,26 @@ func TestBundleHasBigEventsWhole(t *testing.T) {
 	reseal(t, b)
 	if r := Verify(b.Files, Trust{Digest: b.Digest()}); !strings.Contains(strings.Join(r.Problems, "\n"), "event 2 (\"ApplicationChanged\" on \""+appShop+"\") has") {
 		t.Errorf("a line is missing, and nothing says so: %q", r.Problems)
+	}
+}
+
+// An event from before the period lacks a line, and what is left of its spec can be read. It doesn't say all that the
+// application declared then, so the whole one before it is needed, too.
+func TestAnEventWithAGapPushesOutNoWholeOne(t *testing.T) {
+	for name, gap := range map[string]string{"whole": "", "a line is missing": "the log has 2 of its 3 lines"} {
+		declares := logged(dana, actionApplicationChanged, appShop, "spec", spec(webReads+","+dataSells, ""))
+		if gap != "" {
+			declares.Details[audit.DetailLinesMissing] = gap
+		}
+		log := chainOf(t, 97, logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone+","+dataAlone, "")), declares, inForce("shop-opens-1"),
+			logged("NothingElse", "NothingElse", appShop), logged("NothingElse", "NothingElse", appShop))
+		log.Keep(stillOpen(log, shop, nil))
+		want := []uint64{2, 3}
+		if gap != "" {
+			want = []uint64{1, 2, 3}
+		}
+		if got := log.EarlierNumbers(); !slices.Equal(got, want) {
+			t.Errorf("%s: want the events %v from before the period, got %v", name, want, got)
+		}
 	}
 }

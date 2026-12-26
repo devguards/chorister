@@ -95,6 +95,15 @@ func TestSpecDetails(t *testing.T) {
 			if tooMuch := strings.HasPrefix(tt.name, "a short change"); tooMuch != (got["onlyInSpec"] != "") {
 				t.Errorf("parts that are only in spec have to be counted, got %q", got["onlyInSpec"])
 			}
+			all, shown := strings.Count(got["changed"], ",")+1, 0
+			for name := range got {
+				if strings.HasPrefix(name, "spec.") {
+					shown++
+				}
+			}
+			if want := fmt.Sprintf("%d of %d changed parts ", all-shown, all); got["onlyInSpec"] != "" && !strings.HasPrefix(got["onlyInSpec"], want) {
+				t.Errorf("want that %sare only in spec, got %q", want, got["onlyInSpec"])
+			}
 		})
 	}
 }

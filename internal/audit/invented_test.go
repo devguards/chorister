@@ -121,6 +121,9 @@ func TestInventedLineBelowAGap(t *testing.T) {
 		l[2].Text = invented(texts[1], texts[2])["follows the one before"][0]
 		return l
 	})
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { // One of another cluster is no event of this one, whatever its number.
+		return append(l, auditLine(time.Now(), invented(texts[1], texts[2])["another cluster"][0]))
+	})
 	doubted := 0
 	records := recordsOf(t, cluster, loki)
 	for _, r := range records {
@@ -130,5 +133,23 @@ func TestInventedLineBelowAGap(t *testing.T) {
 	}
 	if got := kinds(verify(t, cluster, loki)); len(records) != 4 || doubted != 2 || !strings.Contains(got, "conflict") {
 		t.Errorf("want both, with a doubt, got %d of %d, problems %s", doubted, len(records), got)
+	}
+
+	// The same from before the period, where only some lines are picked out. The gap isn't among them, so the two have to be named.
+	head, err := audit.ReadHead(t.Context(), cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	head.Began = now.Add(-3 * time.Hour)
+	log := &audit.Excerpt{From: now.Add(-time.Hour), Read: now, Head: head, After: head, Lines: []audit.Line{{Time: now, Text: texts[3]}}}
+	for _, text := range []string{texts[1], invented(texts[1], texts[2])["follows the one before"][0]} {
+		log.Earlier = append(log.Earlier, audit.Line{Time: now.Add(-2 * time.Hour), Text: text})
+	}
+	if r := log.Verify(); len(r.Problems) != 2 || kinds(r) != "conflict" || len(log.Doubtful()) != 2 {
+		t.Errorf("want each of the two lines with one number named, got %d and %+v", len(log.Doubtful()), r.Problems)
+	}
+	if records := log.EarlierRecords(); len(records) != 2 || !records[0].Unsure || !records[1].Unsure {
+		t.Errorf("nobody can be sure of either, got %+v", records)
 	}
 }

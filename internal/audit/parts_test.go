@@ -18,6 +18,7 @@ package audit_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -102,6 +103,10 @@ func TestBigEventWithoutALine(t *testing.T) {
 			l[3].Text = strings.Replace(l[3].Text, "ä", "a", 1)
 			return l
 		},
+		"the first, changed": func(l []lokitest.Line) []lokitest.Line {
+			l[1].Text = strings.Replace(l[1].Text, `"policy"`, `"nothing"`, 1)
+			return l
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			loki, cluster := lokitest.New(t), newCluster("prod")
@@ -110,6 +115,9 @@ func TestBigEventWithoutALine(t *testing.T) {
 			r := verify(t, cluster, loki)
 			if got := kinds(r); !strings.Contains(got, "missing") && !strings.Contains(got, "changed") || !strings.Contains(got, "incomplete") {
 				t.Errorf("got the problems %q", got)
+			}
+			if r.Verified != 2 {
+				t.Errorf("two events are whole, and %d count as checked", r.Verified)
 			}
 			records := recordsOf(t, cluster, loki)
 			var has, of int
@@ -138,9 +146,12 @@ func TestBigEventGoesOnWhereItStopped(t *testing.T) {
 	// Each try is that of a chorister that has just started, and knows only what the cluster has.
 	logger := func() audit.Logger { return audit.NewChainLogger(cluster, audit.NewLokiLogger(proxy)) }
 	event := padded(600 << 10)
+	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	event.Timestamp = began
 	tries := 1
 	for ; logger().Log(context.Background(), event) != nil; tries++ {
-		if tries == 3 { // Something else gets in between.
+		event.Timestamp = event.Timestamp.Add(time.Minute) // Whoever tries again makes the event anew.
+		if tries == 3 {                                    // Something else gets in between.
 			_ = logger().Log(context.Background(), audit.Event{ID: "other", Action: "other"})
 		}
 		if tries > 50 {
@@ -153,6 +164,45 @@ func TestBigEventGoesOnWhereItStopped(t *testing.T) {
 	}
 	if len(records) != 2 || !maps.Equal(records[0].Details, event.Details) {
 		t.Errorf("got %d events", len(records))
+	}
+	// Somebody who looks for a time in the log finds all of the event or nothing of it.
+	for _, text := range loki.Texts() {
+		var line audit.Event
+		if err := json.Unmarshal([]byte(text), &line); err != nil || line.Actor == "mallory" && !line.Timestamp.Equal(began) {
+			t.Errorf("a line has the time %s and not that of the first one, %v", line.Timestamp, err)
+		}
+	}
+}
+
+// Two lines that both say they are the last one of an event, each with a good hash, and nothing shows which is right.
+func TestTwoLinesWithOnePart(t *testing.T) {
+	line := func(seq, part int, prev, says string) (string, string) {
+		first := ""
+		if part > 1 {
+			first = `"first":1,`
+		}
+		return sealed(fmt.Sprintf(`{"timestamp":"2026-12-26T00:00:00Z","actor":"mallory","action":"ApplicationChanged","resource":"ChoApplication/bank","result":"","details":{%s},"chain":"prod","seq":%d,"part":%d,"parts":2,%s"prev":%q}`,
+			says, seq, part, first, prev))
+	}
+	one, hash := line(1, 1, "", `"spec":"open"`)
+	two, hash := line(2, 2, hash, `"spec":" to nobody"`)
+	three, hash := line(3, 2, hash, `"spec":" to all"`)
+	head := &audit.Head{Chain: "prod", Seq: 3, Hash: hash, Began: time.Now().Add(-time.Hour)}
+	for name, head := range map[string]*audit.Head{"the cluster knows the last line": head, "without a cluster": nil} {
+		t.Run(name, func(t *testing.T) {
+			log := &audit.Excerpt{Head: head, After: head, Whole: true, From: time.Now().Add(-time.Hour), Read: time.Now()}
+			for _, text := range []string{one, two, three} {
+				log.Lines = append(log.Lines, audit.Line{Time: time.Now(), Text: text})
+			}
+			for _, r := range log.Records() {
+				if r.Details[audit.DetailLinesMissing] == "" {
+					t.Errorf("it passes for a whole event that says %q", r.Details["spec"])
+				}
+			}
+			if r := log.Verify(); r.Verified != 0 || !strings.Contains(notes(r), "event 1 (") {
+				t.Errorf("want no event that counts as checked, and a word about this one, got %+v", r)
+			}
+		})
 	}
 }
 
@@ -232,10 +282,14 @@ func TestBigEventWithoutALog(t *testing.T) {
 	choCluster(t, cluster, func(c *choristerv1alpha1.ChoCluster) { c.Spec.WithoutAuditLog = true })
 	event := padded(120 << 10)
 	event.Resource = "ChoCluster/default"
-	mustLog(t, started(t, "none", cluster, loki), event, event)
+	short := audit.Event{ID: "short", Action: "ClusterChanged", Resource: "ChoCluster/default"}
+	mustLog(t, started(t, "none", cluster, loki), short, short, event, event) // A retry comes after each start, for instance.
 	mustLog(t, started(t, "loki", cluster, loki), audit.Event{Action: "after"})
-	if got := recordsOf(t, cluster, loki); len(got) != 4 || !maps.Equal(got[1].Details, event.Details) {
-		t.Errorf("want the whole event once, got %d", len(got))
+	if got := recordsOf(t, cluster, loki); len(got) != 5 || got[1].Action != short.Action || !maps.Equal(got[2].Details, event.Details) {
+		t.Errorf("want each event once, and the big one whole, got %d", len(got))
+	}
+	if n := strings.Count(strings.Join(loki.Texts(), "\n"), `"id":"short"`); n != 1 {
+		t.Errorf("a retry makes the event no second time, got %d lines", n)
 	}
 }
 
@@ -249,6 +303,15 @@ func TestPack(t *testing.T) {
 		}
 		if len(packed) > 20<<10 {
 			t.Errorf("%s: it takes %d bytes", event.Action, len(packed))
+		}
+	}
+	// A status is there for everybody who may read the object, and longer than the log needs it.
+	const secret = "hunter2-and-more"
+	for _, size := range []int{10, 1 << 20} {
+		event := padded(size)
+		event.Details["spec"] = `{"env":[{"name":"DB","value":"postgres://app:` + secret + `@db/app"}]}` + event.Details["spec"]
+		if got, err := audit.Unpack(audit.Pack(event)); err != nil || strings.Contains(got.Details["spec"], secret) || !strings.Contains(got.Details["spec"], "@db/app") {
+			t.Errorf("%d bytes: the password is in the status: %.120q, %v", size, got.Details["spec"], err)
 		}
 	}
 	if _, err := audit.Unpack("gzip:%%"); err == nil {
