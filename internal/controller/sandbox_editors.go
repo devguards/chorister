@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -95,13 +96,23 @@ func (r *ChoSandboxReconciler) checkEditors(ctx context.Context, sandbox *choris
 				continue
 			}
 			component := networkPrefix + network.Name
-			known, ok := sandbox.Status.Components[component]
-			if !ok && !network.DeletionTimestamp.IsZero() {
-				continue // Its end is on record.
+			known := sandbox.Status.Components[component]
+			if !fits(known, network) {
+				// The cache can still have one that is gone or was made again, although its end is on record here.
+				live := &choristerv1alpha1.ChoNetwork{}
+				if err := r.live(target).Get(ctx, client.ObjectKeyFromObject(network), live); errors.IsNotFound(err) {
+					continue // If its end isn't on record, the loop below says so.
+				} else if err != nil {
+					return err
+				}
+				if live.Status.Audited == nil || known.UID == "" && !live.DeletionTimestamp.IsZero() { // Its start isn't on record, or its end is.
+					continue
+				}
+				if network = live; !fits(known, network) {
+					reason = fmt.Sprintf("the last change of ChoNetwork %q is on record, but not who made it, so somebody wrote into the status of one of the two, or put an older one back", network.Name)
+				}
 			}
-			if networks[component] = *networkRecord(network, *network.Status.Audited); known.UID != network.UID || known.Generation < network.Status.Audited.Generation {
-				reason = fmt.Sprintf("the last change of ChoNetwork %q is on record, but not who made it, so somebody wrote into the status of one of the two, or put an older one back", network.Name)
-			}
+			networks[component] = *networkRecord(network, *network.Status.Audited)
 		}
 		for component, known := range sandbox.Status.Components {
 			if _, there := networks[component]; there || !isNetwork(component) {
@@ -140,6 +151,11 @@ func (r *ChoSandboxReconciler) checkEditors(ctx context.Context, sandbox *choris
 		"reason":           reason,
 		actorUnknownDetail: actorNotSeenReason,
 	}))
+}
+
+// fits tells whether a sandbox knows the last recorded change of a ChoNetwork.
+func fits(known choristerv1alpha1.AuditedComponent, network *choristerv1alpha1.ChoNetwork) bool {
+	return known.UID == network.UID && known.Generation >= network.Status.Audited.Generation
 }
 
 func noteComponent(sandbox *choristerv1alpha1.ChoSandbox, component string, known choristerv1alpha1.AuditedComponent) {

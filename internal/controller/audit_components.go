@@ -224,8 +224,8 @@ func (r *ChoSandboxReconciler) recordComponents(ctx context.Context, sandbox *ch
 // isGone asks the API server itself whether a component is gone, because a cache can be
 // older than the record.
 func (r *ChoSandboxReconciler) isGone(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, target client.Reader, namespace, component string, uid types.UID) (bool, error) {
-	if sandbox.Status.Cluster == "" && r.APIReader != nil {
-		target = r.APIReader
+	if sandbox.Status.Cluster == "" {
+		target = r.live(target)
 	}
 	kind, name, _ := strings.Cut(component, "/")
 	obj := &metav1.PartialObjectMetadata{}
@@ -235,6 +235,14 @@ func (r *ChoSandboxReconciler) isGone(ctx context.Context, sandbox *choristerv1a
 		return true, nil
 	}
 	return obj.UID != uid, err
+}
+
+// live returns what asks the API server of this cluster itself, or target without it.
+func (r *ChoSandboxReconciler) live(target client.Reader) client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return target
 }
 
 // editedGeneration is the generation of obj after its last edit: a deletion adds one. Whatever

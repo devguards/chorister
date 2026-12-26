@@ -192,6 +192,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The certificate, the kinds and the audit log need a client that doesn't read from a cache.
+	directClient, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		setupLog.Error(err, "Failed to create the client without a cache")
+		os.Exit(1)
+	}
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		setupLog.Error(err, "Failed to create the client for the logs of Cilium")
+		os.Exit(1)
+	}
+	// Before the cache reads anything, because the API server can leave out fields as long as its kinds are older.
+	gate := controller.NewSchemaGate(directClient, clientset.Discovery().RESTClient())
+	if err := gate.Look(context.Background()); err != nil {
+		setupLog.Error(err, "Could not learn which kinds the API server serves yet")
+	}
+
 	options := ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
@@ -208,7 +225,7 @@ func main() {
 		}},
 		NewClient: func(config *rest.Config, options client.Options) (client.Client, error) {
 			c, err := client.New(config, options)
-			return controller.SavesStatus(c), err
+			return gate.Client(controller.SavesStatus(c)), err
 		},
 	}
 	var lease *controller.WatchLease
@@ -225,12 +242,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The audit log and the certificate need a client that doesn't read from a cache.
-	directClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
-	if err != nil {
-		setupLog.Error(err, "Failed to create the client without a cache")
+	if err := gate.AddTo(mgr); err != nil {
+		setupLog.Error(err, "Failed to set up the wait for the kinds of chorister")
 		os.Exit(1)
 	}
+	// Whatever goes by what chorister wrote before waits for them. What puts the installation right doesn't.
+	held := gate.Hold(mgr, 0)
+
 	if ownCertificate {
 		certificate.Client = directClient
 		if err := certificate.Ensure(context.Background()); err != nil {
@@ -255,7 +273,7 @@ func main() {
 		setupLog.Error(err, "Failed to set up the audit log")
 		os.Exit(1)
 	}
-	if err := mgr.Add(&controller.AuditMonitor{
+	if err := held.Add(&controller.AuditMonitor{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), AuditLogger: auditLogger,
 	}); err != nil {
 		setupLog.Error(err, "Failed to set up the check of the audit log")
@@ -269,7 +287,7 @@ func main() {
 		Scheme: mgr.GetScheme(),
 	})
 
-	if err := mgr.Add(&controller.VulnerabilityMonitor{
+	if err := held.Add(&controller.VulnerabilityMonitor{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		ClusterClients: clusterClients,
@@ -278,12 +296,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
-	if err != nil {
-		setupLog.Error(err, "Failed to set up reading the logs of Cilium")
-		os.Exit(1)
-	}
-	if err := mgr.Add(&controller.AccessMonitor{
+	if err := held.Add(&controller.AccessMonitor{
 		Client:    mgr.GetClient(),
 		AgentLogs: access.NewAgentLogs(clientset),
 	}); err != nil {
@@ -296,7 +309,7 @@ func main() {
 		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
 		AuditLogger: auditLogger,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoApplication")
 		os.Exit(1)
 	}
@@ -304,7 +317,7 @@ func main() {
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoCompute")
 		os.Exit(1)
 	}
@@ -314,7 +327,7 @@ func main() {
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
 		AuditLogger:        auditLogger,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoDatabase")
 		os.Exit(1)
 	}
@@ -322,7 +335,7 @@ func main() {
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoQueue")
 		os.Exit(1)
 	}
@@ -330,7 +343,7 @@ func main() {
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoCache")
 		os.Exit(1)
 	}
@@ -338,7 +351,7 @@ func main() {
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoStorage")
 		os.Exit(1)
 	}
@@ -347,14 +360,14 @@ func main() {
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
 		AuditLogger:        auditLogger,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoNetwork")
 		os.Exit(1)
 	}
 	if err := (&controller.GatewayReconciler{
 		Client:             mgr.GetClient(),
 		ControllerRevision: controllerRevision,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "Gateway")
 		os.Exit(1)
 	}
@@ -363,7 +376,7 @@ func main() {
 		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
 		AuditLogger: auditLogger,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoDomainMembership")
 		os.Exit(1)
 	}
@@ -373,7 +386,7 @@ func main() {
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoPromotionRequest")
 		os.Exit(1)
 	}
@@ -394,7 +407,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	schemaGuard := &controller.SchemaGuard{Client: directClient, Cache: mgr.GetCache()}
+	schemaGuard := &controller.SchemaGuard{Client: directClient, Cache: mgr.GetCache(), Gate: gate}
 	if err := mgr.Add(schemaGuard); err != nil {
 		setupLog.Error(err, "Failed to set up the watch on the kinds of chorister")
 		os.Exit(1)
@@ -423,7 +436,7 @@ func main() {
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
 		AgentLogs:      access.NewAgentLogs(clientset),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(gate.Hold(mgr, controller.ClusterWaits)); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoCluster")
 		os.Exit(1)
 	}
@@ -433,7 +446,7 @@ func main() {
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
 		APIReader:      mgr.GetAPIReader(),
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoSandbox")
 		os.Exit(1)
 	}

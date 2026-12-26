@@ -68,6 +68,15 @@ func (g *WebhookGuard) Start(ctx context.Context) error {
 
 // keepRight calls putBack whenever something happens to an object of these kinds, and every minute.
 func keepRight(ctx context.Context, from cache.Cache, what string, putBack func(context.Context) error, kinds ...schema.GroupVersionKind) error {
+	wake, err := wokenBy(ctx, from, what, kinds...)
+	if err != nil {
+		return err
+	}
+	return whenever(ctx, wake, what, putBack)
+}
+
+// wokenBy returns a channel that gets something whenever something happens to an object of these kinds.
+func wokenBy(ctx context.Context, from cache.Cache, what string, kinds ...schema.GroupVersionKind) (<-chan struct{}, error) {
 	wake := make(chan struct{}, 1)
 	poke := func() {
 		select {
@@ -80,17 +89,17 @@ func keepRight(ctx context.Context, from cache.Cache, what string, putBack func(
 		object.SetGroupVersionKind(kind)
 		informer, err := from.GetInformer(ctx, object)
 		if err != nil {
-			return fmt.Errorf("watch the %s: %w", what, err)
+			return nil, fmt.Errorf("watch the %s: %w", what, err)
 		}
 		if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 			AddFunc:    func(any) { poke() },
 			UpdateFunc: func(any, any) { poke() },
 			DeleteFunc: func(any) { poke() },
 		}); err != nil {
-			return fmt.Errorf("watch the %s: %w", what, err)
+			return nil, fmt.Errorf("watch the %s: %w", what, err)
 		}
 	}
-	return whenever(ctx, wake, what, putBack)
+	return wake, nil
 }
 
 // whenever calls putBack at the start, whenever something is in wake, and every minute.
@@ -193,25 +202,10 @@ type SchemaGuard struct {
 	Client client.Client
 	Cache  cache.Cache
 
+	// Gate has to see what this puts right.
+	Gate *SchemaGate
+
 	changes changesSeen
-
-	mu sync.Mutex
-	// looked says that this process has put the kinds right once. updated is when, if there was
-	// something to change.
-	looked  bool
-	updated time.Time
-}
-
-// servedAfter is how long the API server may go on with the old version of a kind after it
-// took the new one. Until then it drops the fields that only the new one has.
-const servedAfter = 5 * time.Second
-
-// settles returns how long to wait until the API server uses the kinds of this version. It is
-// only for the start of a new version, so nobody can keep chorister waiting.
-func (g *SchemaGuard) settles() time.Duration {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return servedAfter - time.Since(g.updated)
 }
 
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=list;watch;create
@@ -225,20 +219,14 @@ func (g *SchemaGuard) Start(ctx context.Context) error {
 // putBack makes the kinds what chorister ships. An object that somebody wrote in the meantime
 // keeps what the API server put in; see unedited.go.
 func (g *SchemaGuard) putBack(ctx context.Context) error {
-	changed, err := g.putRight(ctx)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if changed && !g.looked {
-		g.updated = time.Now()
+	if g.Gate != nil {
+		if err := g.Gate.Look(ctx); err != nil {
+			return err
+		}
 	}
-	g.looked = g.looked || err == nil
-	return err
-}
-
-func (g *SchemaGuard) putRight(ctx context.Context) (changed bool, _ error) {
 	shipped, err := admission.Schemas()
 	if err != nil {
-		return false, err
+		return err
 	}
 	return putSpecsRight(ctx, g.Client, shipped, true, &g.changes)
 }
@@ -268,16 +256,15 @@ func (g *PolicyGuard) putBack(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = putSpecsRight(ctx, g.Client, shipped, false, &g.changes)
-	return err
+	return putSpecsRight(ctx, g.Client, shipped, false, &g.changes)
 }
 
 // putSpecsRight gives the objects in the cluster the spec of those that chorister ships, and
 // makes the missing ones if create is set.
-func putSpecsRight(ctx context.Context, c client.Client, shipped []*unstructured.Unstructured, create bool, changes *changesSeen) (changed bool, _ error) {
+func putSpecsRight(ctx context.Context, c client.Client, shipped []*unstructured.Unstructured, create bool, changes *changesSeen) error {
 	rules, err := admission.Look(ctx, c, shipped)
 	if err != nil {
-		return false, err
+		return err
 	}
 	log := logf.FromContext(ctx).WithName("guard")
 	for i, rule := range rules {
@@ -287,20 +274,18 @@ func putSpecsRight(ctx context.Context, c client.Client, shipped []*unstructured
 			fixed := rule.Object.DeepCopy()
 			fixed.Object["spec"] = shipped[i].DeepCopy().Object["spec"]
 			if err := c.Update(ctx, fixed); err != nil {
-				return changed, err
+				return err
 			}
-			changed = true
 			changes.note(shipped[i], rule.Object)
 			log.Info("Put right a rule that was changed", "rule", rule.Name)
 		case create:
 			if err := c.Create(ctx, shipped[i].DeepCopy()); err != nil && !errors.IsAlreadyExists(err) {
-				return changed, err
+				return err
 			}
-			changed = true
 			log.Info("Put back a rule that was missing", "rule", rule.Name)
 		}
 	}
-	return changed, nil
+	return nil
 }
 
 // changesSeen are the changes that a guard put right and that aren't on record yet: which

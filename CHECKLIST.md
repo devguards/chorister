@@ -101,6 +101,9 @@ Here is only what somebody would notice, the most important first. Finished line
       to tell the approvers what it leaves out. Found by reading, not tried.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
+- [ ] **An update that brings a new field for a seal, on a cluster** with two pods of chorister and open links: nobody gets `SandboxEditorsRefused`, `ClusterRecordRefused`
+      or a request that failed with `ContentRefused`, and the controllers start about five seconds after the new version took over. Then with a kind that lacks a field and can't
+      be put right. So far only against the API server of the tests.
 - [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well
       again afterwards? The other ways to work against chorister were tried, see gap 19 in STATUS.md.
 - [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself

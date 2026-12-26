@@ -148,13 +148,14 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 	if r.Schemas != nil {
-		// Before the first write: with the kinds of an older version, the API server would drop
-		// fields of the record, and then its seal would be wrong.
 		if err := r.Schemas.putBack(ctx); err != nil {
 			log.Error(err, "Failed to put right the kinds of chorister")
 		}
-		if wait := r.Schemas.settles(); wait > 0 {
-			return ctrl.Result{RequeueAfter: wait}, nil
+		if gate := r.Schemas.Gate; gate != nil {
+			// SchemaGate has waited long enough for the other kinds. Without this one, the record would lose its seal.
+			if field := gate.Lacks("ChoCluster"); field != "" {
+				return ctrl.Result{}, fmt.Errorf("the API server does not serve %s, so chorister can't say anything about the ChoCluster", field)
+			}
 		}
 	}
 	if err := r.checkRecord(ctx, cluster); err != nil {

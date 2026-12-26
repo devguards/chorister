@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -599,22 +600,37 @@ var _ = Describe("The kinds of chorister", func() {
 		Expect(found[0].Details["notBefore"]).NotTo(BeEmpty())
 	})
 
-	It("get no record before the API server uses those of a new version", func() {
-		tamper()
-		r.Schemas = &SchemaGuard{Client: direct}
-		revision := cluster.Status.Audited.Revision
-		wait := func() time.Duration {
-			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
-			return result.RequeueAfter
+	It("get no record while the API server drops its seal", func() {
+		set, err := kubernetes.NewForConfig(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		r.Schemas = &SchemaGuard{Client: direct, Gate: NewSchemaGate(direct, set.Discovery().RESTClient())}
+		kind := &unstructured.Unstructured{}
+		kind.SetGroupVersionKind(admission.SchemaKind)
+		Expect(direct.Get(ctx, client.ObjectKey{Name: "choclusters.chorister.dev"}, kind)).To(Succeed())
+		version := kind.Object["spec"].(map[string]any)["versions"].([]any)[0].(map[string]any)
+		unstructured.RemoveNestedField(version, "schema", "openAPIV3Schema", "properties", "status", "properties", "seal")
+		Expect(direct.Update(ctx, kind)).To(Succeed())
+		revision, seal := cluster.Status.Audited.Revision, cluster.Status.Seal
+		try := func() error {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+			return err
 		}
-		settling := And(BeNumerically(">", 0), BeNumerically("<=", servedAfter))
-		Expect(wait()).To(settling, "it would drop the fields that are new")
-		Expect(cluster.Status.Audited.Revision).To(Equal(revision))
-		r.Schemas.updated = r.Schemas.updated.Add(-servedAfter)
-		tamper()
-		Expect(wait()).NotTo(settling, "a change by somebody else doesn't hold it up")
+		Expect(try()).To(MatchError(ContainSubstring("does not serve ChoCluster.status.seal")))
+		Eventually(try, 30*time.Second, 200*time.Millisecond).Should(Succeed(), "it was put right")
+		for _, e := range log.GetEvents() {
+			Expect(e.Action).NotTo(HavePrefix("ClusterRecord"), "chorister wrote it, and the API server left the seal out")
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		Expect(cluster.Status.Audited.Revision).To(BeNumerically(">=", revision))
+		Expect(seal).NotTo(BeEmpty())
+		key := cluster.Name + "/" + conditionSchemas
+		seen := r.seen[key]
+		seen.wrong = seen.wrong.Add(-settlingTime)
+		r.seen[key] = seen
+		look()
+		found := events()
+		Expect(found).To(HaveExactElements(HaveField("Action", "SchemasMissing"), HaveField("Action", "SchemasRestored")), "nobody is accused, and the evidence has the gap")
+		Expect(found[0].Details["problems"]).To(ContainSubstring("choclusters.chorister.dev was changed 2 times"))
 	})
 
 	It("are brought up to date by a new version, which is no part of a later gap", func() {

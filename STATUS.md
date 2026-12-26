@@ -320,6 +320,14 @@ means:
   that, cluster administrators included, and it refuses to delete a kind. The controller brings the kinds up to date
   when a new version starts; `chorister setup` waits for that. If the rule was off, chorister puts a kind right within a
   second, and the condition `SchemasInstalled`, the audit log (`SchemasMissing`, `SchemasRestored`) and part 1 of the evidence say so.
+- **During an update nobody is accused.** Until a new version has brought its kinds, the API server drops the fields that only that version
+  has, such as a seal, and a missing seal otherwise means that somebody else wrote there. On a cluster, one sandbox got `SandboxEditorsRefused`
+  four times in two seconds that way, and a promotion that somebody asked for three seconds before its kind was up to date failed with `ContentRefused`. So chorister compares what the API server says it serves with its own kinds, once for all of them. Before every field is there,
+  no controller judges, writes or gives anything, and the webhooks refuse the few changes of which a note would be lost. The log of the controller
+  says so and which field is missing. That takes about five seconds after a new version took over. If a field goes later, for which somebody has to
+  get round `chorister-schemas`, the controller ends and starts again, puts the kind right and waits in the same way. If it can't put it right, it gives nothing:
+  after a minute `SchemasInstalled` of the ChoCluster is `False` (if the kind of the ChoCluster itself lacks a field, only the log of the controller says so, and
+  the audit log is silent). Tried only against the API server of the tests. A ChoNetwork that the cache still has although it is gone or was made again accuses nobody either.
 - **What changed without an edit opens nothing.** An object that somebody wrote while its kind was wrong keeps the value.
   chorister has hashes of what each application and ChoNetwork said after its last edit, and compares. If something differs at the
   same generation, no path opens because of it, nothing is promoted and no membership of the application gets new rights. `Ready` is
