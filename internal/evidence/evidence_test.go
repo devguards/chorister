@@ -924,6 +924,107 @@ func TestWereOnlyDeclaredLinksOpen(t *testing.T) {
 	}
 }
 
+// wentWrong is one of each kind that would change the answer about links. They are all over nine days after the first.
+func wentWrong(first int) []audit.Event {
+	const cluster = "ChoCluster/main"
+	day := func(n int) string { return firstDay.AddDate(0, 0, first+n).Format(time.RFC3339) }
+	return []audit.Event{
+		logged(ada, actionApplicationCreated, appShop), // Rules that come before every application are the installation.
+		logged("unknown", "AdmissionRulesMissing", cluster, "problems", "ValidatingAdmissionPolicy chorister-rights is missing"),
+		logged("unknown", "AdmissionRulesRestored", cluster),
+		logged("unknown", "OwnRightsMissing", cluster, "problems", "chorister can't close links"),
+		logged("unknown", "OwnRightsRestored", cluster),
+		logged("unknown", "MonitoringGuestFound", cluster, "guest", "CiliumNetworkPolicy cho-monitoring/mine", "found", "{}"),
+		logged("unknown", "MonitoringGuestGone", cluster, "guest", "CiliumNetworkPolicy cho-monitoring/mine"),
+		logged("chorister", actionControllerAway, cluster, "since", day(1), "until", day(2)),
+		logged("chorister", audit.ActionLogOff, cluster, audit.DetailFrom, day(3), audit.DetailUntil, day(4)),
+	}
+}
+
+// What was over before an application was made can't have opened anything of it. A page about a new application that
+// counts it answers "not all the time" for a time in which there was nothing to open.
+func TestWhatWasBeforeTheApplicationIsApart(t *testing.T) {
+	const (
+		apart = "Wrong or not known in the cluster before the application was made"
+		yes   = "- In the period: **yes**, as far as chorister recorded."
+	)
+	titles := []string{"were not all in force", "didn't have all the rights that it needs", "Something next to the audit log and the metrics",
+		"chorister was away, and nobody watched", "Nobody recorded what happened"}
+	store := func(action string) audit.Event {
+		e := logged(ada, action, "ChoApplication/store")
+		e.Application = "store"
+		return e
+	}
+	made, changed, gone := store(actionApplicationCreated), store(actionApplicationChanged), store(actionApplicationDeleted)
+	for name, test := range map[string]struct {
+		events [][]audit.Event
+		counts int // how many of the titles count
+	}{
+		"a new application":                          {[][]audit.Event{wentWrong(1), {made}}, 0},
+		"one that was made again":                    {[][]audit.Event{{made}, wentWrong(2), {gone, made}}, 5},
+		"one that was made again, and nobody saw it": {[][]audit.Event{{made}, wentWrong(2), {made}}, 5},
+		"one from before the log":                    {[][]audit.Event{wentWrong(1), {changed, made}}, 5},
+		"made while it was wrong":                    {[][]audit.Event{wentWrong(1), wentWrong(10)[1:2], {made}, wentWrong(12)[2:3]}, 1},
+		"made before it was right again":             {[][]audit.Event{wentWrong(1), wentWrong(10)[1:2], {made}}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := sample(t)
+			c, err := read(b.Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := slices.Concat(test.events...)
+			quiet(t, c, all...)
+			c.compliance, c.promotions, c.memberships = &report.ComplianceResult{}, []choristerv1alpha1.ChoPromotionRequest{}, []choristerv1alpha1.ChoDomainMembership{}
+			c.declared.Application.Status.Access = nil
+			last := 0
+			for i, e := range all {
+				if e.Action == actionApplicationCreated {
+					last = i
+				}
+			}
+			c.declared.Application.CreationTimestamp.Time = firstDay.AddDate(0, 0, last+1).Add(-time.Second)
+			b.Manifest.Period.From = c.log.From
+			s := newSummary(b.Manifest, c)
+			s.head()
+			s.findingsSection()
+			got := s.String()
+			top, _, _ := strings.Cut(got, "\n## 1. ")
+			counted, before, _ := strings.Cut(got, apart)
+			if strings.Contains(top, yes) != (test.counts == 0) || strings.Contains(top, "**Nothing was found wrong.**") != (test.counts == 0) {
+				t.Errorf("top: %s", top)
+			}
+			for i, title := range titles {
+				if there := strings.Contains(counted, title); there != (i < test.counts) {
+					t.Errorf("%q counts: %t", title, there)
+				}
+				if there := strings.Contains(before, title); there != (test.counts < 5) {
+					t.Errorf("%q is listed apart: %t", title, there)
+				}
+			}
+			if t.Failed() {
+				t.Log(got)
+			}
+		})
+	}
+}
+
+// The bundle of a deleted application is about that one alone, and its first line counts too.
+func TestWhatWasBeforeADeletedApplicationIsApart(t *testing.T) {
+	log := chainOf(t, 200, founded(wentWrong(1), aLife())...)
+	got := string(mustCollectDeleted(t, log, 0).Files[SummaryFile])
+	alone := string(mustCollectDeleted(t, chainOf(t, 200, founded(aLife())...), 0).Files[SummaryFile])
+	first := func(text string) string {
+		_, line, _ := strings.Cut(text, "**According to the audit log, ")
+		line, _, _ = strings.Cut(line, ".**")
+		return line
+	}
+	if first(got) == "" || first(got) != first(alone) {
+		t.Errorf("counts %q, without what was before %q", first(got), first(alone))
+	}
+	expectText(t, got, []string{"is listed apart in part 1.", "Nothing of this application was there yet, so this doesn't count in what stands above. The worst first:"}, nil)
+}
+
 // quiet takes out of the sample what went wrong in it, and gives it a log of 100 days without anything wrong.
 func quiet(t *testing.T, c *content, all ...audit.Event) {
 	t.Helper()

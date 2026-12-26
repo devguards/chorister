@@ -203,7 +203,7 @@ func (s *summary) head() {
 	s.line("Collected at %s by %s. All times are UTC.\n", at(s.m.CollectedAt), text(s.m.CollectedBy))
 	s.line("- What happened: from %s to %s.", at(s.m.Period.From), at(s.m.Period.To))
 	if made := s.madeAt(); made.After(s.m.Period.From) {
-		s.line("- The application was made at %s, so there is nothing about it from before.", at(made))
+		s.line("- The application was made at %s, so there is nothing about it from before. Entries from before are about the cluster.", at(made))
 	}
 	if s.m.Deleted == nil {
 		s.line("- Everything else: as it was at the time of collection, not over the whole period.")
@@ -228,6 +228,10 @@ func (s *summary) madeAt() time.Time {
 	}
 	return s.c.declared.Application.CreationTimestamp.Time
 }
+
+// beforeIt says whether something that was over at a time can't have been about this application, because
+// nothing of it was there yet.
+func (s *summary) beforeIt(over time.Time) bool { return !over.IsZero() && over.Before(s.life.began) }
 
 // notRecordedBefore is the time that the audit log says nothing about the application before, or zero
 // if it goes back far enough.
@@ -278,7 +282,7 @@ func (s *summary) sayLinks() {
 	if from := s.notRecordedBefore(); !from.IsZero() {
 		gaps = append(gaps, "the time before "+at(from)+", when the audit log begins")
 	}
-	if slices.ContainsFunc(s.f.holds, is(logBroken)) || len(s.discarded()) > 0 {
+	if slices.ContainsFunc(s.f.holds, is(logBroken)) || slices.ContainsFunc(s.discarded(), func(r hole) bool { return !s.beforeIt(r.until) }) {
 		gaps = append(gaps, "what is missing in the audit log")
 	}
 	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(rulesOff)) || s.fails(report.AdmissionRulesControl) {
@@ -301,6 +305,9 @@ func (s *summary) sayLinks() {
 		}
 	} else if nobody != "" {
 		period = "chorister recorded nothing else, but " + nobody + "."
+	}
+	if len(s.f.earlier) > 0 {
+		period += " The application was made at " + at(s.madeAt()) + ". What was wrong or not known in the cluster before that is listed apart in part 1, because nothing of this application was there yet."
 	}
 	s.line("- In the period: %s\n", period)
 }

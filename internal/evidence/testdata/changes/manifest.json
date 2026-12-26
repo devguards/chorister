@@ -13,14 +13,14 @@
   "files": [
     {
       "name": "SUMMARY.html",
-      "sha256": "d13e5ea533ff013aed660cc1d4368f225dbcbdf68500a7205a5b0bb30162274e",
-      "size": 55538,
+      "sha256": "146feb73e896349fb8177fff8517a6cd8745aca966232c66f7849083ca2a24aa",
+      "size": 55581,
       "about": "What the other files say, in words, as a page for a browser. Start here"
     },
     {
       "name": "SUMMARY.md",
-      "sha256": "23e72d2ac7d760b839c0f10619d05a08324a985c5941c68dd95b3aab8eca1041",
-      "size": 34347,
+      "sha256": "3349b791fd133e52c6d7c95c186c20a2899fde388b725c5686e1d912fb97582c",
+      "size": 34390,
       "about": "The same as plain text (Markdown)"
     },
     {

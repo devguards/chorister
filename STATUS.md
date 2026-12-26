@@ -717,6 +717,8 @@ means:
   was and is over, then what couldn't be checked. What happened several times is one line
   (how often, how long in all, first and last), and part 8 has every single time. Tried on a real cluster. It shows the state at
   one moment; only the audit log covers the period. The top says how often chorister compares, and what no bundle can show.
+  What was wrong or not known in the cluster and over before the application was made has a list of its own at the end of part 1, and counts neither in the
+  first lines nor in the answer. If there was an earlier application with that name, everything since that one was made counts.
   A table in part 2 says which links between domains and applications were declared or taken back in the period, by whom and when, and between
   which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
   the log can't tell. If chorister found a link closed, or something open after it was taken back, the line of that link says from when to when: the one

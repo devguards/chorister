@@ -79,7 +79,7 @@ func goneFiles() (gone []Missing) {
 // life is one application, from the event that it was made to the one that it was deleted.
 // The next one can have the same name.
 type life struct {
-	created, deleted, last *audit.Record // nil if the events don't have it
+	first, created, deleted, last *audit.Record // nil if the events don't have it
 }
 
 func (l *life) deletion() *Deletion {
@@ -109,7 +109,7 @@ func lives(events []audit.Record, application string) (all []*life) {
 			continue
 		}
 		if len(all) == 0 || e.Action == actionApplicationCreated {
-			all = append(all, &life{})
+			all = append(all, &life{first: e})
 		}
 		now := all[len(all)-1]
 		now.last, now.deleted = e, nil // What still has events isn't gone.
@@ -210,6 +210,9 @@ type lifetime struct {
 	next *life
 	// before were deleted before it was made.
 	before []*life
+	// began is when there was first something that could be wrong for this application. It is zero if
+	// nobody can say that. One that was deleted and made again keeps what was before that.
+	began time.Time
 }
 
 func (s *summary) lifetime() (t lifetime) {
@@ -222,12 +225,20 @@ func (s *summary) lifetime() (t lifetime) {
 		if i < 0 {
 			return t // Verify says so.
 		}
-		t.life = all[i]
+		if t.life = all[i]; t.created != nil {
+			t.began = t.created.Timestamp // The others have bundles of their own.
+		}
 		if i+1 < len(all) {
 			t.next = all[i+1]
 		}
 		all = all[:i]
-	} else if n := len(all); n > 0 && s.c.declared != nil && s.c.declared.Application.DeletionTimestamp != nil {
+	} else if t.began = s.madeAt(); len(all) > 0 && all[0].first.Timestamp.Before(t.began) {
+		t.began = time.Time{}
+		if first := all[0].created; first != nil {
+			t.began = first.Timestamp
+		}
+	}
+	if n := len(all); s.m.Deleted == nil && n > 0 && s.c.declared != nil && s.c.declared.Application.DeletionTimestamp != nil {
 		all = all[:n-1] // It is on its way out, and the last event is about itself.
 	}
 	t.before = slices.DeleteFunc(slices.Clone(all), func(l *life) bool { return l.deleted == nil })
@@ -279,7 +290,11 @@ func (s *summary) sayDeleted() {
 	if n := len(s.f.holds) + len(s.f.ended); n > 0 {
 		line = "**According to the audit log, " + number(n, "thing was", "things were") + " wrong in the period.** Part 1 has the list"
 	}
-	s.line("%s. Who could reach what, the results of the scans and the checks can't be shown any more, so this doesn't say that everything else was right.\n", line)
+	apart := ""
+	if len(s.f.earlier) > 0 {
+		apart = " What was wrong or not known in the cluster before the application was made is listed apart in part 1."
+	}
+	s.line("%s. Who could reach what, the results of the scans and the checks can't be shown any more, so this doesn't say that everything else was right.%s\n", line, apart)
 }
 
 // sayBefore names the other applications that were deleted and had the same name.

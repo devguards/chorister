@@ -54,10 +54,14 @@ func (s *summary) findUnwatched(f *findings, events []audit.Record) {
 		}
 		all = append(all, one)
 	}
-	if len(all) > 1 {
-		all = []finding{together(all)}
+	later := slices.DeleteFunc(slices.Clone(all), func(f finding) bool { return s.beforeIt(f.until) })
+	earlier := slices.DeleteFunc(all, func(f finding) bool { return !s.beforeIt(f.until) })
+	for _, some := range [][]finding{later, earlier} {
+		if len(some) > 1 {
+			some = []finding{together(some)}
+		}
+		f.unknown = append(f.unknown, some...)
 	}
-	f.unknown = append(f.unknown, all...)
 }
 
 // findAway says when nobody could use a database in production: one line for each database, however often that

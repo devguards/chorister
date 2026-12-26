@@ -1,11 +1,11 @@
 # Evidence for the application store
 
-**3 things are wrong now, and 3 more were for a while in the period.** 4 things could not be checked. Part 1 has the list.
+**3 things are wrong now, and 3 more were for a while in the period.** 3 things could not be checked. Part 1 has the list.
 
 Were only declared links open?
 
 - When this was collected: **no**. Part 2 has 1 path that is open and that nobody declared.
-- In the period: **not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.
+- In the period: **not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force. The application was made at 2026-12-24 13:52:25. What was wrong or not known in the cluster before that is listed apart in part 1, because nothing of this application was there yet.
 
 How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.
 
@@ -16,7 +16,7 @@ Links between domains that were declared or taken back in the period: 1 link. Th
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
 
 - What happened: from 2026-09-25 13:53:22 to 2026-12-24 13:53:22.
-- The application was made at 2026-12-24 13:52:25, so there is nothing about it from before.
+- The application was made at 2026-12-24 13:52:25, so there is nothing about it from before. Entries from before are about the cluster.
 - Everything else: as it was at the time of collection, not over the whole period.
 - Cluster: `2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1`. Made by chorister dev.
 - **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.
@@ -49,7 +49,6 @@ Not checked, so it may be right or wrong. This is not about open paths:
 
 - **Whether somebody approved their own change to production**: the audit log of the period doesn't say who made ChoCompute/api in request store-payments-hccbq, which olga@example.com approved. Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on (see part 3)
 - **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: Read ChoCluster status.cisBenchmark: "kube-bench scheduled weekly, results not collected"; no benchmark result was collected (see part 6, kube-bench-result)
-- **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
 
 Declared, but closed. This gives nobody more access than declared, but something may not work:
 
@@ -58,6 +57,10 @@ Declared, but closed. This gives nobody more access than declared, but something
 Good to know:
 
 - Programs on the network of a machine get past the network rules: each reaches every pod on its machine, also one of this application. There are now 7 in kube-system (see part 2)
+
+Wrong or not known in the cluster before the application was made at 2026-12-24 13:52:25, and over by then. Nothing of this application was there yet, so this doesn't count in what stands above. The audit log of this bundle has no earlier application with this name. What somebody did to the cluster then can still be there, and the other parts show how it is now. The worst first:
+
+- **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
 
 ## 2. Who can reach what
 

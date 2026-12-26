@@ -80,6 +80,8 @@ type findings struct {
 	// holds are wrong now, ended were wrong in the period.
 	holds, ended []finding
 	unknown      []finding
+	// earlier was over before the application was made, so it is about the cluster and counts for nothing.
+	earlier []finding
 	// allowed is within the rules, and somebody should look at it all the same.
 	allowed []finding
 	// stricter is declared and doesn't work. setup is what was only not ready yet.
@@ -235,6 +237,10 @@ func (s *summary) find() *findings {
 	s.findNodeNetwork(f)
 	if s.c.log != nil {
 		for _, r := range s.unrecorded() {
+			if s.beforeIt(r.until) {
+				f.earlier = append(f.earlier, finding{title: r.title, detail: r.detail, look: []string{"part 7"}})
+				continue
+			}
 			f.doubt(r.title, r.detail, "part 7")
 		}
 	}
@@ -242,12 +248,22 @@ func (s *summary) find() *findings {
 		s.endWithApplication(f)
 	}
 	f.ended = slices.DeleteFunc(f.ended, func(f finding) bool { return f.until.Before(s.m.Period.From) })
+	apart := func(found finding) bool {
+		if !s.beforeIt(found.until) {
+			return false
+		}
+		found.gap = nil // It says to look at what wasn't there yet.
+		f.earlier = append(f.earlier, found)
+		return true
+	}
+	f.ended, f.unknown = slices.DeleteFunc(f.ended, apart), slices.DeleteFunc(f.unknown, apart)
 	bad := func(a, b finding) int {
 		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(b.wide, a.wide), a.from.Compare(b.from))
 	}
 	slices.SortStableFunc(f.holds, bad)
 	slices.SortStableFunc(f.ended, bad)
-	f.holds, f.ended = fold(f.holds), fold(f.ended)
+	slices.SortStableFunc(f.earlier, bad)
+	f.holds, f.ended, f.earlier = fold(f.holds), fold(f.ended), fold(f.earlier)
 	return f
 }
 
@@ -400,7 +416,7 @@ func duration(d time.Duration) string {
 
 // manyTimes are the findings that stand for several.
 func (s *summary) manyTimes() []finding {
-	return slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended, s.f.unknown), func(f finding) bool { return len(f.times) == 0 })
+	return slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended, s.f.unknown, s.f.earlier), func(f finding) bool { return len(f.times) == 0 })
 }
 
 // timesSection has every single time of what part 1 says in one line.
@@ -504,6 +520,17 @@ func (s *summary) findingsSection() {
 		s.line("Good to know:\n")
 		s.list(f.setup)
 	}
+	part(s.apart(), f.earlier)
+}
+
+// apart is the title of what was over before the application was made.
+func (s *summary) apart() string {
+	title := "Wrong or not known in the cluster before the application was made at " + at(s.life.began) +
+		", and over by then. Nothing of this application was there yet, so this doesn't count in what stands above."
+	if s.m.Deleted == nil {
+		title += " The audit log of this bundle has no earlier application with this name. What somebody did to the cluster then can still be there, and the other parts show how it is now."
+	}
+	return title + " The worst first:"
 }
 
 // episode is a state that began, and perhaps ended.
@@ -1986,22 +2013,28 @@ func (s *summary) findChecks(f *findings) {
 	}
 }
 
+// hole is a time that the log has nothing of. until is when it was over, if it is.
+type hole struct {
+	remark
+	until time.Time
+}
+
 // unrecorded says from when in the period there is no log. A log that somebody began
 // again would hide what happened before.
-func (s *summary) unrecorded() []remark {
+func (s *summary) unrecorded() []hole {
 	head := s.c.log.Head
 	if head == nil {
 		return nil // Verify says so
 	}
-	var gaps []remark
+	var gaps []hole
 	if head.Began.After(s.c.log.From) {
-		gaps = append(gaps, remark{"There is no audit log before " + at(head.Began), fmt.Sprintf("the period begins at %s, but chorister began the log then. "+
-			"Either it was new in this cluster, or the old log was removed", at(s.c.log.From))})
+		gaps = append(gaps, hole{remark{"There is no audit log before " + at(head.Began), fmt.Sprintf("the period begins at %s, but chorister began the log then. "+
+			"Either it was new in this cluster, or the old log was removed", at(s.c.log.From))}, head.Began})
 	}
 	if n := head.StdoutOnly; n > 0 {
 		first := slices.IndexFunc(s.c.log.Records(), func(r audit.Record) bool { return r.Seq > 0 && r.Seq <= n+1 })
 		if first >= 0 || head.Began.After(s.c.log.From) {
-			gaps = append(gaps, remark{fmt.Sprintf("Events 1 to %d are not in the audit log", n), "there was no Loki yet to store them"})
+			gaps = append(gaps, hole{remark{fmt.Sprintf("Events 1 to %d are not in the audit log", n), "there was no Loki yet to store them"}, s.logFrom()})
 		}
 	}
 	return append(gaps, s.discarded()...)
@@ -2025,24 +2058,25 @@ func offAt(log *audit.Excerpt, t time.Time) string {
 }
 
 // discarded says when chorister ran without the log, or left it behind.
-func (s *summary) discarded() (gaps []remark) {
+func (s *summary) discarded() (gaps []hole) {
 	const unseen = "chorister was started with --audit-sink=none then. Changes to production, new rights and deletions of that time are nowhere on record"
 	for _, r := range s.c.log.Records() {
 		see := fmt.Sprintf(". See event %d", r.Seq)
 		gap, _ := r.Gap()
 		switch r.Action {
 		case audit.ActionLogOff:
-			gaps = append(gaps, remark{"Nobody recorded what happened " + gap, unseen + see})
+			until, _ := time.Parse(time.RFC3339, r.Details[audit.DetailUntil])
+			gaps = append(gaps, hole{remark{"Nobody recorded what happened " + gap, unseen + see}, until})
 		case audit.ActionLogBegunAgain:
-			gaps = append(gaps, remark{"The audit log was begun again", fmt.Sprintf("there was one since %s, and chorister lost its end in the cluster. "+
-				"What was in it is not shown here", r.Details["since"]) + see})
+			gaps = append(gaps, hole{remark{"The audit log was begun again", fmt.Sprintf("there was one since %s, and chorister lost its end in the cluster. "+
+				"What was in it is not shown here", r.Details["since"]) + see}, r.Timestamp})
 		case audit.ActionLogMoved:
-			gaps = append(gaps, remark{"The audit log goes on in another Loki", fmt.Sprintf("what happened before %s is in the one at %s, and is not shown here",
-				at(r.Timestamp), r.Details[audit.DetailFrom]) + see})
+			gaps = append(gaps, hole{remark{"The audit log goes on in another Loki", fmt.Sprintf("what happened before %s is in the one at %s, and is not shown here",
+				at(r.Timestamp), r.Details[audit.DetailFrom]) + see}, r.Timestamp})
 		}
 	}
 	if head := s.c.log.Head; head != nil && !head.Without.IsZero() {
-		gaps = append(gaps, remark{"Nobody records what happens since " + at(head.Without), unseen})
+		gaps = append(gaps, hole{remark{"Nobody records what happens since " + at(head.Without), unseen}, time.Time{}})
 	}
 	return gaps
 }

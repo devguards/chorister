@@ -16,7 +16,7 @@ Links between domains that were declared or taken back in the period: 2 links, 1
 Collected at 2026-12-25 15:09:28 by ada@example.com. All times are UTC.
 
 - What happened: from 2026-09-26 15:09:28 to 2026-12-25 15:09:28.
-- The application was made at 2026-12-25 15:09:00, so there is nothing about it from before.
+- The application was made at 2026-12-25 15:09:00, so there is nothing about it from before. Entries from before are about the cluster.
 - Everything else: as it was at the time of collection, not over the whole period.
 - Cluster: `aa9b6df4-a613-496b-ad2d-d69b35c010d1`. Made by chorister dev.
 - **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.
