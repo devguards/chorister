@@ -31,6 +31,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/validation"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -277,15 +278,16 @@ func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
 		"Save what %s declares. Take out of it what isn't in force%s, wait until the condition %s is True, and declare it again. That makes a new request. "+
 		"To approve it takes %s with the role %s who didn't change %s", app.Name, app.Name, stricter, Condition, who, strings.Join(rules.AllowedRoles, " or "), app.Name)
 	if expires {
-		text += ". Their ChoDomainMemberships need an expiresAt, as a restricted domain asks for one"
+		text += ". Their ChoDomainMemberships need an expiresAt, as a restricted domain or a regulated application asks for one"
 	}
 	return text
 }
 
 // stricterRules names the rules in force that app doesn't declare, with the values to declare. expires
-// tells whether a domain counts as restricted, also if app declares it as such by now.
+// tells whether a membership in one of its domains needs an end, also if app declares by now what asks for that.
 func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires bool) {
-	wanted, counts := app.Spec, InForce(app).Spec
+	inForce := InForce(app)
+	wanted, counts := app.Spec, inForce.Spec
 	var set []string
 	if counts.Policy.Compliance != wanted.Policy.Compliance {
 		set = append(set, "compliance: "+counts.Policy.Compliance)
@@ -301,7 +303,7 @@ func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires 
 		set = append(set, "requireSecurityScan: true")
 	}
 	for i, d := range counts.Domains {
-		expires = expires || d.Sensitivity == "restricted"
+		expires = expires || validation.EndRequired(inForce, d.Name) != ""
 		if d.Sensitivity != wanted.Domains[i].Sensitivity {
 			set = append(set, fmt.Sprintf("sensitivity: %s for %s", d.Sensitivity, d.Name))
 		}

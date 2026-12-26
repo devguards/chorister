@@ -2236,7 +2236,7 @@ func newAdminMemberAuditCmd() *cobra.Command {
 		Use:   "audit",
 		Short: "Audit memberships for access that expired, soon expires or never ends",
 		Long: `Scans all memberships in the application and flags those that expired or expire
-within 30 days, and those on restricted domains without an expiry. Whether somebody
+within 30 days, and those without an expiry in restricted domains and regulated applications. Whether somebody
 still uses their access is not looked at.`,
 		Example: `  chorister admin member audit --app myproduct
   chorister admin member audit --app myproduct --output json`,

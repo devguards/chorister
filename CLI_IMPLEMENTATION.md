@@ -415,9 +415,9 @@ These are the most-used commands for day-to-day development.
   - `internal/report/compliance.go`:
     - `MembershipAuditReport(ctx, q *Querier, appName string) (*MemberAuditResult, error)`
     - `MemberAuditResult` struct: StaleCount, ExpiredCount, ExpiringCount, Entries []MemberAuditEntry
-    - `MemberAuditEntry`: Identity, Issue (expired/stale/no-expiry-on-restricted), Domain, LastSeen
+    - `MemberAuditEntry`: Identity, Issue (expired/stale/no-expiry), Domain, LastSeen
   - CLI: `admin member audit [--app <app>] [--output table|json|yaml]`
-  - Flags: stale (no activity), expired, missing expiry on restricted domains
+  - Flags: stale (no activity), expired, missing expiry in restricted domains and regulated applications
   - **Test (report):** expired membership + restricted-domain membership without expiry → both flagged
   - **Test (CLI):** output includes issue type and recommended action
 

@@ -111,7 +111,7 @@ chorister puts a seal on each approval and on what is in force. It takes nobody'
 
 Programs and databases go on running, but don't reach other domains or hosts outside. A program that uses a database of another domain loses its login there. When the way opens again, it gets a new one and starts again with it.
 
-In a restricted domain a membership without `expiresAt` gives no rights, so people lose their access to production and to their sandboxes until then, too. A database may say that its data has to move to an encrypted volume, and the application that it isn't `Ready`. That is about the strictest rules and ends with them, so don't move anything.
+In a restricted domain, and in any domain of a regulated application, a membership without `expiresAt` gives no rights, so people lose their access to production and to their sandboxes until then, too. A database may say that its data has to move to an encrypted volume, and the application that it isn't `Ready`. That is about the strictest rules and ends with them, so don't move anything.
 
 The audit log has `InForceRefused`, the condition `OpeningsApproved` says what to do, and nobody has to edit a Secret:
 

@@ -318,6 +318,27 @@ func TestStateOfNamesMembershipsToRenew(t *testing.T) {
 	}
 }
 
+// A regulated application asks for an end in each of its domains, not only in the restricted ones.
+func TestStateOfNamesMembershipsWithoutAnEndInARegulatedApplication(t *testing.T) {
+	app, req := waits(t)
+	app.Spec.Policy.Compliance = "regulated"
+	app.Spec.Policy.Promotion.AllowedRoles = []string{"domain-admin"}
+	app.Generation, app.Annotations = 2, nil // Nobody knows who wrote this, but chorister put down which rules hold.
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Rules().Text(), Generation: 1, Refused: 2}
+	if err := opening.Seal(app, app.Status.InForce); err != nil {
+		t.Fatal(err)
+	}
+	state, err := StateOf(t.Context(), newClient(t, admin("ben", nil)).Build(), app, req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"need an expiresAt", "These have no expiresAt yet: m-ben"} {
+		if !strings.Contains(state.WaitsFor, want) {
+			t.Errorf("no %q in: %s", want, state.WaitsFor)
+		}
+	}
+}
+
 // While the strictest rules hold, a membership without an expiresAt gives no rights. Whoever has one reads why.
 func TestMayDecideSaysWhyAMembershipGivesNoRole(t *testing.T) {
 	app, req := waits(t)

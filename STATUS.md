@@ -963,7 +963,7 @@ Status fields only claim what the controller verified:
   fabricated flat rate; totals are labeled "(sandboxes only)".
 - The compliance report reads the cluster: Pod Security level and
   network policies of every domain namespace, every volume and the StorageClass
-  it was made from, the memberships of restricted domains and every person with a
+  it was made from, the memberships of restricted domains, or of all if the application is regulated, and every person with a
   RoleBinding there that no current membership gives them, every person with a
   ClusterRoleBinding that reaches into the domains, and the condition `AuditReady`. An end more
   than a year away doesn't count as one. Groups that everybody is in fail; other groups, service

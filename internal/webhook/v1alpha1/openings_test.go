@@ -205,7 +205,7 @@ var _ = Describe("Approval of what an application opens", func() {
 		ExpectWithOffset(1, ends()).To(ConsistOf("in", "out"))
 	}
 	noLink := func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = nil }
-	// forTheDay makes user org-admin, with an end, as a restricted domain asks for one. cluster-admin is nobody who changed app.
+	// forTheDay makes user org-admin, with an end, as a restricted domain or a regulated application asks for one. cluster-admin is nobody who changed app.
 	forTheDay := func(user string, app *choristerv1alpha1.ChoApplication) {
 		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: strings.ReplaceAll(user, "@", "-") + "-today-" + app.Name, Namespace: "default"},
 			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: app.Spec.Domains[0].Name, Identity: user, Role: "org-admin", ExpiresAt: ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))}}

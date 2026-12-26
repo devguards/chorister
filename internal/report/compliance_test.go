@@ -44,6 +44,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -223,7 +224,7 @@ func TestMembershipAuditReport_Flags(t *testing.T) {
 		t.Error("expected at least 1 expired membership")
 	}
 	if result.StaleCount == 0 {
-		t.Error("expected at least 1 no-expiry-on-restricted membership")
+		t.Error("expected at least 1 no-expiry membership")
 	}
 
 	identities := map[string]bool{}
@@ -1023,6 +1024,26 @@ func TestComplianceReport_AccessThatGoesWithoutSaying(t *testing.T) {
 		Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "myproduct", Domain: "payments", Identity: "eve", Role: "viewer", ExpiresAt: &never}})
 	if got := complianceCheck(t, testCluster(objects...).Build(), "restricted-access-expires"); got.Status != CheckFail || strings.Contains(got.Evidence, labelPassed) {
 		t.Errorf("a domain with a failure is also ok: %q", got.Evidence)
+	}
+}
+
+// In a regulated application no membership gives anything without an end, whatever its domain is.
+func TestARegulatedApplicationAsksForAnEndEverywhere(t *testing.T) {
+	member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: query.ControlPlaneNamespace},
+		Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "myproduct", Domain: "web", Identity: "alice@co.com", Role: "developer"}}
+	for compliance, issues := range map[string]int{"standard": 0, "regulated": 1} {
+		app := testReportApp("myproduct", compliance, []choristerv1alpha1.DomainSpec{{Name: "web", Sensitivity: "internal"}})
+		app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: 1}
+		app.Spec.Policy.Compliance = "essential" // Nobody has approved that yet.
+		q := query.NewQuerier(testCluster(app, member).Build())
+		result, err := MembershipAuditReport(t.Context(), q, "myproduct")
+		if err != nil || result.StaleCount != issues || len(result.Entries) != issues {
+			t.Errorf("%s: %d without an end (%v), want %d: %+v", compliance, result.StaleCount, err, issues, result.Entries)
+		}
+	}
+	app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{{Name: "web", Sensitivity: "internal"}})
+	if got := findCheck(t, testCluster(member).Build(), app, "restricted-access-expires"); got.Status != CheckFail || !strings.Contains(got.Evidence, "web (no expiry: alice@co.com as developer)") {
+		t.Errorf("got %s %q", got.Status, got.Evidence)
 	}
 }
 

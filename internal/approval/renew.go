@@ -26,8 +26,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
-	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // toRenew names the memberships of app that make nobody an approver as they are, and what to do with
@@ -47,7 +47,7 @@ func toRenew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 		}
 		if _, known := writersOf(m); !known {
 			again = append(again, m.Name)
-		} else if m.Spec.ExpiresAt == nil && compiler.IsRestricted(inForce, m.Spec.Domain) {
+		} else if m.Spec.ExpiresAt == nil && validation.EndRequired(inForce, m.Spec.Domain) != "" {
 			undated = append(undated, m.Name)
 		}
 	}

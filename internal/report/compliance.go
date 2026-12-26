@@ -73,7 +73,6 @@ const (
 )
 
 const (
-	sensitivityRestricted = "restricted"
 	// annotationProvisionedBy is set by the provisioner on volumes it made.
 	annotationProvisionedBy = "pv.kubernetes.io/provisioned-by"
 )
@@ -988,21 +987,21 @@ func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr er
 // the start of a day, or a leap year, is still a year.
 const maxAccessTime = 367 * 24 * time.Hour
 
-// checkTimeLimitedAccess reads the memberships of every restricted domain, and
+// checkTimeLimitedAccess reads the memberships of every domain where they need an end, and
 // who has access without one.
 func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "restricted-access-expires",
-		Description: "Time-limited membership for restricted domains",
+		Description: "Time-limited membership in restricted domains and regulated applications",
 	}
 	var f findings
 	var unjudged []string
-	latest, restricted := time.Now().Add(maxAccessTime), false
+	latest, asked := time.Now().Add(maxAccessTime), false
 	for _, d := range app.Spec.Domains {
-		if d.Sensitivity != sensitivityRestricted {
+		if validation.EndRequired(app, d.Name) == "" {
 			continue
 		}
-		restricted = true
+		asked = true
 		members, err := q.ListMemberships(ctx, query.MemberFilter{App: app.Name, Domain: d.Name, IncludeExpired: true})
 		if err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", d.Name, err))
@@ -1050,10 +1049,10 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 			f.passed = append(f.passed, fmt.Sprintf("%s (memberships without expiry: 0 of %d, expired: %d)", d.Name, len(members), expired))
 		}
 	}
-	looked := "Read the memberships of each restricted domain, the RoleBindings in its namespace in this cluster, those made for its " +
+	looked := "Read the memberships of each domain where they need an end, the RoleBindings in its namespace in this cluster, those made for its " +
 		"memberships elsewhere, and the ClusterRoleBindings of people and groups; other access to sandboxes, and which service accounts have rights " +
 		"in the whole cluster, was not looked at"
-	if restricted {
+	if asked {
 		people, administrators, others, err := clusterWideAccess(ctx, q.Client())
 		if err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("who has access in the whole cluster (%v)", err))
@@ -1071,7 +1070,7 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 	}
 	f.apply(&check, looked)
 	if check.Status == CheckNotApplicable {
-		check.Evidence = "No restricted domains in application"
+		check.Evidence = "Access needs an end in no domain of this application"
 	}
 	return check
 }
@@ -1254,7 +1253,7 @@ func ComplianceStatusSummary(result *ComplianceResult) StatusSummary {
 // MemberAuditEntry represents a flagged membership.
 type MemberAuditEntry struct {
 	Identity string
-	Issue    string // "expired", "expiring-soon", "stale", "no-expiry-on-restricted"
+	Issue    string // "expired", "expiring-soon", "stale", "no-expiry"
 	Domain   string
 	LastSeen string
 }
@@ -1269,17 +1268,12 @@ type MemberAuditResult struct {
 
 // MembershipAuditReport audits memberships for an application and flags issues.
 func MembershipAuditReport(ctx context.Context, q *query.Querier, appName string) (*MemberAuditResult, error) {
-	// Get app to know which domains are restricted
+	// The rules of the application say where access needs an end.
 	app, err := q.GetApplication(ctx, appName)
 	if err != nil {
 		return nil, fmt.Errorf("get application: %w", err)
 	}
-	restrictedDomains := map[string]bool{}
-	for _, d := range app.Spec.Domains {
-		if d.Sensitivity == sensitivityRestricted {
-			restrictedDomains[d.Name] = true
-		}
-	}
+	app = opening.InForceUnverified(app)
 
 	// List all memberships including expired
 	members, err := q.ListMemberships(ctx, query.MemberFilter{App: appName, IncludeExpired: true})
@@ -1299,8 +1293,8 @@ func MembershipAuditReport(ctx context.Context, q *query.Querier, appName string
 		} else if m.ExpiresAt != nil && m.DaysUntilExpiry >= 0 && m.DaysUntilExpiry <= 30 {
 			issue = "expiring-soon"
 			result.ExpiringCount++
-		} else if restrictedDomains[m.Domain] && m.ExpiresAt == nil {
-			issue = "no-expiry-on-restricted"
+		} else if m.ExpiresAt == nil && validation.EndRequired(app, m.Domain) != "" {
+			issue = "no-expiry"
 			result.StaleCount++
 		}
 
@@ -1342,7 +1336,7 @@ func MemberAuditTableReport(result *MemberAuditResult) TableData {
 			action = "Revoke membership"
 		case "expiring-soon":
 			action = "Renew before expiry"
-		case "no-expiry-on-restricted":
+		case "no-expiry":
 			action = "Add --expires-at"
 		case "stale":
 			action = "Review and renew or remove"

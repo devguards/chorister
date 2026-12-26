@@ -2677,7 +2677,7 @@ func TestCLI_AdminMemberAudit(t *testing.T) {
 	if !strings.Contains(out, "alice@co.com") {
 		t.Errorf("output should flag alice:\n%s", out)
 	}
-	if !strings.Contains(out, "no-expiry-on-restricted") {
+	if !strings.Contains(out, "no-expiry") {
 		t.Errorf("output should indicate the issue:\n%s", out)
 	}
 }
