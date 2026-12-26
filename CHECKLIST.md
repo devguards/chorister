@@ -39,8 +39,8 @@ Here is only what somebody would notice, the most important first. Finished line
       If the owner agrees: a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only
       if every node has a complete result of the last two weeks and nothing failed; Fail only for a check that saw something (`actual_value`).
       Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
-- [ ] **A file with changes that never gets to the bucket** (its instance was lost while the bucket was away) makes all later ones useless until the
-      next daily backup. `ChangesSaved` says so. chorister could start a backup at once.
+- [ ] **The backup that starts when a file with changes is missing** was tried in tests only, not on a cluster. Still to do: lose the primary's machine while
+      the bucket is away, more than an hour after the last backup.
 - [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
 - [ ] **Events of a sandbox say "con/use" like those of production.** They should name the sandbox. And that a way was opened while the
       sandbox is being deleted isn't said. How does the evidence word it?

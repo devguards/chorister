@@ -83,6 +83,9 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(r.Update(ctx, ends)).To(Succeed())
 		if db.Status.Changes != nil {
 			db.Status.Changes.CheckedAt = ago(time.Minute)
+			if db.Status.Changes.MissingSince != nil {
+				db.Status.Changes.MissingSince.Time = db.Status.Changes.CheckedAt.Time
+			}
 		}
 		Expect(r.saveChanges(ctx, db, plan, begins)).To(Succeed())
 		return meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved)
@@ -153,14 +156,39 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(events()).To(Equal([]string{"DatabaseChangesNotSaved", "DatabaseChangesSavedAgain"}))
 	})
 
-	It("end before a file that is missing, until the next backup", func() {
+	It("end before a file that is missing for good, which goes on record and needs a backup", func() {
 		names = []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4", "000000010000000000000005.lz4"}
-		look(6, 600, 0)
-		passes(6 * time.Minute)
-		Expect(look(6, 600, 0).Message).To(ContainSubstring("File 3 isn't there, although later ones are"))
+		Expect(look(6, 600, 0).Status).To(Equal(metav1.ConditionTrue), "several are sent at once, so it can still come")
+		Expect(plan.gap).To(BeFalse())
+		said := look(6, 600, 0)
+		Expect(said).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "FileMissing"),
+			HaveField("Message", ContainSubstring("File 3 isn't there, although later ones are"))))
+		Expect(plan.gap).To(BeTrue())
 		Expect(until()).To(Equal(time.Hour))
-		begins, db.Status.LastBackup.StartedAt = "000000010000000000000005", ago(3*time.Minute)
-		Expect(look(6, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+
+		By("and while the bucket is away, a backup would fail")
+		plan.gap, away = false, true
+		Expect(look(6, 600, 0).Reason).To(Equal("FileMissing"))
+		Expect(plan.gap).To(BeFalse())
+		away = false
+
+		By("until that backup is complete")
+		begins, db.Status.LastBackup.StartedAt = "000000010000000000000007", ago(3*time.Minute)
+		names = append(names, "000000010000000000000007.lz4")
+		Expect(look(9, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+		Expect(plan.gap).To(BeFalse())
+		Expect(events()).To(Equal([]string{"DatabaseChangesNotSaved", "DatabaseChangesSavedAgain"}))
+	})
+
+	It("don't need a backup when the file comes a minute later", func() {
+		names = []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4"}
+		look(6, 600, 0)
+		names = []string{"000000010000000000000002.lz4", "000000010000000000000003.lz4", "000000010000000000000004.lz4", "000000010000000000000006.lz4"}
+		look(7, 600, 0)
+		Expect(plan.gap).To(BeFalse(), "another one is on its way now")
+		names = slices.Insert(names, 3, "000000010000000000000005.lz4")
+		Expect(look(7, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+		Expect(events()).To(BeEmpty())
 	})
 
 	It("don't go on while no instance takes writes", func() {

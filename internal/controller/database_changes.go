@@ -49,6 +49,10 @@ const (
 	actionChangesNotSaved   = "DatabaseChangesNotSaved"
 	actionChangesSavedAgain = "DatabaseChangesSavedAgain"
 
+	// reasonFileMissing is that a file isn't in the bucket although later ones are. Usually it never comes: an
+	// instance that takes over counts those that it got from the one before as sent (tried).
+	reasonFileMissing = "FileMissing"
+
 	// archiveTimeout is how long PostgreSQL waits with a file that isn't full.
 	archiveTimeout = time.Minute
 	// archiveTimeoutText is the same as StackGres writes it. It changes every other spelling.
@@ -148,7 +152,7 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		is.File = folder + before(start)
 	}
 
-	now, problem, err := r.lookForChanges(ctx, db, plan, is, folder)
+	now, problem, unread, err := r.lookForChanges(ctx, db, plan, is, folder)
 	if err != nil {
 		return err
 	}
@@ -156,7 +160,11 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 
 	until := is.Until.UTC().Format(time.RFC3339)
 	was := meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved)
-	isBehind := was != nil && was.Status == metav1.ConditionFalse // Then it is until all have arrived, and not only some.
+	isBehind := was != nil && was.Status == metav1.ConditionFalse && was.Reason != reasonFileMissing // Then it is until all have arrived, and not only some.
+	if is.MissingSince != nil && is.MissingSince.Before(&is.CheckedAt) {
+		plan.gap = !unread
+		return say(metav1.ConditionFalse, reasonFileMissing, fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
+	}
 	if problem != "" && (isBehind || now.Sub(is.Waits.Since.Time) > changesPatience) {
 		return say(metav1.ConditionFalse, "NotSaved", fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
 	}
@@ -164,12 +172,12 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 }
 
 // lookForChanges brings is up to date with what is in the folder of the bucket. It returns until when db took
-// writes, as Patroni noted it, and why something isn't there yet.
+// writes, as Patroni noted it, why something isn't there yet, and whether the bucket couldn't be read.
 func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan,
-	is *choristerv1alpha1.SavedChanges, folder string) (now time.Time, problem string, err error) {
+	is *choristerv1alpha1.SavedChanges, folder string) (now time.Time, problem string, unread bool, err error) {
 	noted, err := primaryNote(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
 	if err != nil {
-		return now, "", err
+		return now, "", false, err
 	}
 	// While no instance takes writes, this time stands still, and so do the changes.
 	now, err = time.Parse(time.RFC3339, noted["renewTime"])
@@ -187,14 +195,24 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 	}
 
 	names, err := r.listBucket(ctx, plan, folder, is.File)
+	is.CheckedAt = metav1.NewTime(time.Now().Truncate(time.Second)) // As it is saved, to compare it with MissingSince.
 	if err != nil {
-		problem = "chorister can't look into it: " + redact.Text(err.Error())
-	} else {
-		is.File = inARow(is.File, names)
+		return now, "chorister can't look into it: " + redact.Text(err.Error()), true, nil
 	}
-	is.CheckedAt = metav1.Now()
+	if last := inARow(is.File, names); last != is.File {
+		is.File, is.MissingSince = last, nil
+	}
 	there := segmentOf(is.File)
-	if err == nil && problem == "" {
+	latest := int64(-1)
+	for _, name := range names {
+		latest = max(latest, segmentOf(name))
+	}
+	if latest <= there+1 {
+		is.MissingSince = nil
+	} else if is.MissingSince == nil {
+		is.MissingSince = is.CheckedAt.DeepCopy()
+	}
+	if problem == "" {
 		until := time.Time{}
 		switch {
 		case there >= is.Waits.Segment:
@@ -204,8 +222,8 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 			}
 		case there == writes-1 && position%segmentSize <= quietSegment:
 			until = now.Add(-archiveTimeout) // PostgreSQL would have finished the file for anything older.
-		case len(names) > 0 && segmentOf(names[len(names)-1]) > there+1:
-			problem = fmt.Sprintf("File %d isn't there, although later ones are. If it doesn't arrive, a restored database ends before it, until the next backup", there+1)
+		case is.MissingSince != nil:
+			problem = fmt.Sprintf("File %d isn't there, although later ones are, and a restored database ends before it. chorister starts a backup because of that, at most one an hour. With that one, nobody needs the file", there+1)
 		default:
 			problem = fmt.Sprintf("File %d hasn't arrived. The log of the container patroni says why", there+1)
 		}
@@ -216,7 +234,7 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 			}
 		}
 	}
-	return now, problem, nil
+	return now, problem, false, nil
 }
 
 // listBucket returns the names in a folder of the bucket after the one named.

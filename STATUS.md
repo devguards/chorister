@@ -470,6 +470,10 @@ means:
     the backups, and compares them with how far the database is. So the bucket has to be open for chorister too. When what was written five minutes
     ago isn't there, or a file is missing in between, or chorister can't look, the condition is `False` and says why, the audit log has
     `DatabaseChangesNotSaved` (`DatabaseChangesSavedAgain` when it's over), part 1 of the evidence has the time, and `databases-backed-up` fails.
+    A file that is missing in between usually never comes: when the primary's machine is lost while the bucket is away, the other instance goes on
+    with all rows, but counts the files of before as sent (tried). A restore then ends before the first of them without saying so: in a trial, where one file was taken out of the bucket by hand,
+    1207 confirmed rows of three minutes were missing. So if a file is still missing a minute after chorister found that, `ChangesSaved` is `False` with the reason
+    `FileMissing`, and chorister starts a backup, at most one an hour (in tests only, not on a cluster yet).
   - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
     reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
     database is taken, and never over data that is there (for data that can't come back, see "A machine that never comes back"): then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't

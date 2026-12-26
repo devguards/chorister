@@ -29,6 +29,8 @@ kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.changes.until}'
 
 If they don't arrive for more than five minutes, the condition `ChangesSaved` is `False` and says why. Look at that before you restore: what came later isn't in the bucket.
 
+With the reason `FileMissing`, a file in between isn't there, and a restored database would end before it, without an error. That happens when the machine of the primary is lost while the bucket is away. chorister then starts a backup by itself, at most one an hour. Wait for it if you can: after that, `ChangesSaved` is `True` again.
+
 ## When a machine is lost for good
 
 A volume that is on the disk of a machine goes with it. If the pod of a database has no other place to run, its condition `Ready` or `Applied` names the machine. If it can come back, let it: with the same name the database runs again on its volume (tried).

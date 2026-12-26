@@ -101,6 +101,8 @@ type backupPlan struct {
 	problem string
 	// restarts says that the database is about to start again, which would end a backup.
 	restarts bool
+	// gap says that a file with changes is missing in the bucket for good, so that a restored database would end before it.
+	gap bool
 	// running says that backUp found a backup that isn't complete.
 	running bool
 }
@@ -586,6 +588,9 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		retry += have.failed.given(timeout) // It counts from when the time was over.
 	} else if have.last == nil {
 		retry = lastBackupRetry
+	}
+	if plan.gap {
+		since = time.Now().Add(-backupRetry) // A backup needs no file from before.
 	}
 	asked := plan.leaves(db)
 	if !asked.IsZero() {

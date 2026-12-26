@@ -725,6 +725,27 @@ var _ = Describe("A database with StackGres", func() {
 			}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
 		)
 
+		DescribeTable("gets one when a file with changes was lost, but at most one an hour", func(there func() []client.Object, starts bool) {
+			w := start(same, append(there(), bucket, key)...)
+			before := len(list(w, sgBackupGVK))
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}
+			plan, err := r.planBackups(ctx, w.db)
+			Expect(err).NotTo(HaveOccurred())
+			plan.gap = true
+			_, err = r.backUp(ctx, w.db, plan, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(len(list(w, sgBackupGVK)) > before).To(Equal(starts))
+		},
+			Entry("two hours after the last one", func() []client.Object { return []client.Object{backup("b", 2*time.Hour, done())} }, true),
+			Entry("not half an hour after it", func() []client.Object { return []client.Object{backup("b", 30*time.Minute, done())} }, false),
+			Entry("not half an hour after one that failed", func() []client.Object {
+				return []client.Object{backup("b", 2*time.Hour, done()), backup("f", 30*time.Minute, failed())}
+			}, false),
+			Entry("not while one runs", func() []client.Object {
+				return []client.Object{backup("b", 2*time.Hour, done()), backup("h", 5*time.Minute, running())}
+			}, false),
+		)
+
 		DescribeTable("gets a last one when its domain is taken out", func(there func() *unstructured.Unstructured, runs, starts bool, says string) {
 			domains = nil                          // Nobody noted when it was taken out, so one of the last hour counts.
 			w := start(same, there(), bucket, key) // Its times count from now, and not from when the suite began.

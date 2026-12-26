@@ -86,6 +86,11 @@ type SavedChanges struct {
 	// file is the last one up to which none is missing, without the end that says how it is compressed.
 	File string `json:"file"`
 
+	// missingSince is when chorister found that the one after it isn't there although later ones are.
+	// If that is still so when it looks again, chorister starts a backup.
+	// +optional
+	MissingSince *metav1.Time `json:"missingSince,omitempty"`
+
 	// waits is what has to arrive before until gets later.
 	// +optional
 	Waits *AwaitedChanges `json:"waits,omitempty"`
