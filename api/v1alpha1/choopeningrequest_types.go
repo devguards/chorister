@@ -74,9 +74,6 @@ const (
 	OpeningReplaced = "Replaced"
 )
 
-// OpeningFinalizer keeps a deleted request until its deletion is in the audit log.
-const OpeningFinalizer = "chorister.dev/opening-audit"
-
 // ChoOpeningRequestStatus says who decided what.
 type ChoOpeningRequestStatus struct {
 	// phase is Pending, InForce, Rejected or Replaced.

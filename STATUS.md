@@ -953,9 +953,14 @@ means:
   deletion and the namespaces go. An application takes along the memberships, promotion
   requests and sandboxes that name it, rights first. Each leaves its event, under the name of
   whoever deleted the application and with that as the reason; a promotion under way ends as
-  `Failed`. The application is gone when they are. A promotion
-  request or a membership that is deleted before the controller has seen it leaves none either.
-  Such a membership never gave any access.
+  `Failed`. The application is gone when they are.
+  What somebody makes and deletes within a second is in the log with both, too, for every kind but the components
+  of a sandbox (see below): the webhook adds the finalizer at the creation, so the object stays until the log has it. The
+  names of the events say that nothing came of it. A membership has `MembershipEdited` and `MembershipRemoved`,
+  as nobody got anything, a sandbox `SandboxEdited` and `SandboxDeleted`, as there was no namespace, and
+  a promotion request `PromotionRequested` and `PromotionDeleted`. A sandbox that was refused has `SandboxDeleted` as well when
+  it goes. A dry run and a refused creation leave nothing. What is made while the webhooks are off, and deleted before the
+  controller sees it, leaves nothing either. (Tested with an API server, not tried on a cluster.)
 - **What people do in a sandbox**: making, editing or deleting a ChoDatabase, ChoCompute, ChoQueue,
   ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the
   names of the fields that changed and the content, without values of variables, commands and labels. Several edits
@@ -987,7 +992,8 @@ means:
   Nobody else can write that, nor the status of these objects, where chorister
   notes what the log has, which network rules it wrote and who holds a role: an
   administrator could otherwise change a network policy and then the note about it.
-  The exceptions are approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether. The controller makes the notes the
+  The exceptions are approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether.
+  Somebody with the right to can delete one, and `VulnerabilityReportDeleted` says who. The controller makes the notes the
   actors of its events, with the time of the edit (`editedAt`, `deletedAt`; `firstEditedAt` if one event has several). An event about something
   that went from production has two times: when somebody asked to delete it (`deletionAskedAt`) and when chorister noticed (`noticedAt`).
   The evidence says both. When

@@ -97,10 +97,6 @@ type NetworkEgressSpec struct {
 	Allowlist []string `json:"allowlist,omitempty"`
 }
 
-// NetworkFinalizer keeps a deleted ChoNetwork until that is in the audit log. The webhook adds it at the
-// creation: the controller comes about a second later, and what is gone by then would leave no event.
-const NetworkFinalizer = "chorister.dev/network-audit"
-
 // ChoNetworkStatus defines the observed state of ChoNetwork.
 type ChoNetworkStatus struct {
 	// conditions represent the current state of the ChoNetwork resource.

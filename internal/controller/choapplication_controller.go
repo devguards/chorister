@@ -59,7 +59,7 @@ import (
 )
 
 const (
-	applicationFinalizerName = "chorister.dev/application-cleanup"
+	applicationFinalizerName = choristerv1alpha1.ApplicationFinalizer
 	labelApplication         = ownership.LabelApplication
 	labelDomain              = ownership.LabelDomain
 )

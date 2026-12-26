@@ -957,6 +957,8 @@ func (r *ChoPromotionRequestReconciler) recordPromotionScan(ctx context.Context,
 		if err := r.Get(ctx, key, report); err != nil {
 			return false, err
 		}
+	} else if !report.DeletionTimestamp.IsZero() {
+		return false, fmt.Errorf("the report %s of an earlier scan is being deleted, which goes into the audit log first", key.Name)
 	} else {
 		report.Spec.Images = images
 		report.Spec.Application = pr.Spec.Application

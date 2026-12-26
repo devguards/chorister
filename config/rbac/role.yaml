@@ -236,6 +236,7 @@ rules:
   - choqueues/finalizers
   - chosandboxes/finalizers
   - chostorages/finalizers
+  - chovulnerabilityreports/finalizers
   verbs:
   - update
 - apiGroups:

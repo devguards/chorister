@@ -32,6 +32,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -182,6 +183,24 @@ var _ = BeforeSuite(func() {
 
 		return conn.Close()
 	}).Should(Succeed())
+})
+
+// Nearly no test here runs the controllers. So what earlier ones deleted would still be there, waiting for the audit log.
+var _ = BeforeEach(func() {
+	for kind := range scheme.Scheme.KnownTypes(choristerv1alpha1.GroupVersion) {
+		if choristerv1alpha1.AuditFinalizer(kind) == "" {
+			continue
+		}
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(kind + "List"))
+		Expect(k8sClient.List(ctx, list)).To(Succeed())
+		for i := range list.Items {
+			if obj := &list.Items[i]; obj.GetDeletionTimestamp() != nil {
+				obj.SetFinalizers(nil)
+				Expect(client.IgnoreNotFound(k8sClient.Update(ctx, obj))).To(Succeed())
+			}
+		}
+	}
 })
 
 var _ = AfterSuite(func() {

@@ -83,6 +83,7 @@ var records = map[string]string{
 	"chorister.dev/network-audit":       "none: a finalizer",
 	"chorister.dev/promotion-audit":     "none: a finalizer",
 	"chorister.dev/opening-audit":       "none: a finalizer",
+	"chorister.dev/report-audit":        "none: a finalizer",
 	"chorister.dev/database-archive":    "none: a finalizer",
 	"chorister.dev/queue-archive":       "none: a finalizer",
 	"chorister.dev/cache-archive":       "none: a finalizer",

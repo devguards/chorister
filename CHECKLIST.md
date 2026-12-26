@@ -39,6 +39,10 @@ Here is only what somebody would notice, the most important first. Finished line
       `<application>-<domain>.chorister.internal`, a name that nobody can look up. HTTPS has to come before any path with a login.
 - [ ] **A ChoNetwork that lets in the internet leads to the program with its own name, and says nothing if there is none** (seen). `Ready` then lists the path as
       published, while the gateway answers with the error 500. The HTTPRoute says why (`BackendNotFound`).
+- [ ] **A component of a sandbox that nobody saw can go without an event** (by reading): made while the webhooks are on, and deleted
+      while somebody has taken them away, before the controller saw it or while the audit log is full. The log has only that the webhooks were off
+      then (`WebhooksMissing`, `WebhooksRestored`). It holds for ChoCompute, ChoDatabase, ChoQueue, ChoCache and ChoStorage. No other
+      kind has this gap.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
       means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither

@@ -113,6 +113,8 @@ func auditSubjectOf(obj client.Object) auditSubject {
 		return auditSubject{"ChoPromotionRequest", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoOpeningRequest: // Its events are about the application.
 		return auditSubject{"ChoOpeningRequest", o.Spec.Application, "", new([]metav1.Condition), new(*choristerv1alpha1.AuditedState)}
+	case *choristerv1alpha1.ChoVulnerabilityReport: // Only its end is an event of its own.
+		return auditSubject{"ChoVulnerabilityReport", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, new(*choristerv1alpha1.AuditedState)}
 	case *choristerv1alpha1.ChoNetwork:
 		return auditSubject{kindNetwork, o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoSandbox:
@@ -932,7 +934,7 @@ func auditOwnerless(ctx context.Context, c client.Client, logger audit.Logger, s
 // neverMade tells that a sandbox was over budget or refused from the start, or is new: there
 // never was a namespace.
 func neverMade(sb *choristerv1alpha1.ChoSandbox) bool {
-	return sb.Status.Namespace == "" && (sb.Status.Audited == nil || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact))
+	return sb.Status.Namespace == "" && (sb.Status.Audited == nil || len(sb.Status.Audited.Facts) == 0 || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact))
 }
 
 // auditSandboxEnd records that a sandbox goes, before its namespace does.
@@ -940,10 +942,16 @@ func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, 
 	if err := auditLastEdits(ctx, c, logger, sb); err != nil {
 		return err
 	}
-	if neverMade(sb) {
-		return nil
-	}
 	details := map[string]string{"name": sb.Spec.Name, "owner": sb.Spec.Owner}
+	if neverMade(sb) {
+		// Not SandboxDestroyed: another ChoSandbox can have the sandbox of this name, and that goes on.
+		actor, err := endedBy(ctx, c, sb, details)
+		if err != nil {
+			return err
+		}
+		details["note"] = "it never had a namespace, and nobody had rights by it"
+		return writeAudit(ctx, c, logger, sb, newAuditEvent(sb, "SandboxDeleted", actor, auditResultSuccess, details))
+	}
 	action := "SandboxDestroyed"
 	actor, err := endedBy(ctx, c, sb, details)
 	if err != nil {

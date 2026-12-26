@@ -1912,7 +1912,7 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"SandboxRefused" + byController}))
 		Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
 		settle(sr, sb)
-		Expect(events()).To(BeEmpty())
+		Expect(events()).To(Equal([]string{"SandboxDeleted by unknown"})) // The evidence takes SandboxDestroyed for the end of the sandbox of that name.
 
 		By("a sandbox that gets its namespace after all")
 		sb = &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: sb.Spec}

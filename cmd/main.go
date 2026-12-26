@@ -390,6 +390,13 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoPromotionRequest")
 		os.Exit(1)
 	}
+	if err := (&controller.ChoVulnerabilityReportReconciler{
+		Client:      mgr.GetClient(),
+		AuditLogger: auditLogger,
+	}).SetupWithManager(held); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "ChoVulnerabilityReport")
+		os.Exit(1)
+	}
 	webhooksOff := os.Getenv("ENABLE_WEBHOOKS") == "false"
 	var webhookGuard *controller.WebhookGuard
 	if !webhooksOff {

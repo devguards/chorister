@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"path/filepath"
+	"reflect"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -37,20 +38,47 @@ import (
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
+// as returns a client with all rights of somebody with this name.
+func as(user string) client.Client {
+	GinkgoHelper()
+	config := rest.CopyConfig(cfg)
+	config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+	c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+	Expect(err).NotTo(HaveOccurred())
+	return c
+}
+
+// kindsOfOthers gives the API server the kinds of others that the controllers write.
+func kindsOfOthers() {
+	GinkgoHelper()
+	_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{filepath.Join("..", "..", "controller", "testdata", "crds")}, ErrorIfPathMissing: true})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// briefComponents returns one of each kind that is a component, in the sandbox dev.
+func briefComponents(app, domain, name string) []client.Object {
+	meta := metav1.ObjectMeta{Name: name, Namespace: ownership.SandboxNamespace(app, domain, "dev")}
+	return []client.Object{
+		&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: app, Domain: domain}},
+		&choristerv1alpha1.ChoCompute{ObjectMeta: meta, Spec: choristerv1alpha1.ChoComputeSpec{Application: app, Domain: domain, Image: "x:1"}},
+		&choristerv1alpha1.ChoDatabase{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app, Domain: domain, Engine: "postgres", Size: "small"}},
+		&choristerv1alpha1.ChoQueue{ObjectMeta: meta, Spec: choristerv1alpha1.ChoQueueSpec{Application: app, Domain: domain, Type: "nats", Size: "small"}},
+		&choristerv1alpha1.ChoCache{ObjectMeta: meta, Spec: choristerv1alpha1.ChoCacheSpec{Application: app, Domain: domain, Size: "small"}},
+		&choristerv1alpha1.ChoStorage{ObjectMeta: meta, Spec: choristerv1alpha1.ChoStorageSpec{Application: app, Domain: domain, Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}},
+	}
+}
+
+// kindOfObject returns the kind of an object of chorister, which it doesn't say itself.
+func kindOfObject(obj client.Object) string {
+	return reflect.TypeOf(obj).Elem().Name()
+}
+
 // The webhooks and the controllers together: the controllers look only after a component was made and deleted, as it
 // is when both come within a second, or while chorister is updated.
 var _ = Describe("A component in a sandbox that is gone before chorister looks", func() {
 	It("is in the audit log with its creation and its deletion, each once", func() {
-		as := func(user string) client.Client {
-			config := rest.CopyConfig(cfg)
-			config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
-			c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
-			Expect(err).NotTo(HaveOccurred())
-			return c
-		}
 		alice, bob := as("alice"), as("bob")
-		_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{filepath.Join("..", "..", "controller", "testdata", "crds")}, ErrorIfPathMissing: true})
-		Expect(err).NotTo(HaveOccurred())
+		kindsOfOthers()
 		const app, domain = "brief", "web"
 		homeOf("default", app, domain)
 		sb := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "brief", Namespace: "default"},
@@ -76,15 +104,7 @@ var _ = Describe("A component in a sandbox that is gone before chorister looks",
 		}).Should(HaveLen(1))
 
 		components := func(name string) []client.Object {
-			meta := metav1.ObjectMeta{Name: name, Namespace: ownership.SandboxNamespace(app, domain, "dev")}
-			return []client.Object{
-				&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: app, Domain: domain}},
-				&choristerv1alpha1.ChoCompute{ObjectMeta: meta, Spec: choristerv1alpha1.ChoComputeSpec{Application: app, Domain: domain, Image: "x:1"}},
-				&choristerv1alpha1.ChoDatabase{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app, Domain: domain, Engine: "postgres", Size: "small"}},
-				&choristerv1alpha1.ChoQueue{ObjectMeta: meta, Spec: choristerv1alpha1.ChoQueueSpec{Application: app, Domain: domain, Type: "nats", Size: "small"}},
-				&choristerv1alpha1.ChoCache{ObjectMeta: meta, Spec: choristerv1alpha1.ChoCacheSpec{Application: app, Domain: domain, Size: "small"}},
-				&choristerv1alpha1.ChoStorage{ObjectMeta: meta, Spec: choristerv1alpha1.ChoStorageSpec{Application: app, Domain: domain, Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}},
-			}
+			return briefComponents(app, domain, name)
 		}
 		events := func() (all []string) {
 			for _, e := range log.GetEvents() {

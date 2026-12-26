@@ -325,16 +325,21 @@ func (r *ChoApplicationReconciler) askForOpening(ctx context.Context, app *chori
 	if err := r.Create(ctx, req); err != nil {
 		return nil, err
 	}
+	logf.FromContext(ctx).Info("Created ChoOpeningRequest", "name", req.Name)
+	return req, r.recordAsked(ctx, app, req)
+}
+
+// recordAsked puts it on record that chorister asks for what req opens, and for whom.
+func (r *ChoApplicationReconciler) recordAsked(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
 	authors, known := opening.Authors(app)
 	if !known {
 		authors = append(authors, "unknown")
 	}
-	logf.FromContext(ctx).Info("Created ChoOpeningRequest", "name", req.Name)
 	details := openingDetails(req)
 	if remarks := opening.Remarks(app); remarks != "" {
 		details["remarks"] = remarks
 	}
-	return req, writeAudit(ctx, r.Client, r.AuditLogger, app,
+	return writeAudit(ctx, r.Client, r.AuditLogger, app,
 		newAuditEvent(app, actionOpeningAsked, strings.Join(authors, ", "), auditResultSuccess, details, string(req.UID)))
 }
 
@@ -344,6 +349,12 @@ const rejectedText = "Rejected"
 // While req waits, it takes out what has no good seal: it would keep the person named from deciding. What a later
 // version of chorister may have sealed stays for that one, and doesn't count.
 func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
+	if req.Status.Phase == "" {
+		// chorister ended after it made the request, or the log took no event. If it did, this is the same one again.
+		if err := r.recordAsked(ctx, app, req); err != nil {
+			return err
+		}
+	}
 	before := req.DeepCopy()
 	waits := req.Status.Phase == "" || req.Status.Phase == choristerv1alpha1.OpeningPending
 	// The webhook never let these in. The person named may know nothing of it, and can still decide.

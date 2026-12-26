@@ -68,7 +68,7 @@ const (
 	clusterLabelManagedBy = "chorister.dev/managed-by"
 	clusterLabelComponent = compiler.LabelMonitoring
 
-	clusterFinalizerName = "chorister.dev/cluster-audit"
+	clusterFinalizerName = choristerv1alpha1.ClusterFinalizer
 )
 
 // ChoClusterReconciler reconciles a ChoCluster object.

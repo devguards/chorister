@@ -121,7 +121,7 @@ func editDetails(e edits.Edit) map[string]string {
 // editEvents returns an event for each note: for people whose change was changed
 // again, or undone, before the controller saw it.
 func editEvents(obj client.Object, list []edits.Edit) []audit.Event {
-	action := strings.TrimPrefix(strings.TrimPrefix(auditSubjectOf(obj).kind, "Cho"), "Domain") + "Edited"
+	action := editedAction(obj)
 	events := make([]audit.Event, 0, len(list))
 	audited := *auditSubjectOf(obj).audited
 	for _, e := range list {
@@ -335,20 +335,47 @@ func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, o
 		}
 		list = slices.DeleteFunc(list, func(e edits.Edit) bool { return e.What == edits.Spec }) // specEvents has them.
 	}
-	if len(list) == 0 && len(last) == 0 {
+	events := append(editEvents(obj, list), last...)
+	if unseen && !hasSpecEvents(obj) {
+		events = nameUnseen(obj, events)
+	}
+	if len(events) == 0 {
 		return nil
 	}
 	next.Edits = edits.Last(edits.Of(obj))
 	if next.Generation > 0 || len(last) > 0 {
 		next.Generation = editedGeneration(obj)
 	}
-	return recordChange(ctx, c, logger, obj, next, append(editEvents(obj, list), last...)...)
+	return recordChange(ctx, c, logger, obj, next, events...)
+}
+
+// nameUnseen says in the events about an object that wasn't on record before it was deleted that it did nothing.
+// There is one about what it is now, also if no webhook noted who made it so.
+func nameUnseen(obj client.Object, events []audit.Event) []audit.Event {
+	const note = "it was deleted before chorister gave anything for it or had it on record, so nobody ever had anything by it"
+	generation := strconv.FormatInt(editedGeneration(obj), 10)
+	i := slices.IndexFunc(events, func(e audit.Event) bool {
+		return e.Details["change"] == edits.Spec && e.Details["generation"] == generation
+	})
+	if i < 0 {
+		details := map[string]string{"change": edits.Spec, "generation": generation, actorUnknownDetail: actorUnknownReason}
+		noteRefused(details, obj, 0, isSpec)
+		events = append(events, newAuditEvent(obj, editedAction(obj), auditActorUnknown, auditResultSuccess, details, generation))
+		i = len(events) - 1
+	}
+	events[i].Details["note"] = note
+	return events
+}
+
+// editedAction is the action of the events of editEvents.
+func editedAction(obj client.Object) string {
+	return strings.TrimPrefix(strings.TrimPrefix(auditSubjectOf(obj).kind, "Cho"), "Domain") + "Edited"
 }
 
 // hasSpecEvents tells whether auditSpec records the changes of this kind.
 func hasSpecEvents(obj client.Object) bool {
 	switch obj.(type) {
-	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoNetwork:
+	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoNetwork, *choristerv1alpha1.ChoCluster:
 		return true
 	}
 	return false

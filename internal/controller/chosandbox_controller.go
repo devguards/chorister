@@ -52,7 +52,7 @@ import (
 )
 
 const (
-	sandboxFinalizerName = "chorister.dev/sandbox-cleanup"
+	sandboxFinalizerName = choristerv1alpha1.SandboxFinalizer
 	labelSandbox         = ownership.LabelSandbox
 
 	// hoursPerMonth is used for FinOps monthly cost estimation (730h/month).

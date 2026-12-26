@@ -61,7 +61,7 @@ const (
 	// labelMembershipUID tells a membership from an earlier one of the same name.
 	labelMembershipUID = "chorister.dev/membership-uid"
 	// membershipFinalizerName keeps a deleted membership until its access is gone.
-	membershipFinalizerName = "chorister.dev/membership-access"
+	membershipFinalizerName = choristerv1alpha1.MembershipFinalizer
 
 	membershipActive = "Active"
 	roleViewer       = "viewer"

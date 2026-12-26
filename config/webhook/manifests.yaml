@@ -441,4 +441,5 @@ webhooks:
     - chonetworks
     - chopromotionrequests
     - choopeningrequests
+    - chovulnerabilityreports
   sideEffects: NoneOnDryRun

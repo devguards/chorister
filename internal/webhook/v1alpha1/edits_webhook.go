@@ -164,16 +164,20 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 			report && !equality.Semantic.DeepEqual(before.content, after.content)) {
 			return admission.Denied(fmt.Sprintf("what chorister notes in the status of a %s belongs to the controller", req.Kind.Kind))
 		}
+		if req.SubResource == "" {
+			if finalizer := takenAway(&before, &after); finalizer != "" && !own {
+				return onlyController(finalizer)
+			}
+			return keepUntilRecorded(req, &after, admission.Allowed(""))
+		}
 		return admission.Allowed("")
 	}
 
 	// Without its finalizer, an object can go before chorister has cleaned up and written the
 	// end of it into the audit log.
 	if !own {
-		for _, finalizer := range before.Metadata.Finalizers {
-			if strings.HasPrefix(finalizer, "chorister.dev/") && !slices.Contains(after.Metadata.Finalizers, finalizer) {
-				return admission.Denied(fmt.Sprintf("only the controller may remove the finalizer %s: it cleans up and records the deletion first", finalizer))
-			}
+		if finalizer := takenAway(&before, &after); finalizer != "" {
+			return onlyController(finalizer)
 		}
 	}
 
@@ -252,11 +256,32 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 		}
 	}
 	response := patchAnnotations(&after.Metadata, annotations)
-	if req.Kind.Kind == networkKind && req.Operation == admissionv1.Create && !slices.Contains(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer) {
-		response = admission.Patched("", append(response.Patches,
-			jsonpatch.NewOperation("add", "/metadata/finalizers", append(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer)))...)
+	return keepUntilRecorded(req, &after, response)
+}
+
+// takenAway returns a finalizer of chorister that a request takes from an object, or "".
+func takenAway(before, after *auditedObject) string {
+	for _, finalizer := range before.Metadata.Finalizers {
+		if strings.HasPrefix(finalizer, "chorister.dev/") && !slices.Contains(after.Metadata.Finalizers, finalizer) {
+			return finalizer
+		}
 	}
-	return response
+	return ""
+}
+
+func onlyController(finalizer string) admission.Response {
+	return admission.Denied(fmt.Sprintf("only the controller may remove the finalizer %s: it cleans up and records the deletion first", finalizer))
+}
+
+// keepUntilRecorded gives a new object the finalizer of its kind, in the same request. So whoever deletes it at once
+// can't be faster than the controller, and a dry run or a refused creation leaves nothing.
+func keepUntilRecorded(req admission.Request, after *auditedObject, response admission.Response) admission.Response {
+	finalizer := choristerv1alpha1.AuditFinalizer(req.Kind.Kind)
+	if finalizer == "" || req.Operation != admissionv1.Create || slices.Contains(after.Metadata.Finalizers, finalizer) {
+		return response
+	}
+	return admission.Patched("", append(response.Patches,
+		jsonpatch.NewOperation("add", "/metadata/finalizers", append(after.Metadata.Finalizers, finalizer)))...)
 }
 
 // requestedBy returns who made a promotion request, see approval.AskedAnnotation. Later nothing changes that.
@@ -542,13 +567,13 @@ func (o *auditedObject) domains() map[string]bool {
 	return names
 }
 
-// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chonetworks;chopromotionrequests;choopeningrequests,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chonetworks;chopromotionrequests;choopeningrequests;chovulnerabilityreports,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // deletionRecorder notes who deletes an object. Admission can't change an object
 // that is being deleted, so it writes the note itself, before it lets the deletion
 // through. The API server then sees that the object changed, asks again, and finds
-// the note there. An object without a finalizer is gone at once, and nothing was
-// done for it yet. A ChoNetwork has one from its creation on, see editRecorder.
+// the note there. An object without a finalizer is gone at once. One of these kinds has none
+// only if it came while the webhooks were off, and chorister hasn't seen it since, see keepUntilRecorded.
 type deletionRecorder struct {
 	controllerUser string
 	reader         client.Reader // not from a cache
