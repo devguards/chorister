@@ -46,7 +46,8 @@ const (
 	actionApplicationChanged = "ApplicationChanged"
 	actionIsolated           = "DomainIsolated"
 	actionRestored           = "DomainRestored"
-	actionInForce            = "OpeningInForce"            // Enough people approved what the application says.
+	actionInForce            = "OpeningInForce" // Enough people approved what the application says.
+	actionEditorsRefused     = "SandboxEditorsRefused"
 	actionInForceRefused     = "InForceRefused"            // What was approved counts no more.
 	actionInForceAgain       = "InForceAgain"              // What was approved before a refusal counts again.
 	actionOtherReplaced      = "LinkedApplicationReplaced" // Links with it were approved for another one of its name.

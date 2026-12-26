@@ -64,6 +64,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 				known.At = metav1.NewTime(time.Now().Add(-time.Minute))
 				s.Components[name] = known
 			}
+			sealEditors(sandbox)
 		})
 	}
 	// note does what the webhook does. There is none in these tests.

@@ -241,6 +241,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Saved with the record of the creation, so that the namespace can be found again if
 	// making it fails half way and the registered clusters change.
 	sandbox.Status.Cluster = targetClusterName
+	if err := sealNewSandbox(ctx, targetClient, sandbox, nsName); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil); err != nil {
 		return ctrl.Result{}, err
 	}

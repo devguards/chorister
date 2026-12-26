@@ -53,15 +53,21 @@ type ChoSandboxStatus struct {
 	Audited *AuditedState `json:"audited,omitempty"`
 
 	// components are those in the sandbox that the audit log tells of, by kind and name such
-	// as ChoCompute/web. chorister compares them with what is there.
+	// as ChoCompute/web. chorister compares them with what is there. A ChoNetwork has its record in its
+	// own status, and here is up to where its editors are in editors.
 	// +optional
 	Components map[string]AuditedComponent `json:"components,omitempty"`
 
 	// editors are those who changed or deleted something in the sandbox that the last promotion from
 	// it didn't bring into production, by user. They can't approve its next promotion. "unknown" stands
-	// for whoever did while chorister's webhook was off.
+	// for whoever did while chorister's webhook was off, or while nobody knows who did.
 	// +optional
 	Editors map[string]SandboxEditor `json:"editors,omitempty"`
+
+	// editorsSeal shows that chorister wrote editors and components. Without it, chorister takes it that
+	// somebody it doesn't know changed the sandbox too.
+	// +optional
+	EditorsSeal string `json:"editorsSeal,omitempty"`
 
 	// deletions are the notes of chorister's webhook about who deletes components in the
 	// sandbox, until the audit log has them. The components themselves can't tell it.

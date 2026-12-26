@@ -247,7 +247,8 @@ spec:
                   type: object
                 description: |-
                   components are those in the sandbox that the audit log tells of, by kind and name such
-                  as ChoCompute/web. chorister compares them with what is there.
+                  as ChoCompute/web. chorister compares them with what is there. A ChoNetwork has its record in its
+                  own status, and here is up to where its editors are in editors.
                 type: object
               conditions:
                 description: conditions represent the current state of the sandbox.
@@ -382,8 +383,13 @@ spec:
                 description: |-
                   editors are those who changed or deleted something in the sandbox that the last promotion from
                   it didn't bring into production, by user. They can't approve its next promotion. "unknown" stands
-                  for whoever did while chorister's webhook was off.
+                  for whoever did while chorister's webhook was off, or while nobody knows who did.
                 type: object
+              editorsSeal:
+                description: |-
+                  editorsSeal shows that chorister wrote editors and components. Without it, chorister takes it that
+                  somebody it doesn't know changed the sandbox too.
+                type: string
               estimatedMonthlyCost:
                 description: estimatedMonthlyCost is the estimated monthly cost of
                   sandbox resources.

@@ -685,6 +685,10 @@ means:
     into the request (`status.content.editors`), where the approvals are sealed with them. A membership that such a person wrote after their
     first change doesn't count either. If a service account changed the sandbox, or somebody while chorister's webhook was off
     (`unknown`), an approval counts with a remark that says so, because nobody can tell who it was. Tested with an API server, not on a cluster.
+  - `status.editors` has a seal, together with the record of what is in the sandbox. If somebody takes their name out while the webhooks are off, or
+    puts an older status back, chorister adds `unknown`, so approvals get that remark until the next promotion is completed, and the log gets
+    `SandboxEditorsRefused`, which part 1 of the evidence shows. It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
+    What it can't see either: somebody who changes a component while the webhooks are off and writes another name into its annotation `chorister.dev/edits`.
   - The ChoPromotionRequest validating webhook intercepts **status**
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed

@@ -1,0 +1,174 @@
+{
+ "bare": {
+  "metadata": {},
+  "spec": {
+   "application": "",
+   "domain": "",
+   "name": "",
+   "owner": ""
+  },
+  "status": {
+   "editorsSeal": "v1:3706147877633f5efc72f5972f4a4e60b0b2e4c0f0bd6b07a690d563d2141498"
+  }
+ },
+ "filled": {
+  "kind": "TypeMeta.Kind",
+  "apiVersion": "TypeMeta.APIVersion",
+  "metadata": {
+   "name": "ObjectMeta.Name",
+   "generateName": "ObjectMeta.GenerateName",
+   "namespace": "ObjectMeta.Namespace",
+   "selfLink": "ObjectMeta.SelfLink",
+   "uid": "ObjectMeta.UID",
+   "resourceVersion": "ObjectMeta.ResourceVersion",
+   "generation": 1,
+   "creationTimestamp": "2026-03-02T12:00:00Z",
+   "deletionTimestamp": "2026-03-02T12:00:00Z",
+   "deletionGracePeriodSeconds": 1,
+   "labels": {
+    "ObjectMeta.Labels.key": "ObjectMeta.Labels"
+   },
+   "annotations": {
+    "ObjectMeta.Annotations.key": "ObjectMeta.Annotations"
+   },
+   "ownerReferences": [
+    {
+     "apiVersion": "ObjectMeta.OwnerReferences.APIVersion",
+     "kind": "ObjectMeta.OwnerReferences.Kind",
+     "name": "ObjectMeta.OwnerReferences.Name",
+     "uid": "ObjectMeta.OwnerReferences.UID",
+     "controller": true,
+     "blockOwnerDeletion": true
+    }
+   ],
+   "finalizers": [
+    "ObjectMeta.Finalizers"
+   ],
+   "managedFields": [
+    {
+     "manager": "ObjectMeta.ManagedFields.Manager",
+     "operation": "ObjectMeta.ManagedFields.Operation",
+     "apiVersion": "ObjectMeta.ManagedFields.APIVersion",
+     "time": "2026-03-02T12:00:00Z",
+     "fieldsType": "ObjectMeta.ManagedFields.FieldsType",
+     "fieldsV1": {},
+     "subresource": "ObjectMeta.ManagedFields.Subresource"
+    }
+   ]
+  },
+  "spec": {
+   "application": "Spec.Application",
+   "domain": "Spec.Domain",
+   "name": "Spec.Name",
+   "owner": "Spec.Owner"
+  },
+  "status": {
+   "conditions": [
+    {
+     "type": "Status.Conditions.Type",
+     "status": "Status.Conditions.Status",
+     "observedGeneration": 1,
+     "lastTransitionTime": "2026-03-02T12:00:00Z",
+     "reason": "Status.Conditions.Reason",
+     "message": "Status.Conditions.Message"
+    }
+   ],
+   "audited": {
+    "revision": 1,
+    "generation": 1,
+    "edits": 1,
+    "facts": [
+     "Status.Audited.Facts"
+    ],
+    "specParts": {
+     "Status.Audited.SpecParts.key": "Status.Audited.SpecParts"
+    },
+    "specKind": "Status.Audited.SpecKind",
+    "unedited": {
+     "Status.Audited.Unedited.key": "Status.Audited.Unedited"
+    },
+    "written": {
+     "Status.Audited.Written.key": "Status.Audited.Written"
+    },
+    "repeated": {
+     "Status.Audited.Repeated.key": {
+      "times": 1,
+      "last": "2026-03-02T12:00:00Z",
+      "gone": true,
+      "seen": [
+       "Status.Audited.Repeated.Seen"
+      ],
+      "held": "Status.Audited.Repeated.Held",
+      "heldTimes": 1,
+      "seal": "Status.Audited.Repeated.Seal"
+     }
+    },
+    "pending": [
+     "Status.Audited.Pending"
+    ],
+    "pendingSeals": [
+     "Status.Audited.PendingSeals"
+    ]
+   },
+   "components": {
+    "Status.Components.key": {
+     "uid": "Status.Components.UID",
+     "generation": 1,
+     "edits": 1,
+     "at": "2026-03-02T12:00:00Z"
+    }
+   },
+   "editors": {
+    "Status.Editors.key": {
+     "since": "2026-03-02T12:00:00.000000Z",
+     "last": "2026-03-02T12:00:00.000000Z"
+    }
+   },
+   "editorsSeal": "v1:5479620668ca0e409c4ac8e5c3697123e929b2fd215b23f69612250224b94626",
+   "deletions": [
+    {
+     "component": "Status.Deletions.Component",
+     "uid": "Status.Deletions.UID",
+     "user": "Status.Deletions.User",
+     "at": "2026-03-02T12:00:00Z",
+     "generation": 1,
+     "notes": "Status.Deletions.Notes",
+     "earlier": 1,
+     "earlierEditors": [
+      "Status.Deletions.EarlierEditors"
+     ]
+    }
+   ],
+   "rules": {
+    "written": {
+     "Status.Rules.Written.key": "Status.Rules.Written"
+    },
+    "foreign": {
+     "Status.Rules.Foreign.key": "Status.Rules.Foreign"
+    },
+    "tried": {
+     "Status.Rules.Tried.key": "Status.Rules.Tried"
+    },
+    "repeated": {
+     "Status.Rules.Repeated.key": {
+      "times": 1,
+      "last": "2026-03-02T12:00:00Z",
+      "gone": true,
+      "seen": [
+       "Status.Rules.Repeated.Seen"
+      ],
+      "held": "Status.Rules.Repeated.Held",
+      "heldTimes": 1,
+      "seal": "Status.Rules.Repeated.Seal"
+     }
+    }
+   },
+   "phase": "Status.Phase",
+   "namespace": "Status.Namespace",
+   "namespaceUID": "Status.NamespaceUID",
+   "lastApplyTime": "2026-03-02T12:00:00Z",
+   "estimatedMonthlyCost": "Status.EstimatedMonthlyCost",
+   "cluster": "Status.Cluster"
+  }
+ }
+}

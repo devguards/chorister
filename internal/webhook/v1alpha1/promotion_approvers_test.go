@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -46,6 +48,7 @@ var _ = Describe("The approvers of a promotion", func() {
 	var log *audit.MemoryLogger
 	var members *controller.ChoDomainMembershipReconciler
 	var promotions *controller.ChoPromotionRequestReconciler
+	var sandboxes *controller.ChoSandboxReconciler
 	var app *choristerv1alpha1.ChoApplication
 	var sandbox string
 	var number int32
@@ -130,6 +133,8 @@ var _ = Describe("The approvers of a promotion", func() {
 	}
 
 	begins := func(approvers int) {
+		_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{filepath.Join("..", "..", "controller", "testdata", "crds")}, ErrorIfPathMissing: true})
+		Expect(err).NotTo(HaveOccurred())
 		number++
 		app = &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("second%d", number), Namespace: "default"},
 			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"o@x"},
@@ -139,14 +144,14 @@ var _ = Describe("The approvers of a promotion", func() {
 		sb := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-dev", Namespace: "default"},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Application: app.Name, Domain: "api", Name: "dev", Owner: dana}}
 		sandbox = ownership.SandboxNamespace(app.Name, "api", "dev")
-		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api")), namespaceOf(ownership.ForSandbox(sb))} {
+		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api"))} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
 		app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
-		sb.Status.Audited = &choristerv1alpha1.AuditedState{Generation: sb.Generation}
-		Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
 		log = audit.NewMemoryLogger()
+		sandboxes = &controller.ChoSandboxReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
+		settle(sandboxes, sb)
 		members = &controller.ChoDomainMembershipReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
 		promotions = &controller.ChoPromotionRequestReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log, Scanner: scanning.SignatureScanner{}}
 		deploys(ada, "jobs", "small")
@@ -286,5 +291,116 @@ var _ = Describe("The approvers of a promotion", func() {
 		pr := asks(ben)
 		Expect(approves(olga, pr)).To(Succeed())
 		Expect(given()).To(HaveKeyWithValue("remarks", And(ContainSubstring("Written by the service account "+argo), ContainSubstring("doesn't know everybody who changed the sandbox"))))
+	})
+
+	// sandboxNow returns the ChoSandbox as it is.
+	sandboxNow := func() *choristerv1alpha1.ChoSandbox {
+		sb := &choristerv1alpha1.ChoSandbox{}
+		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: app.Name + "-dev"}, sb)).To(Succeed())
+		return sb
+	}
+	// writes has user change the status of the ChoSandbox while the webhooks are off.
+	writes := func(user string, change func(*choristerv1alpha1.ChoSandboxStatus)) {
+		withoutWebhooks(func() {
+			sb := sandboxNow()
+			change(&sb.Status)
+			ExpectWithOffset(1, as(user).Status().Update(ctx, sb)).To(Succeed())
+		})
+	}
+	// tells expects that the approval of whoever changed the status counts, but says that nobody knows who changed the sandbox.
+	tells := func(user string) {
+		pr := asks(ben)
+		ExpectWithOffset(1, pr.Status.Content.Editors).To(ContainElement(HaveField("User", "unknown")))
+		ExpectWithOffset(1, approves(user, pr)).To(Succeed())
+		ExpectWithOffset(1, given()).To(HaveKeyWithValue("remarks", ContainSubstring("doesn't know everybody who changed the sandbox")))
+		ExpectWithOffset(1, log.GetEvents()).To(ContainElement(HaveField("Action", "SandboxEditorsRefused")))
+	}
+
+	It("says so when somebody took their name out of those who changed the sandbox", func() {
+		begins(1)
+		gives(admin, dana)
+		deploys(dana, "jobs", "medium")
+		settle(sandboxes, sandboxNow())
+		Expect(sandboxNow().Status.Editors).To(HaveKey(dana))
+		writes(dana, func(status *choristerv1alpha1.ChoSandboxStatus) { delete(status.Editors, dana) })
+		tells(dana)
+
+		By("not saying it again")
+		settle(sandboxes, sandboxNow())
+		refused := 0
+		for _, e := range log.GetEvents() {
+			if e.Action == "SandboxEditorsRefused" {
+				refused++
+			}
+		}
+		Expect(refused).To(Equal(1))
+	})
+
+	It("says so when somebody took everything out of the status of the sandbox", func() {
+		begins(1)
+		gives(admin, dana)
+		Expect(as(dana).Delete(ctx, &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: sandbox}})).To(Succeed())
+		settle(sandboxes, sandboxNow())
+		writes(dana, func(status *choristerv1alpha1.ChoSandboxStatus) { *status = choristerv1alpha1.ChoSandboxStatus{} })
+		settle(sandboxes, sandboxNow())
+		tells(dana)
+	})
+
+	It("says so when somebody changed a component and wrote that this is on record", func() {
+		begins(1)
+		gives(admin, dana)
+		settle(sandboxes, sandboxNow())
+		queue := &choristerv1alpha1.ChoQueue{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: sandbox, Name: "jobs"}, queue)).To(Succeed())
+		withoutWebhooks(func() {
+			queue.Spec.Size = "large"
+			Expect(as(dana).Update(ctx, queue)).To(Succeed())
+			sb := sandboxNow()
+			known := sb.Status.Components["ChoQueue/jobs"]
+			known.Generation = queue.Generation
+			sb.Status.Components["ChoQueue/jobs"] = known
+			Expect(as(dana).Status().Update(ctx, sb)).To(Succeed())
+		})
+		tells(dana)
+	})
+
+	It("doesn't take an old status of the sandbox, from before somebody changed it", func() {
+		begins(1)
+		gives(admin, dana)
+		settle(sandboxes, sandboxNow())
+		old := sandboxNow().Status
+		deploys(dana, "jobs", "medium")
+		asks(ben) // This doesn't wait whether dana goes on.
+		Expect(sandboxNow().Status.Editors).To(HaveKey(dana))
+		writes(dana, func(status *choristerv1alpha1.ChoSandboxStatus) { *status = old })
+		pr := asks(ben)
+		Expect(approves(dana, pr)).To(changed(dana), "the note of the webhook on the queue still names dana")
+	})
+
+	It("doesn't take an old status of the sandbox, from before somebody changed or deleted a ChoNetwork", func() {
+		begins(1)
+		gives(admin, dana)
+		gives(admin, olga)
+		networks := &controller.ChoNetworkReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "ways", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		settle(sandboxes, sandboxNow())
+		old := sandboxNow().Status
+		Expect(as(dana).Create(ctx, network)).To(Succeed())
+		settle(networks, network)
+		settle(sandboxes, sandboxNow())
+		Expect(sandboxNow().Status.Editors).To(HaveKey(dana))
+		with := sandboxNow().Status
+		writes(dana, func(status *choristerv1alpha1.ChoSandboxStatus) { *status = old })
+		tells(dana)
+
+		By("putting back one that has the network, after it is gone")
+		Expect(as(olga).Delete(ctx, network)).To(Succeed())
+		_, err := networks.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sandboxNow().Status.Editors).To(HaveKey(olga))
+		Expect(with.Editors).NotTo(HaveKey(olga))
+		writes(olga, func(status *choristerv1alpha1.ChoSandboxStatus) { *status = with })
+		tells(olga)
 	})
 })

@@ -226,7 +226,7 @@ func auditNetworkEnd(ctx context.Context, r *ChoNetworkReconciler, network *chor
 		details["closed"] = strings.Join(closed, ", ")
 	}
 	who := deleter(network, map[string]string{})
-	if err := noteNetworkEditors(ctx, r.Client, network, map[string]time.Time{who: network.DeletionTimestamp.Time}); err != nil {
+	if err := noteNetworkEditors(ctx, r.Client, network, nil, map[string]time.Time{who: network.DeletionTimestamp.Time}); err != nil {
 		return err
 	}
 	addPromotion(network, who, details)

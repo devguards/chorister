@@ -97,6 +97,9 @@ func (r *ChoSandboxReconciler) auditComponents(ctx context.Context, sandbox *cho
 func (r *ChoSandboxReconciler) auditContent(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, namespace string, target client.Client,
 	content promotionContent, atOnce bool) (time.Duration, error) {
 	again := sandboxRequeueInterval
+	if err := r.checkEditors(ctx, sandbox, namespace, target, content); err != nil {
+		return again, err
+	}
 	content = slices.DeleteFunc(slices.Clone(content), func(c promotedResource) bool {
 		_, network := c.object.(*choristerv1alpha1.ChoNetwork)
 		return network
@@ -141,7 +144,7 @@ func (r *ChoSandboxReconciler) goneComponents(ctx context.Context, sandbox *chor
 	again = sandboxRequeueInterval
 	gone := map[types.UID]string{}
 	for component, known := range sandbox.Status.Components {
-		if there[known.UID] == nil {
+		if there[known.UID] == nil && !isNetwork(component) {
 			gone[known.UID] = component
 		}
 	}
@@ -210,6 +213,7 @@ func (r *ChoSandboxReconciler) recordComponents(ctx context.Context, sandbox *ch
 		if sandbox.Status.Audited != nil {
 			next = *sandbox.Status.Audited.DeepCopy()
 		}
+		sealEditors(sandbox)
 		if err := recordChange(ctx, r.Client, r.AuditLogger, sandbox, next, events...); err != nil {
 			return err
 		}

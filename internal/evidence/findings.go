@@ -1356,6 +1356,11 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		case "AuditEventsRefused":
 			found.title = "Events that chorister did not take into the audit log"
 			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])
+		case actionEditorsRefused:
+			found.title = "The list of who changed a sandbox was not as chorister wrote it"
+			found.detail = fmt.Sprintf("%s named %s. Somebody can have taken a name out, and those can't approve a promotion from there. Until one is completed, requests name \"unknown\" too, "+
+				"and each approval has a remark about it. The reason: %s", e.Resource, cmp.Or(e.Details["claimed"], "nobody"), e.Details["reason"])
+			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "DomainNamespaceGone":
 			found.rank = notPromoted
 			found.title = "The namespace of a domain was deleted, and not by chorister"

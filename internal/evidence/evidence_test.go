@@ -608,6 +608,9 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x", "reason", "no seal fits")}, ended: []string{
 			"At 2026-01-01 01:00:00: **An approval that chorister did not count**: in the name of olga@x in request shop. The reason: no seal fits (see event 1)",
 			"At 2026-01-01 02:00:00: **Events that chorister did not take into the audit log**: in ChoApplication/shop, PromotionApprovalGiven by olga@x. The reason: no seal fits (see event 2)"}},
+		"editors of a sandbox without a seal": {events: []audit.Event{{Action: "SandboxEditorsRefused", Resource: "ChoSandbox/dev", Domain: web, Details: map[string]string{"claimed": "ada@x", "reason": "no seal fits"}}}, ended: []string{
+			"At 2026-01-01 01:00:00: **The list of who changed a sandbox was not as chorister wrote it**: ChoSandbox/dev named ada@x. Somebody can have taken a name out, and those can't approve a promotion from there. " +
+				"Until one is completed, requests name \"unknown\" too, and each approval has a remark about it. The reason: no seal fits. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
 		"settings of Cilium without a seal": {events: []audit.Event{{Action: "CiliumSettingsRefused", Resource: "ChoCluster/cluster", Details: map[string]string{"claimed": "policy-audit-mode: false (agents: 1)", "reason": "no seal fits"}}}, ended: []string{
 			"At 2026-01-01 01:00:00: **A note about the settings of Cilium that chorister did not go by**: in ChoCluster/cluster, policy-audit-mode: false (agents: 1). The reason: no seal fits (see event 1)"}},
 		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{

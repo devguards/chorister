@@ -44,6 +44,9 @@ func TestSealsFromBefore(t *testing.T) {
 		func(e *event) string { e.Seal = vouch.Seal(heldParts(app(e.UID), e.Line)); return e.Seal },
 		func(e *event) bool { return vouch.Good(e.Seal, heldParts(app(e.UID), e.Line)) })
 
+	vouchtest.Keeps(t, "sandbox-editors", choristerv1alpha1.ChoSandbox{},
+		func(s *choristerv1alpha1.ChoSandbox) string { sealEditors(s); return s.Status.EditorsSeal }, editorsSealed)
+
 	type noted struct {
 		UID  types.UID   `json:"uid"`
 		Key  string      `json:"key"`
