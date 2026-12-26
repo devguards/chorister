@@ -117,7 +117,7 @@ func (v *ChoNetworkCustomValidator) validate(ctx context.Context, before, networ
 	if len(problems) == 0 {
 		return nil
 	}
-	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoNetwork"}, network.Name, problems)
+	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: networkKind}, network.Name, problems)
 }
 
 // problems returns what is wrong with a spec. Its application decides about ingress.

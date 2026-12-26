@@ -258,7 +258,10 @@ func (s *summary) comings() (all []string) {
 		}
 		next := accessBy(&e)
 		if next != "" && next != o.now && lateFor(i, next) {
-			o.had[next], next = o.had[next], ""
+			if !o.had[next] { // It is known from now on, also as something that nobody had.
+				o.had[next] = false
+			}
+			next = ""
 		}
 		if o.now != "" && next != o.now {
 			lost := gone{e.Timestamp, "Taken away " + by(&e)}

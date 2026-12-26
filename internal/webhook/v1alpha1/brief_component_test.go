@@ -94,18 +94,18 @@ var _ = Describe("A component in a sandbox that is gone before chorister looks",
 			return all
 		}
 		created := func(kind, name, by string) string {
-			if kind == "ChoNetwork" {
+			if kind == networkKind {
 				return "NetworkCreated " + kind + "/" + name + " by " + by
 			}
 			return "SandboxComponentCreated " + kind + "/" + name + " by " + by
 		}
 		deleted := func(kind, name, by string) string {
-			if kind == "ChoNetwork" {
+			if kind == networkKind {
 				return "NetworkDeleted " + kind + "/" + name + " by " + by
 			}
 			return "SandboxComponentDeleted " + kind + "/" + name + " by " + by
 		}
-		kinds := []string{"ChoNetwork", "ChoCompute", "ChoDatabase", "ChoQueue", "ChoCache", "ChoStorage"}
+		kinds := []string{networkKind, "ChoCompute", "ChoDatabase", "ChoQueue", "ChoCache", "ChoStorage"}
 		gone := func(obj client.Object) {
 			GinkgoHelper()
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T", obj)
@@ -113,7 +113,7 @@ var _ = Describe("A component in a sandbox that is gone before chorister looks",
 		events()
 
 		By("deleting it at once")
-		var want []string
+		want := make([]string, 0, 2*len(kinds))
 		for i, obj := range components("quick") {
 			Expect(alice.Create(ctx, obj)).To(Succeed(), kinds[i])
 			Expect(bob.Delete(ctx, obj)).To(Succeed(), kinds[i])
@@ -153,7 +153,7 @@ var _ = Describe("A component in a sandbox that is gone before chorister looks",
 		for _, obj := range components("away") {
 			gone(obj) // Nothing holds it once chorister is back.
 		}
-		Expect(events()).To(Equal([]string{created("ChoNetwork", "away", "alice"), deleted("ChoNetwork", "away", "unknown")}),
+		Expect(events()).To(Equal([]string{created(networkKind, "away", "alice"), deleted(networkKind, "away", "unknown")}),
 			"the others came and went with nobody there to note it")
 	})
 })

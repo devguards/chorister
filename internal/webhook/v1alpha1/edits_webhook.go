@@ -252,7 +252,7 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 		}
 	}
 	response := patchAnnotations(&after.Metadata, annotations)
-	if req.Kind.Kind == "ChoNetwork" && req.Operation == admissionv1.Create && !slices.Contains(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer) {
+	if req.Kind.Kind == networkKind && req.Operation == admissionv1.Create && !slices.Contains(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer) {
 		response = admission.Patched("", append(response.Patches,
 			jsonpatch.NewOperation("add", "/metadata/finalizers", append(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer)))...)
 	}

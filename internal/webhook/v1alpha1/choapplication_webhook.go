@@ -39,7 +39,10 @@ import (
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
-const applicationKind = "ChoApplication"
+const (
+	applicationKind = "ChoApplication"
+	networkKind     = "ChoNetwork"
+)
 
 // nolint:unused
 // log is for logging in this package.
