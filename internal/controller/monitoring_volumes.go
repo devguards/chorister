@@ -111,15 +111,16 @@ func (r *ChoClusterReconciler) checkVolumes(ctx context.Context, cluster *choris
 func AuditRoom(c client.Reader, dial func(context.Context, string) (net.Conn, error)) func(ctx context.Context, lokiURL string) error {
 	var last error
 	var looked time.Time
+	var at string
 	return func(ctx context.Context, lokiURL string) error { // The audit log calls it once at a time.
-		if time.Since(looked) < lookAtRoom {
+		if at == lokiURL && time.Since(looked) < lookAtRoom {
 			return last
 		}
 		clusters := &choristerv1alpha1.ChoClusterList{}
 		if err := c.List(ctx, clusters); err != nil {
 			return fmt.Errorf("find out which volume the audit log is on: %w", err)
 		}
-		last, looked = nil, time.Now()
+		last, looked, at = nil, time.Now(), lokiURL
 		for i := range clusters.Items {
 			if audit.ClusterLokiURL(&clusters.Items[i]) != lokiURL {
 				continue // One elsewhere has a disk that nobody here can look at.

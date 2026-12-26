@@ -93,9 +93,19 @@ func (d *Disk) unsaid() error {
 	return nil
 }
 
+// seen is what a Loki said about its disk after it took the last line, and when.
+type seen struct {
+	loki string
+	disk Disk
+	at   time.Time
+}
+
+// lookAgain is how long that is good for the next line. How it went with that one, chorister asks after it anyway.
+const lookAgain = 10 * time.Second
+
 // deliver sends the lines and returns when Loki has them on its disk, as far as it says that.
-func (l *ChainLogger) deliver(ctx context.Context, cm *corev1.ConfigMap, head *Head, job string, lines []string) error {
-	url, err := l.locate(ctx)
+func (l *ChainLogger) deliver(ctx context.Context, cm *corev1.ConfigMap, head *Head, address func() (string, error), job string, lines []string) error {
+	url, err := address()
 	if err != nil {
 		return err
 	}
@@ -105,20 +115,31 @@ func (l *ChainLogger) deliver(ctx context.Context, cm *corev1.ConfigMap, head *H
 		}
 	}
 	loki := NewLokiLogger(url)
-	if err := l.checkDisk(ctx, loki, cm, head); err != nil {
-		return err
+	// Another chorister can have seen something else meanwhile, and then the end of the chain says so.
+	known := l.seen.loki == url && l.seen.disk == head.Disk && time.Since(l.seen.at) < lookAgain
+	l.seen = seen{}
+	if !known {
+		if err := l.checkDisk(ctx, loki, cm, head); err != nil {
+			return err
+		}
 	}
-	started := head.Disk.Started
-	if err := loki.send(ctx, job, lines); err != nil {
-		return err
+	for ; ; known = false {
+		started := head.Disk.Started
+		if err := loki.send(ctx, job, lines); err != nil {
+			return err
+		}
+		if err := l.checkDisk(ctx, loki, cm, head); err != nil {
+			return err
+		}
+		if head.Disk.Started == started {
+			l.seen = seen{url, head.Disk, time.Now()}
+			return nil
+		}
+		if !known {
+			return errors.New("loki started again after it took an event, so nobody knows whether it still has it")
+		}
+		// Or before it: nobody had looked since the last line. So once more, now that the start is known.
 	}
-	if err := l.checkDisk(ctx, loki, cm, head); err != nil {
-		return err
-	}
-	if head.Disk.Started != started {
-		return errors.New("loki started again after it took an event, so nobody knows whether it still has it")
-	}
-	return nil
 }
 
 // checkDisk is an error while Loki can't be trusted to have on its disk what it takes.

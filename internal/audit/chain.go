@@ -138,6 +138,7 @@ type ChainLogger struct {
 	state     State
 	stateErr  error
 	checkedAt time.Time
+	seen      seen
 }
 
 // hang is an attempt that Loki left without an answer.
@@ -263,14 +264,16 @@ func (l *ChainLogger) log(ctx context.Context, event *written) (more bool, err e
 		return false, l.discard(ctx, cm, head, event)
 	}
 	mayWait := l.stdout != nil && !head.Delivered && !head.forged
+	// Asked once, so that all of this is about one Loki, also if it moves meanwhile.
+	address := sync.OnceValues(func() (string, error) { return l.locate(ctx) })
 	var events []Event
 	if !mayWait {
-		if events, err = l.moved(ctx, head); err != nil {
+		if events, err = l.moved(ctx, head, address); err != nil {
 			return false, err
 		}
 	}
 	if !mayWait && len(head.Pending) > 0 {
-		if err := l.deliver(ctx, cm, head, LokiJob, head.Pending); err != nil {
+		if err := l.deliver(ctx, cm, head, address, LokiJob, head.Pending); err != nil {
 			return false, err
 		}
 		head.Pending = nil
@@ -296,9 +299,9 @@ func (l *ChainLogger) log(ctx context.Context, event *written) (more bool, err e
 		return more, nil
 	}
 	if len(head.Pending) > 0 {
-		err = l.deliver(ctx, cm, head, LokiJob, head.Pending)
+		err = l.deliver(ctx, cm, head, address, LokiJob, head.Pending)
 	} else {
-		err = l.deliver(ctx, cm, head, lokiCheckJob, []string{"chorister checks whether Loki takes lines"})
+		err = l.deliver(ctx, cm, head, address, lokiCheckJob, []string{"chorister checks whether Loki takes lines"})
 	}
 	if err != nil && mayWait {
 		l.nextTry = time.Now().Add(retryPause)
@@ -318,7 +321,7 @@ func (l *ChainLogger) log(ctx context.Context, event *written) (more bool, err e
 		return more, nil
 	}
 	head.Pending, head.Delivered, head.Checked = nil, true, time.Now().UTC()
-	if url, err := l.locate(ctx); err == nil {
+	if url, err := address(); err == nil {
 		head.Loki = withoutLogin(url)
 	}
 	err = l.save(ctx, cm, head)

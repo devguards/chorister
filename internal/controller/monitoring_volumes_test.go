@@ -157,6 +157,13 @@ func TestAuditLogAsksForRoom(t *testing.T) {
 		if asked > 1 {
 			t.Errorf("%s: asked %d times within a moment", name, asked)
 		}
+		// The log can move, and then this answer is about another volume.
+		if err := ask(t.Context(), "https://another.example.com"); err != nil {
+			t.Errorf("%s: another Loki is held up by %v", name, err)
+		}
+		if err := ask(t.Context(), tt.url); (err != nil) != tt.stops {
+			t.Errorf("%s: after another one, got %v, want an error: %t", name, err, tt.stops)
+		}
 	}
 }
 

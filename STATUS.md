@@ -999,8 +999,9 @@ means:
   controller sees it, leaves nothing either. Tried on a cluster on 2026-12-26: 80 ChoNetworks and 20 each of memberships, requests and sandboxes, made and
   deleted at once, and the same during an update. Each creation and each deletion was in the log once and nothing was left over. Then the log named `unknown` for a membership or a
   sandbox beside who really made it, if it couldn't take the first event or chorister ended right after that. That is mended, and tried on the cluster the same way: 120 such objects while Loki
-  started again and 80 while the chorister at work was killed, each with its real name and with nobody else. The log takes such a burst one event after the other, two to four a second
-  on a busy machine, and a request for a promotion made meanwhile waits for it: a minute and a half to almost three minutes.
+  started again and 80 while the chorister at work was killed, each with its real name and with nobody else. The log took such a burst one event after the other, two to four a second
+  on a busy machine, and a request for a promotion made meanwhile waited for it: a minute and a half to almost three minutes. Since then each event
+  asks for less: in a test with 20 ms more for each request to the API server and 50 ms for each to Loki, 5 a second instead of 3. Not tried on a cluster yet.
 - **What people do in a sandbox**: making, editing or deleting a ChoDatabase, ChoCompute, ChoQueue,
   ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the
   names of the fields that changed and the content, without values of variables, commands and labels. Several edits

@@ -136,8 +136,8 @@ func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *H
 // is another log, and that is an error, unless a ChoCluster allows it. Whoever may change
 // chorister's Deployment could otherwise have the events of a while written to a place that
 // nobody knows, or begin with an empty log for good.
-func (l *ChainLogger) moved(ctx context.Context, head *Head) ([]Event, error) {
-	address, err := l.locate(ctx)
+func (l *ChainLogger) moved(ctx context.Context, head *Head, locate func() (string, error)) ([]Event, error) {
+	address, err := locate()
 	if err != nil {
 		return nil, err
 	}
