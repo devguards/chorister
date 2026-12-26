@@ -496,6 +496,9 @@ func CompileIsolated(app *choristerv1alpha1.ChoApplication, domain string) clien
 	return policy
 }
 
+// DiskPort is where the pods of Loki and Mimir tell the controller how full their volume is.
+const DiskPort = 3101
+
 // LokiPolicy is the name of the policy that closes the audit log.
 const LokiPolicy = "loki"
 
@@ -509,16 +512,17 @@ const LokiPolicy = "loki"
 // either: it connects from inside the pod.
 func CompileMonitoringPolicies(namespace string, labels map[string]string) []*networkingv1.NetworkPolicy {
 	ingress := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+	controller := []networkingv1.NetworkPolicyPeer{{
+		NamespaceSelector: ExactNamespace("cho-system"),
+		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
+	}}
 	return []*networkingv1.NetworkPolicy{
 		networkPolicy(namespace, LokiPolicy, labels, networkingv1.NetworkPolicySpec{
 			PodSelector: *podsOf([]string{"loki"}),
 			PolicyTypes: ingress,
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
-				Ports: tcpPort(3100),
-				From: []networkingv1.NetworkPolicyPeer{{
-					NamespaceSelector: ExactNamespace("cho-system"),
-					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
-				}},
+				Ports: append(tcpPort(3100), tcpPort(DiskPort)...),
+				From:  controller,
 			}},
 		}),
 		networkPolicy(namespace, "monitoring", labels, networkingv1.NetworkPolicySpec{
@@ -526,6 +530,9 @@ func CompileMonitoringPolicies(namespace string, labels map[string]string) []*ne
 			PolicyTypes: ingress,
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},
+			}, {
+				Ports: tcpPort(DiskPort),
+				From:  controller,
 			}},
 		}),
 	}

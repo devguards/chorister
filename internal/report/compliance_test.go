@@ -674,7 +674,7 @@ func TestComplianceReport_AuditLogging(t *testing.T) {
 		if tt.ready != "" {
 			app.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: tt.ready, Reason: tt.reason}}
 		}
-		b := fake.NewClientBuilder().WithScheme(testReportScheme())
+		b := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(withRoom(metav1.ConditionTrue, "10% of 9.8 GiB are in use"))
 		if tt.head != "" {
 			b = b.WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"},
 				Data: map[string]string{"head": tt.head}})
@@ -682,6 +682,45 @@ func TestComplianceReport_AuditLogging(t *testing.T) {
 		fc := b.Build()
 		if got := findCheck(t, fc, app, "audit-log-stored"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s %s: got %s %q, want %s with %q", tt.ready, tt.reason, got.Status, got.Evidence, tt.status, tt.evidence)
+		}
+	}
+}
+
+// withRoom returns a ChoCluster that says how full the volume of the audit log is.
+func withRoom(status metav1.ConditionStatus, message string) *choristerv1alpha1.ChoCluster {
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "main"}}
+	if status != "" {
+		cluster.Status.Conditions = []metav1.Condition{{Type: choristerv1alpha1.AuditLogHasRoom, Status: status, Message: message}}
+	}
+	return cluster
+}
+
+// A volume that fills up is in the evidence before the audit log loses anything.
+func TestComplianceReport_AuditLogHasRoom(t *testing.T) {
+	off := withRoom("", "")
+	off.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)}
+	for name, tt := range map[string]struct {
+		cluster          *choristerv1alpha1.ChoCluster
+		status, evidence string
+	}{
+		"room":              {withRoom(metav1.ConditionTrue, "10% in use"), CheckPass, "10% in use"},
+		"almost full":       {withRoom(metav1.ConditionFalse, "81% in use"), CheckFail, "81% in use"},
+		"nobody knows":      {withRoom(metav1.ConditionUnknown, "no pod of it runs"), CheckUnknown, "no pod of it runs"},
+		"nobody has looked": {withRoom("", ""), CheckUnknown, "hasn't said how full"},
+		"a Loki elsewhere":  {off, CheckPass, "how full the disk of a Loki elsewhere is"},
+	} {
+		app := testReportApp("myproduct", "standard", nil)
+		app.Spec.Policy.AuditRetention = "2y"
+		app.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: metav1.ConditionTrue, Reason: "Loki"}}
+		data, err := json.Marshal(audit.Head{Chain: "c", Seq: 1, Hash: "h", Began: time.Now(), Checked: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"},
+			Data: map[string]string{"head": string(data)}}
+		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.cluster, head).Build()
+		if got := findCheck(t, fc, app, "audit-log-stored"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+			t.Errorf("%s: got %s %q, want %s with %q", name, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}
 }

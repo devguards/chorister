@@ -270,6 +270,13 @@ type RetentionSpec struct {
 	Logs string `json:"logs,omitempty"`
 }
 
+// Conditions of a ChoCluster that others read, too: whether the volumes of the monitoring stack have
+// room. False means that somebody has to enlarge one before it is full.
+const (
+	AuditLogHasRoom = "AuditLogHasRoom"
+	MetricsHaveRoom = "MetricsHaveRoom"
+)
+
 // ChoClusterStatus defines the observed state of ChoCluster.
 type ChoClusterStatus struct {
 	// conditions represent the current state of the ChoCluster.

@@ -300,6 +300,7 @@ func storingPod(name, image, dir string, args ...string) corev1.PodSpec {
 		}}},
 		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	}
+	pod.Containers = append(pod.Containers, diskContainer(dir, pod.Containers[0].SecurityContext))
 	return pod
 }
 

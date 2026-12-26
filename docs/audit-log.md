@@ -60,6 +60,12 @@ On its disk, too: PersistentVolumeClaim `mimir-data`, 20 GiB from the default St
 
 With a bucket (`cho-observability-<cluster>-metrics`) they go there every two hours, and until then they are only on the claim. When a `cloudProvider` is added later, Mimir doesn't move what it has: Grafana then shows no metrics from before.
 
+## When a volume fills up
+
+A small container in the pods of Loki and Mimir says how full their volume is, and the controller asks it at least every five minutes. From 80 percent on, the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster is False, and `Ready` says it too: `kubectl get chocluster -o yaml`. For the audit log, `audit-log-stored` in the evidence and the compliance report fails then.
+
+Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patch pvc loki-data -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`. The StorageClass has to allow it (`allowVolumeExpansion`). A full Loki still says that it took an event, and chorister goes on, but those events are gone when Loki starts again. So make room before anybody restarts it. A full Mimir ends, and starts once it has room.
+
 ## What can't change
 
 Because Loki doesn't move its data, `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew with `withoutAuditLog: true`.

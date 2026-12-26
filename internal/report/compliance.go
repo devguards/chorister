@@ -164,7 +164,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 	if result.Profile == "standard" || result.Profile == "regulated" {
 		result.Checks = append(result.Checks,
 			checkScans(ctx, q.Client(), app),
-			checkAuditLogging(ctx, q.Client(), app),
+			checkAuditLogging(ctx, q.Client(), app, cluster, clusterErr),
 			checkAuditLogAccess(ctx, q.Client(), cluster, clusterErr, network, networkErr),
 		)
 	}
@@ -340,7 +340,9 @@ const maxAuditCheckAge = 5 * time.Minute
 // checkAuditLogging reads where the controller says the audit events go, and when
 // it last found that out: the condition stays True if the controller is gone. A
 // retention in the policy says nothing about that.
-func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication,
+	cluster *choristerv1alpha1.ChoCluster, clusterErr error,
+) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "audit-log-stored",
 		Description: "Audit events stored in Loki, with a retention set",
@@ -372,8 +374,27 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 	} else {
 		f.failed = append(f.failed, "auditRetention is not set in the application policy")
 	}
-	f.apply(&check, "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; "+
-		"how long the log store really keeps events was not checked")
+	const looked = "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; "
+	if clusterErr == nil && audit.MonitoringNamespace(cluster) == "" {
+		f.apply(&check, looked+"how long the log store really keeps events, and how full the disk of a Loki elsewhere is, was not checked")
+		return check
+	}
+	// A full one loses events that Loki said it took.
+	if clusterErr != nil {
+		f.unknown = append(f.unknown, fmt.Sprintf("how full the volume of the audit log is (%v)", clusterErr))
+	} else if room := meta.FindStatusCondition(cluster.Status.Conditions, choristerv1alpha1.AuditLogHasRoom); room == nil {
+		f.unknown = append(f.unknown, "the controller hasn't said how full the volume of the audit log is")
+	} else {
+		switch room.Status {
+		case metav1.ConditionTrue:
+			f.passed = append(f.passed, room.Message)
+		case metav1.ConditionFalse:
+			f.failed = append(f.failed, room.Message)
+		default:
+			f.unknown = append(f.unknown, room.Message)
+		}
+	}
+	f.apply(&check, looked+"how long the log store really keeps events was not checked")
 	return check
 }
 

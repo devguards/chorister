@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -96,6 +97,9 @@ type ChoClusterReconciler struct {
 	Rights *RightsMonitor
 	// Service puts back the Service of the webhooks. Without it nobody looks at that.
 	Service *ServiceGuard
+
+	// DiskDial connects to the pods that say how full their volume is. Without it the network does.
+	DiskDial func(ctx context.Context, address string) (net.Conn, error)
 
 	// woken is when something first happened to the rules since the last look, in Unix
 	// nanoseconds. seen is what this process saw of them, by cluster and condition.
@@ -367,6 +371,11 @@ func clusterReady(cluster *choristerv1alpha1.ChoCluster) metav1.Condition {
 			ready.Message += " (" + running.Message + ")"
 		}
 	}
+	for _, v := range monitoringVolumes {
+		if room := meta.FindStatusCondition(cluster.Status.Conditions, v.condition); room != nil && room.Status == metav1.ConditionFalse {
+			ready.Message += ". " + room.Message
+		}
+	}
 	if met := meta.FindStatusCondition(cluster.Status.Conditions, conditionRequirements); met.Status != metav1.ConditionTrue {
 		ready.Status, ready.Reason, ready.Message = met.Status, "Requirement"+met.Reason, met.Message
 	}
@@ -431,6 +440,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	if monNs == "" { // switched off
 		cluster.Status.ObservabilityReady = false
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionMonitoringRunning)
+		noVolumes(cluster)
 		return nil
 	}
 
@@ -527,6 +537,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		running.Status, running.Reason, running.Message = metav1.ConditionFalse, reasonNotRunning, joinMessages(problems)
 	}
 	setCondition(&cluster.Status.Conditions, running)
+	r.checkVolumes(ctx, cluster, monNs)
 	return nil
 }
 

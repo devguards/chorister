@@ -1,0 +1,162 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+)
+
+const dfHeader = "Filesystem           1024-blocks    Used Available Capacity Mounted on\n"
+
+// podsAnswering is a DiskDial to pods that answer what says has for their address.
+func podsAnswering(says map[string]string) func(context.Context, string) (net.Conn, error) {
+	return func(_ context.Context, address string) (net.Conn, error) {
+		text, there := says[address]
+		if !there {
+			return nil, fmt.Errorf("connection refused")
+		}
+		here, pod := net.Pipe()
+		go func() {
+			_, _ = io.WriteString(pod, text)
+			_ = pod.Close()
+		}()
+		return here, nil
+	}
+}
+
+// Whoever looks has to know that a volume fills up before it is full: Loki then says that it took
+// an event, and loses it when it starts again.
+func TestVolumesSayHowFullTheyAre(t *testing.T) {
+	const loki, mimir = "10.0.0.1:3101", "10.0.0.2:3101"
+	room := dfHeader + "/dev/sdb              20511356  2051136  18443836  10% /data\n"
+	for name, tt := range map[string]struct {
+		says         map[string]string
+		pods         bool
+		log, metrics string
+	}{
+		"room in both": {map[string]string{loki: room, mimir: room}, true,
+			"True Room: Volume loki-data: 10% of 19.6 GiB", "True Room: Volume mimir-data: 10% of 19.6 GiB"},
+		"the one of Loki fills up": {map[string]string{loki: dfHeader + "/dev/sdb 10255672 8204537 2034751 80% /loki\n", mimir: room}, true,
+			"False AlmostFull: Volume loki-data: 80% of 9.8 GiB", "True Room"},
+		"the one of Mimir is full": {map[string]string{loki: room, mimir: dfHeader + "/dev/sdb 10255672 10255672 0 100% /data\n"}, true,
+			"True Room", "False AlmostFull: Volume mimir-data: 100% of 9.8 GiB"},
+		"one gives no answer": {map[string]string{mimir: room}, true,
+			"Unknown Unclear: Nobody knows how full volume loki-data is: connection refused", "True Room"},
+		"an answer that is none": {map[string]string{loki: "df: /loki: No such file", mimir: ""}, true,
+			"Unknown Unclear: Nobody knows how full volume loki-data is: its pod answered", "Unknown Unclear"},
+		"no pods": {nil, false, "Unknown Unclear: Nobody knows how full volume loki-data is: no pod of it runs", "Unknown Unclear"},
+	} {
+		r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}})
+		r.DiskDial = podsAnswering(tt.says)
+		for app, ip := range map[string]string{"loki": "10.0.0.1", "mimir": "10.0.0.2"} {
+			gone := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: app + "-0", Namespace: monitoringNS, Labels: map[string]string{"app": app}}}
+			gone.Status = corev1.PodStatus{Phase: corev1.PodFailed, PodIP: "10.0.0.9"}
+			pod := gone.DeepCopy()
+			pod.Name, pod.Status = app+"-1", corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip}
+			for _, p := range []*corev1.Pod{gone, pod} {
+				if p == pod && !tt.pods {
+					continue
+				}
+				if err := r.Create(context.Background(), p); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+		// Also when the log doesn't work, and only Loki is repaired: a full volume can be the reason.
+		for _, onlyLoki := range []bool{false, true} {
+			if err := r.reconcileObservability(context.Background(), cluster, onlyLoki); err != nil {
+				t.Fatal(err)
+			}
+			for kind, want := range map[string]string{"AuditLogHasRoom": tt.log, "MetricsHaveRoom": tt.metrics} {
+				got := "nothing"
+				if c := meta.FindStatusCondition(cluster.Status.Conditions, kind); c != nil {
+					got = string(c.Status) + " " + c.Reason + ": " + c.Message
+				}
+				if !strings.HasPrefix(got, want) {
+					t.Errorf("%s, %s: got %q, want %q", name, kind, got, want)
+				}
+			}
+		}
+		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionRequirements, Status: metav1.ConditionTrue})
+		if filling := strings.Contains(tt.log+tt.metrics, "AlmostFull"); strings.Contains(clusterReady(cluster).Message, "are in use") != filling {
+			t.Errorf("%s: Ready says %q", name, clusterReady(cluster).Message)
+		}
+
+		// Switched off, nobody looks any more.
+		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)}
+		if err := r.reconcileObservability(context.Background(), cluster, false); err != nil {
+			t.Fatal(err)
+		}
+		if c := meta.FindStatusCondition(cluster.Status.Conditions, "AuditLogHasRoom"); c != nil {
+			t.Errorf("%s: a stack that is switched off has %v", name, c)
+		}
+	}
+}
+
+// The controller gets to the port where the pods of Loki and Mimir say how full their volume is.
+// Next to Loki that container must not be able to change the audit log.
+func TestVolumesAreAskedInTheirPods(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
+	for _, name := range []string{"loki", "mimir"} {
+		pod := deployment(t, r, name).Spec.Template
+		i := slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == "disk" })
+		if i < 0 {
+			t.Fatalf("nothing in the pod of %s says how full its volume is", name)
+		}
+		disk := pod.Spec.Containers[i]
+		if len(disk.VolumeMounts) != 1 || disk.VolumeMounts[0].Name != "data" || !disk.VolumeMounts[0].ReadOnly {
+			t.Errorf("%s: %v, want the volume, only to read", name, disk.VolumeMounts)
+		}
+		if disk.Image != lokiImage {
+			t.Errorf("%s: %s, want the tested image: another version of Loki may have no shell", name, disk.Image)
+		}
+		open := false
+		for _, policy := range compiler.CompileMonitoringPolicies(monitoringNS, nil) {
+			selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rule := range policy.Spec.Ingress {
+				open = open || selector.Matches(labels.Set(pod.Labels)) && forController(rule) && slices.ContainsFunc(rule.Ports,
+					func(p networkingv1.NetworkPolicyPort) bool { return p.Port.IntValue() == compiler.DiskPort })
+			}
+		}
+		if !open {
+			t.Errorf("no policy lets the controller to port %d of %s", compiler.DiskPort, name)
+		}
+	}
+}
+
+func forController(rule networkingv1.NetworkPolicyIngressRule) bool {
+	return len(rule.From) == 1 && rule.From[0].PodSelector.MatchLabels["control-plane"] == "controller-manager"
+}
