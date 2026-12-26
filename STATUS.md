@@ -1008,8 +1008,9 @@ means:
   objects, or stop chorister: only the log of the API server shows that. What happened while the webhooks were off has the actor `unknown`, and so
   does a deletion in a sandbox on a second cluster. Tested with an API server, not on a real cluster.
 - **The network in production**: only promotions change a ChoNetwork, so its events also name the promotion and
-  who requested and approved it (`promotion`, `requestedBy`, `approvedBy`). chorister notes these on the ChoNetwork, with a seal. If somebody else
-  wrote the note, all three are `unknown`, `claimed` has what it said and `promotionUnknown` says why. The same goes for who asked for a new password.
+  who requested and approved it (`promotion`, `requestedBy`, `approvedBy`). chorister notes these on the ChoNetwork, with a seal, and for
+  which change. If somebody else wrote the note, or it is about an earlier change, all three are `unknown`, `claimed` has what it said and
+  `promotionUnknown` says why: somebody may have used chorister's own account. The same goes for who asked for a new password.
   Events about a spec name what changed and show each changed part on its own
   (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
   8 KB is still cut.

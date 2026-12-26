@@ -46,6 +46,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/diff"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -448,8 +449,10 @@ func (content promotionContent) removeLeftovers(ctx context.Context, target clie
 		}
 		if r.kind == kindNetwork && r.object.GetDeletionTimestamp() == nil {
 			before := r.object.DeepCopyObject().(client.Object)
-			notePromotion(r.object, pr)
-			if err := target.Patch(ctx, r.object, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+			notePromotion(r.object, pr, true)
+			// The note is about this version of it. If there is a later one, copying starts over with that.
+			patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+			if err := target.Patch(ctx, r.object, patch); client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
 			}
 		}
@@ -464,15 +467,27 @@ func (content promotionContent) removeLeftovers(ctx context.Context, target clie
 // spec or deleted it, and who was behind that. To the webhook it was the controller.
 const promotionAnnotation = "chorister.dev/promotion"
 
-// noteSeal is the field of that note with its seal: without one, somebody could write there, while the webhooks are
-// off, that another person asked for a change of the network.
-const noteSeal = "seal"
+// The fields of that note besides the names. Without noteSeal, somebody could write there, while the webhooks are off, that
+// another person asked for a change of the network. The others say which change it is, so that an old note, or the
+// one that is still there from the last promotion, doesn't name people for what somebody else did later.
+const (
+	noteSeal       = "seal"
+	noteAt         = "at"
+	noteUID        = "uid"        // empty for a new network: the API server gives it one only afterwards
+	noteGeneration = "generation" // that the change gives it
+	noteSpec       = "spec"       // the hash of what a new one has, instead of the UID
+	noteDeletes    = "deletes"
+)
 
 func promotionNoteParts(obj client.Object, note map[string]string) vouch.Parts {
-	return vouch.Parts{{"promotion of a network", obj.GetNamespace(), obj.GetName(), note["promotion"], note["requestedBy"], note["approvedBy"]}}
+	return vouch.Parts{
+		{"promotion of a network", obj.GetNamespace(), obj.GetName(), note["promotion"], note["requestedBy"], note["approvedBy"]},
+		{note[noteAt], note[noteUID], note[noteGeneration], note[noteSpec], note[noteDeletes]},
+	}
 }
 
-func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest) {
+// notePromotion notes on obj that pr changes its spec to what it has now, or deletes it.
+func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest, deletes bool) {
 	approvers := make([]string, 0, len(pr.Status.Approvals))
 	for _, a := range pr.Status.Approvals {
 		if approval.OfLater(pr, a) {
@@ -480,7 +495,18 @@ func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest)
 		}
 		approvers = append(approvers, a.Approver)
 	}
-	fields := map[string]string{"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": approval.Requester(pr), "approvedBy": strings.Join(approvers, ", ")}
+	fields := map[string]string{"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": approval.Requester(pr), "approvedBy": strings.Join(approvers, ", "),
+		noteAt: time.Now().UTC().Format(time.RFC3339)}
+	generation := obj.GetGeneration()
+	if deletes {
+		fields[noteDeletes] = "true"
+	} else {
+		generation++
+	}
+	fields[noteGeneration] = strconv.FormatInt(generation, 10)
+	if fields[noteUID] = string(obj.GetUID()); fields[noteUID] == "" {
+		fields[noteSpec] = specHash(obj)
+	}
 	fields[noteSeal] = vouch.Seal(promotionNoteParts(obj, fields))
 	note, _ := json.Marshal(fields) // texts can't fail
 	annotations := maps.Clone(obj.GetAnnotations())
@@ -489,6 +515,35 @@ func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest)
 	}
 	annotations[promotionAnnotation] = string(note)
 	obj.SetAnnotations(annotations)
+}
+
+func specHash(obj client.Object) string {
+	hash, _ := contentHash(specWithoutDefaults(obj)) // plain values can't fail
+	return hash
+}
+
+// aboutAnotherChange says why a note with a good seal isn't about the last change of obj, or its deletion if it is
+// being deleted. Without a reason it returns "".
+func aboutAnotherChange(obj client.Object, note map[string]string) string {
+	at, err := time.Parse(time.RFC3339, note[noteAt])
+	if err != nil {
+		return "it is from an earlier version of chorister, which didn't note which change it was about. So it may be about an earlier one"
+	}
+	deleted := obj.GetDeletionTimestamp()
+	fits := note[noteGeneration] == strconv.FormatInt(editedGeneration(obj), 10) && (note[noteDeletes] != "") == (deleted != nil)
+	if note[noteUID] == "" {
+		fits = fits && opening.Created(obj, at) && note[noteSpec] == specHash(obj)
+	} else {
+		fits = fits && note[noteUID] == string(obj.GetUID())
+	}
+	if deleted != nil {
+		fits = fits && deleted.Sub(at).Abs() <= maxDeletionTime
+	}
+	if fits {
+		return ""
+	}
+	return "it is about another change. Each promotion that changes or deletes a ChoNetwork leaves a new note. So look at who has the " +
+		"account of chorister's controller, unless another promotion changed the ChoNetwork again before this was in the log"
 }
 
 // addPromotion adds to the details of an event about obj the promotion that caused it. In
@@ -500,13 +555,20 @@ func addPromotion(obj client.Object, actor string, details map[string]string) {
 		return
 	}
 	seal, parts := note[noteSeal], promotionNoteParts(obj, note)
-	if !vouch.Good(seal, parts) {
+	why := ""
+	if vouch.Good(seal, parts) {
+		why = aboutAnotherChange(obj, note)
+	} else {
+		why = vouch.NoSeal(time.Now(), seal, parts)
+	}
+	if why != "" {
 		details[claimedDetail] = fmt.Sprintf("promotion %s, requested by %s, approved by %s", note["promotion"], note["requestedBy"], note["approvedBy"])
-		details["promotionUnknown"] = "there is a note about the promotion, but " + vouch.NoSeal(time.Now(), seal, parts)
+		details["promotionUnknown"] = "there is a note about the promotion, but " + why
 		note = map[string]string{"promotion": auditActorUnknown, "requestedBy": auditActorUnknown, "approvedBy": auditActorUnknown}
 	}
-	delete(note, noteSeal)
-	maps.Copy(details, note)
+	for _, name := range []string{"promotion", "requestedBy", "approvedBy"} {
+		details[name] = note[name]
+	}
 }
 
 // promotedSpec returns the spec of a promoted resource and the image it runs.
@@ -602,7 +664,7 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		if r.kind == kindNetwork && !equality.Semantic.DeepEqual(before, obj) {
 			obj.SetNamespace(namespace) // A new one doesn't have them yet, and the note is for this one only.
 			obj.SetName(r.object.GetName())
-			notePromotion(obj, pr)
+			notePromotion(obj, pr, false)
 		}
 		obj.SetLabels(r.object.GetLabels())
 		// Only what the approvers saw. The rest stays, also if the machine went just now.

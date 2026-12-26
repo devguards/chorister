@@ -810,6 +810,13 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(people(e)).To(Equal([]string{"NetworkChanged", auditActorController, "default/" + app.Name + "-2", "dave@example.com", "bob@example.com, erin@example.com"}))
 		Expect(e.Details["closed"]).To(HaveSuffix("b.example:443"))
 
+		By("not naming them again when somebody has chorister's account")
+		network.Spec.Egress.Allowlist = []string{"a.example", "c.example"}
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		e = look(edits.Controller, edits.Spec)
+		Expect(people(e)).To(Equal([]string{"NetworkChanged", auditActorController, auditActorUnknown, auditActorUnknown, auditActorUnknown}))
+		Expect(e.Details[claimedDetail]).To(ContainSubstring("dave@example.com"))
+
 		By("deleting it, and not copying onto one that is on its way out")
 		Expect(k8sClient.Delete(ctx, inSandbox)).To(Succeed())
 		_, err := nr.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(inSandbox)}) // The requests gave it its finalizer.

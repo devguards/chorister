@@ -17,9 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"encoding/json"
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -88,7 +90,8 @@ func TestNobodyElseWritesWhoAskedForAPasswordOrAPromotion(t *testing.T) {
 	pr.Annotations = map[string]string{approval.AskedAnnotation: approval.AskedNote(pr, "ann")}
 	pr.Status.Approvals = []v1.PromotionApproval{{Approver: "olga"}}
 	network := &v1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "ways"}}
-	notePromotion(network, pr)
+	notePromotion(network, pr, false)
+	network.Generation = 1
 	good := map[string]string{}
 	addPromotion(network, auditActorController, good)
 	if want := map[string]string{"promotion": "cho-system/p", "requestedBy": "ann", "approvedBy": "olga"}; !maps.Equal(good, want) {
@@ -100,6 +103,82 @@ func TestNobodyElseWritesWhoAskedForAPasswordOrAPromotion(t *testing.T) {
 	if forged["requestedBy"] != auditActorUnknown || forged["approvedBy"] != auditActorUnknown || forged["promotion"] != auditActorUnknown ||
 		forged[claimedDetail] != "promotion cho-system/p, requested by bob, approved by olga" || forged["promotionUnknown"] == "" {
 		t.Errorf("another name: %v", forged)
+	}
+}
+
+// The note on a ChoNetwork names the people of one change. With an old one, or with the one that is still there from
+// the last promotion, somebody who has chorister's account would change production in their names.
+func TestANoteOfAPromotionIsAboutOneChangeOfTheNetwork(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	pr := &v1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "p"}, Spec: v1.ChoPromotionRequestSpec{RequestedBy: "ann"}}
+	pr.Annotations = map[string]string{approval.AskedAnnotation: approval.AskedNote(pr, "ann")}
+	pr.Status.Approvals = []v1.PromotionApproval{{Approver: "olga"}}
+	now := metav1.Now()
+	made := func(change func(n *v1.ChoNetwork)) *v1.ChoNetwork {
+		n := &v1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "ways"}, Spec: v1.ChoNetworkSpec{Application: "shop", Domain: "pay"}}
+		notePromotion(n, pr, false)
+		n.UID, n.Generation, n.CreationTimestamp = "one", 1, now
+		change(n)
+		return n
+	}
+	updated := func(change func(n *v1.ChoNetwork)) *v1.ChoNetwork {
+		n := made(func(*v1.ChoNetwork) {})
+		n.CreationTimestamp = metav1.NewTime(now.Add(-time.Hour))
+		notePromotion(n, pr, false)
+		n.Generation = 2
+		change(n)
+		return n
+	}
+	deleted := func(change func(n *v1.ChoNetwork)) *v1.ChoNetwork {
+		n := updated(func(*v1.ChoNetwork) {})
+		notePromotion(n, pr, true)
+		n.Generation, n.DeletionTimestamp = 3, &now
+		change(n)
+		return n
+	}
+	nothing := func(*v1.ChoNetwork) {}
+	for name, tt := range map[string]struct {
+		network *v1.ChoNetwork
+		counts  bool
+	}{
+		"made":                            {made(nothing), true},
+		"made, and changed since":         {made(func(n *v1.ChoNetwork) { n.Generation = 2 }), false},
+		"made, on a later one":            {made(func(n *v1.ChoNetwork) { n.CreationTimestamp = metav1.NewTime(now.Add(time.Hour)) }), false},
+		"made with something else in it":  {made(func(n *v1.ChoNetwork) { n.Spec.Egress = &v1.NetworkEgressSpec{Allowlist: []string{"a.example"}} }), false},
+		"made, and deleted since":         {made(func(n *v1.ChoNetwork) { n.Generation, n.DeletionTimestamp = 2, &now }), false},
+		"changed":                         {updated(nothing), true},
+		"changed, and once more since":    {updated(func(n *v1.ChoNetwork) { n.Generation = 3 }), false},
+		"changed, on another one":         {updated(func(n *v1.ChoNetwork) { n.UID = "two" }), false},
+		"changed, and deleted since":      {updated(func(n *v1.ChoNetwork) { n.Generation, n.DeletionTimestamp = 3, &now }), false},
+		"deleted":                         {deleted(nothing), true},
+		"to be deleted, but changed":      {deleted(func(n *v1.ChoNetwork) { n.Generation, n.DeletionTimestamp = 2, nil }), false},
+		"to be deleted, and later it was": {deleted(func(n *v1.ChoNetwork) { n.DeletionTimestamp = &metav1.Time{Time: now.Add(time.Hour)} }), false},
+	} {
+		details := map[string]string{}
+		addPromotion(tt.network, auditActorController, details)
+		want := map[string]string{"promotion": "cho-system/p", "requestedBy": "ann", "approvedBy": "olga"}
+		if !tt.counts {
+			want = map[string]string{"promotion": auditActorUnknown, "requestedBy": auditActorUnknown, "approvedBy": auditActorUnknown,
+				claimedDetail: "promotion cho-system/p, requested by ann, approved by olga", "promotionUnknown": details["promotionUnknown"]}
+			if !strings.Contains(details["promotionUnknown"], "another change") {
+				t.Errorf("%s: it says %q", name, details["promotionUnknown"])
+			}
+		}
+		if !maps.Equal(details, want) {
+			t.Errorf("%s: %v, want %v", name, details, want)
+		}
+	}
+
+	// A version of chorister before this didn't note which change it was.
+	before := updated(nothing)
+	note := map[string]string{"promotion": "cho-system/p", "requestedBy": "ann", "approvedBy": "olga"}
+	note[noteSeal] = vouch.Seal(promotionNoteParts(before, note)[:1])
+	text, _ := json.Marshal(note)
+	before.Annotations[promotionAnnotation] = string(text)
+	details := map[string]string{}
+	addPromotion(before, auditActorController, details)
+	if details["requestedBy"] != auditActorUnknown || !strings.Contains(details["promotionUnknown"], "an earlier version of chorister") {
+		t.Errorf("from an earlier version: %v", details)
 	}
 }
 
