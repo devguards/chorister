@@ -771,7 +771,9 @@ func TestCLI_AdminAppDelete_ListsWhatGoesWithIt(t *testing.T) {
 				Spec: choristerv1alpha1.ChoDomainMembershipSpec{
 					Application: app, Domain: "pay", Identity: "erin", Role: "developer"}},
 			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta(app + "-pr"),
-				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app, Domain: "pay"}})
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app, Domain: "pay"}},
+			&choristerv1alpha1.ChoOpeningRequest{ObjectMeta: meta(app + "-opens"),
+				Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: app}})
 	}
 	out, err := executeCmdWithClient(builder.Build(), "admin", "app", "delete", "shop", "--dry-run")
 	if err != nil {
@@ -783,6 +785,8 @@ Memberships to be deleted: 1
   - erin, developer in domain pay
 Promotion requests to be deleted: 1
   - shop-pr (Pending)
+Requests for links to be deleted: 1
+  - shop-opens (Pending)
 `
 	if !strings.Contains(out, want) {
 		t.Errorf("got:\n%s\nwant in it:\n%s", out, want)

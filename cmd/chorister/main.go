@@ -1635,7 +1635,8 @@ func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 	sandboxes := &choristerv1alpha1.ChoSandboxList{}
 	members := &choristerv1alpha1.ChoDomainMembershipList{}
 	requests := &choristerv1alpha1.ChoPromotionRequestList{}
-	for _, list := range []client.ObjectList{sandboxes, members, requests} {
+	openings := &choristerv1alpha1.ChoOpeningRequestList{}
+	for _, list := range []client.ObjectList{sandboxes, members, requests, openings} {
 		if err := c.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
 			return "", fmt.Errorf("list what goes with application %s: %w", app.Name, err)
 		}
@@ -1669,6 +1670,13 @@ func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 		}
 	}
 	section("Promotion requests", lines)
+	lines = nil
+	for _, o := range openings.Items {
+		if o.Spec.Application == app.Name {
+			lines = append(lines, fmt.Sprintf("%s (%s)", o.Name, cmp.Or(o.Status.Phase, choristerv1alpha1.OpeningPending)))
+		}
+	}
+	section("Requests for links", lines)
 	return out.String(), nil
 }
 
