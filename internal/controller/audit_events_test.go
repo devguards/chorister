@@ -1044,7 +1044,8 @@ var _ = Describe("Audit events", func() {
 
 		It("never says that something in a sandbox is open to the internet", func() {
 			network.Namespace = name + "-api-sandbox-dana"
-			Expect(openedBy(network, nil, []*unstructured.Unstructured{compiler.CompileIngressHTTPRoute(network)})).To(ConsistOf(And(Not(HavePrefix("internet")), ContainSubstring("/open in a sandbox"))))
+			Expect(openedBy(network, nil, []*unstructured.Unstructured{compiler.CompileIngressHTTPRoute(network)})).To(ConsistOf(And(Not(HavePrefix("internet")), HavePrefix("route to sandbox dana of "+name+"/api:8080/open, which has no gateway"))))
+			Expect(egressPath(network, choristerv1alpha1.EgressTarget{Host: "a.example", Port: 443})).To(Equal("sandbox dana of " + from + "a.example:443"))
 		})
 
 		It("opens only what the log has, closes at once, and names who did it", func() {

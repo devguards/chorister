@@ -42,14 +42,27 @@ const (
 	closingFact = "closing="
 )
 
+// sandboxOf returns the name of the sandbox that the ChoNetwork is in, or nothing if it is in production.
+func sandboxOf(network *choristerv1alpha1.ChoNetwork) string {
+	name, ok := strings.CutPrefix(network.Namespace, SandboxNamespace(network.Spec.Application, network.Spec.Domain, ""))
+	if !ok {
+		return ""
+	}
+	return name
+}
+
 func egressPath(network *choristerv1alpha1.ChoNetwork, target choristerv1alpha1.EgressTarget) string {
-	return fmt.Sprintf("%s/%s to %s:%d", network.Spec.Application, network.Spec.Domain, target.Host, target.Port)
+	from := network.Spec.Application + "/" + network.Spec.Domain
+	if sandbox := sandboxOf(network); sandbox != "" {
+		from = "sandbox " + sandbox + " of " + from
+	}
+	return fmt.Sprintf("%s to %s:%d", from, target.Host, target.Port)
 }
 
 func ingressPath(network *choristerv1alpha1.ChoNetwork, urlPath string) string {
-	if strings.HasPrefix(network.Namespace, SandboxNamespace(network.Spec.Application, network.Spec.Domain, "")) {
-		return fmt.Sprintf("route to %s/%s:%d%s in a sandbox, which has no gateway: nothing reaches it from the internet",
-			network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
+	if sandbox := sandboxOf(network); sandbox != "" {
+		return fmt.Sprintf("route to sandbox %s of %s/%s:%d%s, which has no gateway: nothing reaches it from the internet",
+			sandbox, network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
 	}
 	return fmt.Sprintf("internet to %s/%s:%d%s without a login", network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
 }

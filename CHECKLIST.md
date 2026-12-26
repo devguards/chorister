@@ -42,8 +42,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The backup that starts when a file with changes is missing** was tried in tests only, not on a cluster. Still to do: lose the primary's machine while
       the bucket is away, more than an hour after the last backup.
 - [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
-- [ ] **Events of a sandbox say "con/use" like those of production.** They should name the sandbox. And that a way was opened while the
-      sandbox is being deleted isn't said. How does the evidence word it?
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
       the volume was lost and another one has its name, the database has to be archived and deleted before the next try. The same goes for one that somebody
