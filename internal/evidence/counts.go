@@ -232,6 +232,9 @@ func (s *summary) sayRefused(first uint64) {
 
 var keyMade = regexp.MustCompile(`the key for the seals was lost\. The key was new then, made at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC`)
 
+// updateNoted is how long after its start a new version may need to note that it is one: it looks at applications first.
+const updateNoted = 5 * time.Minute
+
 // whyRefused says what the log knows about the reason why no seal fitted at e, which is about an application. chorister
 // itself only knows that a new key can be the reason, or a new version.
 func (s *summary) whyRefused(e *audit.Record) string {
@@ -240,11 +243,12 @@ func (s *summary) whyRefused(e *audit.Record) string {
 	for i := range records {
 		a := &records[i]
 		switch {
-		case a.Seq == 0 || a.Seq >= e.Seq:
-		case a.Application == e.Application && (a.Action == actionInForce || a.Action == actionInForceRefused):
-			sealed, updated = a, nil
+		case a.Seq == 0 || a.Seq == e.Seq || a.Timestamp.After(e.Timestamp.Add(updateNoted)):
 		case strings.HasPrefix(a.Details["reason"], "this is another version of chorister"):
 			updated = a
+		case a.Seq > e.Seq:
+		case a.Application == e.Application && (a.Action == actionInForce || a.Action == actionInForceRefused):
+			sealed, updated = a, nil
 		}
 	}
 	if sealed == nil {
@@ -258,9 +262,9 @@ func (s *summary) whyRefused(e *audit.Record) string {
 	}
 	switch {
 	case updated != nil:
-		return fmt.Sprintf("chorister was another version since %s (event %d), which can be the reason. Then it was the same for every application", at(updated.Timestamp), updated.Seq)
+		return fmt.Sprintf("chorister noted at %s (event %d) that it is another version, which can be the reason. Then it was the same for every application", at(updated.Timestamp), updated.Seq)
 	case key != nil && !lost:
-		return fmt.Sprintf("A lost key isn't the reason here: chorister sealed what was approved with the new key already, at %s (event %d). So somebody changed that or took it out, or changed the application while the webhooks were off", at(sealed.Timestamp), sealed.Seq)
+		return fmt.Sprintf("A lost key isn't the reason here: chorister sealed what was approved with the new key already, at %s (event %d). That leaves somebody who changed that or took it out, or who changed the application while the webhooks were off, or a new version of chorister", at(sealed.Timestamp), sealed.Seq)
 	}
 	return ""
 }

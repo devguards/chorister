@@ -199,20 +199,25 @@ func TestWhyNoSealFitted(t *testing.T) {
 			"reason", "none fits here, or the key for the seals was lost. The key was new then, made at "+made+" UTC, and what chorister sealed before that looks the same")
 	}
 	const newKey, notTheKey, newVersion = "**A new key for the seals, made at 2025-03-02 18:00:00, can be the one reason", "A lost key isn't the reason here: chorister sealed what was approved with the new key already, at 2025-03-02 12:00:00 (event 2)",
-		"chorister was another version since 2025-03-03 12:00:00 (event 3), which can be the reason"
+		"(event 3) that it is another version, which can be the reason"
 	made := logged(dana, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, ""))
 	update := logged("unknown", "SchemasUpdated", "ChoCluster/default", "reason", "this is another version of chorister, with other rules")
 	for name, test := range map[string]struct {
 		events      []audit.Event
 		want, never []string
 	}{
-		"the key was lost":   {[]audit.Event{made, inForce("a"), refused("all of it", "2025-03-02 18:00:00")}, []string{newKey, "this is approved: all of it"}, []string{notTheKey, "another version since"}},
-		"sealed with it":     {[]audit.Event{made, inForce("a"), refused(`{"domains":[{"name":"web"}]}`, "2025-03-02 06:00:00")}, []string{notTheKey, `this is approved: what "claims" has in the event`}, []string{`{"domains"`, "another version since"}},
-		"a new version":      {[]audit.Event{made, inForce("a"), update, refused("all of it", "2025-03-02 06:00:00")}, []string{newVersion}, []string{notTheKey}},
-		"an update long ago": {[]audit.Event{update, made, inForce("a"), refused("all of it", "2025-03-01 06:00:00")}, []string{"A lost key isn't the reason"}, []string{"another version since"}},
+		"the key was lost": {[]audit.Event{made, inForce("a"), refused("all of it", "2025-03-02 18:00:00")}, []string{newKey, "this is approved: all of it"}, []string{notTheKey, "it is another version"}},
+		"sealed with it":   {[]audit.Event{made, inForce("a"), refused(`{"domains":[{"name":"web"}]}`, "2025-03-02 06:00:00")}, []string{notTheKey, `this is approved: what "claims" has in the event`}, []string{`{"domains"`, "it is another version"}},
+		"a new version":    {[]audit.Event{made, inForce("a"), update, refused("all of it", "2025-03-02 06:00:00")}, []string{newVersion}, []string{notTheKey}},
+		"noted a moment later": {[]audit.Event{made, inForce("a"), refused("all of it", "2025-03-02 06:00:00"), update},
+			[]string{"chorister noted at 2025-03-03 12:00:03 (event 4) that it is another version"}, []string{notTheKey}},
+		"an update long ago": {[]audit.Event{update, made, inForce("a"), refused("all of it", "2025-03-01 06:00:00")}, []string{"A lost key isn't the reason"}, []string{"it is another version"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log := chainOf(t, 200, test.events...)
+			if name == "noted a moment later" {
+				log.Lines[3].Text = strings.Replace(log.Lines[3].Text, "2025-03-04T12:00:00", "2025-03-03T12:00:03", 1)
+			}
 			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
 			s.findingsSection()
 			s.linksSection()
