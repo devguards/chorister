@@ -1177,6 +1177,10 @@ func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user st
 	}
 	if approve {
 		if confirm, _ := cmd.Flags().GetBool("confirm"); !confirm {
+			// The webhook knows more than this program. Whoever can't approve hears it now, and not after --confirm.
+			if err := c.Status().Update(cmd.Context(), req.DeepCopy(), client.DryRunAll); apierrors.IsForbidden(err) {
+				return fmt.Errorf("nothing is approved, and you can't approve it: %w", err)
+			}
 			return fmt.Errorf("nothing is approved yet. If this is what should open, run it again with --confirm")
 		}
 	}

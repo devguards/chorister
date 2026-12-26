@@ -1760,6 +1760,29 @@ func TestApprover_ReadsEveryLine(t *testing.T) {
 	}
 }
 
+// The webhook knows who wrote a link, and this program doesn't. Whoever looks at a request that they can't
+// approve reads that at once, and not "run it again with --confirm".
+func TestApproveALinkSaysBeforeConfirmThatItWillBeRefused(t *testing.T) {
+	member := testApproverMembership("ben", "org-admin")
+	req := &choristerv1alpha1.ChoOpeningRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: member.Namespace},
+		Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: member.Spec.Application,
+			Opens: []choristerv1alpha1.Opening{{Domain: member.Spec.Domain, Text: "a link"}}}}
+	app := testApp(member.Spec.Application, []choristerv1alpha1.DomainSpec{{Name: member.Spec.Domain}}, "", "essential")
+	app.Namespace, app.Spec.Policy.Promotion.AllowedRoles = member.Namespace, []string{"org-admin"}
+	saved := false
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(req).WithObjects(app, member, req).WithInterceptorFuncs(interceptor.Funcs{
+		SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, _ client.Object, opts ...client.SubResourceUpdateOption) error {
+			o := (&client.SubResourceUpdateOptions{}).ApplyOptions(opts)
+			saved = saved || len(o.DryRun) == 0
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "choopeningrequests"}, "r", errors.New("ben changed shop"))
+		}}).Build()
+	_, err := executeCmdAs(c, "ben", "approve", "r", "--namespace", member.Namespace)
+	if err == nil || !strings.Contains(err.Error(), "ben changed shop") || strings.Contains(err.Error(), "--confirm") || saved {
+		t.Errorf("says %v, and saved something: %v", err, saved)
+	}
+}
+
 func TestCLI_Approve_RejectsWithoutMembership(t *testing.T) {
 	s := testScheme()
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
