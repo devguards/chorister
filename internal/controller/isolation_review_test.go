@@ -400,7 +400,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		}
 		round()
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "dbbank-auth"},
-			Spec: choristerv1alpha1.ChoComputeSpec{Application: "dbbank", Domain: "auth", Image: "example.com/api:1"}})).To(Succeed())
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "dbbank", Domain: "auth", Image: "example.com/api:1", Port: ptr.To(int32(8080))}})).To(Succeed())
 		expectClosed("has nothing of that name now")
 
 		db := newDatabase("dbbank", "auth", "main")
@@ -410,7 +410,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(policyNames("dbbank-web")).To(ConsistOf(append(always, "allow-egress-to-auth-8080", "database-allow-egress-to-auth-5432")...))
 		Expect(policyNames("dbbank-other")).To(ConsistOf(always...))
 		Expect(policyNames("dbshop-web")).To(ConsistOf(append(always, "database-link-egress-to-dbbank-auth-5432")...))
-		Expect(condition(bank, "Valid").Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(bank, "Valid").Status).To(Equal(metav1.ConditionTrue), condition(bank, "Valid").Message)
 		Expect(condition(shop, "LinksReady").Status).To(Equal(metav1.ConditionFalse))
 		Expect(condition(shop, "LinksReady").Message).To(ContainSubstring("is closed: the way to ChoDatabase main opens when dbshop.web has its login there"))
 		for _, app := range []*application{bank, shop} {
