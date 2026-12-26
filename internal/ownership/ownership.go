@@ -176,7 +176,9 @@ func ApplicationOf(ctx context.Context, reader client.Reader, network *chorister
 		if name, ok := strings.CutPrefix(owner, "ChoSandbox/"+places[0]+"/"); ok {
 			sandbox := &choristerv1alpha1.ChoSandbox{}
 			err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: places[0]}, sandbox)
-			if client.IgnoreNotFound(err) != nil {
+			if apierrors.IsNotFound(err) { // The last thing before it goes is that its namespace is deleted, which can take minutes.
+				return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("sandbox %q is gone", name)}
+			} else if err != nil {
 				return nil, err
 			}
 			if !sandbox.DeletionTimestamp.IsZero() {
