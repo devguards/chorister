@@ -229,6 +229,9 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 	for _, a := range req.Status.Approvals[max(0, min(req.Status.Recorded, len(req.Status.Approvals))):] {
 		action, details := actionOpeningApproved, openingDetails(req)
 		details["role"], details["approvedAt"] = a.Role, a.ApprovedAt.UTC().Format(time.RFC3339)
+		if a.Remark != "" {
+			details["remarks"] = a.Remark
+		}
 		if !approval.OpeningSealed(req, a) {
 			action, details["reason"] = actionOpeningIgnored, vouch.NoSeal(time.Now())
 		}
@@ -330,7 +333,8 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		return err
 	}
 	authors, _ := opening.Authors(app)
-	req.Status.WrittenBy, req.Status.Remarks = authors, opening.Remarks(app)
+	req.Status.WrittenBy = authors
+	req.Status.Remarks = strings.TrimSpace(opening.Remarks(app) + " " + strings.Join(state.Remarks, " "))
 	if state.WaitsFor == "" {
 		rules := opening.InForce(app).Spec.Policy.Promotion
 		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy())}

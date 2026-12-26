@@ -235,11 +235,11 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 	if err := checkPending(pr); err != nil {
 		return err
 	}
-	if pr.Spec.RequestedBy == approver {
+	if SamePerson(pr.Spec.RequestedBy, approver) {
 		return fmt.Errorf("requester %q cannot approve their own promotion request", approver)
 	}
 	for _, a := range pr.Status.Approvals {
-		if a.Approver == approver {
+		if SamePerson(a.Approver, approver) {
 			return fmt.Errorf("%q has already approved this promotion request", approver)
 		}
 	}

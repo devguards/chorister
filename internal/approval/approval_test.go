@@ -168,6 +168,11 @@ func TestCanApprove(t *testing.T) {
 	if err := CanApprove(pr("Pending", "alice"), "alice"); err == nil {
 		t.Error("requester must not approve their own request")
 	}
+	for _, name := range []string{"Alice", " alice ", "BOB"} {
+		if err := CanApprove(pr("Pending", "alice", "bob"), name); err == nil {
+			t.Errorf("%q is alice, who asked, or bob, who has approved", name)
+		}
+	}
 	if err := CanApprove(pr("Pending", "alice", "bob"), "bob"); err == nil {
 		t.Error("duplicate approver must be rejected")
 	}

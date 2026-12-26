@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
@@ -225,7 +226,32 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
+	if req.Kind.Kind == "ChoDomainMembership" {
+		if annotations[approval.WrittenAnnotation], err = writtenBy(req, slices.Contains(changes, edits.Spec), generation, user); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
 	return patchAnnotations(&after.Metadata, annotations)
+}
+
+// writtenBy returns who wrote a membership, see approval.WrittenAnnotation.
+func writtenBy(req admission.Request, changed bool, generation int64, user string) (string, error) {
+	var before *choristerv1alpha1.ChoDomainMembership
+	if len(req.OldObject.Raw) > 0 {
+		before = &choristerv1alpha1.ChoDomainMembership{}
+		if err := json.Unmarshal(req.OldObject.Raw, before); err != nil {
+			return "", err
+		}
+		if !changed {
+			return before.Annotations[approval.WrittenAnnotation], nil
+		}
+	}
+	after := &choristerv1alpha1.ChoDomainMembership{}
+	if err := json.Unmarshal(req.Object.Raw, after); err != nil {
+		return "", err
+	}
+	after.Generation = generation
+	return approval.WrittenNote(before, after, user), nil
 }
 
 // sinceApproval returns what became of an application since its last approval, see opening.Annotation.

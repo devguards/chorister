@@ -421,6 +421,14 @@ var _ = Describe("Approval of what an application opens", func() {
 		edit(ann, bank, letIn)
 		settle()
 		Expect(ends()).To(BeEmpty())
+		Expect(approves(ben, shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")), "who wrote it has the old seal")
+		for user, app := range map[string]*choristerv1alpha1.ChoApplication{ben: shop, bob: bank} {
+			old := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: strings.ReplaceAll(user, "@", "-") + "-" + app.Name, Namespace: "default"}}
+			Expect(writes("admin@x").Delete(ctx, old)).To(Succeed())
+			reconcileOnce(members, old)
+		}
+		member(ben, "domain-admin", shop)
+		member(bob, "org-admin", bank)
 		Expect(approves(ben, shop)).To(Succeed())
 		Expect(approves(bob, bank)).To(Succeed())
 		settle()
@@ -624,5 +632,77 @@ var _ = Describe("Approval of what an application opens", func() {
 			change(&app.Spec)
 			Expect(writes(ann).Update(ctx, app, client.DryRunAll)).To(MatchError(ContainSubstring("should match")), name)
 		}
+	})
+
+	// gives makes user an approver of shop/web, with the hands of by.
+	gives := func(by, user, name string) *choristerv1alpha1.ChoDomainMembership {
+		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + shop.Name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: shop.Name, Domain: "web", Identity: user, Role: "domain-admin"}}
+		ExpectWithOffset(1, writes(by).Create(ctx, m)).To(Succeed())
+		for range 4 {
+			reconcileOnce(members, m)
+		}
+		ExpectWithOffset(1, chorister.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		return m
+	}
+
+	It("counts no approver whom an author made after the change", func() {
+		edit(ann, shop, link)
+		settle()
+		cat := gives(ann, "cat@x", "cat")
+		Expect(approves("cat@x", shop)).To(MatchError(And(ContainSubstring("membership cat-"+shop.Name), ContainSubstring("ann@x wrote it"))))
+
+		By("writing the note about that by hand")
+		forged := approval.WrittenNote(nil, cat, "admin@x")
+		cat.Annotations[approval.WrittenAnnotation] = forged
+		Expect(writes(ann).Update(ctx, cat)).To(Succeed())
+		Expect(cat.Annotations[approval.WrittenAnnotation]).NotTo(Equal(forged))
+		Expect(approves("cat@x", shop)).NotTo(Succeed())
+
+		By("doing it with another spelling of the own name")
+		gives("admin@x", "Ann@X", "ann2")
+		Expect(approves("Ann@X", shop)).To(MatchError(ContainSubstring("somebody else has to approve")))
+
+		By("changing the membership of somebody who approved, which takes their approval away")
+		later := func(user string, m *choristerv1alpha1.ChoDomainMembership) {
+			Expect(chorister.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(24 * time.Hour)}
+			Expect(writes(user).Update(ctx, m)).To(Succeed())
+			for range 4 {
+				reconcileOnce(members, m)
+			}
+		}
+		eve := gives("admin@x", "eve@x", "eve")
+		Expect(approves("eve@x", shop)).To(Succeed())
+		later(ann, eve)
+		settle()
+		Expect(waiting(shop).Status.WaitsFor).To(ContainSubstring("One approval doesn't count: the membership eve-" + shop.Name))
+
+		By("making a membership while the webhooks are off")
+		var dan *choristerv1alpha1.ChoDomainMembership
+		withoutWebhooks(func() { dan = gives(ann, "dan@x", "dan") })
+		Expect(approves("dan@x", shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")))
+		later("admin@x", dan)
+		Expect(approves("dan@x", shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")), "somebody else wrote it too")
+
+		By("letting somebody approve whom no author made one")
+		Expect(approves(ben, shop)).To(Succeed())
+		settle()
+		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{ben}))
+	})
+
+	It("says of an approver whom an author made before the change that they did", func() {
+		gives(ann, "cat@x", "cat")
+		edit(ann, shop, link)
+		settle()
+		Expect(approves("cat@x", shop)).To(Succeed())
+		settle()
+		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"cat@x"}))
+		says := ContainSubstring("cat@x may approve because of the membership cat-" + shop.Name + ", which ann@x wrote")
+		req := requests(shop)[0]
+		Expect(req.Status.Approvals[0].Remark).To(says)
+		Expect(req.Status.Remarks).To(says)
+		Expect(actions("OpeningApproved")[0].Details).To(HaveKeyWithValue("remarks", says))
+		Expect(actions("OpeningInForce")[0].Details).To(HaveKeyWithValue("remarks", says))
 	})
 })

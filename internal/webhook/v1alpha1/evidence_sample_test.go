@@ -169,7 +169,11 @@ var _ = Describe("The evidence of changes to production", func() {
 		sandbox := map[string]string{}
 		for _, who := range []struct{ user, domain, role string }{{dana, "payments", "developer"}, {erin, "reports", "developer"}, {olga, "payments", "org-admin"}, {olga, "reports", "org-admin"}} {
 			name, _, _ := strings.Cut(who.user, "@")
-			create(ada, members, &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + who.domain, Namespace: system},
+			writes := ada
+			if who.user == olga { // Ada wrote the application, so somebody else makes its approver.
+				writes = as("ivan@example.com", "system:masters")
+			}
+			create(writes, members, &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + who.domain, Namespace: system},
 				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "bank", Domain: who.domain, Identity: who.user, Role: who.role}})
 			if who.role == "developer" {
 				create(ada, sandboxes, &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "bank-" + who.domain + "-" + name, Namespace: system},

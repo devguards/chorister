@@ -61,6 +61,9 @@ Here is only what somebody would notice, the most important first. Finished line
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
+- [ ] **Whoever asks for a promotion can make its approver.** With the right to write memberships, they can make a second account an
+      approver after they asked, and it approves. For links that doesn't count, and the approval says so if they did it before.
+      The same check has to go into `approval.MembershipRoles` and `StandingOf`.
 
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
 

@@ -787,10 +787,11 @@ func validApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles []st
 	var valid []choristerv1alpha1.PromotionApproval
 	seen := map[string]bool{}
 	for _, a := range pr.Status.Approvals {
-		if seen[a.Approver] || a.Approver == pr.Spec.RequestedBy || !approval.Sealed(pr, a) {
+		who := strings.ToLower(strings.TrimSpace(a.Approver))
+		if seen[who] || approval.SamePerson(a.Approver, pr.Spec.RequestedBy) || !approval.Sealed(pr, a) {
 			continue
 		}
-		seen[a.Approver] = true
+		seen[who] = true
 		if isRoleAllowed(a.Role, allowedRoles) {
 			valid = append(valid, a)
 		}

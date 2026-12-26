@@ -113,6 +113,11 @@ spec:
                     approver:
                       description: approver is the identity of the approver.
                       type: string
+                    remark:
+                      description: |-
+                        remark is what others should know about the approver, such as that an author of the change made
+                        them one. The webhook fills it in, for what an application opens.
+                      type: string
                     role:
                       description: role is the role of the approver.
                       type: string

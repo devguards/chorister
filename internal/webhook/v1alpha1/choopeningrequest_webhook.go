@@ -158,10 +158,11 @@ func (v *ChoOpeningRequestValidator) mayApprove(ctx context.Context, req *choris
 	if !equality.Semantic.DeepEqual(req.Spec, opening.Request(app)) {
 		return fmt.Errorf("this request doesn't say what application %q wants now. chorister makes a new one if something of it waits: chorister requests --app %s", app.Name, app.Name)
 	}
-	if _, err := approval.MayDecide(ctx, v.Client, app, req, a.Approver, a.Role, true, time.Now()); err != nil {
+	if err := approval.NotAuthor(app, a.Approver); err != nil {
 		return err
 	}
-	return approval.NotAuthor(app, a.Approver)
+	_, err = approval.MayDecide(ctx, v.Client, app, req, a.Approver, a.Role, true, time.Now())
+	return err
 }
 
 // ValidateDelete implements admission.Validator. Who deletes a request is noted elsewhere, and
@@ -190,11 +191,19 @@ func (s *openingSealer) Handle(ctx context.Context, req admission.Request) admis
 	if after.ResourceVersion != "" && after.ResourceVersion != before.ResourceVersion {
 		return admission.Allowed("") // The API server refuses it as a conflict, see decisionSealer.
 	}
+	app, err := s.validator.application(ctx, before)
+	if err != nil {
+		return refuse(err)
+	}
 	var patches []jsonpatch.JsonPatchOperation
 	for i := len(before.Status.Approvals); i < len(after.Status.Approvals); i++ {
 		a := &after.Status.Approvals[i]
+		var err error
+		if a.Remark, err = approval.RemarkOn(ctx, s.validator.Client, app, before, a.Approver); err != nil {
+			return refuse(err)
+		}
 		approval.SealOpening(before, a)
-		patches = append(patches, jsonpatch.NewOperation("add", fmt.Sprintf("/status/approvals/%d/seal", i), a.Seal))
+		patches = append(patches, jsonpatch.NewOperation("add", fmt.Sprintf("/status/approvals/%d/remark", i), a.Remark), jsonpatch.NewOperation("add", fmt.Sprintf("/status/approvals/%d/seal", i), a.Seal))
 	}
 	if after.Status.Rejection != nil && before.Status.Rejection == nil {
 		approval.SealOpeningRejection(after)

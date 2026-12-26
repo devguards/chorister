@@ -96,6 +96,11 @@ type PromotionApproval struct {
 	// +optional
 	ApplicationGeneration int64 `json:"applicationGeneration,omitempty"`
 
+	// remark is what others should know about the approver, such as that an author of the change made
+	// them one. The webhook fills it in, for what an application opens.
+	// +optional
+	Remark string `json:"remark,omitempty"`
+
 	// seal shows that chorister's webhook admitted this approval, for this request and
 	// its content. The webhook makes it with a key that only chorister has. An approval
 	// without it doesn't count.

@@ -262,3 +262,19 @@ func TestApproverReadsWhoGetsIn(t *testing.T) {
 		}
 	}
 }
+
+// The note about the first version of an application can't name its UID.
+func TestNoteOfAnEarlierApplication(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	first := shop()
+	first.Annotations = map[string]string{Annotation: Note(nil, first, "zoe")}
+	first.CreationTimestamp = metav1.Now()
+	if authors, known := Authors(first); !known || len(authors) != 1 {
+		t.Errorf("authors %v, known %v", authors, known)
+	}
+	again := first.DeepCopy() // Made by ann while the webhooks were off.
+	again.UID, again.CreationTimestamp = "2", metav1.NewTime(time.Now().Add(time.Hour))
+	if authors, known := Authors(again); known {
+		t.Errorf("ann wrote it past the webhooks, and chorister is sure that %v did", authors)
+	}
+}

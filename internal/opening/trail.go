@@ -20,6 +20,9 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -38,6 +41,8 @@ type trail struct {
 	Kept Content `json:"kept"`
 	// Authors are those who changed the spec since.
 	Authors []string `json:"authors"`
+	// Since is when the first of them did.
+	Since time.Time `json:"since"`
 	// Unknown says that somebody else did, too.
 	Unknown bool   `json:"unknown,omitempty"`
 	Seal    string `json:"seal"`
@@ -50,16 +55,23 @@ func (t *trail) parts(app *choristerv1alpha1.ChoApplication) []string {
 		uid = ""
 	}
 	return []string{"since approval", uid, app.Namespace, app.Name, strconv.FormatInt(t.Generation, 10),
-		Wanted(app).Text(), t.Kept.Text(), string(authors), strconv.FormatBool(t.Unknown)}
+		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}
 }
 
 // trailOf returns what the annotation of app says. It isn't good if it is about another version of
 // the spec, or, if sealed, when the webhook didn't write it.
 func trailOf(app *choristerv1alpha1.ChoApplication, sealed bool) (t trail, good bool) {
-	if err := json.Unmarshal([]byte(app.Annotations[Annotation]), &t); err != nil || t.Generation != generation(app) {
+	if err := json.Unmarshal([]byte(app.Annotations[Annotation]), &t); err != nil || t.Generation != generation(app) || t.Generation == 1 && !Created(app, t.Since) {
 		return trail{}, false
 	}
 	return t, !sealed || vouch.Good(t.Seal, t.parts(app)...)
+}
+
+// Created tells whether a note from at, about the first version of obj, can be about this obj. The note
+// can't name its UID, so an old one, of another object with the same name, looks the same.
+func Created(obj metav1.Object, at time.Time) bool {
+	created := obj.GetCreationTimestamp()
+	return created.IsZero() || created.Sub(at).Abs() < 5*time.Minute // Two clocks, and they may differ.
 }
 
 func (c *Content) hasWays() bool {
@@ -83,6 +95,7 @@ func (c Content) Rules() Content {
 type stand struct {
 	content Content
 	authors []string
+	since   time.Time
 	unknown bool
 }
 
@@ -110,7 +123,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 	if !good {
 		return none
 	}
-	return stand{content: t.Kept, authors: t.Authors, unknown: t.Unknown}
+	return stand{content: t.Kept, authors: t.Authors, since: t.Since, unknown: t.Unknown}
 }
 
 // Note returns the annotation for after, which user makes of before. before is nil for a new
@@ -120,7 +133,10 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 	if before != nil {
 		was = standing(before, !Broken(before))
 	}
-	t := trail{Generation: after.Generation, Authors: slices.Clone(was.authors), Unknown: was.unknown}
+	t := trail{Generation: after.Generation, Authors: slices.Clone(was.authors), Since: was.since, Unknown: was.unknown}
+	if t.Since.IsZero() {
+		t.Since = time.Now().UTC()
+	}
 	t.Kept, _ = both(after.Name, Wanted(after), was.content)
 	if !slices.Contains(t.Authors, user) {
 		t.Authors = append(t.Authors, user)
@@ -129,6 +145,11 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 	t.Seal = vouch.Seal(t.parts(after)...)
 	data, _ := json.Marshal(t) // plain values can't fail
 	return string(data)
+}
+
+// ChangedSince returns when the first of the Authors changed app.
+func ChangedSince(app *choristerv1alpha1.ChoApplication) time.Time {
+	return standing(app, !Broken(app)).since
 }
 
 // Authors returns who changed the spec of app since nothing waited for approval the last time.
