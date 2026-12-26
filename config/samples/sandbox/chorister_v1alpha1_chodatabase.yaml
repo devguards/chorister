@@ -1,0 +1,12 @@
+# A PostgreSQL database. StackGres runs it, so the cluster needs that. In a sandbox it has no backups.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoDatabase
+metadata:
+  name: main
+  namespace: bookshop-orders-sandbox-dana
+spec:
+  application: bookshop
+  domain: orders
+  engine: postgres
+  size: small                   # or medium, large
+  # ha: true                    # a second instance on another node, which takes over when the first one stops

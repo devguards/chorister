@@ -1,23 +1,26 @@
-# An application with two domains, where web may reach the program api of pay. In production that opens only after
-# somebody other than the one who applies this has approved it: docs/approve-a-link.md
+# A bookshop with two domains, usually one for each team. Each gets a namespace of its own, bookshop-orders and
+# bookshop-web, where nothing gets in or out that isn't declared here.
 apiVersion: chorister.dev/v1alpha1
 kind: ChoApplication
 metadata:
-  labels:
-    app.kubernetes.io/name: chorister
-    app.kubernetes.io/managed-by: kustomize
-  name: choapplication-sample
-  namespace: cho-system
+  name: bookshop
+  namespace: cho-system         # memberships, sandboxes and requests of the application are in the same one
 spec:
   owners: [platform@example.com]
   policy:
-    compliance: essential
-    promotion:
+    compliance: essential       # or standard: images are scanned. Or regulated: only confidential and restricted domains
+    promotion:                  # who has to agree before something changes in production
       requiredApprovers: 1
       allowedRoles: [org-admin]
+    network:
+      egress:
+        allowlist:              # what the domains may ask for in the world outside. A ChoNetwork of a domain picks from it
+        - {host: api.stripe.com, port: 443}
   domains:
-  - name: pay
-    supplies: {services: [api], port: 8080}
+  - name: orders
+    supplies:                   # what other domains may use
+      services: [api]           # the ChoCompute of that name
+      port: 8080
   - name: web
-    consumes:
-    - {domain: pay, services: [api], port: 8080}
+    consumes:                   # the link. It opens in production when somebody else has approved it: docs/approve-a-link.md
+    - {domain: orders, services: [api], port: 8080}

@@ -1,0 +1,12 @@
+# The way out of the domain, to one host. It can only name hosts that the application allows, in
+# spec.policy.network.egress.allowlist. The port is there too.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata:
+  name: payments
+  namespace: bookshop-orders-sandbox-dana
+spec:
+  application: bookshop
+  domain: orders
+  egress:
+    allowlist: [api.stripe.com]

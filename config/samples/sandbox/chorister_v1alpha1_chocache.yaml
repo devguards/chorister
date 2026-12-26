@@ -1,0 +1,11 @@
+# A cache (Dragonfly, which speaks the protocol of Redis). What is in it is gone when it restarts.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCache
+metadata:
+  name: carts
+  namespace: bookshop-orders-sandbox-dana
+spec:
+  application: bookshop
+  domain: orders
+  size: small                   # or medium, large
+  # persistence: {enabled: true, size: 1Gi}   # to keep it on a disk

@@ -1,0 +1,13 @@
+# The settings of chorister for the whole cluster. There is one, called default, and `chorister setup` has made it.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCluster
+metadata:
+  name: default
+spec:
+  observability:
+    retention:                  # how long chorister's Mimir and Loki keep what they collect
+      metrics: 30d
+      logs: 14d                 # not the audit log. That stays at least two years, or longer: spec.policy.auditRetention of an application
+  # Without a bucket, the databases in production have no backups. The Secret is in cho-system and has the keys accessKeyId
+  # and secretAccessKey:
+  # databaseBackups: {bucket: bookshop-backups, endpoint: https://s3.eu-central-1.amazonaws.com, region: eu-central-1, credentialsSecret: backups}

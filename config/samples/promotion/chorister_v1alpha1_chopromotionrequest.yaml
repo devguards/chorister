@@ -1,0 +1,11 @@
+# Dana asks that production of orders becomes what the sandbox dana is now. `chorister promote` makes the same.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoPromotionRequest
+metadata:
+  generateName: bookshop-orders-    # so each request has a name of its own
+  namespace: cho-system
+spec:
+  application: bookshop
+  domain: orders
+  sandbox: dana
+  requestedBy: dana@example.com     # has to be whoever sends this

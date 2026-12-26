@@ -1,9 +1,27 @@
+# Who may do what in a domain. The identity is the name that Kubernetes knows somebody by.
+#
+# Dana develops: works in sandboxes, and asks for promotions.
 apiVersion: chorister.dev/v1alpha1
 kind: ChoDomainMembership
 metadata:
-  labels:
-    app.kubernetes.io/name: chorister
-    app.kubernetes.io/managed-by: kustomize
-  name: chodomainmembership-sample
+  name: bookshop-orders-dana
+  namespace: cho-system
 spec:
-  # TODO(user): Add fields here
+  application: bookshop
+  domain: orders
+  identity: dana@example.com
+  role: developer               # or viewer, domain-admin, org-admin
+---
+# Olga approves what Dana asks for. Nobody approves their own request.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoDomainMembership
+metadata:
+  name: bookshop-orders-olga
+  namespace: cho-system
+spec:
+  application: bookshop
+  domain: orders
+  identity: olga@example.com
+  role: org-admin
+  # A restricted domain and a regulated application give nothing to a membership without an end:
+  # expiresAt: "2027-06-30T00:00:00Z"

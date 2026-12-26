@@ -1,0 +1,12 @@
+# A disk. So far a ChoCompute can't use one, so this only shows how it is declared.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoStorage
+metadata:
+  name: invoices
+  namespace: bookshop-orders-sandbox-dana
+spec:
+  application: bookshop
+  domain: orders
+  variant: block
+  size: 1Gi
+  accessMode: ReadWriteOnce

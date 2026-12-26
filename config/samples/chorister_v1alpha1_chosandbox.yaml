@@ -1,9 +1,12 @@
+# A copy of the domain orders for Dana, where nothing touches production. chorister makes a namespace for it:
+# bookshop-orders-sandbox-dana, made of the application, the domain and the name of the sandbox.
 apiVersion: chorister.dev/v1alpha1
 kind: ChoSandbox
 metadata:
-  labels:
-    app.kubernetes.io/name: chorister
-    app.kubernetes.io/managed-by: kustomize
-  name: chosandbox-sample
+  name: bookshop-orders-dana
+  namespace: cho-system
 spec:
-  # TODO(user): Add fields here
+  application: bookshop
+  domain: orders
+  name: dana
+  owner: dana@example.com

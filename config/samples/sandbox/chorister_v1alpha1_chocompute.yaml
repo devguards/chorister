@@ -1,0 +1,24 @@
+# A program. The application calls it api and lets the domain web use its port.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata:
+  name: api
+  namespace: bookshop-orders-sandbox-dana
+spec:
+  application: bookshop
+  domain: orders
+  image: hashicorp/http-echo:1.0   # only says hello. Yours goes here
+  args: ["-listen=:8080", "-text=hello"]
+  port: 8080
+  env:
+  # chorister writes the address and the login of each database, queue and cache into a Secret, called
+  # <domain>--<database, queue or cache>--<name>-credentials. The program starts when all three are there.
+  - name: DATABASE_URL
+    valueFrom:
+      secretKeyRef: {name: orders--database--main-credentials, key: uri}
+  - name: QUEUE_URL
+    valueFrom:
+      secretKeyRef: {name: orders--queue--mails-credentials, key: uri}
+  - name: CACHE_URL
+    valueFrom:
+      secretKeyRef: {name: orders--cache--carts-credentials, key: uri}

@@ -69,9 +69,6 @@ Here is only what somebody would notice, the most important first. Finished line
       still decides. Idea: a seal that names a later version closes, but isn't refused for good, and the log says that a later version may have made it.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
-- [ ] **`kubectl apply -k config/samples` can't work.** Nine of the eleven samples have nothing in them but a TODO. Each kind that people
-      write needs a small one, and a test that applies them all with the webhooks on. Components go into the namespace of a sandbox,
-      which chorister has to make first, and a promotion takes the name of whoever asks for it.
 
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
 

@@ -1,0 +1,12 @@
+# A queue for messages (NATS), for instance for mails that somebody still has to get.
+apiVersion: chorister.dev/v1alpha1
+kind: ChoQueue
+metadata:
+  name: mails
+  namespace: bookshop-orders-sandbox-dana
+spec:
+  application: bookshop
+  domain: orders
+  type: nats
+  size: small                   # or medium, large
+  storageSize: 1Gi              # the disk that keeps the messages
