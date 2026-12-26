@@ -313,5 +313,5 @@ func whoseName(e *audit.Record) string {
 	if reason := e.Details["reason"]; reason != "" {
 		return reason
 	}
-	return fmt.Sprintf("The application %s isn't the one that a link was approved for. This one was made by %s.", e.Details["otherApplication"], e.Details["writtenBy"])
+	return fmt.Sprintf("The application %s isn't the one that a link was approved for. This one was made or changed by %s.", e.Details["otherApplication"], e.Details["writtenBy"])
 }

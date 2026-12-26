@@ -526,12 +526,12 @@ type OtherApplication struct {
 	// uid is the UID of the ChoApplication. Another one with its name has another.
 	UID string `json:"uid"`
 
-	// writtenBy are those who had written it when chorister saw it for the first time.
+	// writtenBy are whoever made it, and those who had changed it since its own last approval when chorister saw it first.
 	// +listType=atomic
 	// +optional
 	WrittenBy []string `json:"writtenBy,omitempty"`
 
-	// unknown says that somebody else had written it, too.
+	// unknown says that somebody else had written it, too, or that chorister doesn't know who made it.
 	// +optional
 	Unknown bool `json:"unknown,omitempty"`
 

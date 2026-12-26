@@ -103,7 +103,7 @@ func (s Stranger) Writers() string {
 
 // Reason says why a link with it has to be approved again.
 func (s Stranger) Reason() string {
-	made := fmt.Sprintf("was made at %s by %s", s.Since.UTC().Format(time.RFC3339), s.Writers())
+	made := fmt.Sprintf("was made at %s, and made or changed by %s", s.Since.UTC().Format(time.RFC3339), s.Writers())
 	if s.Before == "" {
 		return fmt.Sprintf("When somebody approved a link with %s, there was no application of that name. This one %s.", s.Name, made)
 	}
@@ -162,7 +162,12 @@ func Others(app *choristerv1alpha1.ChoApplication, all []choristerv1alpha1.ChoAp
 		case i >= 0 && (j < 0 || before[j].UID != string(all[i].UID)):
 			other := choristerv1alpha1.OtherApplication{Name: name, UID: string(all[i].UID), Unknown: true, Since: metav1.NewTime(all[i].CreationTimestamp.UTC())}
 			if t, good := trailOf(&all[i], true); good {
-				other.WrittenBy, other.Unknown = t.Authors, t.Unknown
+				other.WrittenBy, other.Unknown = slices.Clone(t.Authors), t.Unknown || t.Made == ""
+				// Its authors begin anew when nothing waits there. Whoever made it stays, whenever this looks.
+				if t.Made != "" && !slices.Contains(other.WrittenBy, t.Made) {
+					other.WrittenBy = append(other.WrittenBy, t.Made)
+					slices.Sort(other.WrittenBy)
+				}
 			}
 			now = append(now, other)
 		case j >= 0:

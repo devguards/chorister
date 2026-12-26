@@ -905,11 +905,12 @@ spec:
                           type: string
                         unknown:
                           description: unknown says that somebody else had written
-                            it, too.
+                            it, too, or that chorister doesn't know who made it.
                           type: boolean
                         writtenBy:
-                          description: writtenBy are those who had written it when
-                            chorister saw it for the first time.
+                          description: writtenBy are whoever made it, and those who
+                            had changed it since its own last approval when chorister
+                            saw it first.
                           items:
                             type: string
                           type: array
@@ -989,11 +990,12 @@ spec:
                           type: string
                         unknown:
                           description: unknown says that somebody else had written
-                            it, too.
+                            it, too, or that chorister doesn't know who made it.
                           type: boolean
                         writtenBy:
-                          description: writtenBy are those who had written it when
-                            chorister saw it for the first time.
+                          description: writtenBy are whoever made it, and those who
+                            had changed it since its own last approval when chorister
+                            saw it first.
                           items:
                             type: string
                           type: array

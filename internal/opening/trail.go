@@ -50,7 +50,11 @@ type trail struct {
 	// Others are those of the Authors who didn't change this application, only made or changed another one that it
 	// has a link with, and which one. The first version of the seal has none: then all count as having changed this one.
 	Others map[string]string `json:"others,omitempty"`
-	Seal   string            `json:"seal"`
+	// Made is who made the application. Unlike the Authors, who begin anew with each approval, it stays: for another
+	// application that has a link with this one, whoever made this one is an author at any time. It is empty if nobody
+	// knows, because a version since the first one has no good note.
+	Made string `json:"made,omitempty"`
+	Seal string `json:"seal"`
 }
 
 func (t *trail) parts(app *choristerv1alpha1.ChoApplication) vouch.Parts {
@@ -62,7 +66,7 @@ func (t *trail) parts(app *choristerv1alpha1.ChoApplication) vouch.Parts {
 		others = string(data)
 	}
 	return vouch.Parts{{"since approval", uid, app.Namespace, name, strconv.FormatInt(t.Generation, 10),
-		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}, {others}}
+		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}, {others}, {t.Made}}
 }
 
 // trailOf returns what the annotation of app says. It isn't good if it is about another version of
@@ -183,11 +187,13 @@ func Restricted(name string) choristerv1alpha1.DomainSpec {
 // Note returns the annotation for after, which user makes of before. before is nil for a new
 // application. after must have the generation that it gets.
 func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
-	was := stand{content: Wanted(after).Rules()}
+	was, made := stand{content: Wanted(after).Rules()}, user
 	if before != nil {
 		was = standing(before, !Broken(before))
+		noted, _ := trailOf(before, true)
+		made = noted.Made
 	}
-	t := trail{Generation: after.Generation, Authors: slices.Clone(was.authors), Since: was.since, Unknown: was.unknown, Others: maps.Clone(was.others)}
+	t := trail{Generation: after.Generation, Authors: slices.Clone(was.authors), Since: was.since, Unknown: was.unknown, Others: maps.Clone(was.others), Made: made}
 	delete(t.Others, user)
 	if t.Since.IsZero() {
 		t.Since = time.Now().UTC()

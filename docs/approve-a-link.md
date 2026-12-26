@@ -86,7 +86,7 @@ supplies: {services: [api], port: 8080, consumers: [{application: shop, domain: 
 
 There are two requests: `chorister requests --app shop` and `chorister requests --app bank`. The link opens when both are approved. It closes as soon as one side takes it back.
 
-An approval is for the application that is there, and not for its name. If `bank` is deleted and somebody makes another `bank`, the link stays closed, and the request in `shop` says who made the new one and when. Whoever made it counts as somebody who changed `shop`, so they can't approve it there. If you approved the link before there was a `bank` at all, chorister asks once more when there is one. So make both applications first, and then approve.
+An approval is for the application that is there, and not for its name. If `bank` is deleted and somebody makes another `bank`, the link stays closed, and the request in `shop` says who made the new one and when. Whoever made it counts as somebody who changed `shop`, so they can't approve it there, also if others changed `bank` since. Each application keeps a sealed note of who made it. If somebody changed it while chorister's webhooks were off, or the key below is new, chorister doesn't know that any more. Then nobody can approve the link to it until somebody has taken it out of `shop` and declared it again. If you approved the link before there was a `bank` at all, chorister asks once more when there is one. So make both applications first, and then approve.
 
 ## Who may approve
 

@@ -278,6 +278,51 @@ func TestRefusedStatusStaysRefused(t *testing.T) {
 	o.wantLogged(actionInForceRefused, 1)
 }
 
+// Whoever made the application at the other end can't approve a link to it, also when its note began anew since and
+// only names somebody who changed it later. An old status.inForce has a good seal, and has chorister ask again who that is.
+func TestWhoMadeTheOtherApplicationStaysAnAuthor(t *testing.T) {
+	for _, first := range []bool{true, false} { // Whether chorister looked at shop before the change of carl.
+		o := newOpeningsTest(t)
+		bank := func(by string) *choristerv1alpha1.ChoApplication {
+			b := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "default", Generation: 1, CreationTimestamp: metav1.Now()},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}}}}
+			b.Annotations = map[string]string{opening.Annotation: opening.Note(nil, b, by)}
+			o.must(o.Create(o.Context(), b))
+			return b
+		}
+		b := bank("bob")
+		o.settle()
+		o.approve(o.waiting(), true)
+		o.settle()
+		o.wantOpen(true)
+		old := o.app().Status.InForce.DeepCopy()
+
+		o.must(o.Delete(o.Context(), b))
+		b = bank("ben")
+		if first {
+			o.settle()
+		}
+		b.Status.Audited = &choristerv1alpha1.AuditedState{Generation: 1}
+		o.must(o.Status().Update(o.Context(), b))
+		o.must(o.r.settleOpenings(o.Context(), b)) // Nothing waits in it, so its next note begins anew.
+		after := b.DeepCopy()
+		after.Spec.Owners, after.Generation = []string{"c@x"}, 2
+		after.Annotations[opening.Annotation] = opening.Note(b, after, "carl")
+		o.must(o.Update(o.Context(), after))
+		app := o.app()
+		app.Status.InForce = old
+		o.must(o.Status().Update(o.Context(), app))
+
+		o.settle()
+		o.approve(o.waiting(), true)
+		o.settle()
+		if err := approval.NotAuthor(o.app(), "ben"); o.open() || err == nil {
+			t.Errorf("ben made the other bank and approved the link to it alone. Open: %v, refused: %v", o.open(), err)
+		}
+		o.wantLogged(actionInForceRefused, 0) // Nothing in it is wrong.
+	}
+}
+
 // Only the request that chorister made itself, for what is wanted now, can stand for it. Any other
 // one in its place goes, and a new one comes.
 func TestRequestInThePlaceOfTheRealOne(t *testing.T) {

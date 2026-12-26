@@ -83,7 +83,7 @@ func TestTheRemarkStandsBesideTheApprover(t *testing.T) {
 // A link is approved with an application. After that was deleted, anybody can make another one with its name.
 func TestAnotherApplicationWithTheNameOfTheLinkedOne(t *testing.T) {
 	const mallory, ben, appStats = "mallory@example.com", "ben@example.com", "ChoApplication/stats"
-	const reason = "The application stats isn't the one that a link was approved for: that was deleted, and this one was made at 2025-03-06T11:00:00Z by mallory@example.com."
+	const reason = "The application stats isn't the one that a link was approved for: that was deleted, and this one was made at 2025-03-06T11:00:00Z, and made or changed by mallory@example.com."
 	const lets = "stats/night, of another application, may reach all that shop/data supplies (ledger, api), once stats declares a link that somebody approved there"
 	night := spec(`{"name":"night"}`, toData)
 	replaced := logged(edits.Controller, "LinkedApplicationReplaced", appShop, "otherApplication", "stats", "uid", "2", "writtenBy", mallory, "reason", reason)

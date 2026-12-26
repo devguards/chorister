@@ -522,3 +522,49 @@ func TestAnotherApplicationWithTheSameName(t *testing.T) {
 		t.Error("somebody changed which application it is, and the seal still fits")
 	}
 }
+
+// Who made an application is known as long as each version of it has a note. If one hasn't, nobody can approve a link
+// in place of the one with an earlier application of that name, until somebody declares that link anew.
+func TestWhoMadeAnApplication(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	look := func(app, bank *v1.ChoApplication) {
+		app.Status.InForce.Others = Others(app, []v1.ChoApplication{*bank})
+		if err := Seal(app, app.Status.InForce); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bank := shop()
+	bank.Name, bank.UID = "bank", "b2"
+	bank.Annotations = map[string]string{Annotation: Note(nil, bank, "mallory")}
+	saved(bank, "bob", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"b@example.com"} })
+	approve(t, bank)
+	saved(bank, "carl", func(s *v1.ChoApplicationSpec) { s.Owners = nil })
+
+	app := shop()
+	approve(t, app)
+	look(app, bank)
+	if authors, known := Authors(app); !known || !slices.Equal(authors, []string{"carl", "mallory"}) {
+		t.Errorf("carl changed bank last, and mallory made it. Known as authors: %v (all of them: %v)", authors, known)
+	}
+
+	app = shop()
+	approve(t, app)
+	bank.Generation++ // with the webhooks off
+	approve(t, bank)
+	saved(bank, "carl", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"b@example.com"} })
+	approve(t, bank)
+	saved(bank, "carl", func(s *v1.ChoApplicationSpec) { s.Owners = nil })
+	look(app, bank)
+	if authors, known := Authors(app); known || !strings.Contains(Remarks(app), "somebody whom chorister doesn't know") {
+		t.Errorf("chorister can't know who made bank, and is sure that only %v wrote it: %s", authors, Remarks(app))
+	}
+	// The way out that UnknownAuthors names.
+	links, domains := app.Spec.Links, app.Spec.Domains
+	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Links, s.Domains = nil, nil })
+	approve(t, app)
+	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Links, s.Domains = links, domains })
+	look(app, bank)
+	if authors, known := Authors(app); !known || !slices.Equal(authors, []string{"ann"}) || len(Missing(app)) == 0 {
+		t.Errorf("ann declared it anew. Authors: %v (all of them: %v), missing %v", authors, known, Missing(app))
+	}
+}

@@ -100,6 +100,7 @@ func TestNoteIsSealedAsAWhole(t *testing.T) {
 		"since":   note(func(n *trail) { n.Since = n.Since.Add(-time.Hour) }),
 		"unknown": note(func(n *trail) { n.Unknown = true }),
 		"others":  note(func(n *trail) { n.Others = map[string]string{"ann": "bank"} }), // so that ann didn't change it
+		"made":    note(func(n *trail) { n.Made = "zoe" }),
 		"seal":    note(func(n *trail) { n.Seal = "" }),
 		"note's generation": func(t *testing.T, app *v1.ChoApplication) {
 			app.Generation++
