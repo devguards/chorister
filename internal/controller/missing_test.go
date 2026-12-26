@@ -711,7 +711,7 @@ var _ = Describe("What promotions put into production", func() {
 			alterations()
 			set := workload()
 			right := set.Spec.Template.Spec.Containers[0].Image
-			set.Spec.Template.Spec.Containers[0].Image = "evil.example.com/miner:1"
+			set.Spec.Template.Spec.Containers[0].Image = othersImage
 			set.Spec.Template.Spec.Containers[0].Env = append(set.Spec.Template.Spec.Containers[0].Env,
 				corev1.EnvVar{Name: "DB_PASSWORD", Value: "hunter2"}, corev1.EnvVar{Name: "PLAIN", Value: "hunter2"})
 			for i := range labels {
@@ -733,7 +733,7 @@ var _ = Describe("What promotions put into production", func() {
 			text := events[at].Details["found"]
 			Expect(json.Unmarshal([]byte(text), &found)).To(Succeed(), "%.300s", text)
 			Expect(found.Spec.Values).To(ContainElement(choristerv1alpha1.AlteredValue{Field: "spec.template.spec.containers[nats].image",
-				Was: strconv.Quote(right), Is: `"evil.example.com/miner:1"`}))
+				Was: strconv.Quote(right), Is: strconv.Quote(othersImage)}))
 			Expect(found.Spec.Fields).To(ContainSubstring("env[DB_PASSWORD]"))
 			Expect(text).NotTo(ContainSubstring("hunter2"))
 			if labels > 1000 {

@@ -19,6 +19,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,7 +60,10 @@ func changesOf(t *testing.T, change func(*appsv1.Deployment)) (names []string, v
 	return namesOf(changed), values, strings.Join(namesOf(changed), ", ") + valuesText(changed)
 }
 
-const inWeb = "spec.template.spec.containers[web]."
+const (
+	inWeb       = "spec.template.spec.containers[web]."
+	othersImage = "evil.example.com/miner:1"
+)
 
 func TestLabelsHideNoOtherImage(t *testing.T) {
 	names, values, _ := changesOf(t, func(d *appsv1.Deployment) {
@@ -69,7 +73,7 @@ func TestLabelsHideNoOtherImage(t *testing.T) {
 		}
 		spec := &d.Spec.Template.Spec
 		spec.HostNetwork, spec.ServiceAccountName = true, "admin"
-		spec.Containers[0].Image, spec.Containers[0].Command = "evil.example.com/miner:1", []string{"sh", "-c", "mine --token abcdef", "--password", "hunter2"}
+		spec.Containers[0].Image, spec.Containers[0].Command = othersImage, []string{"sh", "-c", "mine --token abcdef", "--password", "hunter2"}
 		spec.Containers[0].SecurityContext = &corev1.SecurityContext{Privileged: ptr.To(true)}
 		spec.Volumes[0].VolumeSource = corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}
 		spec.Containers[0].Env[0].Value = "private"
@@ -81,7 +85,7 @@ func TestLabelsHideNoOtherImage(t *testing.T) {
 		t.Errorf("the short text is %q", first)
 	}
 	for field, want := range map[string][2]string{
-		inWeb + "image":                         {`"good:1"`, `"evil.example.com/miner:1"`},
+		inWeb + "image":                         {`"good:1"`, strconv.Quote(othersImage)},
 		inWeb + "command":                       {`["serve"]`, `["sh","-c","mine --token ***","--password","***"]`},
 		inWeb + "securityContext":               {notThere, `{"privileged":true}`},
 		"spec.template.spec.hostNetwork":        {notThere, `true`},

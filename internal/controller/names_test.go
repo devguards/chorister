@@ -56,7 +56,7 @@ func TestNoNameHidesOthers(t *testing.T) {
 	altered := func(name string) choristerv1alpha1.AlteredObject {
 		got := declaredWeb()
 		c := &got.Spec.Template.Spec.Containers[0]
-		c.Image, got.Spec.Template.Spec.HostNetwork = "evil.example.com/miner:1", true
+		c.Image, got.Spec.Template.Spec.HostNetwork = othersImage, true
 		c.Env = append(c.Env, corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "k", LocalObjectReference: corev1.LocalObjectReference{Name: "admin"}}}},
 			corev1.EnvVar{Name: "ZZ", Value: "x"})
 		changed, err := alteredValues(declaredWeb(), got)
