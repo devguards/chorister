@@ -173,7 +173,7 @@ means:
   Each line of a request names all programs that get a way, so a small application can make one that is too big to store. The webhook refuses a
   change whose request takes more than 1 MiB and says what helps: name fewer at once. One that makes such a request smaller is let through.
   A promotion whose approvers would have to see more than that, such as 20000 ways to services of other domains, fails with `TooMuchToShow` and says how many ways it are
-  and what helps. Nothing is left out silently.
+  and what helps (tried on a cluster with 200 services and 100 programs by name: failed within two seconds). Nothing is left out silently.
   Its remarks name at most ten of a kind and say how many more there are, because others decide about some, such as how many links lead to the application.
   A link is approved with the other application and not with its name: another one that is made with that name waits for a new approval
   (`LinkedApplicationReplaced`), and so does one that wasn't there yet at the approval. Whoever made that one can't approve it: the sealed note of each
@@ -202,7 +202,8 @@ means:
   While the audit log doesn't have a change yet, there is no request for it. `chorister requests` then says so below its tables, with who changed the application, what will have to
   be approved, and why it waits (tested, not on a cluster).
   The command has no key for the seals, so the condition `WritersKnown` of a ChoDomainMembership is False if chorister doesn't know who wrote it. A request still names who changed
-  the applications (`writtenBy`, `remarks`), because an approver has to know that (tested, not on a cluster). How to use it, and
+  the applications (`writtenBy`, `remarks`), because an approver has to know that. Tried on a cluster on 2026-12-26: a developer of another application read who changed the application and
+  that three can't approve, with kubectl and with the command line, but neither the names nor the memberships of these three. An administrator got them all from the command line, one of them from a time without webhooks. How to use it, and
   what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md). The evidence names who approved each link, each host and each public
   path in the application, and the promotion that brought the ChoNetwork, with what chorister remarked about an approver. It says when an approval counted no
   more and why, and after `InForceRefused` which rules held from when to when, and who approved easier ones (tested with events, not on a cluster).
