@@ -17,6 +17,7 @@ limitations under the License.
 package opening
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -50,11 +51,8 @@ type trail struct {
 
 func (t *trail) parts(app *choristerv1alpha1.ChoApplication) []string {
 	authors, _ := json.Marshal(t.Authors)
-	uid := string(app.UID)
-	if t.Generation == 1 { // The API server gives it one only after the webhook. Nothing is kept from before then.
-		uid = ""
-	}
-	return []string{"since approval", uid, app.Namespace, app.Name, strconv.FormatInt(t.Generation, 10),
+	uid, name := Identity(app, t.Generation)
+	return []string{"since approval", uid, app.Namespace, name, strconv.FormatInt(t.Generation, 10),
 		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}
 }
 
@@ -65,6 +63,15 @@ func trailOf(app *choristerv1alpha1.ChoApplication, sealed bool) (t trail, good 
 		return trail{}, false
 	}
 	return t, !sealed || vouch.Good(t.Seal, t.parts(app)...)
+}
+
+// Identity returns the UID and the name of obj that a note about generation goes with. The webhook writes
+// the first note before the API server gives obj a UID, and a name if it is made with generateName.
+func Identity(obj metav1.Object, generation int64) (uid, name string) {
+	if generation == 1 {
+		return "", cmp.Or(obj.GetGenerateName(), obj.GetName())
+	}
+	return string(obj.GetUID()), obj.GetName()
 }
 
 // Created tells whether a note from at, about the first version of obj, can be about this obj. The note

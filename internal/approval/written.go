@@ -49,12 +49,9 @@ type written struct {
 }
 
 func (w *written) parts(m *choristerv1alpha1.ChoDomainMembership) []string {
-	uid := string(m.UID)
-	if w.Generation == 1 { // See opening.Annotation.
-		uid = ""
-	}
+	uid, name := opening.Identity(m, w.Generation)
 	by, _ := json.Marshal(w.By) // plain values can't fail
-	return []string{"written by", uid, m.Namespace, m.Name, strconv.FormatInt(w.Generation, 10),
+	return []string{"written by", uid, m.Namespace, name, strconv.FormatInt(w.Generation, 10),
 		m.Spec.Application, m.Spec.Domain, m.Spec.Identity, m.Spec.Role, string(by), strconv.FormatBool(w.Unknown)}
 }
 

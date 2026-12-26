@@ -278,3 +278,15 @@ func TestNoteOfAnEarlierApplication(t *testing.T) {
 		t.Errorf("ann wrote it past the webhooks, and chorister is sure that %v did", authors)
 	}
 }
+
+// The webhook writes the note before the API server makes a name from generateName.
+func TestNoteOfAnApplicationWithAGeneratedName(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	app := shop()
+	app.Name, app.GenerateName = "", "shop-"
+	app.Annotations = map[string]string{Annotation: Note(nil, app, "zoe")}
+	app.Name, app.UID, app.CreationTimestamp = "shop-x7k2p", "1", metav1.Now()
+	if authors, known := Authors(app); !known || len(authors) != 1 {
+		t.Errorf("authors %v, known %v", authors, known)
+	}
+}

@@ -634,10 +634,14 @@ var _ = Describe("Approval of what an application opens", func() {
 		}
 	})
 
-	// gives makes user an approver of shop/web, with the hands of by.
+	// gives makes user an approver of shop/web, with the hands of by. Without a name the API server makes
+	// one, as for "chorister admin member add".
 	gives := func(by, user, name string) *choristerv1alpha1.ChoDomainMembership {
 		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + shop.Name, Namespace: "default"},
 			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: shop.Name, Domain: "web", Identity: user, Role: "domain-admin"}}
+		if name == "" {
+			m.Name, m.GenerateName = "", shop.Name+"-web-"
+		}
 		ExpectWithOffset(1, writes(by).Create(ctx, m)).To(Succeed())
 		for range 4 {
 			reconcileOnce(members, m)
@@ -686,9 +690,10 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(approves("dan@x", shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")), "somebody else wrote it too")
 
 		By("letting somebody approve whom no author made one")
-		Expect(approves(ben, shop)).To(Succeed())
+		gives("admin@x", "fay@x", "")
+		Expect(approves("fay@x", shop)).To(Succeed())
 		settle()
-		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{ben}))
+		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"fay@x"}))
 	})
 
 	It("says of an approver whom an author made before the change that they did", func() {
