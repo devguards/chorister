@@ -1138,6 +1138,8 @@ pods are killed for that, nobody can change any of chorister's kinds, because th
 - Other requests took longer than the ten seconds that the API server waits, because each item was compared with all others: a hundred thousand addresses without a space in a
   component, or as many claims or roles, or annotations that isolate a domain. The first two need a second or two now. All lists in a spec may have
   5000 entries together, and one request may change 500 such annotations.
+- Tried on a cluster: 56 dry runs, 14 fields of the seven kinds that have such values, each with `1e2147483648`, `1e-2147483648`, `1e1000000000` and a number of 100000 digits. All were refused within
+  a fifth of a second and kept no CPU busy. `1e99` is still taken; it was only tried as a dry run. Several at once, and a value that is stored already, weren't tried there.
 
 Every field of every kind, followed to what acts on it. "Partly" and "not built" are the
 early parts of chorister. `application` and `domain` of a component work in all kinds. A field that is set and marked with * is named in the condition
