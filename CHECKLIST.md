@@ -80,8 +80,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Too many ways in a promotion.** `status.content.ways` has a line for each service that a link reaches and each program that uses it. If
       the other application supplies some ten thousand names, and its approvers let that through, promotions of this one can't be saved. A limit has
       to tell the approvers what it leaves out. Found by reading, not tried.
-- [ ] **An older version of chorister and then the later one again**, with real requests over an approved link: closed in between, and open again without
-      an approval. Only tests did it, in one program that sealed as two versions.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well
