@@ -19,7 +19,7 @@ After the approval, this says from which backup, and since when it runs:
 kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
 ```
 
-It comes back as it was at the last change that reached the bucket, or at an earlier time of your choice, see below, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. The one exception is data that can't come back, see below.
+It comes back as it was at the last change that reached the bucket, or at an earlier time of your choice, see below, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. There are two exceptions, see below: a database that never began, and data that can't come back.
 
 PostgreSQL sends its changes to the bucket once a minute while there are any, so the last minute or so can be missing (tried: with three changes a second, 38 seconds of confirmed ones were gone after the machine was lost. Before chorister set that minute, it was all since the last backup). Up to when they are there for certain, chorister says, and so does the evidence. It is usually two to three minutes ago, because chorister looks once a minute and counts only what it knows from the look before:
 
@@ -60,7 +60,27 @@ The promotion is refused, with the times, if
 
 One case is left that chorister can't see beforehand: the last file arrived after your time, but the last change in it was before. PostgreSQL then doesn't start either (tried), and the log of the container `patroni` says `recovery ended before configured recovery target was reached`. The container starts again and again and tries the same each time, so look with `kubectl logs --previous` too. `Ready` of the database says what that means. It can't happen if the mistake itself reached the bucket, because that is a later change. So name a time just before the mistake, and not one after it.
 
-If it happened, another promotion is refused, because the database counts as one with data, although nothing ever ran in it. Archiving it takes at least 30 days. It is faster to delete the application (tried), or to take the domain out of it (not tried), but **everything else in there goes too**, so look first what that is. There can't be a last backup of a database that never ran, so somebody has to give it up by name:
+If it happened, see "If it never begins".
+
+The times are those at which files got into the bucket. If somebody copied them into another bucket, they are all new, and chorister finds no backup for an earlier time.
+
+## If it never begins
+
+With a path that isn't in the bucket, or with a time after the last change, the database never starts. Then change `spec.restoreFrom` or `spec.restoreTime` in the sandbox, or take them out to begin empty, and promote it again. Once that is approved, it takes the place of the one that never began, which is deleted with its volume. Its approvers read what is deleted, and the audit log has it as `DatabaseBeginsAgain`, with the names of the volume claims and the request.
+
+This deletes a volume, so chorister does it only if **all** of this is true, when somebody asks and again right before it deletes:
+
+- it never saw the database run (`status.restored` is empty), knows no backup and no changes of it, let no other domain in, and has nothing on record about it since it was made.
+- Patroni has no note of a system or a primary instance (`initialize` on the Endpoints `<domain>-<name>-config`, `leader` and others on `<domain>-<name>`), and StackGres ran no script in it.
+- its container `patroni` has tried since those notes were made, and ended. Before the first try has failed, chorister can't tell a wrong path from a big backup that takes long.
+- its volume claims are no older than its SGCluster, and its volumes no older than the claims. A volume that an administrator made beforehand can have older data, so with those this way isn't open.
+- its own folder in the bucket is empty. A database sends a file there as soon as it begins. If the bucket doesn't answer, chorister can't be sure.
+
+The folder in the bucket is looked at once more before the volumes go, because the last try can still succeed while the database is being deleted. If it did, the volumes stay, and the database goes on with what is on them.
+
+If one of these isn't so, the database stays, and the promotion is refused and says which. Without `spec.restoreFrom` it isn't refused, because the promotion can be about something else: the approvers then read that the database goes on to begin with its backup, and why. If the bucket stops answering after the approval, chorister waits for it. If anything else has come up by then, the approval is over, the database stays, and `Ready` says that you have to ask again.
+
+What Patroni leaves after a wrong time was seen on a cluster on 2026-12-26. That a promotion takes the place of such a database is tested, but wasn't tried on a cluster yet, and neither was a wrong path. If it is refused and you know that nothing ever ran in it, archiving it takes at least 30 days. It is faster to delete the application (tried), or to take the domain out of it (not tried), but **everything else in there goes too**, so look first what that is. There can't be a last backup of a database that never ran, so somebody has to give it up by name:
 
 ```bash
 kubectl delete choapplication shop -n cho-system --wait=false
@@ -68,8 +88,6 @@ kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/del
 ```
 
 What is in the bucket stays. Then make the application and the sandbox again, and promote the same path without `restoreTime` (tried with an application that had only this database: it was gone after a few seconds, and the next one began with all changes).
-
-The times are those at which files got into the bucket. If somebody copied them into another bucket, they are all new, and chorister finds no backup for an earlier time.
 
 ## A few rows, while the database runs
 

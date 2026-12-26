@@ -46,11 +46,11 @@ Here is only what somebody would notice, the most important first. Finished line
       Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
 - [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
 - [ ] **A backup is restored only into an empty place.** Whoever deleted rows by mistake in a database that runs needs it as it was before that, beside
-      the one that runs. For that there is only a way for administrators (docs/restore-a-database.md). After a wrong path in `spec.restoreFrom`, after a `spec.restoreTime` with no later change in the bucket, or when
-      the volume was lost and another one has its name, the database has to be archived and deleted before the next try, or its application or domain deleted. If nothing ever ran in it (`status.restored` is empty,
-      and the Endpoints `<domain>-<name>-config` have no annotation `initialize`, as seen after a wrong time), another promotion could take its place. The same goes for one that somebody
-      deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
+      the one that runs. For that there is only a way for administrators (docs/restore-a-database.md). When
+      the volume was lost and another one has its name, the database has to be archived and deleted before the next try, or its application or domain deleted.
+      The same goes for one that somebody deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
       the whole time in the archive.
+- [ ] **Try on a cluster: another promotion takes the place of a database that never began** (docs/restore-a-database.md, "If it never begins"), after a wrong time and after a wrong path.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and

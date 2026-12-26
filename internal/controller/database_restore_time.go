@@ -178,7 +178,18 @@ func pointFor(ctx context.Context, target client.Reader, in *choristerv1alpha1.D
 func (content promotionContent) restorePoints(ctx context.Context, target client.Client, namespace string, production promotionContent) (points []choristerv1alpha1.RestorePoint, warns []string, err error) {
 	for _, r := range content {
 		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
-		if !ok || db.Spec.RestoreFrom == "" || db.Spec.RestoreTime == nil {
+		if !ok {
+			continue
+		}
+		if there, ok := production.get(kindDatabase, db.Name).(*choristerv1alpha1.ChoDatabase); ok && db.Spec.RestoreFrom == "" {
+			if left, err := neverBegan(ctx, target, there); err != nil {
+				return nil, nil, err
+			} else if left != nil && left.doubt != "" {
+				warns = append(warns, fmt.Sprintf("ChoDatabase %s in production goes on to begin with SGBackup %s, also without spec.restoreFrom. A promotion takes its place only if chorister is sure that it never began, and it isn't: %s",
+					db.Name, left.with, left.doubt))
+			}
+		}
+		if db.Spec.RestoreFrom == "" || db.Spec.RestoreTime == nil {
 			continue
 		}
 		if brought, err := isBrought(ctx, target, namespace, db, production); err != nil {

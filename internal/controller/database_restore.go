@@ -133,8 +133,11 @@ const wouldBeEmpty = "It isn't made, because it would begin empty and not with i
 // production and has no data yet. Only the files in the bucket have to be there: it writes the
 // SGBackup that StackGres wants to see for them.
 func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured, plan *backupPlan) error {
-	if db.Spec.RestoreFrom == "" || plan.app == nil || hasRestored(db) {
+	if plan.app == nil || hasRestored(db) || db.Spec.RestoreFrom == "" && db.Annotations[givesUpAnnotation] == "" {
 		return nil
+	}
+	if db.Spec.RestoreFrom == "" {
+		return r.makeRoom(ctx, db, plan, "")
 	}
 	problem := restoreProblem(db, plan.bucket)
 	if problem == "" {
@@ -174,6 +177,7 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 		"backupInformation": map[string]any{"postgresVersion": compiler.PostgresVersion + "0000"},
 		"sgBackupConfig":    map[string]any{"baseBackups": map[string]any{"compression": "lz4"}, "storage": storage.Object["spec"]},
 	}
+	db.Status.Restored = nil // That was before its data was lost.
 	// It gets the logins of that time back, so nobody's way stays open until the script ran there.
 	for i := range db.Status.Consumers {
 		db.Status.Consumers[i].Admitted = false
@@ -223,6 +227,16 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		}
 		if from, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "name"); from != restoredName(db) {
 			ready.Status, ready.Reason = metav1.ConditionFalse, "NotRestored"
+			if left, err := neverBegan(ctx, r.Client, db); err != nil {
+				return err
+			} else if left != nil {
+				then := "If it still doesn't run, ask for the promotion again"
+				if db.Annotations[givesUpAnnotation] != "" {
+					then = "chorister looks again"
+				}
+				ready.Message = fmt.Sprintf("It goes on to begin with SGBackup %s, because chorister wasn't sure that it never began (%s). %s. %s", from, cmp.Or(left.doubt, "it is now"), then, ready.Message)
+				return nil
+			}
 			ready.Message = "It had data already, so it didn't begin with the backup in spec.restoreFrom. " + ready.Message
 			return nil
 		}
@@ -237,9 +251,10 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 			ready.Message += ". It begins with the backup " + db.Spec.RestoreFrom + asOf(db.Spec.RestoreTime) + ", and doesn't start if that isn't in the bucket"
 			if db.Spec.RestoreTime != nil {
 				ready.Message += ". For that time it takes " + cmp.Or(took, "a backup") + ` and the changes after it. If the log of its container patroni says "recovery ended before configured recovery target was reached", ` +
-					"PostgreSQL found no change after that time, and never starts like this. Then all changes that it can read are from before that time. " +
-					"To get those, have this database archived and deleted, and promote it once more without spec.restoreTime"
+					"PostgreSQL found no change after that time, and never starts like this. Then all changes that it can read are from before that time, and it gets those without spec.restoreTime"
 			}
+			ready.Message += fmt.Sprintf(". If it never starts (kubectl logs -n %s %s-0 -c patroni --previous), promote it with another spec.restoreFrom or spec.restoreTime, or without. "+
+				"As long as nothing ever ran in it, that takes its place", db.Namespace, cluster.GetName())
 			return nil
 		}
 		db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: db.Spec.RestoreFrom, Time: db.Spec.RestoreTime.DeepCopy(), Backup: took, At: metav1.Now()}
@@ -310,14 +325,18 @@ func podWith(ctx context.Context, c client.Client, claim *corev1.PersistentVolum
 		return "", fmt.Errorf("look for pods with claim %s: %w", claim.Name, err)
 	}
 	for _, pod := range pods.Items {
-		if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed &&
-			slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
-				return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim.Name
-			}) {
+		if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && hasClaim(&pod, claim.Name) {
 			return pod.Name, nil
 		}
 	}
 	return "", nil
+}
+
+// hasClaim tells whether pod has the volume claim with this name.
+func hasClaim(pod *corev1.Pod, name string) bool {
+	return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == name
+	})
 }
 
 // makeRoom deletes what is left of db, so that it can begin again with its backup. It does so only with the volume claims that
@@ -330,9 +349,29 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 	if err != nil || db.Annotations[givesUpAnnotation] == "" {
 		return err
 	}
-	claims, what, loose, err := lostForGood(ctx, r.Client, name.Namespace, name.Name)
-	if err != nil {
-		return err
+	begins := cluster == nil || cluster.GetDeletionTimestamp() != nil
+	var claims []corev1.PersistentVolumeClaim
+	var what string
+	var loose []string
+	if db.Spec.RestoreFrom != "" { // Nobody approved that it loses data and begins empty.
+		if claims, what, loose, err = lostForGood(ctx, r.Client, name.Namespace, name.Name); err != nil {
+			return err
+		}
+	}
+	folder := "" // of one that never began
+	if len(claims) == 0 {
+		left, err := r.leftOf(ctx, db, begins)
+		switch {
+		case err != nil:
+			return err
+		case left == nil:
+		case left.unread && begins:
+			return restoreError("It begins again as soon as " + left.doubt)
+		case left.unread:
+			return nil // It goes on until chorister can look.
+		case left.doubt == "":
+			claims, what, folder = left.claims, left.says(name.Name), left.folder
+		}
 	}
 	if len(claims) == 0 || len(loose) > 0 || cluster != nil && !gaveUp(db, string(cluster.GetUID())) ||
 		slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
@@ -340,15 +379,19 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		delete(db.Annotations, givesUpAnnotation)
 		return r.Patch(ctx, db.DeepCopy(), client.MergeFrom(before)) // db keeps what isn't saved yet.
 	}
-	begins := cluster == nil || cluster.GetDeletionTimestamp() != nil
 	if problem != "" && begins {
 		return restoreError(wouldBeEmpty + problem)
 	} else if problem != "" {
 		return nil
 	}
 	if !begins {
-		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": db.Spec.RestoreFrom, "givenUp": what,
+		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "givenUp": what,
 			"request": strings.Fields(db.Annotations[givesUpAnnotation])[0]}
+		if db.Spec.RestoreFrom == "" {
+			details["begins"] = "empty"
+		} else {
+			details["backup"] = db.Spec.RestoreFrom
+		}
 		if at := db.Spec.RestoreTime; at != nil {
 			details["asItWasAt"] = at.UTC().Format(time.RFC3339)
 		} else if last := db.Status.LastBackup; last != nil && last.Path == db.Spec.RestoreFrom {
@@ -358,6 +401,15 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		event.Domain = db.Spec.Domain
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event); err != nil {
 			return err
+		}
+		if folder != "" && markOf(db) == "" {
+			before := db.DeepCopy()
+			db.Annotations[givesUpAnnotation] += " " + begunMark + folder
+			marked := db.DeepCopy()
+			if err := r.Patch(ctx, marked, client.MergeFrom(before)); err != nil {
+				return err
+			}
+			db.SetResourceVersion(marked.GetResourceVersion()) // The rest of db isn't saved yet.
 		}
 		uid := cluster.GetUID()
 		if err := r.Delete(ctx, cluster, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
@@ -391,7 +443,36 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 			return fmt.Errorf("delete volume claim %s: %w", claims[i].Name, err)
 		}
 	}
+	if db.Spec.RestoreFrom == "" {
+		return restoreError("It begins again, and empty, as soon as what is left of it is deleted: " + what)
+	}
 	return restoreError("It begins again with its backup as soon as what is left of it is deleted: " + what)
+}
+
+// leftOf returns what makeRoom may delete of db because it never began, or nil. begins says that its SGCluster is on its way out already:
+// then it goes by what was there when chorister began with that, and by the bucket.
+func (r *ChoDatabaseReconciler) leftOf(ctx context.Context, db *choristerv1alpha1.ChoDatabase, begins bool) (*unborn, error) {
+	if !begins {
+		left, err := neverBegan(ctx, r.Client, db)
+		if left != nil && left.with == wantedBeginning(db) {
+			return nil, err
+		}
+		return left, err
+	}
+	left := &unborn{folder: markOf(db)}
+	if left.folder == "" {
+		return nil, nil
+	}
+	var err error
+	if left.doubt, left.unread, err = sentFiles(ctx, r.Client, left.folder); err != nil || left.doubt != "" {
+		return left, err
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := (liveReader{r.Client}).List(ctx, claims, client.InNamespace(db.Namespace), client.MatchingLabels{"stackgres.io/cluster-name": sgClusterName(db)}); err != nil {
+		return nil, fmt.Errorf("look for volumes of %s: %w", sgClusterName(db), err)
+	}
+	left.claims = claims.Items
+	return left, nil
 }
 
 // givenUp is what a promotion gives up of a database whose data can't come back.
@@ -408,8 +489,29 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 	for _, r := range content {
 		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
 		there, isThere := production.get(r.kind, r.object.GetName()).(*choristerv1alpha1.ChoDatabase)
-		if !ok || !isThere ||
-			there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
+		if !ok || !isThere {
+			continue
+		}
+		if left, err := neverBegan(ctx, target, there); err != nil {
+			return nil, err
+		} else if left != nil {
+			if left.doubt == "" && left.with != wantedBeginning(db) {
+				one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again %s. What production has of it is deleted: %s", db.Name, beginsAs(db), left.says(sgClusterName(db)))}
+				for i := range left.claims {
+					one.uids = append(one.uids, string(left.claims[i].UID))
+				}
+				cluster, err := clusterNow(ctx, target, client.ObjectKey{Namespace: namespace, Name: sgClusterName(db)})
+				if err != nil {
+					return nil, err
+				}
+				if cluster != nil {
+					one.uids = append(one.uids, string(cluster.GetUID()))
+				}
+				all[db.Name] = one
+			}
+			continue
+		}
+		if there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
 			continue
 		}
 		claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db))
@@ -447,7 +549,18 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 // another approval.
 func isBrought(ctx context.Context, target client.Client, namespace string, db *choristerv1alpha1.ChoDatabase, production promotionContent) (bool, error) {
 	there, ok := production.get(kindDatabase, db.Name).(*choristerv1alpha1.ChoDatabase)
-	if !ok || there.Spec.RestoreFrom != db.Spec.RestoreFrom || !there.Spec.RestoreTime.Equal(db.Spec.RestoreTime) {
+	if !ok {
+		return false, nil
+	}
+	left, err := neverBegan(ctx, target, there)
+	if err != nil {
+		return false, err
+	}
+	same := there.Spec.RestoreFrom == db.Spec.RestoreFrom && there.Spec.RestoreTime.Equal(db.Spec.RestoreTime)
+	if left != nil {
+		same = left.with == wantedBeginning(db) // The spec can name another one, if chorister wasn't sure any more after the approval.
+	}
+	if !same {
 		return false, nil
 	}
 	claims, _, _, err := lostForGood(ctx, target, namespace, sgClusterName(db))
@@ -493,6 +606,12 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				continue
 			}
 			if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok {
+				if left, err := neverBegan(ctx, target, there); err != nil {
+					return "", err
+				} else if left != nil && left.doubt != "" {
+					return fmt.Sprintf("ChoDatabase/%s in production was to begin with SGBackup %s. A promotion can take its place only as long as chorister is sure that it never began, and it isn't: %s. "+
+						"Ask again if that changes. Else take out spec.restoreFrom, or have the one in production archived and deleted first", db.Name, left.with, left.doubt), nil
+				}
 				claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db))
 				if err != nil {
 					return "", err

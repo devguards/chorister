@@ -1,0 +1,470 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// unbornWorld is all that a database leaves that StackGres can't start with its backup, as seen on a cluster on 2026-12-26: PostgreSQL ended with
+// "recovery ended before configured recovery target was reached", again and again.
+type unbornWorld struct {
+	app       *choristerv1alpha1.ChoApplication
+	namespace *corev1.Namespace
+	db        *choristerv1alpha1.ChoDatabase
+	cluster   *unstructured.Unstructured
+	claim     *corev1.PersistentVolumeClaim
+	volume    *corev1.PersistentVolume
+	leader    *corev1.Endpoints //nolint:staticcheck // Patroni writes it.
+	config    *corev1.Endpoints //nolint:staticcheck // Patroni writes it.
+	pod       *corev1.Pod
+	more      []client.Object
+	files     []string
+	away      bool
+}
+
+const (
+	unbornFrom   = "s3://safe/sgbackups.stackgres.io/bank-pay/pay-main/2026-12-25-04-24-21/16"
+	unbornOther  = "s3://safe/sgbackups.stackgres.io/bank-pay/pay-main/2026-12-24-04-24-21/16"
+	unbornFolder = "sgbackups.stackgres.io/bank-pay/pay-main/2026-12-26-10-01-17/16"
+)
+
+var _ = Describe("A database that never began with its backup", func() {
+	at := func(clock string) metav1.Time {
+		t, err := time.Parse(time.TimeOnly, clock)
+		if err != nil {
+			panic(err)
+		}
+		return metav1.Date(2026, 12, 26, t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+	}
+	ended := func(from, to string) *corev1.ContainerStateTerminated {
+		return &corev1.ContainerStateTerminated{ExitCode: 1, StartedAt: at(from), FinishedAt: at(to)}
+	}
+
+	var w *unbornWorld
+	BeforeEach(func() {
+		namespace, db := databaseAtWork()
+		namespace.Annotations = map[string]string{"chorister.dev/owner": "ChoApplication/cho-system/bank"}
+		w = &unbornWorld{namespace: namespace, db: db,
+			app: &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}}
+		db.UID, db.CreationTimestamp = "d", at("10:01:00")
+		db.Spec.RestoreFrom, db.Spec.RestoreTime = unbornFrom, &metav1.Time{Time: at("09:00:00").Time}
+
+		w.cluster = buildSGCluster(db, "pay-main", "pay-main", 1, "")
+		w.cluster.SetUID("c1")
+		w.cluster.SetCreationTimestamp(at("10:01:15"))
+		Expect(unstructured.SetNestedField(w.cluster.Object, restoredName(db), "spec", "initialData", "restore", "fromBackup", "name")).To(Succeed())
+		Expect(unstructured.SetNestedStringSlice(w.cluster.Object, []string{unbornFolder}, "status", "backupPaths")).To(Succeed())
+
+		w.claim = &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "data-0", UID: "u1", CreationTimestamp: at("10:01:20"),
+			Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
+		w.claim.Spec.VolumeName, w.claim.Status.Phase = "pv-0", corev1.ClaimBound
+		w.volume = &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-0", CreationTimestamp: at("10:01:25")}}
+		w.leader = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main", CreationTimestamp: at("10:01:16")}} //nolint:staticcheck // As above.
+		w.config = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-config", CreationTimestamp: at("10:01:16"), //nolint:staticcheck // As above.
+			Annotations: map[string]string{"config": "{}"}}}
+		w.pod = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0"}, Spec: corev1.PodSpec{NodeName: "m1",
+			Volumes: []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-0"}}}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "patroni", RestartCount: 3,
+				State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				LastTerminationState: corev1.ContainerState{Terminated: ended("10:05:00", "10:05:40")}}}}}
+	})
+
+	// starts returns the cluster and the bucket with all of w.
+	starts := func() client.Client {
+		GinkgoHelper()
+		server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, q *http.Request) {
+			if w.away {
+				rw.WriteHeader(http.StatusServiceUnavailable)
+			}
+			_, _ = fmt.Fprint(rw, "<ListBucketResult>")
+			for _, name := range w.files {
+				if strings.HasPrefix(name, q.URL.Query().Get("prefix")) && name > q.URL.Query().Get("start-after") {
+					_, _ = fmt.Fprintf(rw, "<Contents><Key>%s</Key><LastModified>2026-12-26T10:30:00Z</LastModified><Size>9</Size></Contents>", name)
+				}
+			}
+			_, _ = fmt.Fprint(rw, "</ListBucketResult>")
+		}))
+		DeferCleanup(server.Close)
+		bucket := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: server.URL, CredentialsSecret: "bucket"}}}
+		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
+			Data: map[string][]byte{backupAccessKey: []byte("me"), backupSecretKey: []byte("x")}}
+		writes := 0
+		all := []client.Object{bucket, key, ofStackGres(w.db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"})}
+		for _, o := range append([]client.Object{w.app, w.namespace, w.db, w.cluster, w.claim, w.volume, w.leader, w.config, w.pod}, w.more...) {
+			if !reflect.ValueOf(o).IsNil() {
+				o = o.DeepCopyObject().(client.Object)
+				o.SetResourceVersion("")
+				all = append(all, o)
+			}
+		}
+		return withStackGres(&writes, all...)
+	}
+	wants := func(from string, time *metav1.Time) promotionContent {
+		_, db := databaseAtWork()
+		db.Spec.RestoreFrom, db.Spec.RestoreTime = from, time
+		return promotionContent{{kindDatabase, db}}
+	}
+	// asks returns what a request says is given up, what else it warns of, and why it fails.
+	asks := func(c client.Client, content promotionContent) (string, []string, string) {
+		GinkgoHelper()
+		production := promotionContent{{kindDatabase, w.db}}
+		gives, err := content.givesUp(ctx, c, "bank-pay", production)
+		Expect(err).NotTo(HaveOccurred())
+		_, warns, err := content.restorePoints(ctx, c, "bank-pay", production)
+		Expect(err).NotTo(HaveOccurred())
+		problem, err := content.cantRestore(ctx, c, "bank-pay", production)
+		Expect(err).NotTo(HaveOccurred())
+		return gives["main"].says, warns, problem
+	}
+	// approves copies content into production, with what the approvers saw.
+	approves := func(c client.Client, content promotionContent, saw ...string) {
+		GinkgoHelper()
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-2"}}
+		pr.Status.Content = &choristerv1alpha1.PromotionContent{Warnings: saw}
+		Expect(content.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })).To(Succeed())
+	}
+	log := audit.NewMemoryLogger()
+	round := func(c client.Client) error {
+		GinkgoHelper()
+		db := &choristerv1alpha1.ChoDatabase{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), db)).To(Succeed())
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.app), app)).To(Succeed())
+		r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
+		plan := &backupPlan{app: app, storage: "pay-main"}
+		all := &choristerv1alpha1.ChoClusterList{}
+		Expect(c.List(ctx, all)).To(Succeed())
+		plan.bucket = all.Items[0].Spec.DatabaseBackups
+		Expect(plan.readKey(ctx, c)).To(Succeed())
+		return r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", plan)
+	}
+	claims := func(c client.Client) (names []string) {
+		GinkgoHelper()
+		list := &corev1.PersistentVolumeClaimList{}
+		Expect(c.List(ctx, list)).To(Succeed())
+		for _, one := range list.Items {
+			names = append(names, one.Name)
+		}
+		return names
+	}
+	// begins returns the UID of the SGCluster and the SGBackup that it begins with.
+	begins := func(c client.Client) (string, string) {
+		GinkgoHelper()
+		cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"})
+		Expect(err).NotTo(HaveOccurred())
+		if cluster == nil {
+			return "", ""
+		}
+		name, _, _ := unstructured.NestedString(cluster.(*unstructured.Unstructured).Object, "spec", "initialData", "restore", "fromBackup", "name")
+		return string(cluster.GetUID()), name
+	}
+	BeforeEach(func() { log = audit.NewMemoryLogger() })
+
+	DescribeTable("gives its place to an approved promotion", func(from string, says, name string, details map[string]string) {
+		c := starts()
+		content := wants(from, nil)
+		gives, warns, problem := asks(c, content)
+		Expect(problem).To(BeEmpty())
+		Expect(warns).To(BeEmpty())
+		Expect(gives).To(HavePrefix("ChoDatabase main begins again " + says + ". "))
+		Expect(gives).To(And(ContainSubstring("never began"), ContainSubstring("SGCluster pay-main"), ContainSubstring("volume claim data-0"), ContainSubstring("volume pv-0"),
+			ContainSubstring("pay-main-from-2026-12-25-04-24-21-at-2026-12-26-09-00-00")))
+
+		By("and never without one")
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
+
+		approves(c, content, gives)
+		Expect(c.Create(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}})).To(Succeed())
+		Expect(round(c)).To(MatchError(ContainSubstring("as soon as what is left of it is deleted")))
+		uid, _ := begins(c)
+		Expect(uid).To(BeEmpty())
+		Expect(claims(c)).To(ConsistOf("data-0"), "its StatefulSet would make a new one")
+		Expect(c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}})).To(Succeed())
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		Expect(claims(c)).To(BeEmpty())
+		Expect(round(c)).To(Succeed())
+		uid, with := begins(c)
+		Expect(uid).NotTo(Equal("c1"))
+		Expect(with).To(Equal(name))
+		want := And(HaveKeyWithValue("request", "pay-2"), HaveKeyWithValue("givenUp",
+			And(ContainSubstring("never began"), ContainSubstring("SGCluster pay-main"), ContainSubstring("volume claim data-0"), ContainSubstring("volume pv-0"))))
+		for key, value := range details {
+			want = And(want, HaveKeyWithValue(key, value))
+		}
+		Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseBeginsAgain"), HaveField("Domain", "pay"), HaveField("Details", want))))
+
+		By("and what it has then stays")
+		next := w.claim.DeepCopy()
+		next.Name, next.UID, next.ResourceVersion = "data-next", "u9", ""
+		Expect(c.Create(ctx, next)).To(Succeed())
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-next"))
+		Expect(log.GetEvents()).To(HaveLen(1))
+	},
+		Entry("without the time", unbornFrom, "with the backup "+unbornFrom, "pay-main-from-2026-12-25-04-24-21", map[string]string{"backup": unbornFrom}),
+		Entry("with another path", unbornOther, "with the backup "+unbornOther, "pay-main-from-2026-12-24-04-24-21", map[string]string{"backup": unbornOther}),
+		Entry("without a backup", "", "empty, without a backup", "", map[string]string{"begins": "empty"}),
+	)
+
+	It("gives its place after a wrong path too, while it tries once more", func() {
+		w.db.Spec.RestoreTime = nil
+		Expect(unstructured.SetNestedField(w.cluster.Object, restoredName(w.db), "spec", "initialData", "restore", "fromBackup", "name")).To(Succeed())
+		w.config.Annotations["initialize"] = "" // Patroni holds the place with that while it tries.
+		w.pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at("10:06:00")}}
+		gives, _, problem := asks(starts(), wants(unbornOther, nil))
+		Expect(problem).To(BeEmpty())
+		Expect(gives).To(ContainSubstring("never began"))
+	})
+
+	// Each is one sign that it ran, or that nobody can tell. All others say that it never began.
+	doubts := func(entry func(what, why string, change func())) {
+		entry("chorister saw it run", "has data in production", func() {
+			w.db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: unbornFrom, Time: w.db.Spec.RestoreTime.DeepCopy(), At: at("10:03:00")}
+		})
+		entry("it has a backup of its own", "it has a backup of its own", func() {
+			w.db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: "s3://safe/" + unbornFolder, StartedAt: at("10:03:00")}
+		})
+		entry("it had a backup of its own", "it has a backup of its own", func() {
+			w.db.Status.LostBackup = &choristerv1alpha1.DatabaseBackup{Path: "s3://safe/" + unbornFolder, StartedAt: at("10:03:00")}
+		})
+		entry("changes of it are in the bucket", "it has a backup of its own", func() {
+			w.db.Status.Changes = &choristerv1alpha1.SavedChanges{Until: at("10:03:00")}
+		})
+		entry("another domain can log in", "another domain could log in", func() {
+			w.db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Admitted: true}}
+		})
+		entry("the application has it on record as one that ran", "ran since", func() {
+			since := at("10:03:00")
+			w.app.Status.Databases = map[string]choristerv1alpha1.DatabaseState{"pay/main": {UID: "d", PrimarySince: &since}}
+		})
+		entry("Patroni wrote down which system it is", "Patroni has it as one that ran", func() { w.config.Annotations["initialize"] = "7588437711498739716" })
+		entry("an instance took over once", "Patroni has it as one that ran", func() { w.config.Annotations["history"] = `[[1,83886240,"no recovery target specified"]]` })
+		for _, sign := range []string{"leader", "acquireTime", "renewTime", "transitions", "optime"} {
+			entry("Patroni noted "+sign+" of a primary instance", "Patroni has it as one that ran", func() { w.leader.Annotations = map[string]string{sign: "0"} })
+		}
+		entry("Patroni's note is gone", "Patroni's note", func() { w.config = nil })
+		entry("Patroni's note was made again after the last try", "hasn't tried to start it since", func() { w.config.CreationTimestamp = at("10:05:01") })
+		entry("it begins for the first time", "hasn't tried to start it since", func() {
+			w.pod.Status.ContainerStatuses[0] = corev1.ContainerStatus{Name: "patroni", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at("10:02:00")}}}
+		})
+		entry("only another container ended", "hasn't tried to start it since", func() { w.pod.Status.ContainerStatuses[0].Name = "envoy" })
+		entry("it has no pod", "hasn't tried to start it since", func() { w.pod = nil })
+		entry("its pod is ready", "is ready", func() { w.pod.Status.ContainerStatuses[0].Ready = true })
+		entry("StackGres ran a script in it", "StackGres ran a script in it", func() {
+			Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"id": int64(1), "scripts": []any{map[string]any{"id": int64(0), "version": int64(0)}}}},
+				"status", "managedSql", "scripts")).To(Succeed())
+		})
+		entry("its volume claim is older than it", "volume claim data-0 is older", func() { w.claim.CreationTimestamp = at("10:01:14") })
+		entry("one of two volume claims is older", "volume claim data-1 is older", func() {
+			old := w.claim.DeepCopy()
+			old.Name, old.UID, old.CreationTimestamp = "data-1", "u2", at("09:00:00")
+			w.more = append(w.more, old)
+		})
+		entry("its volume was there before the claim", "volume pv-0 was there before", func() { w.volume.CreationTimestamp = at("10:01:19") })
+		entry("nobody knows its volume", "volume of claim data-0", func() { w.volume = nil })
+		entry("its claim has no volume yet", "volume of claim data-0", func() { w.claim.Spec.VolumeName = "" })
+		entry("it sent changes to the bucket", "files in the bucket", func() { w.files = []string{unbornFolder + "/wal_005/00000002.history.lz4"} })
+		entry("nobody knows its folder in the bucket", "which folder", func() { unstructured.RemoveNestedField(w.cluster.Object, "status", "backupPaths") })
+		entry("the bucket doesn't answer", "can't look into the bucket", func() { w.away = true })
+		entry("it didn't begin with a backup", "has data in production", func() { unstructured.RemoveNestedField(w.cluster.Object, "spec", "initialData") })
+	}
+
+	Describe("keeps its place when chorister can't be sure:", func() {
+		doubts(func(what, why string, change func()) {
+			It(what, func() {
+				change()
+				c := starts()
+				for _, from := range []string{unbornFrom, unbornOther} {
+					gives, _, problem := asks(c, wants(from, nil))
+					Expect(gives).To(BeEmpty())
+					Expect(problem).To(ContainSubstring(why))
+				}
+				gives, warns, problem := asks(c, wants("", nil))
+				Expect([]string{gives, problem}).To(HaveEach(BeEmpty()), "it goes on as it is")
+				if why == "has data in production" {
+					Expect(warns).To(BeEmpty())
+				} else {
+					Expect(warns).To(ConsistOf(And(ContainSubstring("goes on"), ContainSubstring(why))))
+				}
+			})
+		})
+	})
+
+	Describe("isn't deleted if that comes up after the approval:", func() {
+		doubts(func(what, _ string, change func()) {
+			It(what, func() {
+				for _, from := range []string{unbornOther, ""} {
+					w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = from, nil
+					w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+					if from == unbornOther {
+						change()
+					}
+					c := starts()
+					before := claims(c)
+					Expect(round(c)).To(Succeed())
+					Expect(claims(c)).To(Equal(before))
+					uid, _ := begins(c)
+					Expect(uid).To(Equal("c1"))
+					Expect(log.GetEvents()).To(BeEmpty())
+				}
+			})
+		})
+	})
+
+	It("isn't deleted when it isn't what the approvers gave up", func() {
+		for _, gave := range []string{"pay-2 u1", "pay-2 c1", "pay-2 u2 c2"} {
+			w.db.Annotations = map[string]string{givesUpAnnotation: gave}
+			w.db.Spec.RestoreTime = nil
+			c := starts()
+			Expect(round(c)).To(Succeed())
+			Expect(claims(c)).To(ConsistOf("data-0"))
+			Expect(log.GetEvents()).To(BeEmpty())
+			db := &choristerv1alpha1.ChoDatabase{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), db)).To(Succeed())
+			Expect(db.Annotations).To(BeEmpty(), "what comes later needs another approval")
+		}
+	})
+
+	It("keeps its volume if somebody else deletes its SGCluster after the approval, because nobody can look then", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+		w.db.Spec.RestoreTime, w.cluster = nil, nil
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
+	})
+
+	It("keeps its volume if its last try succeeded after all while chorister deleted it, and waits while the bucket can't say so", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+		w.db.Spec.RestoreTime = nil
+		c := starts()
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		w.away = true
+		Expect(round(c)).To(MatchError(ContainSubstring("can't look into the bucket")))
+		Expect(claims(c)).To(ConsistOf("data-0"))
+		w.away, w.files = false, []string{unbornFolder + "/wal_005/00000002.history.lz4"}
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
+		_, with := begins(c)
+		Expect(with).To(BeEmpty(), "it goes on with what is on its volume")
+	})
+
+	It("keeps its place while the bucket is away after the approval, and gives it when that is back", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+		w.db.Spec.RestoreTime, w.away = nil, true
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+		ready := metav1.Condition{Status: metav1.ConditionFalse, Message: "Doesn't run"}
+		Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, w.db, &backupPlan{app: w.app}, false, &ready)).To(Succeed())
+		Expect(ready.Message).To(And(ContainSubstring("can't look into the bucket"), ContainSubstring("chorister looks again")))
+		w.away = false
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+	})
+
+	It("loses the approval with a later promotion whose approvers don't see it", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreTime = nil
+		c := starts()
+		approves(c, wants("", nil))
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
+		uid, _ := begins(c)
+		Expect(uid).To(Equal("c1"))
+	})
+
+	It("doesn't begin empty on an approval to begin again with a backup, when its machine is gone", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		w.volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+		w.volume.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"m2"}}}}}}}
+		w.config.Annotations["initialize"] = "7588437711498739716"
+		w.more = []client.Object{&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "m1", Labels: map[string]string{corev1.LabelHostname: "m1"}}}}
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
+	})
+
+	It("is one that never began too if it ran before its data was lost", func() {
+		w.db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: unbornOther}
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u0 c0"}
+		w.cluster, w.claim, w.volume, w.db.Spec.RestoreTime = nil, nil, nil, nil
+		before := at("09:00:00")
+		w.app.Status.Databases = map[string]choristerv1alpha1.DatabaseState{"pay/main": {UID: "d", PrimarySince: &before}}
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+		Expect(w.db.Status.Restored).To(BeNil(), "that was the one before")
+		uid, _ := begins(c)
+		Expect(uid).NotTo(Equal("c1"))
+	})
+
+	It("needs nothing when a promotion wants what it tries already", func() {
+		time := w.db.Spec.RestoreTime.DeepCopy()
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		gives, warns, problem := asks(starts(), wants(unbornFrom, time))
+		Expect(gives).To(BeEmpty())
+		Expect(warns).To(BeEmpty())
+		Expect(problem).To(BeEmpty())
+	})
+
+	It("still tries with the one before when chorister wasn't sure after the approval, and says so", func() {
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = unbornOther, nil
+		c := starts()
+		ready := metav1.Condition{Status: metav1.ConditionFalse, Message: "Doesn't run"}
+		Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, w.db, &backupPlan{app: w.app}, false, &ready)).To(Succeed())
+		Expect(ready.Message).To(And(ContainSubstring("goes on to begin with SGBackup pay-main-from-2026-12-25"), ContainSubstring("ask for the promotion again")))
+		gives, _, problem := asks(c, wants(unbornOther, nil))
+		Expect(problem).To(BeEmpty())
+		Expect(gives).To(ContainSubstring("never began"))
+	})
+
+	It("says how to get out of it", func() {
+		c := starts()
+		ready := metav1.Condition{Status: metav1.ConditionFalse, Message: "Doesn't run"}
+		Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, w.db, &backupPlan{app: w.app}, false, &ready)).To(Succeed())
+		Expect(ready.Message).To(And(ContainSubstring("kubectl logs"), ContainSubstring("--previous"), ContainSubstring("promote it with another spec.restoreFrom or spec.restoreTime, or without")))
+		Expect(ready.Message).NotTo(ContainSubstring("archived"))
+		w.db.Spec.RestoreTime = nil
+		Expect(unstructured.SetNestedField(w.cluster.Object, restoredName(w.db), "spec", "initialData", "restore", "fromBackup", "name")).To(Succeed())
+		c, ready.Message = starts(), ""
+		Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, w.db, &backupPlan{app: w.app}, false, &ready)).To(Succeed())
+		Expect(ready.Message).To(ContainSubstring("promote it with another spec.restoreFrom or spec.restoreTime, or without"))
+	})
+})

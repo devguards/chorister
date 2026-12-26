@@ -566,6 +566,10 @@ means:
     there again, later ones not, with a later backup in the same folder and with the bucket away during the request and the approval. The audit log then has the time, but not
     which backup it was. A time without a change after it: PostgreSQL ends with that error again and again, and Patroni leaves `data.failed` and no `initialize`
     note. Not tried: `ha`, and a machine that was lost.
+  - **One that never began:** after a wrong path or time, another approved promotion with another `spec.restoreFrom` or `spec.restoreTime`, or without, takes its place, and
+    chorister deletes it with its volume claims. It does so only if nothing says that it ever ran: not chorister's own status and record, not the notes of Patroni and
+    StackGres, not its folder in the bucket, not the age of its volumes, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
+    it deletes. `DatabaseBeginsAgain` names what was deleted. In tests, with the notes that a cluster had after a wrong time. Not tried on a cluster.
   - **A few rows, while it runs:** chorister does nothing for that. What an administrator can do is in docs/restore-a-database.md, tried on the same day.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace

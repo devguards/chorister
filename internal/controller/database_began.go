@@ -1,0 +1,286 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/bucket"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+// unborn is what there is of a database in production that was to begin with a backup, and that chorister never saw run.
+type unborn struct {
+	// with is the SGBackup that it was to begin with.
+	with string
+	// folder is where its files are in the bucket.
+	folder string
+	// claims are its volume claims, if chorister is sure that nothing ever ran in it.
+	claims []corev1.PersistentVolumeClaim
+	// doubt says why chorister can't be sure, or is empty. Then it deletes nothing.
+	doubt string
+	// unread says that the doubt is only about the bucket, which doesn't answer now.
+	unread bool
+}
+
+// begunMark begins what is in givesUpAnnotation, with its folder in the bucket, once chorister deletes a database that never began. What the cluster
+// has of that goes with its SGCluster. Only the bucket can still say before the volume claims follow whether its last try succeeded after all.
+const begunMark = "never-began="
+
+// markOf returns the folder in begunMark, or nothing.
+func markOf(obj client.Object) string {
+	for _, field := range strings.Fields(obj.GetAnnotations()[givesUpAnnotation]) {
+		if folder, ok := strings.CutPrefix(field, begunMark); ok {
+			return folder
+		}
+	}
+	return ""
+}
+
+// beginningOf returns the SGBackup that an SGCluster was to begin with, or nothing.
+func beginningOf(cluster client.Object) string {
+	if cluster == nil {
+		return ""
+	}
+	name, _, _ := unstructured.NestedString(cluster.(*unstructured.Unstructured).Object, "spec", "initialData", "restore", "fromBackup", "name")
+	return name
+}
+
+// wantedBeginning is what beginningOf has to return for db.
+func wantedBeginning(db *choristerv1alpha1.ChoDatabase) string {
+	if db.Spec.RestoreFrom == "" {
+		return ""
+	}
+	return restoredName(db)
+}
+
+// neverBegan looks whether anything ever ran in db, a database in production, or returns nil if it is no question: it didn't begin with a
+// backup, or chorister saw it run with that.
+//
+// Patroni (4.0.6, ha.py) writes the system that it runs into "initialize" on the Endpoints <cluster>-config before PostgreSQL takes
+// a login from anywhere else, and never takes it away again. While it tries, "initialize" is there and empty, and after a try that failed it is gone. If
+// somebody deleted those Endpoints, StackGres makes them again without it, but Patroni writes it back as soon as it starts and finds data. So only a
+// try that began after they were made says something. All else that would show that it ran has to be missing too, and its volumes have to be
+// as new as the database: it takes one sign to keep it, and all of them to delete it.
+func neverBegan(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (*unborn, error) {
+	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
+	cluster, err := clusterNow(ctx, c, key)
+	if err != nil || cluster == nil || cluster.GetDeletionTimestamp() != nil {
+		return nil, err
+	}
+	left := &unborn{with: beginningOf(cluster)}
+	if left.with == "" || db.Status.Restored != nil {
+		return nil, nil
+	}
+	if left.doubt, err = ranOnce(ctx, c, db, cluster.(*unstructured.Unstructured)); err != nil || left.doubt != "" {
+		return left, err
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := (liveReader{c}).List(ctx, claims, client.InNamespace(db.Namespace), client.MatchingLabels{"stackgres.io/cluster-name": key.Name}); err != nil {
+		return nil, fmt.Errorf("look for volumes of %s: %w", key.Name, err)
+	}
+	if left.doubt, err = olderData(ctx, c, cluster, claims.Items); err != nil || left.doubt != "" {
+		return left, err
+	}
+	if left.doubt, err = noTry(ctx, c, key, claims.Items); err != nil || left.doubt != "" {
+		return left, err
+	}
+	// Last, because it can take long.
+	if folders, _, _ := unstructured.NestedStringSlice(cluster.(*unstructured.Unstructured).Object, "status", "backupPaths"); len(folders) == 1 {
+		left.folder = strings.Trim(folders[0], "/")
+	}
+	if left.doubt, left.unread, err = sentFiles(ctx, c, left.folder); err != nil || left.doubt != "" {
+		return left, err
+	}
+	left.claims = claims.Items
+	return left, nil
+}
+
+// ranOnce says what chorister and StackGres noted of db that only one that ran can have, or nothing.
+func ranOnce(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, cluster *unstructured.Unstructured) (string, error) {
+	if db.Status.LastBackup != nil || db.Status.LostBackup != nil || db.Status.Changes != nil {
+		return "it has a backup of its own", nil
+	}
+	if slices.ContainsFunc(db.Status.Consumers, func(one choristerv1alpha1.DatabaseConsumer) bool { return one.Admitted }) {
+		return "another domain could log in", nil
+	}
+	namespace := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: db.Namespace}, namespace); err != nil {
+		return "", err
+	}
+	app, _, err := promotedInto(ctx, c, namespace)
+	if err != nil {
+		return "", err
+	}
+	if app != nil {
+		// That can also be from before its data was lost, and it was to begin again.
+		was, known := app.Status.Databases[db.Spec.Domain+"/"+db.Name]
+		if made := cluster.GetCreationTimestamp(); known && was.UID == string(db.UID) && (was.PrimarySince == nil || !was.PrimarySince.Before(&made)) {
+			return "the application has on record that it ran since", nil
+		}
+	}
+	state := &sgClusterState{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(cluster.Object, state); err != nil {
+		return "", fmt.Errorf("read SGCluster %s: %w", cluster.GetName(), err)
+	}
+	for _, ran := range state.Status.ManagedSQL.Scripts {
+		for _, one := range ran.Scripts {
+			if one.Version != nil {
+				return "StackGres ran a script in it", nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// olderData says which of claims can have data from before cluster was made, or nothing.
+func olderData(ctx context.Context, c client.Client, cluster client.Object, claims []corev1.PersistentVolumeClaim) (string, error) {
+	since := cluster.GetCreationTimestamp()
+	for i := range claims {
+		claim, volume := &claims[i], &corev1.PersistentVolume{}
+		if claim.CreationTimestamp.Before(&since) {
+			return "volume claim " + claim.Name + " is older than its SGCluster", nil
+		}
+		if claim.Spec.VolumeName == "" {
+			return "Kubernetes hasn't found the volume of claim " + claim.Name + " yet", nil
+		}
+		if err := liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume); errors.IsNotFound(err) {
+			return "Kubernetes doesn't know the volume of claim " + claim.Name, nil
+		} else if err != nil {
+			return "", err
+		}
+		if volume.CreationTimestamp.Before(&claim.CreationTimestamp) {
+			return "volume " + volume.Name + " was there before claim " + claim.Name + ", so it can have older data", nil
+		}
+	}
+	return "", nil
+}
+
+// noTry says why Patroni's notes and the pods don't show that a try to start the SGCluster key with its backup failed, and that none succeeded, or nothing.
+func noTry(ctx context.Context, c client.Client, key client.ObjectKey, claims []corev1.PersistentVolumeClaim) (string, error) {
+	leader, err := primaryNote(ctx, c, key)
+	if err != nil {
+		return "", err
+	}
+	const ran = "Patroni has it as one that ran"
+	for _, sign := range []string{"leader", "acquireTime", "renewTime", "transitions", "optime"} {
+		if _, there := leader[sign]; there {
+			return ran, nil
+		}
+	}
+	notes := &corev1.Endpoints{} //nolint:staticcheck // Patroni writes it.
+	if err := liveGet(ctx, c, client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-config"}, notes); errors.IsNotFound(err) {
+		return "Patroni's note about it, Endpoints " + key.Name + "-config, isn't there", nil
+	} else if err != nil {
+		return "", err
+	}
+	if notes.Annotations["initialize"] != "" || notes.Annotations["history"] != "" {
+		return ran, nil
+	}
+	pods := &corev1.PodList{}
+	if err := (liveReader{c}).List(ctx, pods, client.InNamespace(key.Namespace)); err != nil {
+		return "", fmt.Errorf("look for pods of %s: %w", key.Name, err)
+	}
+	failed := false
+	for i := range pods.Items {
+		if !slices.ContainsFunc(claims, func(claim corev1.PersistentVolumeClaim) bool { return hasClaim(&pods.Items[i], claim.Name) }) {
+			continue
+		}
+		for _, container := range pods.Items[i].Status.ContainerStatuses {
+			if container.Name != "patroni" {
+				continue
+			}
+			if container.Ready {
+				return "its pod " + pods.Items[i].Name + " is ready", nil
+			}
+			for _, state := range []corev1.ContainerState{container.State, container.LastTerminationState} {
+				failed = failed || state.Terminated != nil && !state.Terminated.StartedAt.Before(&notes.CreationTimestamp)
+			}
+		}
+	}
+	if !failed {
+		return fmt.Sprintf("Patroni hasn't tried to start it since %s and failed. That can take a while with a big backup", notes.CreationTimestamp.UTC().Format(time.RFC3339)), nil
+	}
+	return "", nil
+}
+
+// sentFiles says that the bucket has files that the database with this folder sent there, or why nobody knows, or nothing. A database sends
+// some as soon as it begins, and each has a folder of its own there.
+func sentFiles(ctx context.Context, c client.Client, folder string) (doubt string, unread bool, err error) {
+	in, err := compiler.DatabaseBucket(ctx, c)
+	if err != nil {
+		return "", false, err
+	}
+	if in == nil || folder == "" {
+		return "nobody knows which folder in the bucket is its own", false, nil
+	}
+	const cant = "chorister can't look into the bucket whether it has files of it: "
+	plan := &backupPlan{bucket: in}
+	if err := plan.readKey(ctx, c); err != nil {
+		return "", false, err
+	}
+	where, err := plan.where()
+	if err != nil {
+		return cant + plan.problem, true, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, changesTimeout)
+	defer cancel()
+	sent := false
+	if err := where.Each(ctx, folder+"/", "", func(bucket.File) bool {
+		sent = true
+		return false
+	}); err != nil {
+		return cant + redact.Text(err.Error()), true, nil
+	}
+	if sent {
+		return "it has files in the bucket, in " + folder, false, nil
+	}
+	return "", false, nil
+}
+
+// says names all that is deleted of it.
+func (left *unborn) says(cluster string) string {
+	names := make([]string, 0, len(left.claims))
+	for _, claim := range left.claims {
+		names = append(names, fmt.Sprintf(", volume claim %s (volume %s)", claim.Name, claim.Spec.VolumeName))
+	}
+	text := "SGCluster " + cluster + strings.Join(names, "") + ". It never began"
+	if left.with != "" {
+		text += ": it was to begin with SGBackup " + left.with + ", and nothing ever ran in it"
+	}
+	return text
+}
+
+// beginsAs says how a database begins in place of one that never did.
+func beginsAs(db *choristerv1alpha1.ChoDatabase) string {
+	if db.Spec.RestoreFrom == "" {
+		return "empty, without a backup"
+	}
+	return "with the backup " + db.Spec.RestoreFrom + asOf(db.Spec.RestoreTime)
+}

@@ -562,6 +562,11 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		// Only what the approvers saw. The rest stays, also if the machine went just now.
 		if one, ok := gives[r.object.GetName()]; ok && r.kind == kindDatabase && pr.Status.Content != nil && slices.Contains(pr.Status.Content.Warnings, one.says) {
 			obj.SetAnnotations(map[string]string{givesUpAnnotation: pr.Name + " " + strings.Join(one.uids, " ")})
+		} else if r.kind == kindDatabase && markOf(obj) == "" {
+			// An earlier approval was for the spec before. If chorister deletes already, it has to finish.
+			noted := maps.Clone(obj.GetAnnotations())
+			delete(noted, givesUpAnnotation)
+			obj.SetAnnotations(noted)
 		}
 		if apierrors.IsNotFound(err) {
 			obj.SetNamespace(namespace)
