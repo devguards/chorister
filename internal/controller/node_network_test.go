@@ -62,7 +62,8 @@ var _ = Describe("Pods on the network of their node", func() {
 					Expect(e.Actor).To(Equal(auditActorUnknown))
 					text := strings.ReplaceAll(workload, namespace+"/", "")
 					if e.Action == actionNodePodsFound {
-						Expect(e.Details).To(And(HaveKey("since"), HaveKeyWithValue("account", "default")))
+						Expect(e.Details).To(And(HaveKey("since"), HaveKeyWithValue("account", "default"),
+							HaveKeyWithValue("runs", And(HavePrefix("["), ContainSubstring(`"hostNetwork":true`), ContainSubstring(e.Details["image"])))))
 						text += fmt.Sprintf(" runs %s on %s", e.Details["image"], e.Details["nodes"])
 						if e.Details["changed"] != "" {
 							text += ", changed"

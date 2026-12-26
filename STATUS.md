@@ -465,7 +465,7 @@ means:
   tell what somebody changed before. If StackGres has a new version, chorister takes the new content for right after one report.
   A pod on the network of its node reaches every pod there, whatever the policies say. chorister doesn't refuse those,
   because every cluster has some: `chorister admin access` and the evidence list them (part 1 has how many, and which are new in the period), and the ChoCluster puts each new one on record
-  (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, not for each pod or node.
+  (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, not for each pod or node, and with what they run and may do.
   It is forgotten a day after its last pod went (`NodeNetworkPodsGone`).
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -153,15 +154,22 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 		known[key], workloads[workload] = true, true
 		facts = append(facts, nodePodsFact+gone+" "+key)
 	}
-	for _, key := range slices.Sorted(maps.Keys(there)) {
-		if known[key] || len(events) >= maxNodePodEvents {
-			continue
-		}
+	fresh := slices.DeleteFunc(slices.Sorted(maps.Keys(there)), func(key string) bool { return known[key] })
+	fresh = fresh[:min(len(fresh), max(maxNodePodEvents-len(events), 0))]
+	for _, key := range fresh {
 		found := there[key]
 		details := map[string]string{"workload": found.workload, actorUnknownDetail: actorNotSeenReason,
 			"nodes": redact.Join(slices.Sorted(maps.Keys(found.nodes)), ", ")}
 		for name, value := range found.object("").Object["spec"].(map[string]any) {
-			if text := value.(string); text != "" {
+			text, isText := value.(string)
+			if !isText { // what the pods run and may do, as in the events about pods that no component explains
+				data, err := json.Marshal(redact.Runs(value))
+				if err != nil {
+					return fmt.Errorf("write down %s of %s: %w", name, found.workload, err)
+				}
+				text = cutTo(string(data), min(max(roomForFound(cluster)/len(fresh), leastFound), maxFound))
+			}
+			if text != "" {
 				details[name] = text
 			}
 		}
