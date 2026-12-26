@@ -341,6 +341,50 @@ func TestRejectionByHandDoesntCount(t *testing.T) {
 	o.wantOpen(false)
 }
 
+// An approver can't know which kind a name is. chorister does, and nothing opens on the wrong port.
+func TestTheRequestSaysWhatCantOpen(t *testing.T) {
+	at := func(name, namespace string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: namespace}
+	}
+	bank := &choristerv1alpha1.ChoApplication{ObjectMeta: at("bank", "default"), Spec: choristerv1alpha1.ChoApplicationSpec{
+		Domains: []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"ledger"}, Port: 8080}}, {Name: "web"}},
+		Links:   []choristerv1alpha1.LinkSpec{{Name: "back", Target: "shop", TargetDomain: "db", Port: 5555, Consumers: []string{"web"}}}}}
+	const (
+		says    = "This opens nothing as it is, also once it is approved: "
+		link    = says + `link "pay" of application shop: it uses port 8080 but "api" supplies ChoDatabase "ledger" on port 5432.`
+		consume = says + `domain "web" consumes "db" service "main", which is a ChoCache, on port 5555: that kind is supplied on port 6379 only.`
+		back    = says + `link "back" of application bank: it uses port 5555 but "db" supplies ChoCache "main" on port 6379.`
+	)
+	o := newOpeningsTest(t)
+	remarks := func() string {
+		o.settle()
+		return o.waiting().Status.Remarks
+	}
+	o.must(o.Create(o.Context(), bank))
+	if got := remarks(); strings.Contains(got, says) {
+		t.Errorf("nobody knows yet what ledger is: %s", got)
+	}
+	o.must(o.Create(o.Context(), &choristerv1alpha1.ChoDatabase{ObjectMeta: at("ledger", "bank-api")}))
+	o.must(o.Create(o.Context(), &choristerv1alpha1.ChoCache{ObjectMeta: at("main", "shop-db-sandbox-ann")}))
+	if got := remarks(); !strings.Contains(got, link) {
+		t.Errorf("no word about the link: %s", got)
+	}
+	o.edit("ann", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+		spec.Domains[0].Consumes = []choristerv1alpha1.ConsumeRef{{Domain: "db", Services: []string{"main"}, Port: 5555}}
+		spec.Domains = append(spec.Domains, choristerv1alpha1.DomainSpec{Name: "db", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"main"}, Port: 5555}})
+	})
+	if got := remarks(); !strings.Contains(got, link) || !strings.Contains(got, consume) || strings.Contains(got, back) {
+		t.Errorf("says %s", got)
+	}
+	o.edit("ann", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+		spec.Links = nil
+		spec.Domains[1].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "bank", Domain: "web"}}
+	})
+	if got := remarks(); strings.Contains(got, link) || !strings.Contains(got, back) {
+		t.Errorf("says %s", got)
+	}
+}
+
 // A condition holds less than what an application can open at once. What people have to do about it stands before that.
 func TestALongRequestSaysFirstWhatToDo(t *testing.T) {
 	o := newOpeningsTest(t)

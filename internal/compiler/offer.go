@@ -107,6 +107,89 @@ func (d Databases) offer(application string, domain *choristerv1alpha1.DomainSpe
 	return "", wrongPort, true
 }
 
+// WrongPorts says which consumes of app can't open as they are, because what they name is there and has
+// another port. ResolvePaths says that too, among what changes by itself once more is there.
+func WrongPorts(app *choristerv1alpha1.ChoApplication, databases Databases) []string {
+	var problems []string
+	for _, domain := range app.Spec.Domains {
+		for _, consume := range domain.Consumes {
+			i := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == consume.Domain && d.Supplies != nil })
+			if i < 0 {
+				continue
+			}
+			for _, service := range consume.Services {
+				if !slices.Contains(app.Spec.Domains[i].Supplies.Services, service) {
+					continue
+				}
+				if _, problem, otherPort := databases.offer(app.Name, &app.Spec.Domains[i], service, consume.Port); otherPort {
+					problems = append(problems, fmt.Sprintf("domain %q consumes %q %s", domain.Name, consume.Domain, problem))
+				}
+			}
+		}
+	}
+	slices.Sort(problems)
+	return slices.Compact(problems)
+}
+
+// WrongLinkPort says on which ports the domain that link leads to supplies what it has, if nothing of
+// that is on the port of the link, or returns "".
+func WrongLinkPort(link choristerv1alpha1.LinkSpec, target *choristerv1alpha1.ChoApplication, databases Databases) string {
+	i := slices.IndexFunc(target.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == link.TargetDomain && d.Supplies != nil })
+	if i < 0 {
+		return ""
+	}
+	domain := &target.Spec.Domains[i]
+	stores := databases.stores(target.Name + "-" + domain.Name)
+	var others []string
+	for _, service := range suppliedServices(domain.Supplies) {
+		if _, _, otherPort := databases.offer(target.Name, domain, service, link.Port); !otherPort {
+			return ""
+		}
+		at := fmt.Sprintf("on port %d", domain.Supplies.Port)
+		if j := slices.IndexFunc(stores, func(s store) bool { return s.name == service }); j >= 0 {
+			at = fmt.Sprintf("%s %q on port %d", stores[j].kind, service, stores[j].port)
+		}
+		if !slices.Contains(others, at) {
+			others = append(others, at)
+		}
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("it uses port %d but %q supplies %s", link.Port, domain.Name, strings.Join(others, " and "))
+}
+
+// WithSandboxes is d for somebody who asks what a name will be: what isn't in production of its domain, but in a
+// sandbox of it, counts as if a promotion had brought it already.
+func (d Databases) WithSandboxes() Databases {
+	d.List, d.Caches = slices.Clone(d.List), slices.Clone(d.Caches)
+	d.Queues, d.Computes = slices.Clone(d.Queues), slices.Clone(d.Computes)
+	all := make([]client.Object, 0, len(d.List)+len(d.Caches)+len(d.Queues)+len(d.Computes))
+	for i := range d.List {
+		all = append(all, &d.List[i])
+	}
+	for i := range d.Caches {
+		all = append(all, &d.Caches[i])
+	}
+	for i := range d.Queues {
+		all = append(all, &d.Queues[i])
+	}
+	for i := range d.Computes {
+		all = append(all, &d.Computes[i])
+	}
+	there := map[client.ObjectKey]bool{}
+	for _, object := range all {
+		there[client.ObjectKeyFromObject(object)] = true
+	}
+	for _, object := range all {
+		production, _, sandbox := strings.Cut(object.GetNamespace(), "-sandbox-")
+		if sandbox && !there[client.ObjectKey{Namespace: production, Name: object.GetName()}] {
+			object.SetNamespace(production)
+		}
+	}
+	return d
+}
+
 // UnreachableSupplies names the stores that a restricted domain supplies: nobody can reach them,
 // whoever consumes them. It also names the databases that have an access, but aren't supplied.
 func UnreachableSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) []string {

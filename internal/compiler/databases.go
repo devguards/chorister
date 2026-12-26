@@ -155,6 +155,19 @@ func AddressOf(endpoint string) (BucketAddress, error) {
 // ReadDatabases returns the databases, and what else a domain can supply, in the namespaces that
 // the options say.
 func ReadDatabases(ctx context.Context, c client.Reader, opts ...client.ListOption) (Databases, error) {
+	databases, err := ReadSupplied(ctx, c, opts...)
+	if err != nil || len(databases.List) == 0 {
+		return databases, err
+	}
+	if databases.Bucket, err = bucketAddress(ctx, c); err != nil {
+		return Databases{}, err
+	}
+	databases.APIPort, err = apiServerPort(ctx, c)
+	return databases, err
+}
+
+// ReadSupplied is ReadDatabases for somebody who asks only what a domain can supply.
+func ReadSupplied(ctx context.Context, c client.Reader, opts ...client.ListOption) (Databases, error) {
 	list, caches := &choristerv1alpha1.ChoDatabaseList{}, &choristerv1alpha1.ChoCacheList{}
 	queues, computes := &choristerv1alpha1.ChoQueueList{}, &choristerv1alpha1.ChoComputeList{}
 	for what, into := range map[string]client.ObjectList{"databases": list, "caches": caches, "queues": queues, "computes": computes} {
@@ -162,16 +175,7 @@ func ReadDatabases(ctx context.Context, c client.Reader, opts ...client.ListOpti
 			return Databases{}, fmt.Errorf("read the %s: %w", what, err)
 		}
 	}
-	databases := Databases{List: list.Items, Caches: caches.Items, Queues: queues.Items, Computes: computes.Items}
-	if len(list.Items) == 0 {
-		return databases, nil
-	}
-	var err error
-	if databases.Bucket, err = bucketAddress(ctx, c); err != nil {
-		return Databases{}, err
-	}
-	databases.APIPort, err = apiServerPort(ctx, c)
-	return databases, err
+	return Databases{List: list.Items, Caches: caches.Items, Queues: queues.Items, Computes: computes.Items}, nil
 }
 
 // bucketAddress returns where the bucket is, or nil if there is none that a way can lead to:

@@ -120,6 +120,43 @@ func TestResolvePaths_Stores(t *testing.T) {
 	}
 }
 
+// What is there and has another port can never open like this. What isn't there yet may be anything.
+func TestWrongPorts(t *testing.T) {
+	for _, tt := range []struct {
+		service        string
+		port, supplies int
+		want, link     string
+	}{
+		{"main", 5555, 5555, `domain "web" consumes "auth" service "main", which is a ChoDatabase, on port 5555: that kind is supplied on port 5432 only`,
+			`it uses port 5555 but "auth" supplies ChoDatabase "main" on port 5432`},
+		{"hot", 5432, 8080, `service "hot", which is a ChoCache, on port 5432: that kind is supplied on port 6379 only`, `supplies ChoCache "hot" on port 6379`},
+		{"jobs", 8222, 8222, `service "jobs", which is a ChoQueue, on port 8222: that kind is supplied on port 4222 only`, `supplies ChoQueue "jobs" on port 4222`},
+		{"api", 5432, 8080, `on port 5432 but "auth" supplies on port 8080`, `it uses port 5432 but "auth" supplies on port 8080`},
+		{"tried", 5555, 5555, `service "tried", which is a ChoDatabase, on port 5555`, `supplies ChoDatabase "tried" on port 5432`}, // only in a sandbox
+		{"both", 5555, 5555, "", ""}, // a ChoCompute in production, and a database in a sandbox
+		{"main", 5432, 5555, "", ""},
+		{"api", 8080, 8080, "", ""},
+		{"later", 5555, 5555, "", ""},
+		{"later", 5432, 8080, "", ""},
+	} {
+		app, databases := offering(tt.service, tt.port)
+		app.Spec.Domains[1].Supplies.Services = []string{tt.service}
+		app.Spec.Domains[1].Supplies.Port = tt.supplies
+		for _, name := range []string{"tried", "both"} {
+			databases.List = append(databases.List, choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop-auth-sandbox-dana"}})
+		}
+		databases.Computes = append(databases.Computes, choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "both", Namespace: "shop-auth"}})
+		databases = databases.WithSandboxes()
+		if got := strings.Join(WrongPorts(app, databases), "; "); (got == "") != (tt.want == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s on port %d: %q, want %q", tt.service, tt.port, got, tt.want)
+		}
+		link := choristerv1alpha1.LinkSpec{Name: "l", Target: "shop", TargetDomain: "auth", Port: tt.port, Consumers: []string{"web"}}
+		if got := WrongLinkPort(link, app, databases); (got == "") != (tt.link == "") || !strings.Contains(got, tt.link) {
+			t.Errorf("a link to %s on port %d: %q, want %q", tt.service, tt.port, got, tt.link)
+		}
+	}
+}
+
 // An approver reads this. A link has every supplied service on its port, and most of them can't be there.
 func TestLinkPaths_WhatMayCome(t *testing.T) {
 	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}

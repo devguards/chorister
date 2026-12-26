@@ -17,6 +17,7 @@ limitations under the License.
 package compiler
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -263,7 +264,7 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	case len(closed) > 0:
 		return strings.Join(closed, ", ")
 	}
-	return fmt.Sprintf("it uses port %d but %q supplies on port %d", link.Port, link.TargetDomain, supplies.Port)
+	return cmp.Or(WrongLinkPort(link, target, databases), "nothing that is supplied there is on its port")
 }
 
 // LinkPaths returns what a link of app to a domain of target reaches on its port. A link names no

@@ -20,15 +20,19 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -63,7 +67,7 @@ func userCtx(user authenticationv1.UserInfo) context.Context {
 func approvalValidator(t *testing.T, memberships ...*choristerv1alpha1.ChoDomainMembership) *ChoPromotionRequestCustomValidator {
 	t.Helper()
 	s := runtime.NewScheme()
-	if err := choristerv1alpha1.AddToScheme(s); err != nil {
+	if err := errors.Join(choristerv1alpha1.AddToScheme(s), corev1.AddToScheme(s)); err != nil {
 		t.Fatal(err)
 	}
 	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "myproduct", Namespace: approvalTestNS}}
@@ -223,6 +227,58 @@ func TestApprovalWebhook_RejectsRoleWithoutMembership(t *testing.T) {
 
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), oldPR, newPR); err == nil {
 		t.Fatal("a claimed role not granted by any membership must be rejected")
+	}
+}
+
+// What is there and has another port would wait for an approval, and then open nothing.
+func TestAWayOnTheWrongPortIsRefused(t *testing.T) {
+	c := approvalValidator(t).Client
+	v := &ChoApplicationCustomValidator{Reader: c, APIReader: c}
+	at := func(name, namespace string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: namespace}
+	}
+	shop := func(service string, port int) *choristerv1alpha1.ChoApplication {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: at("shop", approvalTestNS)}
+		app.Spec.Policy.Compliance = "essential"
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pay", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"ledger", "hot", "api"}, Port: port}},
+			{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{service}, Port: port}}}}
+		return app
+	}
+	if _, err := v.ValidateCreate(t.Context(), shop("ledger", 5555)); err != nil {
+		t.Errorf("nobody knows yet what it is: %v", err)
+	}
+	bank := &choristerv1alpha1.ChoApplication{ObjectMeta: at("bank", approvalTestNS)}
+	bank.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"main"}, Port: 5555}}}
+	for _, object := range []client.Object{&choristerv1alpha1.ChoDatabase{ObjectMeta: at("ledger", "shop-pay")}, &choristerv1alpha1.ChoCache{ObjectMeta: at("hot", "shop-pay-sandbox-ann")},
+		&choristerv1alpha1.ChoDatabase{ObjectMeta: at("main", "bank-api")}, bank} {
+		if err := c.Create(t.Context(), object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for service, want := range map[string]string{
+		"ledger": `service "ledger", which is a ChoDatabase, on port 5555: that kind is supplied on port 5432 only`,
+		"hot":    `service "hot", which is a ChoCache, on port 5555: that kind is supplied on port 6379 only`,
+	} {
+		app := shop(service, 5555)
+		if _, err := v.ValidateCreate(t.Context(), app); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("says %v, want %q", err, want)
+		}
+		if _, err := v.ValidateUpdate(t.Context(), shop("api", 5555), app); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("an edit says %v, want %q", err, want)
+		}
+		more := app.DeepCopy()
+		more.Spec.Domains = append(more.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "more"})
+		if _, err := v.ValidateUpdate(t.Context(), app, more); err != nil {
+			t.Errorf("it was wrong before this edit: %v", err)
+		}
+	}
+	if _, err := v.ValidateCreate(t.Context(), shop("ledger", 5432)); err != nil {
+		t.Error(err)
+	}
+	app := shop("api", 80)
+	app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "l", Target: "bank", TargetDomain: "api", Port: 5555, Consumers: []string{"web"}}}
+	if warnings, err := v.ValidateCreate(t.Context(), app); err != nil || !slices.Contains(warnings, `link "l" opens nothing like this, also once it is approved: it uses port 5555 but "api" supplies ChoDatabase "main" on port 5432`) {
+		t.Errorf("warns %q (%v)", warnings, err)
 	}
 }
 

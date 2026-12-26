@@ -39,6 +39,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/redact"
@@ -447,7 +448,11 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	}
 	authors, known := opening.Authors(app)
 	req.Status.WrittenBy = opening.ChangedBy(app)
-	req.Status.Remarks = strings.TrimSpace(opening.Remarks(app) + " " + strings.Join(state.Remarks, " "))
+	opensNothing, err := r.opensNothing(ctx, app)
+	if err != nil {
+		return err
+	}
+	req.Status.Remarks = strings.TrimSpace(strings.Join(slices.Concat([]string{opening.Remarks(app)}, opensNothing, state.Remarks), " "))
 	if state.WaitsFor == "" {
 		rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
 		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy()),
@@ -488,6 +493,52 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		return nil
 	}
 	return r.Status().Update(ctx, req)
+}
+
+// opensNothing tells an approver which of the ways that wait can't open as they are, because what is there has another
+// port. The webhook refuses such a consumes, but what it names can have come later, and only warns about a link.
+func (r *ChoApplicationReconciler) opensNothing(ctx context.Context, app *choristerv1alpha1.ChoApplication) ([]string, error) {
+	databases, err := compiler.ReadSupplied(ctx, r.Client)
+	if err != nil {
+		return nil, err
+	}
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
+	}
+	databases = databases.WithSandboxes()
+	problems := func(app *choristerv1alpha1.ChoApplication) []string {
+		all := compiler.WrongPorts(app, databases)
+		check := func(from, to *choristerv1alpha1.ChoApplication) {
+			for _, link := range from.Spec.Links {
+				// What others want and app doesn't let in is not what is approved here.
+				if link.Target != to.Name || to == app && !slices.ContainsFunc(link.Consumers, func(consumer string) bool {
+					return agreed(app, link.TargetDomain, from.Name, consumer)
+				}) {
+					continue
+				}
+				if problem := compiler.WrongLinkPort(link, to, databases); problem != "" {
+					all = append(all, fmt.Sprintf("link %q of application %s: %s", link.Name, from.Name, problem))
+				}
+			}
+		}
+		for i := range list.Items {
+			if other := &list.Items[i]; other.Name != app.Name {
+				check(app, other)
+				check(other, app)
+			}
+		}
+		return all
+	}
+	known := problems(opening.InForce(app))
+	var remarks []string
+	for _, problem := range problems(app) {
+		if !slices.Contains(known, problem) {
+			remarks = append(remarks, "This opens nothing as it is, also once it is approved: "+problem+".")
+		}
+	}
+	slices.Sort(remarks) // The cache has no order.
+	return remarks, nil
 }
 
 // shortened fits a message into a condition.

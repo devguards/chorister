@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -196,6 +197,11 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 		return nil, err
 	}
 	allErrs = append(allErrs, unknown...)
+	links, wrong, err := v.wrongPorts(ctx, before, app)
+	if err != nil {
+		return nil, err
+	}
+	waiting, allErrs = append(waiting, links...), append(allErrs, wrong...)
 
 	known := map[string]bool{}
 	if before != nil {
@@ -306,6 +312,50 @@ func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, bef
 	}
 	slices.SortFunc(problems, func(a, b *field.Error) int { return strings.Compare(a.Field, b.Field) })
 	slices.Sort(warnings)
+	return warnings, problems, nil
+}
+
+// wrongPorts refuses to consume something on a port that it doesn't have, such as a ChoDatabase on another one
+// than 5432. Otherwise somebody would approve that, and then nothing would open. It can only tell for what is in
+// production or in a sandbox. For a link it only warns: the other application may be about to change.
+func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, field.ErrorList, error) {
+	if before != nil && equality.Semantic.DeepEqual(before.Spec.Domains, app.Spec.Domains) && equality.Semantic.DeepEqual(before.Spec.Links, app.Spec.Links) {
+		return nil, nil, nil
+	}
+	if len(app.Spec.Links) == 0 && !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return len(d.Consumes) > 0 }) {
+		return nil, nil, nil
+	}
+	databases, err := compiler.ReadSupplied(ctx, v.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	databases = databases.WithSandboxes()
+	others := &choristerv1alpha1.ChoApplicationList{}
+	if err := v.Reader.List(ctx, others, client.InNamespace(app.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	var warnings admission.Warnings
+	for _, link := range app.Spec.Links {
+		i := slices.IndexFunc(others.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == link.Target })
+		if i < 0 {
+			continue
+		}
+		if problem := compiler.WrongLinkPort(link, &others.Items[i], databases); problem != "" {
+			warnings = append(warnings, fmt.Sprintf("link %q opens nothing like this, also once it is approved: %s", link.Name, problem))
+		}
+	}
+	var known []string
+	if before != nil {
+		known = compiler.WrongPorts(before, databases)
+	}
+	// What the spec alone shows to be wrong is refused for that.
+	known = append(known, validation.ValidateConsumesSupplies(app)...)
+	var problems field.ErrorList
+	for _, problem := range compiler.WrongPorts(app, databases) {
+		if !slices.Contains(known, problem) {
+			problems = append(problems, field.Invalid(field.NewPath("spec", "domains"), nil, problem))
+		}
+	}
 	return warnings, problems, nil
 }
 

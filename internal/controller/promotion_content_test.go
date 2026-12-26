@@ -971,14 +971,15 @@ var _ = Describe("What was approved is what runs", func() {
 		}, true, ""))
 
 	DescribeTable("doesn't count a link that isn't open", func(prepare func(other *choristerv1alpha1.ChoApplication), supplies bool, want string) {
+		const ours, theirs = "api", "till"
 		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: app.Name + "-api"},
-			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}}
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: ours, Type: "nats"}}
 		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-other", Namespace: ns}, Spec: *app.Spec.DeepCopy()}
-		supplier, consumer, consumes := app, other, "till"
-		app.Spec.Domains, other.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "api"}}, []choristerv1alpha1.DomainSpec{{Name: "till"}}
+		supplier, consumer, consumes := app, other, theirs
+		app.Spec.Domains, other.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: ours}}, []choristerv1alpha1.DomainSpec{{Name: theirs}}
 		if !supplies { // The other way round: a program of the promotion uses what the other application has archived.
-			supplier, consumer, consumes = other, app, "api"
-			queue.Namespace, queue.Spec.Application, queue.Spec.Domain = other.Name+"-till", other.Name, "till"
+			supplier, consumer, consumes = other, app, ours
+			queue.Namespace, queue.Spec.Application, queue.Spec.Domain = other.Name+"-till", other.Name, theirs
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: queue.Namespace, Annotations: madeByChorister(queue.Namespace)}})).To(Succeed())
 			compute.Spec.Args = []string{"--queue=nats://jobs." + queue.Namespace + ":4222"}
 			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
