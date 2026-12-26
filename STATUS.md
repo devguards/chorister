@@ -918,6 +918,8 @@ means:
   is in it. A request for a promotion ends that: chorister first writes out what is in the sandbox by then, with who made
   it, and only then takes the checksum that people approve (`readAt` in the request and its event). So an edit before a request
   and one after it are never the same event, and a request waits while the log is down.
+  A component that is deleted before chorister has seen it, within about a second, leaves no event (seen on a cluster: of 80 ChoNetworks made and
+  deleted at once, the log had 31). Nothing of it can be promoted.
   Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
   down, the names wait on the objects and in the status of the ChoSandbox. Only the namespace
   of a sandbox that somebody deletes stays until the log has everything. In production a promotion makes
@@ -1104,7 +1106,8 @@ Status fields only claim what the controller verified:
 The API server took such values: times in small letters (`2027-01-01t00:00:00z`), with an offset like `+25:00` or a letter for the dot, and a list
 where a time belongs; a number of replicas over 2147483647; a quantity like `1e1.5`, or `1e2147483648`, with which Go is busy for hours. All schemas refuse them now, in
 the status, too. The last step of `make manifests` (`hack/crdvalues`) narrows what controller-gen writes, and `config/values_test.go` tries values on
-every field of every CRD. A time may have an offset up to 14 hours. From the year 9000 on it has to be in UTC.
+every field of every CRD. On a cluster, with chorister and its webhooks off, the API server refused a membership with small letters, with a list and with `+25:00`, and
+all objects from before the update could still be read, and changed in a dry run (2026-12-26). A time may have an offset up to 14 hours. From the year 9000 on it has to be in UTC.
 
 **No value keeps the webhooks busy.** The API server asks the webhooks that can change an object before it looks at the schema. A single request with a
 quota of `1e2147483648`, even a dry run by somebody who may edit one application, took a CPU of chorister for good: Go works out such a number digit by digit, and
