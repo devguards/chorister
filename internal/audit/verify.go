@@ -396,6 +396,9 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 		case head != nil && e.Chain == head.Chain && isReal(e.Seq) && t.known[e.Seq] != hash:
 			r.problem("conflict", "%s isn't the event %d that the cluster wrote, which is in the log too: somebody added it. It doesn't count", &entry{link: link{chained: e, filed: line.Time}}, e.Seq)
 			continue
+		case head != nil && e.Chain == head.Chain && e.Seq == 0:
+			r.problem("added", "%s is in the log, but the cluster wrote no event with that number", &entry{link: link{chained: e, filed: line.Time}})
+			continue
 		}
 		if chains[e.Chain] == nil {
 			chains[e.Chain] = map[uint64][]link{}

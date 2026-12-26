@@ -202,7 +202,7 @@ func TestVerifyChain_FindsTampering(t *testing.T) {
 		}, "foreign"},
 		"added as event 0": {func(l []lokitest.Line) []lokitest.Line {
 			return append(l, forge("prod", 0, 1, "")...)
-		}, "order"},
+		}, "added"},
 		"added without a hash, filed in the past": {func(l []lokitest.Line) []lokitest.Line {
 			return append(l, auditLine(time.Now().Add(-time.Minute),
 				`{"timestamp":"`+time.Now().Add(time.Second).Format(time.RFC3339)+`","action":"approve","actor":"ceo"}`))
@@ -792,6 +792,7 @@ func TestAutoLogger_FirstLokiAnswersLate(t *testing.T) {
 		"it doesn't follow":            {[]string{real, add(`"seq":2,"prev":"x"`)}, "order", []string{"event 1 ", "event 2 "}, 2},
 		"only what was added":          {[]string{add(`"seq":2,"prev":"x"`)}, "", []string{`event 2 ("added" on "" by "eve")`}, 1},
 		"the start of the long one":    {[]string{add(`"seq":3,"part":1,"parts":6,"prev":"x"`)}, "", []string{`event 3 ("added" on "" by "eve")`}, 0},
+		"a line without a number":      {[]string{add(`"seq":0,"prev":""`)}, "added", nil, 0},
 		"the last one that is missing": {[]string{add(`"seq":4,"part":2,"parts":6,"first":3,"prev":"x"`)}, "order", nil, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
