@@ -9,11 +9,14 @@ In one cluster no hole in the first promise is known but those that `STATUS.md` 
 Here is only what somebody would notice, the most important first. Finished lines leave this file in the commit that finishes them.
 "By reading" means that nobody has seen it on a cluster.
 
+## Decided, being built
+
+- [ ] **A link in production opens only after somebody else has approved it.** Today it needs none: whoever may edit an application declares a
+      link alone, and it opens at once. It is on record, and the evidence says so. The same goes for everything else in an application that
+      opens or widens a way, and for fewer approvals than before. Taking a link back stays free, and closes it at once.
+
 ## The owner decides
 
-- [ ] **Does a link in production need somebody's approval?** Today it needs none: whoever may edit an application declares a link alone,
-      and it opens in production at once. It is on record, and the evidence says so. Components need a promotion that somebody else approves.
-- [ ] **MIT or Apache-2.0?** `LICENSE` says MIT, the file headers say Apache-2.0.
 - [ ] **Which public host names, and who issues their certificates?** Without that there is no HTTPS, see "Internet ingress" below.
 - [ ] **May chorister run a pod as root on each node once a week?** It would see the processes and settings of the node. Without it,
       the line about kube-bench below stays open.

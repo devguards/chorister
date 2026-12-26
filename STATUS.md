@@ -1041,9 +1041,7 @@ ChoPromotionRequest only.
     reads the Secret `chorister-seal-key`, who acts as the approver (`kubectl --as`), or who
     sends the webhook a made-up question of the API server, gets its seal, and writes that into the
     request while the webhooks are off. Kubernetes doesn't tell a webhook who asks it.
-12. **License mismatch (owner decision required)**: `LICENSE` is MIT
-    (DevGuards, 2024) while all Go file headers are Apache-2.0 (2026). Pick
-    one and align.
+12. **License**: settled, Apache-2.0 (`LICENSE` and the file headers). Up to `551c68c`, `LICENSE` was MIT.
 13. **Queues and caches run without an operator**: ChoQueue and ChoCache make plain
     `nats` and `dragonfly` StatefulSets.
 14. **Pre-existing lint debt**: `make lint` reports ~130 issues (goconst,
@@ -1116,4 +1114,3 @@ ChoPromotionRequest only.
 - Input format: raw CRD YAML vs DSL (YAML/CUE) vs web-UI authoring (§1 above).
 - Monetization / first design partner: no document currently says who pays
   or who the first real user is.
-- License: MIT vs Apache-2.0 (§12 above).

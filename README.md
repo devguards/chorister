@@ -252,3 +252,7 @@ chorister uninstall --confirm
 | What each profile changes, what is checked, and which controls that supports | [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) |
 | What works today, field by field, and what was tried on a cluster | [STATUS.md](STATUS.md) |
 | Why it is built like this, and what it is meant to become | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md), [ROADMAP.md](ROADMAP.md) |
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
