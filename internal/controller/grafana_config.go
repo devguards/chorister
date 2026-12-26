@@ -177,6 +177,15 @@ func grafanaPod(image string) corev1.PodSpec {
 		{Name: "GF_PATHS_PROVISIONING", Value: grafanaConfigDir},
 		// Otherwise each start fetches the newest version of some plugins from grafana.com and runs them.
 		{Name: "GF_PLUGINS_PREINSTALL_DISABLED", Value: "true"},
+		// The same for what Grafana sends there or asks there by itself: counters of its use, new
+		// versions, news, and keys for plugins that nobody has here.
+		{Name: "GF_ANALYTICS_REPORTING_ENABLED", Value: "false"},
+		{Name: "GF_ANALYTICS_CHECK_FOR_UPDATES", Value: "false"},
+		{Name: "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES", Value: "false"},
+		{Name: "GF_NEWS_NEWS_FEED_ENABLED", Value: "false"},
+		{Name: "GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED", Value: "true"},
+		// Otherwise a hash of each person's address goes to gravatar.com, for a picture.
+		{Name: "GF_SECURITY_DISABLE_GRAVATAR", Value: "true"},
 	}
 	mountConfig(&pod, grafanaConfigMap, grafanaConfigDir)
 	for _, file := range slices.Sorted(maps.Keys(grafanaPaths)) {

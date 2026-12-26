@@ -950,6 +950,15 @@ means:
   A change of the list starts Alloy again. Tested in a cluster, also with a restricted domain: the collector gets the declared path and
   nothing else on that port, and nobody else gets it. Isolating such a domain and taking `metrics` away weren't tried there.
 - **Mimir, Alloy, Grafana**: start and answer, in fixed versions tested the same way.
+- **No program that chorister starts asks or tells its maker anything by itself**: reports of use, looks for new versions, news and pictures
+  from the internet are off in Loki, Mimir, Alloy, Grafana and Dragonfly. NATS and kube-bench have nothing of the kind, by their source code.
+  Dragonfly and Grafana, run in a network of their own, asked for version.dragonflydb.io and grafana.com before and for no name now, for as long as
+  they were watched (8 and 60 seconds). A new image fails a test until somebody has looked. What is left, because it does the work or isn't chorister's:
+  trivy fetches its list of vulnerabilities from mirror.gcr.io or ghcr.io, and each image from its registry; from a later version on it would also
+  report its use, so the test fails for another one than 0.58. The operator of StackGres fetches its list of extensions from
+  extensions.stackgres.io; that is a setting of its installation (`extensions.repositoryUrls`), which chorister doesn't make. The values of
+  Tetragon's Helm chart name nothing of the kind. In Grafana a person can still open the list of plugins, or publish a snapshot of a chart to
+  snapshots.raintank.io.
 - **Traces: not built.** They would show the way of one request through several components. Nothing sends or takes them, so
   chorister runs no program for them (it did run Tempo, which nothing could reach).
 

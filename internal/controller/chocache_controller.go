@@ -242,6 +242,9 @@ func (r *ChoCacheReconciler) dropWorkload(ctx context.Context, cache *choristerv
 	return client.IgnoreNotFound(r.Delete(ctx, old))
 }
 
+// dragonflyQuiet keeps Dragonfly from telling its maker once a day that it runs, and in which version.
+const dragonflyQuiet = "--version_check=false"
+
 func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache) error {
 	labels := cacheLabels(cache)
 	resources := cacheResources(cache)
@@ -250,6 +253,7 @@ func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, made *make
 	container := corev1.Container{
 		Name:      "dragonfly",
 		Image:     dragonflyImage,
+		Args:      []string{dragonflyQuiet},
 		Resources: resources,
 		Ports: []corev1.ContainerPort{
 			{Name: "redis", ContainerPort: 6379, Protocol: corev1.ProtocolTCP},
@@ -456,6 +460,7 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 	container := corev1.Container{
 		Name:      "dragonfly",
 		Image:     dragonflyImage,
+		Args:      []string{dragonflyQuiet},
 		Resources: resources,
 		Ports: []corev1.ContainerPort{
 			{Name: "redis", ContainerPort: 6379, Protocol: corev1.ProtocolTCP},

@@ -536,6 +536,8 @@ func mimirArgs(storage objectStorage, metricsRetention time.Duration) []string {
 		// The default, 3, refuses every write as long as there is one replica.
 		"-ingester.ring.replication-factor=1",
 		"-compactor.blocks-retention-period=" + lokiDays(metricsRetention),
+		// Otherwise it reports to its maker how it is used and how much it holds.
+		"-usage-stats.enabled=false",
 	}
 	switch storage.provider {
 	case providerAWS:
