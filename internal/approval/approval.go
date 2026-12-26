@@ -73,7 +73,7 @@ func ImagesProblem(pr *choristerv1alpha1.ChoPromotionRequest) string {
 // An org-admin membership counts for every domain of its application. Expired,
 // deprovisioned, invalid or deleted memberships never grant a role.
 // For an approval the audit log must have the latest change of the membership, and it may not be the
-// work of whoever asked, after they did: refused says so. A rejection opens nothing, so it doesn't wait for that.
+// work of whoever asked or changed the sandbox, after they did: refused says so. A rejection opens nothing, so it doesn't wait for that.
 func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) (roles []string, refused, err error) {
 	memberships, err := readableMemberships(ctx, c, pr.Namespace)
 	if err != nil {
@@ -246,13 +246,18 @@ func HasRole(roles []string, role string) bool {
 }
 
 // Independent says why approver can't approve pr, whatever their role: it takes a person, and
-// another one than whoever asked.
+// another one than those who asked or changed something in the sandbox. As for an application, it is
+// the same whatever they changed there.
 func Independent(pr *choristerv1alpha1.ChoPromotionRequest, approver string) error {
 	if opening.IsServiceAccount(approver) {
 		return fmt.Errorf("%q is a service account, and this takes a person", approver)
 	}
 	if SamePerson(pr.Spec.RequestedBy, approver) {
 		return fmt.Errorf("requester %q cannot approve their own promotion request", approver)
+	}
+	if content := pr.Status.Content; content != nil &&
+		slices.ContainsFunc(content.Editors, func(e choristerv1alpha1.ContentEditor) bool { return SamePerson(e.User, approver) }) {
+		return fmt.Errorf("%q changed sandbox %q since the last promotion from it, so somebody else has to approve", approver, pr.Spec.Sandbox)
 	}
 	return nil
 }

@@ -81,6 +81,9 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		cond.Message += ". Not checked, because chorister can't tell: " + strings.Join(unchecked, ", ")
 	}
 	if len(waiting) == 0 {
+		if err := r.forgetEditors(ctx, pr); err != nil {
+			return ctrl.Result{}, err
+		}
 		setCondition(&pr.Status.Conditions, cond)
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionCompleted, "PromotionComplete", cond.Message)
 	}

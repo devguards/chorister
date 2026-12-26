@@ -138,5 +138,12 @@ func changedBy(app *choristerv1alpha1.ChoApplication) []author {
 
 // promotedBy returns those who have a part in the promotion pr.
 func promotedBy(pr *choristerv1alpha1.ChoPromotionRequest) []author {
-	return []author{{pr.Spec.RequestedBy, "asked for this promotion", pr.CreationTimestamp.Time}}
+	var authors []author
+	if pr.Status.Content != nil {
+		for _, e := range pr.Status.Content.Editors {
+			authors = append(authors, author{e.User, fmt.Sprintf("changed sandbox %q", pr.Spec.Sandbox), e.Since.Time})
+		}
+	}
+	// Last, because whoever did both changed something before they asked.
+	return append(authors, author{pr.Spec.RequestedBy, "asked for this promotion", pr.CreationTimestamp.Time})
 }

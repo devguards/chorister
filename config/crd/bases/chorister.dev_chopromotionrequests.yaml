@@ -437,6 +437,30 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  editors:
+                    description: |-
+                      editors are those who changed or deleted something in the sandbox since the last promotion from it
+                      that was completed. They can't approve this one. "unknown" stands for whoever did while chorister's webhook was off.
+                    items:
+                      description: ContentEditor is somebody who changed what a promotion
+                        copies.
+                      properties:
+                        since:
+                          description: since is when they first did, of what isn't
+                            in production yet.
+                          format: date-time
+                          type: string
+                        user:
+                          description: user is their name for Kubernetes.
+                          type: string
+                      required:
+                      - since
+                      - user
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - user
+                    x-kubernetes-list-type: map
                   hash:
                     description: hash is the SHA-256 over kind, name, labels and spec
                       of all resources.

@@ -92,7 +92,7 @@ Somebody with an active membership in the domain, in one of the roles in `policy
 - **A service account.** It takes a person.
 - **Somebody whom the author made an approver after the change**, if the author is a person. If the author did it before the change, the approval counts, and the request says who wrote that membership. So write the memberships before the links, or let another administrator write them. One person who sets up an application alone can't open its links.
 
-For a promotion the last two hold as well, with whoever asked for it in the place of the author. So a pipeline may ask for a promotion, but not approve one.
+For a promotion the same holds. Its authors are whoever asked for it, and everybody who changed or deleted something in the sandbox since the last promotion from it was completed. `chorister approve` shows their names. So a pipeline may ask for a promotion, but not approve one, and two people who both work in one sandbox need a third. If there is none, let one of them put the change into a new sandbox, and the other one approve that.
 
 ## With Argo CD, Flux or another program that applies from Git
 

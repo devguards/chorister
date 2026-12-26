@@ -642,9 +642,11 @@ means:
     changed that membership then. If they did it before, the approval counts, and `status.approvals[].remark` and the event
     `PromotionApprovalGiven` say so. A service account that asks and writes the memberships too (GitOps) gets the same remark, whenever
     that was. If chorister doesn't know who wrote a membership, it counts for nobody until it is made again.
-  - Somebody who changed the content in the
-    sandbox and didn't ask for the promotion can approve it. Part 1 of the evidence has that
-    under "Allowed, but look at it" if nobody else approved it and one approval was enough.
+  - Whoever changed or deleted something in the sandbox since the last promotion from it was completed can't approve the next one,
+    also if somebody else asks for it. chorister keeps the names in `status.editors` of the ChoSandbox and puts them
+    into the request (`status.content.editors`), where the approvals are sealed with them. A membership that such a person wrote after their
+    first change doesn't count either. If a service account changed the sandbox, or somebody while chorister's webhook was off
+    (`unknown`), an approval counts with a remark that says so, because nobody can tell who it was. Tested with an API server, not on a cluster.
   - The ChoPromotionRequest validating webhook intercepts **status**
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed

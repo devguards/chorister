@@ -23,6 +23,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -41,7 +42,7 @@ import (
 // Who may approve a promotion, with the real webhooks and controllers. Approvers have the rights of an
 // administrator here, so that nothing but chorister's own rules is in their way.
 var _ = Describe("The approvers of a promotion", func() {
-	const dana, olga, eve, admin, argo = "dana@x", "olga@x", "eve@x", "admin@x", "system:serviceaccount:argocd:argocd"
+	const ada, dana, olga, eve, ben, admin, argo = "ada@x", "dana@x", "olga@x", "eve@x", "ben@x", "admin@x", "system:serviceaccount:argocd:argocd"
 	var log *audit.MemoryLogger
 	var members *controller.ChoDomainMembershipReconciler
 	var promotions *controller.ChoPromotionRequestReconciler
@@ -89,8 +90,8 @@ var _ = Describe("The approvers of a promotion", func() {
 		settle(promotions, pr)
 		return err
 	}
-	// deploys puts an image into the sandbox. The queue makes nothing run, so a promotion of it is soon over.
-	deploys := func(user, name string, size string) {
+	// deploys puts a queue into the sandbox, or changes it.
+	deploys := func(user, name, size string) {
 		c, queue := as(user), &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sandbox}}
 		if err := c.Get(ctx, client.ObjectKeyFromObject(queue), queue); client.IgnoreNotFound(err) != nil || err == nil {
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
@@ -100,6 +101,22 @@ var _ = Describe("The approvers of a promotion", func() {
 		}
 		queue.Spec = choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: size}
 		ExpectWithOffset(1, c.Create(ctx, queue)).To(Succeed())
+	}
+
+	// completes lets production run what the request brought there.
+	completes := func(pr *choristerv1alpha1.ChoPromotionRequest) {
+		list := &choristerv1alpha1.ChoQueueList{}
+		ExpectWithOffset(1, k8sClient.List(ctx, list, client.InNamespace(app.Name+"-api"))).To(Succeed())
+		for i := range list.Items {
+			queue := &list.Items[i]
+			meta.SetStatusCondition(&queue.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Runs", ObservedGeneration: queue.Generation})
+			ExpectWithOffset(1, k8sClient.Status().Update(ctx, queue)).To(Succeed())
+		}
+		settle(promotions, pr)
+		ExpectWithOffset(1, pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionCompleted))
+	}
+	changed := func(user string) types.GomegaMatcher {
+		return MatchError(ContainSubstring(fmt.Sprintf("%q changed sandbox \"dev\" since the last promotion", user)))
 	}
 
 	// given returns the details of the event about the first approval.
@@ -132,7 +149,7 @@ var _ = Describe("The approvers of a promotion", func() {
 		log = audit.NewMemoryLogger()
 		members = &controller.ChoDomainMembershipReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
 		promotions = &controller.ChoPromotionRequestReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log, Scanner: scanning.SignatureScanner{}}
-		deploys(argo, "jobs", "small")
+		deploys(ada, "jobs", "small")
 		DeferCleanup(func() {
 			list := &choristerv1alpha1.ChoDomainMembershipList{}
 			Expect(k8sClient.List(ctx, list)).To(Succeed())
@@ -196,5 +213,78 @@ var _ = Describe("The approvers of a promotion", func() {
 		Expect(approves(eve, pr)).To(Succeed())
 		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting))
 		Expect(given()).To(HaveKeyWithValue("remarks", ContainSubstring("The same service account asked for this promotion and made eve@x an approver")))
+	})
+
+	It("doesn't take whoever changed the sandbox since the last promotion", func() {
+		begins(1)
+		for _, user := range []string{ada, dana, olga} {
+			gives(admin, user)
+		}
+		deploys(dana, "jobs", "medium")
+		pr := asks(ben)
+		Expect(pr.Status.Content.Editors).To(HaveExactElements(HaveField("User", ada), HaveField("User", dana)))
+		Expect(approves(dana, pr)).To(changed(dana))
+		Expect(approves(ada, pr)).To(changed(ada))
+		Expect(approves(olga, pr)).To(Succeed())
+		deploys(dana, "more", "small") // This one isn't in the request.
+		completes(pr)
+
+		By("asking for what came later")
+		pr = asks(ben)
+		Expect(pr.Status.Content.Editors).To(HaveExactElements(HaveField("User", dana)))
+		Expect(approves(dana, pr)).To(changed(dana))
+		Expect(approves(ada, pr)).To(Succeed(), "what ada wrote is in production, and olga let it in")
+		completes(pr)
+
+		By("taking something out")
+		Expect(as(olga).Delete(ctx, &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "more", Namespace: sandbox}})).To(Succeed())
+		pr = asks(ben)
+		Expect(approves(olga, pr)).To(changed(olga))
+		Expect(approves(dana, pr)).To(Succeed())
+	})
+
+	It("doesn't take whoever changed or deleted a ChoNetwork in the sandbox", func() {
+		begins(1)
+		gives(admin, dana)
+		gives(admin, olga)
+		networks := &controller.ChoNetworkReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "ways", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		Expect(as(dana).Create(ctx, network)).To(Succeed())
+		settle(networks, network)
+		Expect(as(olga).Delete(ctx, network)).To(Succeed())
+		_, err := networks.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+		Expect(err).NotTo(HaveOccurred())
+		pr := asks(ben)
+		Expect(approves(dana, pr)).To(changed(dana))
+		Expect(approves(olga, pr)).To(changed(olga))
+	})
+
+	It("doesn't count an approver whom somebody made after they changed the sandbox", func() {
+		begins(1)
+		gives(dana, olga)
+		time.Sleep(time.Second)
+		deploys(dana, "jobs", "medium")
+		mine := gives(dana, eve)
+		pr := asks(ben)
+		Expect(approves(eve, pr)).To(MatchError(And(ContainSubstring("the membership "+mine.Name), ContainSubstring("dana@x wrote it, and also changed sandbox"))))
+		Expect(approves(olga, pr)).To(Succeed())
+		Expect(given()).To(HaveKeyWithValue("remarks", ContainSubstring("which dana@x wrote, who also changed sandbox")))
+		Expect(given()).To(HaveKeyWithValue("editors", "ada@x, dana@x"))
+	})
+
+	It("says when nobody can tell who changed the sandbox", func() {
+		begins(1)
+		gives(admin, olga)
+		deploys(argo, "jobs", "medium")
+		queue := &choristerv1alpha1.ChoQueue{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: sandbox, Name: "jobs"}, queue)).To(Succeed())
+		withoutWebhooks(func() {
+			queue.Spec.Size = "large"
+			Expect(as(dana).Update(ctx, queue)).To(Succeed())
+		})
+		pr := asks(ben)
+		Expect(approves(olga, pr)).To(Succeed())
+		Expect(given()).To(HaveKeyWithValue("remarks", And(ContainSubstring("Written by the service account "+argo), ContainSubstring("doesn't know everybody who changed the sandbox"))))
 	})
 })

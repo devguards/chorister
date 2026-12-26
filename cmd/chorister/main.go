@@ -1204,6 +1204,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Leaves {
 		safeLine(&b, "  doesn't use any more in production: %s", r)
 	}
+	if editors := pr.Status.Content.EditorsText(); editors != "" {
+		safeLine(&b, "  changed in the sandbox since the last promotion by: %s", editors)
+	}
 	for _, way := range pr.Status.Content.Ways {
 		safeLine(&b, "  %s", way)
 	}

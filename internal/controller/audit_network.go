@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -224,6 +225,10 @@ func auditNetworkEnd(ctx context.Context, r *ChoNetworkReconciler, network *chor
 	if closed := append(pathsOnRecord(network), closingPaths(network)...); len(closed) > 0 {
 		details["closed"] = strings.Join(closed, ", ")
 	}
-	addPromotion(network, deleter(network, map[string]string{}), details)
+	who := deleter(network, map[string]string{})
+	if err := noteNetworkEditors(ctx, r.Client, network, map[string]time.Time{who: network.DeletionTimestamp.Time}); err != nil {
+		return err
+	}
+	addPromotion(network, who, details)
 	return auditEnd(ctx, r.Client, r.AuditLogger, network, "NetworkDeleted", details)
 }

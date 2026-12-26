@@ -75,6 +75,7 @@ type componentChange struct {
 	uid       types.UID
 	record    *choristerv1alpha1.AuditedComponent // nil if it is gone
 	events    []audit.Event
+	editors   map[string]time.Time // who made the changes, and since when
 
 	// refused is a note about a deletion that didn't happen. There is nothing else then.
 	refused *choristerv1alpha1.ComponentDeletion
@@ -189,6 +190,7 @@ func (r *ChoSandboxReconciler) recordComponents(ctx context.Context, sandbox *ch
 			change := changes[0]
 			changes = changes[1:]
 			events = append(events, change.events...)
+			noteEditors(sandbox, change.editors)
 			if change.refused != nil {
 				sandbox.Status.Deletions = slices.DeleteFunc(sandbox.Status.Deletions, func(d choristerv1alpha1.ComponentDeletion) bool {
 					return d.UID == change.refused.UID && d.User == change.refused.User
@@ -249,6 +251,7 @@ func editsOfComponent(sandbox *choristerv1alpha1.ChoSandbox, component string, o
 	change := componentChange{component: component, uid: obj.GetUID(), record: &choristerv1alpha1.AuditedComponent{
 		UID: obj.GetUID(), Generation: generation, Edits: max(known.Edits, edits.Last(notes)), At: metav1.Now()}}
 	list, missing := sinceRecord(notes, known, generation)
+	change.editors = editorsIn(list, missing)
 
 	details := map[string]string{"generation": strconv.FormatInt(generation, 10)}
 	if known.Generation > 0 {
@@ -282,6 +285,7 @@ func eventsOfDeletion(sandbox *choristerv1alpha1.ChoSandbox, namespace, componen
 	details := map[string]string{}
 	actor := auditActorUnknown
 	if len(notes) == 0 {
+		change.editors = editorsIn(nil, 1)
 		details[actorUnknownDetail] = actorUnknownReason
 		if sandbox.Status.Cluster != "" {
 			details[actorUnknownDetail] = "the sandbox is on another cluster, which doesn't tell chorister who deletes a component"
@@ -302,6 +306,12 @@ func eventsOfDeletion(sandbox *choristerv1alpha1.ChoSandbox, namespace, componen
 			details["earlierEditors"] = strings.Join(last.EarlierEditors, ", ")
 		}
 		list, missing := sinceRecord(edits.OfNotes(last.Notes), known, last.Generation)
+		change.editors = editorsIn(list, missing)
+		for _, d := range notes {
+			for _, user := range append(slices.Clone(d.EarlierEditors), d.User) {
+				noteEditor(change.editors, user, d.At.Time)
+			}
+		}
 		change.events = unseenEdits(sandbox, namespace, component, list)
 		noteMissing(details, missing)
 	}

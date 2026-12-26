@@ -497,7 +497,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		content.useDigests(pr.Status.Content)
 		return content, nil
 	}
-	content, readAt, err := r.recordedContent(ctx, pr, sandboxNs)
+	content, editors, readAt, err := r.recordedContent(ctx, pr, sandboxNs)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +508,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if err != nil {
 		return nil, err
 	}
-	summary.ReadAt = &readAt
+	summary.ReadAt, summary.Editors = &readAt, editors
 	production, err := r.productionContent(ctx, pr, target)
 	if err != nil {
 		return nil, err
@@ -577,17 +577,17 @@ func (r *ChoPromotionRequestReconciler) readSandbox(ctx context.Context, pr *cho
 }
 
 // recordedContent reads the sandbox for a new request, once the audit log says who made it
-// what it is, and returns when that was. An event can tell of several edits of a person. If
+// what it is, and returns those who did since the last promotion, and when that was. An event can tell of several edits of a person. If
 // one of them was before the request and one after it, nobody could say from the log whether
 // that person changed what the request copies. So what is there gets its events now, and an
 // event from after this time is about something that the request doesn't have.
-func (r *ChoPromotionRequestReconciler) recordedContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) (promotionContent, metav1.MicroTime, error) {
+func (r *ChoPromotionRequestReconciler) recordedContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) (promotionContent, []choristerv1alpha1.ContentEditor, metav1.MicroTime, error) {
 	sandboxes := &ChoSandboxReconciler{Client: r.Client, APIReader: r.APIReader, AuditLogger: r.AuditLogger}
 	for range 3 {
 		sandbox, content, err := r.readSandbox(ctx, pr, sandboxNs)
 		readAt := metav1.NowMicro()
 		if err != nil {
-			return nil, readAt, err
+			return nil, nil, readAt, err
 		}
 		objects := []client.Object{sandbox}
 		for _, c := range content {
@@ -612,15 +612,16 @@ func (r *ChoPromotionRequestReconciler) recordedContent(ctx context.Context, pr 
 				reportAuditFailure(ctx, r.Client, pr, failed.cause)
 			}
 			if err != nil {
-				return nil, readAt, err
+				return nil, nil, readAt, err
 			}
 			wrote = wrote || object.GetResourceVersion() != before
 		}
 		if !wrote {
-			return content, readAt, nil
+			editors, err := r.editorsOf(ctx, sandbox)
+			return content, editors, readAt, err
 		}
 	}
-	return nil, metav1.MicroTime{}, fmt.Errorf("sandbox %q changes all the time, so the audit log can't have all of it", pr.Spec.Sandbox)
+	return nil, nil, metav1.MicroTime{}, fmt.Errorf("sandbox %q changes all the time, so the audit log can't have all of it", pr.Spec.Sandbox)
 }
 
 // productionContent reads what production has now. It returns nothing for the namespace

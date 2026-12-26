@@ -29,6 +29,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -210,4 +213,41 @@ func getFirstFoundEnvTestBinaryDir() string {
 		}
 	}
 	return ""
+}
+
+// withoutWebhooks lets something happen while chorister's webhooks are gone.
+func withoutWebhooks(do func()) {
+	mutating, validating := &admissionregistrationv1.MutatingWebhookConfigurationList{}, &admissionregistrationv1.ValidatingWebhookConfigurationList{}
+	Expect(k8sClient.List(ctx, mutating)).To(Succeed())
+	Expect(k8sClient.List(ctx, validating)).To(Succeed())
+	configs := make([]client.Object, 0, len(mutating.Items)+len(validating.Items))
+	for i := range mutating.Items {
+		configs = append(configs, &mutating.Items[i])
+	}
+	for i := range validating.Items {
+		configs = append(configs, &validating.Items[i])
+	}
+	Expect(configs).NotTo(BeEmpty())
+	config := rest.CopyConfig(cfg)
+	config.QPS, config.Impersonate = -1, rest.ImpersonationConfig{UserName: "somebody@x", Groups: []string{"system:masters"}}
+	person, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+	Expect(err).NotTo(HaveOccurred())
+	on := func() bool { // Only chorister makes these, and that is up to the webhook.
+		return apierrors.IsForbidden(person.Create(ctx, &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "x", Opens: []choristerv1alpha1.Opening{{Text: "x"}}}}, client.DryRunAll))
+	}
+	for _, config := range configs {
+		Expect(k8sClient.Delete(ctx, config)).To(Succeed())
+	}
+	Eventually(on).WithTimeout(20 * time.Second).Should(BeFalse())
+	defer func() {
+		for _, config := range configs {
+			config.SetResourceVersion("")
+			config.SetUID("")
+			Expect(k8sClient.Create(ctx, config)).To(Succeed())
+		}
+		Eventually(on).WithTimeout(20 * time.Second).Should(BeTrue())
+		time.Sleep(time.Second) // for the other one of the two
+	}()
+	do()
 }

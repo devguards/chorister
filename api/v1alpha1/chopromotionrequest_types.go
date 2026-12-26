@@ -126,6 +126,27 @@ type PromotionRejection struct {
 	Seal string `json:"seal,omitempty"`
 }
 
+// UnknownEditor stands for whoever changed something while chorister's webhook was off.
+const UnknownEditor = "unknown"
+
+// ContentEditor is somebody who changed what a promotion copies.
+type ContentEditor struct {
+	// user is their name for Kubernetes.
+	User string `json:"user"`
+
+	// since is when they first did, of what isn't in production yet.
+	Since metav1.MicroTime `json:"since"`
+}
+
+// EditorsText returns the names of the editors.
+func (c *PromotionContent) EditorsText() string {
+	names := make([]string, 0, len(c.Editors))
+	for _, e := range c.Editors {
+		names = append(names, e.User)
+	}
+	return strings.Join(names, ", ")
+}
+
 // PromotionContent says what a promotion request covers.
 type PromotionContent struct {
 	// hash is the SHA-256 over kind, name, labels and spec of all resources.
@@ -135,6 +156,13 @@ type PromotionContent struct {
 	// about what is in the sandbox by then: a later one is about something that isn't in here.
 	// +optional
 	ReadAt *metav1.MicroTime `json:"readAt,omitempty"`
+
+	// editors are those who changed or deleted something in the sandbox since the last promotion from it
+	// that was completed. They can't approve this one. "unknown" stands for whoever did while chorister's webhook was off.
+	// +listType=map
+	// +listMapKey=user
+	// +optional
+	Editors []ContentEditor `json:"editors,omitempty"`
 
 	// archives lists the databases, queues, caches and storage in production that the sandbox
 	// doesn't have. The promotion archives them: they keep their data, at least until the
@@ -224,6 +252,7 @@ func (c *PromotionContent) Details() map[string]string {
 		"startsWith": texts(c.StartsWith, "; "),
 		"warnings":   strings.Join(c.Warnings, "; "),
 		"ways":       strings.Join(c.Ways, "; "),
+		"editors":    c.EditorsText(),
 	} {
 		if text != "" {
 			details[name] = text

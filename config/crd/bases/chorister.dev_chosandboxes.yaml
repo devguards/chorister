@@ -362,6 +362,28 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              editors:
+                additionalProperties:
+                  description: SandboxEditor says when somebody changed a sandbox.
+                  properties:
+                    last:
+                      description: last is when chorister last saw a change of theirs.
+                      format: date-time
+                      type: string
+                    since:
+                      description: since is when they first did, of what isn't in
+                        production yet.
+                      format: date-time
+                      type: string
+                  required:
+                  - last
+                  - since
+                  type: object
+                description: |-
+                  editors are those who changed or deleted something in the sandbox that the last promotion from
+                  it didn't bring into production, by user. They can't approve its next promotion. "unknown" stands
+                  for whoever did while chorister's webhook was off.
+                type: object
               estimatedMonthlyCost:
                 description: estimatedMonthlyCost is the estimated monthly cost of
                   sandbox resources.

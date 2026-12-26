@@ -20,11 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -39,9 +41,28 @@ func Seal(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromoti
 	if err != nil {
 		return err
 	}
-	a.ApplicationGeneration, a.Remark = app.Generation, standing.Remark
+	a.ApplicationGeneration, a.Remark = app.Generation, strings.Join(remarksOn(pr, standing), " ")
 	a.Seal = vouch.Seal(approvalParts(pr, *a)...)
 	return nil
+}
+
+// remarksOn returns what others should know about an approval of pr by somebody with this standing.
+func remarksOn(pr *choristerv1alpha1.ChoPromotionRequest, standing Standing) []string {
+	var remarks []string
+	if standing.Remark != "" {
+		remarks = append(remarks, standing.Remark)
+	}
+	if pr.Status.Content == nil {
+		return remarks
+	}
+	for _, e := range pr.Status.Content.Editors {
+		if e.User == choristerv1alpha1.UnknownEditor {
+			remarks = append(remarks, "chorister doesn't know everybody who changed the sandbox, because its webhook was off. The approver can be one of them.")
+		} else if opening.IsServiceAccount(e.User) {
+			remarks = append(remarks, opening.WrittenByAccount(e.User))
+		}
+	}
+	return remarks
 }
 
 // Sealed reports whether the webhook admitted a, for pr as it is now.

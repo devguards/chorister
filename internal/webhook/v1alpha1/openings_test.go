@@ -26,7 +26,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -194,38 +193,6 @@ var _ = Describe("Approval of what an application opens", func() {
 				ExpectWithOffset(1, chorister.SubResource("finalize").Update(ctx, ns)).To(Succeed())
 			}
 		}
-	}
-	// withoutWebhooks lets something happen while chorister's webhooks are gone.
-	withoutWebhooks := func(do func()) {
-		mutating, validating := &admissionregistrationv1.MutatingWebhookConfigurationList{}, &admissionregistrationv1.ValidatingWebhookConfigurationList{}
-		Expect(chorister.List(ctx, mutating)).To(Succeed())
-		Expect(chorister.List(ctx, validating)).To(Succeed())
-		configs := make([]client.Object, 0, len(mutating.Items)+len(validating.Items))
-		for i := range mutating.Items {
-			configs = append(configs, &mutating.Items[i])
-		}
-		for i := range validating.Items {
-			configs = append(configs, &validating.Items[i])
-		}
-		Expect(configs).NotTo(BeEmpty())
-		on := func() bool { // Only chorister makes these, and that is up to the webhook.
-			return apierrors.IsForbidden(writes(ann).Create(ctx, &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "x", Opens: []choristerv1alpha1.Opening{{Text: "x"}}}}, client.DryRunAll))
-		}
-		for _, config := range configs {
-			Expect(chorister.Delete(ctx, config)).To(Succeed())
-		}
-		Eventually(on).WithTimeout(20 * time.Second).Should(BeFalse())
-		defer func() {
-			for _, config := range configs {
-				config.SetResourceVersion("")
-				config.SetUID("")
-				Expect(chorister.Create(ctx, config)).To(Succeed())
-			}
-			Eventually(on).WithTimeout(20 * time.Second).Should(BeTrue())
-			time.Sleep(time.Second) // for the other one of the two
-		}()
-		do()
 	}
 	// opened is where most of these begin: ann wrote the link, ben and bob approved it.
 	opened := func() {

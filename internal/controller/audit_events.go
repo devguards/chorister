@@ -227,6 +227,12 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 	if err := refusePending(obj); err != nil {
 		return err
 	}
+	if network, ok := obj.(*choristerv1alpha1.ChoNetwork); ok {
+		list := unrecordedEdits(network)
+		if err := noteNetworkEditors(ctx, c, network, editorsIn(list, unnamedEdits(network, list))); err != nil {
+			return err
+		}
+	}
 	audited := auditSubjectOf(obj).audited
 	next.Revision = 1
 	next.Pending, next.PendingSeals = nil, nil

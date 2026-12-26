@@ -57,6 +57,12 @@ type ChoSandboxStatus struct {
 	// +optional
 	Components map[string]AuditedComponent `json:"components,omitempty"`
 
+	// editors are those who changed or deleted something in the sandbox that the last promotion from
+	// it didn't bring into production, by user. They can't approve its next promotion. "unknown" stands
+	// for whoever did while chorister's webhook was off.
+	// +optional
+	Editors map[string]SandboxEditor `json:"editors,omitempty"`
+
 	// deletions are the notes of chorister's webhook about who deletes components in the
 	// sandbox, until the audit log has them. The components themselves can't tell it.
 	// +listType=atomic
@@ -93,6 +99,15 @@ type ChoSandboxStatus struct {
 	// Empty means the sandbox runs on the home cluster (single-cluster mode).
 	// +optional
 	Cluster string `json:"cluster,omitempty"`
+}
+
+// SandboxEditor says when somebody changed a sandbox.
+type SandboxEditor struct {
+	// since is when they first did, of what isn't in production yet.
+	Since metav1.MicroTime `json:"since"`
+
+	// last is when chorister last saw a change of theirs.
+	Last metav1.MicroTime `json:"last"`
 }
 
 // AuditedComponent is how the audit log knows a component in a sandbox.
