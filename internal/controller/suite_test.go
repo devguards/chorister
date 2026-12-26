@@ -31,9 +31,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -163,11 +165,17 @@ func getFirstFoundEnvTestBinaryDir() string {
 
 // deleteCluster deletes a cluster that a test reconciled, which has a finalizer then.
 func deleteCluster(cluster *choristerv1alpha1.ChoCluster) {
-	if k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster) == nil {
+	GinkgoHelper()
+	// If it stays, the next test that asks where the monitoring stack is finds the one of this test.
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+			return client.IgnoreNotFound(err)
+		}
 		cluster.Finalizers = nil
-		_ = k8sClient.Update(ctx, cluster)
-		_ = k8sClient.Delete(ctx, cluster)
-	}
+		return client.IgnoreNotFound(k8sClient.Update(ctx, cluster))
+	})).To(Succeed())
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, cluster))).To(Succeed())
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(MatchError(apierrors.IsNotFound, "IsNotFound"))
 }
 
 // digestOf is the digest that the tests' stand-in for a registry gives an image.
