@@ -43,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/placeholder"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -134,6 +135,7 @@ func AuditChainReport(r *audit.ChainReport) TableData {
 // check says in its evidence what was looked at; what could not be looked at is
 // CheckUnknown. logs is where the agents of Cilium say what they enforce.
 func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentLogs, app *choristerv1alpha1.ChoApplication) (*ComplianceResult, error) {
+	app = opening.InForceUnverified(app) // What nobody approved yet, such as a lower sensitivity, doesn't count.
 	result := &ComplianceResult{
 		AppName: app.Name,
 		Profile: app.Spec.Policy.Compliance,

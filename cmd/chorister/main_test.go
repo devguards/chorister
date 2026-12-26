@@ -36,6 +36,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -2412,6 +2413,22 @@ func TestCLI_AdminMemberAdd_RestrictedRequiresExpiry(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "expires-at") {
 		t.Fatalf("Error should mention expires-at, got: %s", err.Error())
+	}
+}
+
+// The webhook goes by the sensitivity in force too, so the command says the same before it asks.
+func TestCLI_AdminMemberAdd_LowerSensitivityWaits(t *testing.T) {
+	domains := []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}}
+	app := testApp("myproduct", domains, "Ready", "essential")
+	app.Generation = 2
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: 1}
+	app.Spec.Domains[0].Sensitivity = "internal"
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
+
+	_, err := executeCmdWithClient(fc, "admin", "member", "add", "--app", "myproduct", "--domain", "payments",
+		"--identity", "alice@co.com", "--role", "developer")
+	if err == nil || !strings.Contains(err.Error(), "expires-at") {
+		t.Fatalf("nobody approved the lower sensitivity, and the command said: %v", err)
 	}
 }
 

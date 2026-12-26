@@ -20,12 +20,15 @@ import (
 	"bytes"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
@@ -75,5 +78,48 @@ func TestThePageShowsTheWaysOfARequest(t *testing.T) {
 		if !bytes.Contains(page.Bytes(), []byte(">"+way+"<")) {
 			t.Errorf("the page lacks %q", way)
 		}
+	}
+}
+
+// Somebody asks for less protection, and nobody approved it yet: then the old rules still count.
+func TestThePageOfAnApplicationShowsWhatCounts(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system", Generation: 2},
+		Spec: choristerv1alpha1.ChoApplicationSpec{
+			Policy:  choristerv1alpha1.ApplicationPolicy{Compliance: "regulated", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "data", Sensitivity: "restricted"}, {Name: "web", Sensitivity: "confidential"}},
+		},
+	}
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: 1}
+	app.Spec.Policy.Compliance, app.Spec.Policy.Promotion.RequiredApprovers = "standard", 1
+	app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "to-books", Target: "books", TargetDomain: "data", Port: 8080, Consumers: []string{"web"}}}
+	app.Spec.Domains[0].Sensitivity = "confidential"
+	show := func() string {
+		var page bytes.Buffer
+		if err := AppDetailPage(app, nil).Render(t.Context(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page.String()
+	}
+	page := show()
+	for _, want := range []string{"Waits for approval, so it is closed", "may reach books/data on port 8080", "chorister requests --app shop", `<div class="font-semibold">2</div>`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "Cross-App Links") {
+		t.Error("the page shows a link that nobody approved as if it were there")
+	}
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: 2}
+	if page = show(); strings.Contains(page, "Waits for approval") || !strings.Contains(page, "Cross-App Links (1)") {
+		t.Error("the page doesn't show what was approved")
+	}
+	var list bytes.Buffer
+	app.Spec.Policy.Compliance = "essential"
+	if err := AppsPage([]choristerv1alpha1.ChoApplication{*app}, nil).Render(t.Context(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(list.String(), "standard") {
+		t.Error("the list shows what nobody approved")
 	}
 }

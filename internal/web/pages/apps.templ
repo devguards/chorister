@@ -3,6 +3,7 @@ package pages
 import (
 	"fmt"
 	v1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -45,15 +46,16 @@ templ AppsPage(apps []v1alpha1.ChoApplication, queryErr error) {
 }
 
 templ appRow(app v1alpha1.ChoApplication) {
+	{{ counts := opening.InForceUnverified(&app) }}
 	<tr class="hover:bg-gray-50 transition-colors">
 		<td class="px-4 py-3 font-semibold">
 			<a href={ templ.URL("/apps/" + app.Name) } class="text-brand hover:underline">{ app.Name }</a>
 		</td>
 		<td class="px-4 py-3">
-			@complianceBadge(app.Spec.Policy.Compliance)
+			@complianceBadge(counts.Spec.Policy.Compliance)
 		</td>
 		<td class="px-4 py-3 text-gray-600 tabular-nums">{ fmt.Sprint(len(app.Spec.Domains)) }</td>
-		<td class="px-4 py-3 text-gray-600 tabular-nums">{ fmt.Sprint(app.Spec.Policy.Promotion.RequiredApprovers) }</td>
+		<td class="px-4 py-3 text-gray-600 tabular-nums">{ fmt.Sprint(counts.Spec.Policy.Promotion.RequiredApprovers) }</td>
 		<td class="px-4 py-3 text-gray-600">
 			{ report.HAStrategy(app.Spec.Policy.HA) }
 		</td>

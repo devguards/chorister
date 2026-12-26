@@ -25,6 +25,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
@@ -39,7 +40,7 @@ func AppListReport(apps []choristerv1alpha1.ChoApplication) TableData {
 		td.Rows = append(td.Rows, []string{
 			app.Name,
 			strconv.Itoa(len(app.Spec.Domains)),
-			app.Spec.Policy.Compliance,
+			opening.InForceUnverified(&app).Spec.Policy.Compliance,
 			phase(app.Status.Phase),
 			FormatAge(app.CreationTimestamp.Time),
 		})
@@ -47,8 +48,11 @@ func AppListReport(apps []choristerv1alpha1.ChoApplication) TableData {
 	return td
 }
 
-// AppDetailReport produces a status summary for a single app.
+// AppDetailReport produces a status summary for a single app. It shows the rules in force, and apart from
+// them what waits for approval.
 func AppDetailReport(app *choristerv1alpha1.ChoApplication, domains []query.DomainInfo) StatusSummary {
+	missing := opening.MissingUnverified(app)
+	app = opening.InForceUnverified(app)
 	details := map[string]string{
 		"Compliance":         app.Spec.Policy.Compliance,
 		"HA Strategy":        HAStrategy(app.Spec.Policy.HA),
@@ -58,6 +62,13 @@ func AppDetailReport(app *choristerv1alpha1.ChoApplication, domains []query.Doma
 		"Owners":             strings.Join(app.Spec.Owners, ", "),
 	}
 
+	if len(missing) > 0 {
+		waits := make([]string, 0, len(missing))
+		for _, o := range missing {
+			waits = append(waits, o.Text)
+		}
+		details["Waits for Approval"] = "⚠ " + strings.Join(waits, "; ") + ". See: chorister requests --app " + app.Name
+	}
 	if approval.NeedsSecurityScan(app) {
 		details["Security Scan Required"] = "true"
 	}

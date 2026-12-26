@@ -18,11 +18,14 @@ package report
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/query"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestAppListReport(t *testing.T) {
@@ -305,5 +308,40 @@ func TestHAStrategy(t *testing.T) {
 	}
 	if got := HAStrategy(nil); got != "single-cluster" {
 		t.Errorf("HAStrategy(nil) = %q", got)
+	}
+}
+
+// Somebody asks for less protection, and nobody approved it yet: then the old rules still count.
+func TestTheRulesInForceAreShown(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system", Generation: 2},
+		Spec: choristerv1alpha1.ChoApplicationSpec{
+			Policy:  choristerv1alpha1.ApplicationPolicy{Compliance: "regulated", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "data", Sensitivity: "restricted"}, {Name: "web", Sensitivity: "confidential"}},
+		},
+	}
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: 1}
+	app.Spec.Policy.Compliance, app.Spec.Policy.Promotion.RequiredApprovers = "standard", 1
+	app.Spec.Domains[0].Sensitivity = "confidential"
+	details := AppDetailReport(app, nil).Details
+	if details["Compliance"] != "regulated" || details["Required Approvers"] != "2" {
+		t.Errorf("got %v", details)
+	}
+	if waits := details["Waits for Approval"]; !strings.Contains(waits, "the compliance of shop goes down from regulated to standard; ") || !strings.HasSuffix(waits, "chorister requests --app shop") {
+		t.Errorf("waits for %q", waits)
+	}
+	if row := AppListReport([]choristerv1alpha1.ChoApplication{*app}).Rows[0]; row[2] != "regulated" {
+		t.Errorf("the list has %v", row)
+	}
+	result, err := ComplianceReport(t.Context(), query.NewQuerier(fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(app).Build()), nil, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Profile != "regulated" {
+		t.Errorf("the checks go by %s", result.Profile)
+	}
+	app.Status.InForce.Spec = opening.Wanted(app).Text()
+	if waits, there := AppDetailReport(app, nil).Details["Waits for Approval"]; there {
+		t.Errorf("waits for %q", waits)
 	}
 }

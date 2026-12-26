@@ -20,6 +20,7 @@ import (
 	"context"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 )
 
 // DomainInfo aggregates domain metadata from the application spec and status.
@@ -65,6 +66,7 @@ func (q *Querier) ListAllDomains(ctx context.Context, appFilter string) ([]Domai
 }
 
 func domainsFromApp(_ context.Context, _ *Querier, app *choristerv1alpha1.ChoApplication) ([]DomainInfo, error) {
+	app = opening.InForceUnverified(app) // A lower sensitivity counts once it is approved.
 	domains := make([]DomainInfo, 0, len(app.Spec.Domains))
 	for _, d := range app.Spec.Domains {
 		ns := ""

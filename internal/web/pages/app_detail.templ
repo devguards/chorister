@@ -5,11 +5,15 @@ import (
 	"strings"
 	v1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
 // AppDetailPage shows a single application's domains and policy.
+// What counts is what is in force. What waits for approval stands apart.
 templ AppDetailPage(app *v1alpha1.ChoApplication, domains []query.DomainInfo) {
+	{{ missing := opening.MissingUnverified(app) }}
+	{{ app = opening.InForceUnverified(app) }}
 	@Layout("App: "+app.Name, "apps") {
 		<!-- Breadcrumb -->
 		<nav class="flex items-center gap-2 text-xs text-gray-500 mb-4">
@@ -18,6 +22,22 @@ templ AppDetailPage(app *v1alpha1.ChoApplication, domains []query.DomainInfo) {
 			<span class="text-gray-900 font-medium">{ app.Name }</span>
 		</nav>
 		<div class="space-y-6">
+			if len(missing) > 0 {
+				<!-- What waits for approval -->
+				<div class="bg-orange-50 border border-orange-200 rounded-lg p-5 text-xs text-gray-700">
+					<h3 class="text-sm font-semibold text-orange-700 mb-2">Waits for approval, so it is closed</h3>
+					<ul class="list-disc pl-5 space-y-1">
+						for _, o := range missing {
+							<li>{ o.Text }</li>
+						}
+					</ul>
+					<p class="mt-3">
+						Somebody who didn't write it has to approve it:
+						<code class="bg-white rounded px-1.5 py-0.5">chorister requests --app { app.Name }</code>
+						names the request. The rest of this page shows what is in force.
+					</p>
+				</div>
+			}
 			<!-- App policy card -->
 			<div class="bg-white border border-gray-200 rounded-lg p-5">
 				<div class="flex items-start justify-between mb-4">

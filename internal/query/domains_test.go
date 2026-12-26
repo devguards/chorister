@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -159,5 +160,26 @@ func TestListDomains_IsolatedDetection(t *testing.T) {
 	}
 	if isolatedCount != 1 {
 		t.Fatalf("Expected 1 isolated domain, got %d", isolatedCount)
+	}
+}
+
+// Somebody asks for less protection, and nobody approved it yet: then the old rules still count.
+func TestADomainIsAsSensitiveAsApproved(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: ControlPlaneNamespace, Generation: 2},
+		Spec: choristerv1alpha1.ChoApplicationSpec{
+			Policy:  choristerv1alpha1.ApplicationPolicy{Compliance: "regulated", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "data", Sensitivity: "restricted"}, {Name: "web", Sensitivity: "confidential"}},
+		},
+	}
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: 1}
+	app.Spec.Policy.Compliance, app.Spec.Policy.Promotion.RequiredApprovers = "standard", 1
+	app.Spec.Domains[0].Sensitivity = "confidential"
+	domains, err := NewQuerier(fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(app).Build()).ListDomainsByApp(t.Context(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if domains[0].Sensitivity != "restricted" {
+		t.Errorf("data is %s", domains[0].Sensitivity)
 	}
 }

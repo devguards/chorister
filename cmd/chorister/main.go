@@ -2095,6 +2095,7 @@ func newAdminMemberAddCmd() *cobra.Command {
 				return fmt.Errorf("get application %q: %w", appName, err)
 			}
 
+			app = opening.InForceUnverified(app) // as the webhook does
 			isRestricted := false
 			for _, d := range app.Spec.Domains {
 				if d.Name == domainName {
@@ -3668,7 +3669,7 @@ See the result with chorister admin vulnerabilities list.`,
 			}
 			if !approval.StrictCompliance(application) {
 				return fmt.Errorf("application %s has compliance %q: only standard and regulated applications are scanned",
-					app, application.Spec.Policy.Compliance)
+					app, opening.InForceUnverified(application).Spec.Policy.Compliance)
 			}
 
 			patch := client.MergeFrom(application.DeepCopy())
