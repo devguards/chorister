@@ -340,7 +340,7 @@ func TestTheRulesInForceAreShown(t *testing.T) {
 	if result.Profile != "regulated" {
 		t.Errorf("the checks go by %s", result.Profile)
 	}
-	app.Status.InForce.Spec = opening.Wanted(app).Text()
+	app.Status.InForce.Spec, app.Status.InForce.Generation = opening.Wanted(app).Text(), 2
 	if waits, there := AppDetailReport(app, nil).Details["Waits for Approval"]; there {
 		t.Errorf("waits for %q", waits)
 	}

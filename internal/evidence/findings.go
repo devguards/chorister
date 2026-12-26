@@ -1302,8 +1302,8 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.title = "A rejection that chorister did not count"
 			found.detail = fmt.Sprintf("in the name of %s in request %s, which ended as failed. The reason: %s", e.Details["named"], name, e.Details["reason"])
 		case actionInForceRefused:
-			found.title = "What was in force in an application was changed, and not by chorister"
-			found.detail = fmt.Sprintf("%s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], e.Details["reason"])
+			found.title = "Nothing trustworthy said any more what was approved in an application"
+			found.detail = fmt.Sprintf("The status of %s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], e.Details["reason"])
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case actionOpeningIgnored:
 			found.title = "An approval that chorister did not count"

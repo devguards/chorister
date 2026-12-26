@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -160,25 +161,50 @@ func (r *ChoApplicationReconciler) stillThere(ctx context.Context, app *choriste
 	return there, nil
 }
 
-// refuseInForce takes back what stands in the status without a good seal. Nobody knows then who wrote
-// the application since the last approval.
+// refuseInForce takes back what is in force of app, because nothing trustworthy says what was. Nobody
+// knows then who wrote the application since the last approval, and the strictest rules hold.
 func (r *ChoApplicationReconciler) refuseInForce(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	claims := app.Status.InForce.DeepCopy()
 	if claims == nil {
-		claims = &choristerv1alpha1.InForce{Spec: "nothing, although something was in force before"}
+		claims = &choristerv1alpha1.InForce{Spec: "nothing, although this isn't the first version of the application"}
 	}
 	counts, _ := opening.Counts(app) // The rules only, and the stricter ones.
+	forgotten, err := r.forgottenDomains(ctx, app, counts)
+	if err != nil {
+		return err
+	}
+	counts.Left = append(counts.Left, forgotten...)
 	in := &choristerv1alpha1.InForce{Spec: counts.Text(), Refused: app.Generation}
 	if err := opening.Seal(app, in); err != nil {
 		return err
 	}
 	app.Status.InForce = in
 	return r.recordOpening(ctx, app, newAuditEvent(app, actionInForceRefused, auditActorUnknown, auditResultFailure, map[string]string{
-		"reason":  vouch.NoSeal(time.Now()),
+		"reason":  "chorister didn't write what its status says is in force, or the application was changed while chorister's webhooks were off. " + vouch.NoSeal(time.Now()),
 		"claims":  redact.Text(claims.Spec),
 		"request": claims.Request,
-		"effect":  "all ways of the application are closed until somebody approves them again",
+		"effect": "all ways of the application are closed until somebody approves them again. Until then the rules in inForce hold: " +
+			"those from before if chorister knows them, or else the strictest",
+		"inForce": counts.Text(),
 	}))
+}
+
+// forgottenDomains returns the domains of app that have a namespace and that content doesn't know. Whoever
+// took them out can have taken that out of the status, too. How sensitive they were, nothing says.
+func (r *ChoApplicationReconciler) forgottenDomains(ctx context.Context, app *choristerv1alpha1.ChoApplication, content opening.Content) ([]choristerv1alpha1.DomainSpec, error) {
+	list := &corev1.NamespaceList{}
+	if err := r.live().List(ctx, list, client.MatchingLabels{labelApplication: app.Name}); err != nil {
+		return nil, err
+	}
+	var forgotten []choristerv1alpha1.DomainSpec
+	for i := range list.Items {
+		domain := list.Items[i].Labels[labelDomain]
+		is := func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain }
+		if list.Items[i].Name == app.Name+"-"+domain && !slices.ContainsFunc(content.Domains, is) && !slices.ContainsFunc(content.Left, is) {
+			forgotten = append(forgotten, opening.Restricted(domain))
+		}
+	}
+	return forgotten, nil
 }
 
 // recordOpening saves the status of app together with an event about what is in it.

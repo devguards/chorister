@@ -107,30 +107,63 @@ type stand struct {
 }
 
 // standing returns where app stands. sealed is false if status.inForce isn't chorister's: then no
-// way is approved, and the rules in it only count where they are stricter than those of the spec.
-// For a program without the key, see InForceUnverified, it is true and nothing is checked.
+// way is approved. For a program without the key, see InForceUnverified, it is true and nothing is checked.
 func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 	in := app.Status.InForce
-	// The rules that an application begins with are those it declares itself.
-	none := stand{content: Wanted(app).Rules(), unknown: true}
-	if in != nil {
-		var content Content
-		if err := json.Unmarshal([]byte(in.Spec), &content); err != nil {
-			return none
-		}
-		if sealed && in.Generation == generation(app) {
-			return stand{content: content}
-		}
-		none.content, _ = both(app.Name, none.content, content.Rules())
+	var content Content
+	if in != nil && json.Unmarshal([]byte(in.Spec), &content) != nil {
+		content, sealed = Content{}, false
 	}
-	if !sealed || in != nil && in.Refused >= app.Generation {
-		return none
+	if in != nil && sealed && in.Generation == generation(app) {
+		return stand{content: content}
 	}
 	t, good := trailOf(app, vouch.HasKey())
-	if !good {
+	refused := in != nil && in.Refused >= generation(app)
+	none := stand{unknown: true}
+	switch {
+	case refused && sealed: // chorister put down which rules hold.
+		none.content, _ = both(app.Name, Wanted(app).Rules(), content.Rules())
+	case good: // What was in force before this version. That can be stricter than what was approved since.
+		none.content = t.Kept.Rules()
+	case generation(app) <= 1: // An application begins with the rules that it declares itself, and this spec is its first.
+		none.content = Wanted(app).Rules()
+	default: // An old status.inForce with a good seal says nothing: somebody can have put it back.
+		none.content = strictest(Wanted(app), content.Left)
+	}
+	if !sealed || !good || refused {
 		return none
 	}
 	return stand{content: t.Kept, authors: t.Authors, since: t.Since, unknown: t.Unknown}
+}
+
+// StrictRules says what strictest is, for people.
+const StrictRules = "every domain is restricted, the compliance is regulated, promotions wait for a scan of their images, and at least 2 people with the role org-admin approve"
+
+// strictest returns the rules that hold if nothing says any more which ones did. The spec can't say
+// it: whoever took that away can have changed the spec, too. A second person has to approve then
+// whatever is easier. An application can declare all of this, and then it is known again what holds, so
+// nobody has to mend a seal to go on. With 1 approver, one friend would be enough where 2 were asked for
+// before. With 3 or more, many teams would never get out of it: 2 are always to be found, because an
+// administrator can make somebody org-admin for a day.
+// left are the domains that were taken out, as far as anything says so.
+func strictest(wanted Content, left []choristerv1alpha1.DomainSpec) Content {
+	c := wanted.Rules()
+	c.Policy.Compliance = compliances[len(compliances)-1]
+	c.Policy.Promotion.RequiredApprovers = max(c.Policy.Promotion.RequiredApprovers, 2)
+	c.Policy.Promotion.AllowedRoles = []string{"org-admin"}
+	c.Policy.Promotion.RequireSecurityScan = true
+	for i := range c.Domains {
+		c.Domains[i].Sensitivity = sensitivities[len(sensitivities)-1]
+	}
+	for _, d := range left {
+		c.Left = append(c.Left, Restricted(d.Name))
+	}
+	return c
+}
+
+// Restricted returns a domain that somebody took out, if nothing says how sensitive it was.
+func Restricted(name string) choristerv1alpha1.DomainSpec {
+	return choristerv1alpha1.DomainSpec{Name: name, Sensitivity: sensitivities[len(sensitivities)-1]}
 }
 
 // Note returns the annotation for after, which user makes of before. before is nil for a new

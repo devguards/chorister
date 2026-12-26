@@ -100,29 +100,40 @@ chorister sees the account of the program and not who wrote the change. So whoev
 - **An administrator of the cluster.** They can act as somebody else (`kubectl --as`), read the key below, give a second account a membership, or switch chorister's webhooks off.
 - **Settings of the ChoCluster.** They hold for all applications, and changing them needs no approval. Give few people the right to do that.
 
-## When the key is lost
+## When chorister doesn't know what was approved
 
-chorister puts a seal on each approval and on what is in force. The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.
+chorister puts a seal on each approval and on what is in force. It takes nobody's word for that but its own. So if somebody changed the application while chorister's webhooks were off, changed or removed `status.inForce`, or the key for the seals is new, then **every way of that application in production closes, and the strictest rules hold**:
 
-If chorister starts without the Secret, it makes a new key. Then no old seal is good, and **every way in production closes, in all applications**. Programs go on running, but don't reach other domains or hosts outside. The audit log has `InForceRefused` for each application. chorister also doesn't know any more who changed the application and who wrote the memberships, so nobody can approve yet. First delete the ChoDomainMemberships of the approvers and make them again. Then, for each application:
+- every domain is `restricted`, the compliance is `regulated`, and promotions wait for a scan
+- 2 people with the role `org-admin` approve, or more if the application says so
 
-1. Save what it declares:
+Programs go on running, but don't reach other domains or hosts outside. In a restricted domain a membership without `expiresAt` gives no rights, so people lose their access to production until then, too. The audit log has `InForceRefused`, the condition `OpeningsApproved` says what to do, and nobody has to edit a Secret:
+
+1. Save what the application declares, and read whether that is what you want. Somebody unknown may have written it:
 
    ```bash
    echo "{\"spec\": $(kubectl get choapplication shop -n cho-system -o jsonpath='{.spec}')}" > shop.json
    ```
 
-2. Take out what opens something: every `consumes` and `supplies`, `links` and `policy.network`. Then wait:
+2. Take out what opens something: every `consumes` and `supplies`, `links` and `policy.network`. Declare the rules that hold now: `compliance: regulated`, `requiredApprovers: 2`, `allowedRoles: [org-admin]`, `requireSecurityScan: true`, and `sensitivity: restricted` for each domain. The condition lists those that differ. Then wait:
 
    ```bash
    kubectl edit choapplication shop -n cho-system
    kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved
    ```
 
-3. Declare it again, and let somebody else approve it as above:
+3. See to it that two people other than you are `org-admin` in the application, with an `expiresAt`. An administrator who didn't change the application can make somebody that for a day. If you are only two, it takes a third person for this once.
+
+4. Declare it again, and let those two approve it as above. Then the rules that you declared hold again:
 
    ```bash
    kubectl patch choapplication shop -n cho-system --type=merge --patch-file shop.json
    ```
 
-If a program applies the application from Git, do steps 2 and 3 there. The same steps help when somebody changed the application while chorister's webhooks were off, and the request says that chorister doesn't know everybody who changed it.
+If a program applies the application from Git, do steps 2 and 4 there.
+
+### When the key is lost
+
+The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.
+
+If chorister starts without the Secret, it makes a new key. Then no old seal is good, and all this happens **in all applications**. chorister also doesn't know any more who wrote the memberships. So first delete the ChoDomainMemberships of the approvers and make them again, with an `expiresAt`.

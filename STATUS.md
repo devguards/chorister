@@ -158,8 +158,9 @@ means:
   stays (`status.inForce`), `OpeningsApproved` is False, and a ChoOpeningRequest says what waits and for whom. chorister makes it, and
   `chorister requests`, `approve` and `reject` work with it. It takes `requiredApprovers` people with one of the `allowedRoles` for each domain
   that something opens for, by the rules that were in force before. Closing needs nobody. What was taken back has to be approved again.
-  A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status closes all ways
-  of the application (`InForceRefused` in the audit log). Tested with the real webhooks and controllers against an API server, **not yet on a
+  A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status, or a change
+  while the webhooks were off, closes all ways of the application (`InForceRefused` in the audit log). Then the strictest rules hold until
+  2 people with the role org-admin approve easier ones. Tested with the real webhooks and controllers against an API server, **not yet on a
   cluster with real traffic**. How to use it, and what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md).
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's

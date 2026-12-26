@@ -17,6 +17,7 @@ limitations under the License.
 package opening
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func TestChangedStatusOpensNothing(t *testing.T) {
 	t.Run("lost key", func(t *testing.T) {
 		app := shop()
 		approve(t, app)
-		app.Spec.Policy.Promotion.RequiredApprovers = 1
+		app.Spec.Policy.Promotion.RequiredApprovers, app.Generation = 1, 2
 		vouch.Use([]byte("another key"))
 		closed(t, app)
 		if rules := InForce(app).Spec.Policy.Promotion; rules.RequiredApprovers != 2 {
@@ -289,4 +290,78 @@ func TestNoteOfAnApplicationWithAGeneratedName(t *testing.T) {
 	if authors, known := Authors(app); !known || len(authors) != 1 {
 		t.Errorf("authors %v, known %v", authors, known)
 	}
+}
+
+// Whoever changes an application past the webhooks can take away or change what says what was in force, too. Then
+// what the spec asks for now may not be what counts.
+func TestRulesDontGetEasierWithoutStatus(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	easier := func(s *v1.ChoApplicationSpec) {
+		s.Policy.Compliance = "essential"
+		s.Policy.Promotion = v1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"viewer"}}
+		s.Domains[1].Sensitivity = "public"
+	}
+	claims := shop()
+	easier(&claims.Spec)
+	early := shop() // When there was less to protect, this was approved.
+	early.Generation = 0
+	early.Status.InForce = &v1.InForce{Spec: Wanted(claims).Text(), Generation: 0}
+	if err := Seal(early, early.Status.InForce); err != nil {
+		t.Fatal(err)
+	}
+	for name, status := range map[string]*v1.InForce{
+		"nothing":    nil,
+		"other text": {Spec: Wanted(claims).Text(), Generation: 2, Seal: "forged"},
+		"an old one": early.Status.InForce,
+		"no text":    {Spec: "?", Generation: 2, Seal: "forged"},
+	} {
+		for note, seen := range map[string]bool{"edited with the webhooks": true, "edited without them": false} {
+			t.Run(name+", "+note, func(t *testing.T) {
+				app := shop()
+				approve(t, app)
+				if seen {
+					saved(app, "mallory", easier)
+				} else {
+					easier(&app.Spec)
+					app.Generation++
+				}
+				app.Status.InForce = status
+				if !Broken(app) && (status != early.Status.InForce || !seen) {
+					t.Error("chorister doesn't notice")
+				}
+				check := func(app *v1.ChoApplication) {
+					t.Helper()
+					counts := InForce(app).Spec
+					rules := counts.Policy.Promotion
+					if rules.RequiredApprovers != 2 || slices.Contains(rules.AllowedRoles, "viewer") || !slices.Contains(rules.AllowedRoles, "org-admin") || !rules.RequireSecurityScan ||
+						counts.Policy.Compliance == "essential" || slices.Contains([]string{"", "public", "internal"}, counts.Domains[1].Sensitivity) {
+						t.Errorf("nobody approved these rules: %+v of %q, db %s", rules, counts.Policy.Compliance, counts.Domains[1].Sensitivity)
+					}
+					if authors, known := Authors(app); known && !slices.Contains(authors, "mallory") {
+						t.Error("chorister knows who changed it")
+					}
+					if len(Missing(app)) < 5 {
+						t.Errorf("only this waits: %v", Missing(app))
+					}
+				}
+				check(app)
+				// Once chorister put down what counts now, the next edit changes nothing about that.
+				counts, _ := Counts(app)
+				app.Status.InForce = &v1.InForce{Spec: counts.Text(), Refused: app.Generation}
+				if err := Seal(app, app.Status.InForce); err != nil {
+					t.Fatal(err)
+				}
+				check(app)
+				saved(app, "mallory", func(s *v1.ChoApplicationSpec) { s.Owners = nil })
+				check(app)
+			})
+		}
+	}
+	t.Run("the first version", func(t *testing.T) {
+		app := shop()
+		easier(&app.Spec)
+		if rules := InForce(app).Spec.Policy.Promotion; Broken(app) || rules.RequiredApprovers != 1 || rules.AllowedRoles[0] != "viewer" {
+			t.Errorf("an application doesn't begin with its own rules: %+v", rules)
+		}
+	})
 }

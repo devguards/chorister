@@ -58,6 +58,12 @@ func (c Content) Text() string {
 	return string(data)
 }
 
+// Parse returns the content that Text made text of.
+func Parse(text string) (c Content, err error) {
+	err = json.Unmarshal([]byte(text), &c)
+	return c, err
+}
+
 // Wanted returns what the spec of app asks for.
 func Wanted(app *choristerv1alpha1.ChoApplication) Content {
 	spec := app.Spec.DeepCopy()
@@ -95,14 +101,17 @@ func Seal(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce) 
 	return nil
 }
 
-// Broken tells whether app has something in force that chorister didn't put there. Then nothing
-// of it counts.
+// Broken tells whether nothing trustworthy says what of app is in force. Then nothing of it counts.
+// Only the first version of an application needs nobody's word for that. For each later one, chorister
+// said so in the status, or the webhook noted what was kept.
 func Broken(app *choristerv1alpha1.ChoApplication) bool {
-	if app.Status.InForce == nil {
-		t, good := trailOf(app, true) // Something was in force, and somebody took it out of the status.
-		return good && t.Kept.hasWays()
+	in := app.Status.InForce
+	t, noted := trailOf(app, true)
+	noted = noted || generation(app) <= 1
+	if in == nil { // Maybe chorister hasn't looked yet, and maybe somebody took it out of the status.
+		return !noted || t.Kept.hasWays()
 	}
-	return !vouch.Good(app.Status.InForce.Seal, parts(app, app.Status.InForce)...)
+	return !vouch.Good(in.Seal, parts(app, in)...) || !noted && in.Generation != generation(app) && in.Refused < generation(app)
 }
 
 // InForce returns app with the spec that counts: what is in force and still wanted. The rest of
@@ -184,6 +193,10 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 			remarks = append(remarks, WrittenByAccount(author))
 		}
 	}
+	if in := app.Status.InForce; in != nil && in.Refused > 0 { // Until the next approval.
+		remarks = append(remarks, fmt.Sprintf("chorister doesn't know what was approved for %s before its generation %d, because its webhooks were off, or its record was changed, or its key is new. "+
+			"So it asks for all of it again, and took the strictest rules where nothing trustworthy says which ones held.", app.Name, in.Refused))
+	}
 	wanted, rules := app.Spec.Policy.Promotion.AllowedRoles, InForce(app).Spec.Policy.Promotion.AllowedRoles
 	if len(rules) > 0 && !slices.ContainsFunc(wanted, func(role string) bool { return slices.Contains(rules, role) }) {
 		remarks = append(remarks, fmt.Sprintf("None of the roles that %s wants for approvals (%s) is approved yet, so those from before approve: %s.",
@@ -200,7 +213,41 @@ func WrittenByAccount(account string) string {
 // UnknownAuthors says what to do if Authors doesn't know them all.
 func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
 	return fmt.Sprintf("chorister doesn't know everybody who changed application %q since the last approval, so nobody counts as somebody else. "+
-		"Take out of it what isn't in force, wait until the condition %s is True, and declare it again", app.Name, Condition)
+		"Take out of it what isn't in force%s, wait until the condition %s is True, and declare it again", app.Name, stricterRules(app), Condition)
+}
+
+// stricterRules names the rules in force that app doesn't declare, with the values to declare.
+func stricterRules(app *choristerv1alpha1.ChoApplication) string {
+	wanted, counts := app.Spec, InForce(app).Spec
+	var set []string
+	if counts.Policy.Compliance != wanted.Policy.Compliance {
+		set = append(set, "compliance: "+counts.Policy.Compliance)
+	}
+	rules, asked := counts.Policy.Promotion, wanted.Policy.Promotion
+	if rules.RequiredApprovers != asked.RequiredApprovers {
+		set = append(set, fmt.Sprintf("requiredApprovers: %d", rules.RequiredApprovers))
+	}
+	if !slices.Equal(rules.AllowedRoles, asked.AllowedRoles) {
+		set = append(set, "allowedRoles: ["+strings.Join(rules.AllowedRoles, ", ")+"]")
+	}
+	if rules.RequireSecurityScan != asked.RequireSecurityScan {
+		set = append(set, "requireSecurityScan: true")
+	}
+	restricted := false
+	for i, d := range counts.Domains {
+		if d.Sensitivity != wanted.Domains[i].Sensitivity {
+			set = append(set, fmt.Sprintf("sensitivity: %s for %s", d.Sensitivity, d.Name))
+			restricted = restricted || d.Sensitivity == "restricted"
+		}
+	}
+	if len(set) == 0 {
+		return ""
+	}
+	text := " and declare the rules that are (" + strings.Join(set, ", ") + ")"
+	if restricted {
+		text += ", give the ChoDomainMemberships of the approvers an expiresAt, as a restricted domain asks for one"
+	}
+	return text
 }
 
 // Condition of a ChoApplication says whether everything it wants to open is approved.

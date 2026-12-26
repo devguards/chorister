@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -236,6 +237,38 @@ var _ = Describe("Approval of what an application opens", func() {
 		ExpectWithOffset(1, ends()).To(ConsistOf("in", "out"))
 	}
 	noLink := func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = nil }
+	// forTheDay makes user org-admin, with an end, as a restricted domain asks for one. cluster-admin is nobody who changed app.
+	forTheDay := func(user string, app *choristerv1alpha1.ChoApplication) {
+		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: strings.ReplaceAll(user, "@", "-") + "-today-" + app.Name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: app.Spec.Domains[0].Name, Identity: user, Role: "org-admin", ExpiresAt: ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))}}
+		ExpectWithOffset(2, writes("cluster-admin@x").Create(ctx, m)).To(Succeed())
+		for range 4 {
+			reconcileOnce(members, m)
+		}
+	}
+	// goesOn does what chorister says when it doesn't know what was in force: user declares what holds then,
+	// waits, and declares again what the application wants. Two others approve that.
+	goesOn := func(user string, app *choristerv1alpha1.ChoApplication, others ...string) {
+		wants := app.Spec.DeepCopy()
+		edit(user, app, func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Links, s.Policy.Network, s.Policy.Compliance = nil, nil, "regulated"
+			s.Policy.Promotion = choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}, RequireSecurityScan: true}
+			for i := range s.Domains {
+				s.Domains[i].Consumes, s.Domains[i].Supplies, s.Domains[i].Sensitivity = nil, nil, "restricted"
+			}
+		})
+		settle()
+		ExpectWithOffset(1, meta.FindStatusCondition(app.Status.Conditions, opening.Condition)).To(HaveField("Status", metav1.ConditionTrue))
+		edit(user, app, func(s *choristerv1alpha1.ChoApplicationSpec) { *s = *wants })
+		settle()
+		for i, other := range others {
+			ExpectWithOffset(1, waiting(app).Status.WaitsFor).To(HavePrefix("%d more", 2-i))
+			forTheDay(other, app)
+			ExpectWithOffset(1, approves(other, app)).To(Succeed())
+			settle()
+		}
+		ExpectWithOffset(1, opening.Missing(app)).To(BeEmpty())
+	}
 	n := 0
 
 	BeforeEach(func() {
@@ -392,18 +425,70 @@ var _ = Describe("Approval of what an application opens", func() {
 			settle()
 		})
 		Expect(ends()).To(BeEmpty())
-		Expect(waiting(shop).Status.WaitsFor).To(ContainSubstring("doesn't know everybody who changed"))
+		Expect(waiting(shop).Status.WaitsFor).To(And(ContainSubstring("doesn't know everybody who changed"),
+			ContainSubstring("compliance: regulated, requiredApprovers: 2, allowedRoles: [org-admin], requireSecurityScan: true, sensitivity: restricted for web, sensitivity: restricted for db")))
 		Expect(approves(ben, shop)).To(MatchError(ContainSubstring("doesn't know everybody who changed")))
 
 		By("going on as it says")
-		edit(ann, shop, noLink)
-		settle()
-		Expect(meta.IsStatusConditionTrue(shop.Status.Conditions, opening.Condition)).To(BeTrue())
 		edit(ann, shop, link)
 		settle()
-		Expect(approves(ben, shop)).To(Succeed())
-		settle()
+		goesOn(ann, shop, "cleo@x", "dora@x")
 		Expect(ends()).To(ConsistOf("in", "out"))
+	})
+
+	It("lets no rule get easier without an approval when what is in force is gone from the status", func() {
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Policy.Promotion.RequiredApprovers, s.Policy.Compliance = 2, "standard"
+			s.Domains[1].Sensitivity = "restricted"
+			s.Domains = append(s.Domains, choristerv1alpha1.DomainSpec{Name: "safe", Sensitivity: "restricted"})
+		})
+		settle()
+		easier := func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Policy.Promotion.RequiredApprovers, s.Policy.Compliance = 1, "essential"
+			s.Policy.Promotion.AllowedRoles = []string{"viewer"}
+			s.Domains[1].Sensitivity = "internal"
+			s.Domains = s.Domains[:2]
+		}
+		withoutWebhooks(func() {
+			edit("mallory@x", shop, easier)
+			Expect(chorister.Get(ctx, client.ObjectKeyFromObject(shop), shop)).To(Succeed())
+			shop.Status.InForce = nil
+			Expect(writes("mallory@x").Status().Update(ctx, shop)).To(Succeed())
+		})
+		settle()
+		holds := func() {
+			GinkgoHelper()
+			counts := opening.InForce(shop).Spec
+			Expect(counts.Policy.Promotion).To(Equal(choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin"}, RequireSecurityScan: true}))
+			Expect(counts.Policy.Compliance).To(Equal("regulated"))
+			Expect(counts.Domains[1].Sensitivity).To(Equal("restricted"))
+		}
+		holds()
+		refused := actions("InForceRefused")
+		Expect(refused).To(HaveLen(1))
+		Expect(refused[0].Details).To(HaveKeyWithValue("inForce", And(ContainSubstring(`"compliance":"regulated"`), ContainSubstring(`"left":[{"name":"safe","sensitivity":"restricted"}]`))))
+		req := waiting(shop)
+		Expect(req.Spec.Opens).To(ContainElements(HaveField("Text", ContainSubstring("1 instead of 2 people")), HaveField("Text", ContainSubstring("role viewer")),
+			HaveField("Text", ContainSubstring("/db goes down from restricted to internal"))))
+		Expect(req.Status.Remarks).To(ContainSubstring("took the strictest rules"))
+		Expect(meta.FindStatusCondition(shop.Status.Conditions, opening.Condition)).To(HaveField("Message", ContainSubstring("requiredApprovers: 2, allowedRoles: [org-admin]")))
+
+		By("declaring a link, and letting a friend approve it")
+		edit("mallory@x", shop, link)
+		settle()
+		holds()
+		member("friend@x", "viewer", shop)
+		Expect(approves("friend@x", shop)).NotTo(Succeed())
+
+		By("going on, for which nobody needs a Secret")
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Policy.Promotion = choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"domain-admin"}}
+			s.Policy.Compliance = "standard"
+		})
+		settle()
+		goesOn(ann, shop, "cleo@x", "dora@x")
+		Expect(opening.InForce(shop).Spec.Policy.Promotion.RequiredApprovers).To(Equal(1))
+		Expect(actions("InForceRefused")).To(HaveLen(1))
 	})
 
 	It("closes everything if the key of the seals is lost, and says how to go on", func() {
@@ -414,25 +499,20 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(ends()).To(BeEmpty())
 		Expect(actions("InForceRefused")).To(HaveLen(2))
 		Expect(approves(ben, shop)).To(MatchError(ContainSubstring("Take out of it what isn't in force")))
-		edit(ann, shop, noLink)
-		edit(ann, bank, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[0].Supplies = nil })
-		settle()
-		edit(ann, shop, link)
-		edit(ann, bank, letIn)
-		settle()
-		Expect(ends()).To(BeEmpty())
-		Expect(approves(ben, shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")), "who wrote it has the old seal")
-		for user, app := range map[string]*choristerv1alpha1.ChoApplication{ben: shop, bob: bank} {
-			old := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: strings.ReplaceAll(user, "@", "-") + "-" + app.Name, Namespace: "default"}}
-			Expect(writes("admin@x").Delete(ctx, old)).To(Succeed())
-			reconcileOnce(members, old)
-		}
-		member(ben, "domain-admin", shop)
-		member(bob, "org-admin", bank)
-		Expect(approves(ben, shop)).To(Succeed())
-		Expect(approves(bob, bank)).To(Succeed())
-		settle()
+		Expect(approves(ben, shop)).To(MatchError(ContainSubstring("requiredApprovers: 2")), "a new key doesn't say which rules held either")
+		goesOn(ann, shop, "cleo@x", "dora@x")
+		goesOn(ann, bank, "cleo@x", "dora@x")
 		Expect(ends()).To(ConsistOf("in", "out"))
+
+		By("approving something else, with a membership that has the old seal")
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Port = 9090 })
+		settle()
+		Expect(approves(ben, shop)).To(MatchError(ContainSubstring("Delete that membership and make it again")), "who wrote it has the old seal")
+		old := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "ben-x-" + shop.Name, Namespace: "default"}}
+		Expect(writes("admin@x").Delete(ctx, old)).To(Succeed())
+		reconcileOnce(members, old)
+		member(ben, "domain-admin", shop)
+		Expect(approves(ben, shop)).To(Succeed())
 	})
 
 	It("goes by the rules in force when somebody makes approving easier", func() {

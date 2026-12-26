@@ -191,7 +191,11 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 		}
 	case actionInForceRefused:
 		if d != nil {
-			d.approved = d.approved.Rules()
+			rules := d.approved.Rules()
+			if counts, err := opening.Parse(e.Details["inForce"]); err == nil { // The strictest ones can hold since then.
+				rules = counts
+			}
+			d.approved = rules
 		}
 	case actionIsolated, actionRestored:
 		if d != nil {
@@ -633,7 +637,7 @@ func takenBack(l *link) string {
 	case isEnd(l.ended.Action):
 		return by(l.ended) + ", with the application " + text(l.ended.Application)
 	case l.ended.Action == actionInForceRefused:
-		return fmt.Sprintf("no, but chorister closed it at %s (event %d): the approval in application %s had no seal of chorister", at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Application))
+		return fmt.Sprintf("no, but chorister closed it at %s (event %d): nothing trustworthy said any more what was approved in application %s", at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Application))
 	case l.ended.Action == actionInForce:
 		return fmt.Sprintf("no, but request %s changed it to another line here at %s (event %d)", text(l.ended.Details[ofRequest]), at(l.ended.Timestamp), l.ended.Seq)
 	case l.replaced:
