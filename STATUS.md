@@ -719,7 +719,8 @@ means:
   one moment; only the audit log covers the period. The top says how often chorister compares, and what no bundle can show.
   A table in part 2 says which links between domains and applications were declared or taken back in the period, by whom and when, and between
   which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
-  the log can't tell. Not tried on a real cluster yet.
+  the log can't tell. If chorister found a link closed, or something open after it was taken back, the line of that link says from when to when: the one
+  whose program and port the event names, not another link between the same domains. Seen in a bundle of a real cluster.
   Nobody has to approve a link: whoever may change the ChoApplication declares it alone. Parts 2 and 3 say so.
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table
   is a list of its own. Looked at on a wide and a narrow screen and as a PDF, in Chromium. The page is made from the

@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -551,30 +553,95 @@ func (s *summary) wasOpen(l *link) string {
 		said += ". Login to the database " + strings.Join(logins, ", ")
 	}
 	for _, d := range s.differences {
-		if d.first == nil || !l.isIn(d) || d.first.Timestamp.Before(l.began.Timestamp) {
+		if d.first == nil || d.first.Timestamp.Before(l.began.Timestamp) {
 			continue
 		}
+		is, perhaps := l.isIn(d)
 		over := l.ended != nil && !d.first.Timestamp.Before(l.ended.Timestamp)
+		what, some := "", ""
 		switch {
 		case d.verdict == access.Closed && !over:
-			said += fmt.Sprintf(". **chorister found it closed all the same** (event %d)", d.first.Seq)
+			what, some = "chorister found it closed all the same", "closed"
 		case d.verdict == access.NotDeclared && over:
-			said += fmt.Sprintf(". **chorister found something open there afterwards** (event %d)", d.first.Seq)
+			what, some = "chorister found something open there afterwards", "open"
+		}
+		switch {
+		case what == "":
+		case is:
+			said += fmt.Sprintf(". **%s**, %s", what, d.span())
+		case perhaps:
+			said += fmt.Sprintf(". Event %d names only some of what chorister found %s there, so this may be among the rest", d.first.Seq, some)
 		}
 	}
 	return said
 }
 
-// isIn says whether a difference is about a path between the ends of a link.
-func (l *link) isIn(d *difference) bool {
-	within := func(end string, p place) bool {
-		name, _, _ := strings.Cut(strings.TrimSpace(end), " ")
-		name, _, _ = strings.Cut(name, "/")
-		return name == p.String()
+// span says how long a difference was there, with its events.
+func (d *difference) span() string {
+	if d.end == nil && d.ended() {
+		return fmt.Sprintf("from %s, and it was over when this was collected (event %d)", at(d.first.Timestamp), d.first.Seq)
 	}
-	return slices.ContainsFunc(strings.Split(d.detail("paths"), "; "), func(path string) bool {
-		from, to, ok := strings.Cut(path, " -> ")
-		return ok && within(from, l.from) && within(strings.TrimSuffix(to, ","), l.to)
+	if d.end == nil {
+		return fmt.Sprintf("since %s (event %d)", at(d.first.Timestamp), d.first.Seq)
+	}
+	return fmt.Sprintf("from %s to %s (events %d and %d)", at(d.first.Timestamp), after(d.first.Timestamp, d.end.Timestamp), d.first.Seq, d.end.Seq)
+}
+
+// pathText is a path as access.Compare writes it: "from -> to, ports", and why if it is closed.
+var pathText = regexp.MustCompile(`^(.+?) -> (.+?), (everything|(?:TCP|UDP|SCTP|ICMP)(?: [^:]*)?)(?:: .*)?$`)
+
+// isIn says whether a difference is about a link: the same ends, program and port. Two domains can have
+// several links. perhaps is true if it is about these ends, but has more paths than the event names.
+func (l *link) isIn(d *difference) (is, perhaps bool) {
+	// within says whether an end is in a domain, and can be one of these programs. An end without a
+	// program is all pods there, or those that no policy tells apart.
+	within := func(end string, p place, programs []string) (there, one bool) {
+		name, _, _ := strings.Cut(end, " (")
+		name, program, named := strings.Cut(name, "/")
+		there = name == p.String()
+		return there, there && (!named || len(programs) == 0 || slices.Contains(programs, program))
+	}
+	var from []string
+	if l.program != "" {
+		from = []string{l.program}
+	}
+	to, number := strings.Split(cmp.Or(l.service, l.offers), ", "), l.port
+	if l.kind == compiler.KindDatabase {
+		number = compiler.DatabasePodPort
+		for i := range to {
+			to[i] = l.to.domain + "-" + to[i]
+		}
+	}
+	for _, path := range strings.Split(d.detail("paths"), "; ") {
+		part := pathText.FindStringSubmatch(path)
+		if part == nil {
+			continue
+		}
+		fromThere, fromOne := within(part[1], l.from, from)
+		toThere, toOne := within(part[2], l.to, to)
+		is = is || fromOne && toOne && hasPort(part[3], number)
+		perhaps = perhaps || fromThere && toThere
+	}
+	return is, !is && perhaps && morePaths.MatchString(d.detail("paths"))
+}
+
+// morePaths is what an event says at the end if it had no room for all paths.
+var morePaths = regexp.MustCompile(`; and \d+ more$`)
+
+// hasPort says whether the ports of a path, like "TCP 8000-9000, UDP all", have this one of TCP.
+func hasPort(ports string, number int) bool {
+	return slices.ContainsFunc(strings.Split(ports, ", "), func(one string) bool {
+		numbers, ok := strings.CutPrefix(one, "TCP ")
+		if !ok || numbers == "all" {
+			return ok || one == "everything"
+		}
+		first, last, isRange := strings.Cut(numbers, "-")
+		if !isRange {
+			last = first
+		}
+		low, err := strconv.Atoi(first)
+		high, err2 := strconv.Atoi(last)
+		return err == nil && err2 == nil && low <= number && number <= high
 	})
 }
 

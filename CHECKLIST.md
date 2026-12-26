@@ -71,7 +71,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A bucket outside the cluster**, over https, and one that is away for long: after a while there is only one file an hour (`archive_timeout`), which was tried in
       tests only. A database that writes much still fills its volume.
 - [ ] **A database whose volume is full** says `Ready` now and then, although PostgreSQL doesn't start (seen for a minute), and nothing says that the volume is why.
-- [ ] **The list of links in the evidence**, from the log of a real cluster.
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the
       access report have to go. An application "cho" with a domain "monitoring" that is there before the ChoCluster. The dashboard in a browser.
 - [ ] **The scenarios 08 and 13, and all in one go.** 08 lacks what Tetragon writes down: that needs a kernel with kprobes

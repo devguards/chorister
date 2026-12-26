@@ -18,9 +18,11 @@ package evidence
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 )
 
@@ -129,6 +131,63 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			expectText(t, strings.TrimSpace(linksOf(t, test.days, test.events...)), test.want, test.never)
+		})
+	}
+}
+
+// found is a difference between what is declared and what is open. The paths are as access.Compare writes them.
+func found(verdict access.Verdict, cause string, paths ...string) audit.Event {
+	return logged("unknown", actionDiffers, "ChoApplication/shop", "difference", string(verdict), "cause", cause, "paths", strings.Join(paths, "; "))
+}
+
+// Two domains can have several links, and a difference is about the one whose program and port it names.
+func TestADifferenceIsAboutTheLinkThatItNames(t *testing.T) {
+	const (
+		closed, open = "chorister found it closed all the same", "chorister found something open there afterwards"
+		perhaps      = "names only some of what chorister found closed there"
+		database     = "| shop-data: database ledger (may read), port 5432 |"
+		api          = "| shop-data: api, port 8080 |"
+		both         = `{"name":"web","consumes":[{"domain":"data","services":["ledger"],"port":5432},{"domain":"data","services":["api"],"port":8080,"computes":["cart"]}]}`
+		sells        = `{"name":"data","supplies":{"services":["ledger","api"],"port":8080}}`
+		why          = ": on the way in no policy allows it"
+	)
+	for name, test := range map[string]struct {
+		over  bool // both links were taken back before
+		event audit.Event
+		says  string
+		of    []string // the links that it is said of
+	}{
+		"closed, a database behind its pooler": {false, found(access.Closed, "x", "shop-web/cart -> shop-data/data-ledger, TCP 6432"+why), closed, []string{database}},
+		"closed, a program":                    {false, found(access.Closed, "x", "shop-web/cart -> shop-data/api, TCP 8080"+why), closed, []string{api}},
+		"closed, for all pods":                 {false, found(access.Closed, "x", "shop-web (all pods) -> shop-data/api, TCP 8080"+why), closed, []string{api}},
+		"closed, both":                         {false, found(access.Closed, "x", "shop-web/cart -> shop-data (all pods), TCP 6432, TCP 8080"+why), closed, []string{database, api}},
+		"closed, more than the event names": {false, found(access.Closed, "x", "shop-web/cart -> shop-data/data-ledger, TCP 6432"+why, "and 3 more"),
+			perhaps, []string{api}},
+		"open, a program":               {true, found(access.NotDeclared, "x", "shop-web/cart -> shop-data/api, TCP 8080"), open, []string{api}},
+		"open, from another program":    {true, found(access.NotDeclared, "x", "shop-web/till -> shop-data/api, TCP 8080"), open, nil},
+		"open, to another program":      {true, found(access.NotDeclared, "x", "shop-web/cart -> shop-data/admin, TCP 8080"), open, nil},
+		"open, a port of nobody":        {true, found(access.NotDeclared, "x", "shop-web/cart -> shop-data (all pods), TCP 9090"), open, nil},
+		"open, a range":                 {true, found(access.NotDeclared, "x", "shop-web/cart -> shop-data (all pods), UDP 5432, TCP 8000-9000"), open, []string{api}},
+		"open, everything":              {true, found(access.NotDeclared, "x", "shop-web (all pods) -> shop-data (all pods), everything"), open, []string{database, api}},
+		"open, past the pooler as well": {true, found(access.NotDeclared, "x", "shop-web/cart -> shop-data/data-ledger, TCP all"), open, []string{database}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := []audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", spec(both+","+sells, ""))}
+			if test.over {
+				events = append(events, logged(olga, actionApplicationChanged, appShop, "spec", spec(webAlone+","+sells, "")))
+			}
+			said := linksOf(t, 200, append(events, test.event)...)
+			for _, link := range []string{database, api} {
+				line := ""
+				for l := range strings.Lines(said) {
+					if strings.Contains(l, link) {
+						line += l
+					}
+				}
+				if want := slices.Contains(test.of, link); line == "" || strings.Contains(line, test.says) != want {
+					t.Errorf("want %q: %t, got %s", test.says, want, line)
+				}
+			}
 		})
 	}
 }
