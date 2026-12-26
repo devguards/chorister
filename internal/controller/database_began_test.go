@@ -429,7 +429,7 @@ var _ = Describe("A database that never began with its backup", func() {
 		c := starts()
 		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
 		w.away = true
-		Expect(round(c)).To(MatchError(ContainSubstring("can't look into the bucket")))
+		Expect(round(c)).To(MatchError(HavePrefix("It hasn't begun again yet, and waits until chorister can be sure that it never began: chorister can't look into the bucket")))
 		Expect(claims(c)).To(ConsistOf("data-0"))
 		w.away, w.files = false, []string{unbornFolder + "/wal_005/00000002.history.lz4"}
 		Expect(round(c)).To(Succeed())

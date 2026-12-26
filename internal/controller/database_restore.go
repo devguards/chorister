@@ -441,7 +441,7 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 			return err
 		case left == nil:
 		case left.unread && begins:
-			return restoreError("It begins again as soon as " + left.doubt)
+			return restoreError("It hasn't begun again yet, and waits until chorister can be sure that it never began: " + left.doubt)
 		case left.unread:
 			return nil // It goes on until chorister can look.
 		case left.doubt == "" && begins && len(left.claims) == 0:

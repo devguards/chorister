@@ -59,7 +59,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A database that never began can't be replaced once its bucket is lost for good** (seen in a test). Its files could be in there, so chorister keeps it. What is left is the
       archive, or deleting the application.
 - [ ] **A wrong `spec.restoreTime` is refused in the words of Go** (seen), for example with small letters, because the webhook reads it before the schema does.
-- [ ] **`Ready` says the opposite of what it means while a replacement waits for the bucket** (seen): "It begins again as soon as chorister can't look into the bucket whether it has files of it".
 - [ ] **A new request says nothing for a minute while the bucket is away** (seen): it has no phase and no condition until chorister gives up on the bucket.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
