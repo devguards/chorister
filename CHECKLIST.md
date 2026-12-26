@@ -63,6 +63,9 @@ Here is only what somebody would notice, the most important first. Finished line
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
+- [ ] **`kubectl apply -k config/samples` can't work.** Nine of the eleven samples have nothing in them but a TODO. Each kind that people
+      write needs a small one, and a test that applies them all with the webhooks on. Components go into the namespace of a sandbox,
+      which chorister has to make first, and a promotion takes the name of whoever asks for it.
 - [ ] **Whoever asks for a promotion can make its approver.** With the right to write memberships, they can make a second account an
       approver after they asked, and it approves. For links that doesn't count, and the approval says so if they did it before.
       The same check has to go into `approval.MembershipRoles` and `StandingOf`.

@@ -36,6 +36,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
+// These are what somebody writes in the place of a good value.
+const other, viewer = "other", "viewer"
+
 // waits is an application that ann wrote, with a link of web that waits for two people, and the request for it.
 func waits(t *testing.T) (*choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoOpeningRequest) {
 	t.Helper()
@@ -99,7 +102,7 @@ func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
 			app.Annotations[opening.Annotation] = opening.Note(nil, app, "ann")
 		}, waits: "2 more people with the role org-admin in domain web"},
 		"role that ended since":  {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = past }, waits: "1 more person"},
-		"role that is changed":   {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = "viewer" }, waits: "1 more person"},
+		"role that is changed":   {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = viewer }, waits: "1 more person"},
 		"role in another domain": {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "db" }, waits: "1 more person"},
 		"role in another app":    {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Application = "bank" }, waits: "1 more person"},
 		"org-admin of all of it": {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain, m.Spec.Role = "db", "org-admin" }},
@@ -140,14 +143,14 @@ func TestDecisionsAreSealedAsAWhole(t *testing.T) {
 	for _, test := range []decision{
 		{name: "nothing"},
 		{name: "who", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Approver = "zoe" }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.RejectedBy = "zoe" }},
-		{name: "role", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Role = "viewer" }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.Role = "viewer" }},
+		{name: "role", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Role = viewer }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.Role = viewer }},
 		{name: "time", approval: func(a *choristerv1alpha1.PromotionApproval) { a.ApprovedAt = metav1.Unix(5, 0) }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.RejectedAt = metav1.Unix(5, 0) }},
 		{name: "remark", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Remark = "" }},
 		{name: "a request made again", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.UID = "r2" }},
-		{name: "a request with another name", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Name = "other" }},
-		{name: "a request in another namespace", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Namespace = "other" }},
-		{name: "a request that says something else", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Opens[0].Text = "other" }},
-		{name: "a request for something else", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Checksum = "other" }},
+		{name: "a request with another name", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Name = other }},
+		{name: "a request in another namespace", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Namespace = other }},
+		{name: "a request that says something else", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Opens[0].Text = other }},
+		{name: "a request for something else", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Checksum = other }},
 	} {
 		_, req := waits(t)
 		a := choristerv1alpha1.PromotionApproval{Approver: "ben", Role: "domain-admin", ApprovedAt: metav1.Unix(9, 0), Remark: "ann made ben an approver"}

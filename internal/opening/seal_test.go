@@ -29,6 +29,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
+// other is what somebody writes in the place of a good value.
+const other = "other"
+
 // The seal on what is in force is for all of it: whoever changes one part of the status by hand breaks it.
 func TestInForceIsSealedAsAWhole(t *testing.T) {
 	vouch.Use([]byte("the key of the tests"))
@@ -36,12 +39,12 @@ func TestInForceIsSealedAsAWhole(t *testing.T) {
 		"spec":        func(app *v1.ChoApplication) { app.Status.InForce.Spec += " " },
 		"generation":  func(app *v1.ChoApplication) { app.Status.InForce.Generation++ },
 		"refused":     func(app *v1.ChoApplication) { app.Status.InForce.Refused = 0 },
-		"request":     func(app *v1.ChoApplication) { app.Status.InForce.Request = "other" },
+		"request":     func(app *v1.ChoApplication) { app.Status.InForce.Request = other },
 		"approved by": func(app *v1.ChoApplication) { app.Status.InForce.ApprovedBy = []string{"ann"} },
 		"since":       func(app *v1.ChoApplication) { app.Status.InForce.Since = &metav1.Time{Time: time.Unix(5, 0)} },
-		"uid":         func(app *v1.ChoApplication) { app.UID = "other" },
-		"name":        func(app *v1.ChoApplication) { app.Name = "other" },
-		"namespace":   func(app *v1.ChoApplication) { app.Namespace = "other" },
+		"uid":         func(app *v1.ChoApplication) { app.UID = other },
+		"name":        func(app *v1.ChoApplication) { app.Name = other },
+		"namespace":   func(app *v1.ChoApplication) { app.Namespace = other },
 	} {
 		app := shop()
 		app.Status.InForce = &v1.InForce{Spec: Wanted(app).Text(), Generation: 1, Refused: 1, Request: "r", ApprovedBy: []string{"ben"}, Since: &metav1.Time{Time: time.Unix(9, 0)}}
@@ -117,9 +120,9 @@ func TestNoteIsSealedAsAWhole(t *testing.T) {
 	}
 	// Sealed for another application, whatever is in it.
 	for name, change := range map[string]func(*v1.ChoApplication){
-		"uid":       func(app *v1.ChoApplication) { app.UID = "other" },
-		"name":      func(app *v1.ChoApplication) { app.Name = "other" },
-		"namespace": func(app *v1.ChoApplication) { app.Namespace = "other" },
+		"uid":       func(app *v1.ChoApplication) { app.UID = other },
+		"name":      func(app *v1.ChoApplication) { app.Name = other },
+		"namespace": func(app *v1.ChoApplication) { app.Namespace = other },
 	} {
 		app := noted(t)
 		change(app)
