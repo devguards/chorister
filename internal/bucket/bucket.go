@@ -48,29 +48,48 @@ const maxPages = 50
 type File struct {
 	Name string `xml:"Key"`
 	Size int64
+	// LastModified is when all of it was there, by the clock of the bucket.
+	LastModified time.Time
 }
 
 // List returns what is under prefix and comes after the name after, in the order of the names.
 func (b Bucket) List(ctx context.Context, prefix, after string) (files []File, err error) {
+	err = b.Each(ctx, prefix, after, func(file File) bool {
+		files = append(files, file)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// Each calls see with each file that List would return, until that says false. So it can find something in a folder that has
+// more files than List reads.
+func (b Bucket) Each(ctx context.Context, prefix, after string, see func(File) bool) error {
 	for range maxPages {
 		query := url.Values{"list-type": {"2"}, "prefix": {prefix}, "start-after": {after}}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			strings.TrimSuffix(b.Endpoint, "/")+"/"+b.Name+"?"+encode(query), nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		b.sign(request, time.Now())
 		page, err := read(request)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		files = append(files, page.Contents...)
+		for _, file := range page.Contents {
+			if !see(file) {
+				return nil
+			}
+			after = file.Name
+		}
 		if !page.IsTruncated || len(page.Contents) == 0 {
-			return files, nil
+			return nil
 		}
-		after = files[len(files)-1].Name
 	}
-	return nil, fmt.Errorf("there are more than %d files", maxPages*1000)
+	return fmt.Errorf("there are more than %d files", maxPages*1000)
 }
 
 type page struct {

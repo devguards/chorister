@@ -50,7 +50,7 @@ func TestList(t *testing.T) {
 		n := 0
 		for _, name := range all {
 			if strings.HasPrefix(name, query.Get("prefix")) && name > query.Get("start-after") && n < 2 {
-				_, _ = fmt.Fprintf(&found, "<Contents><Key>%s</Key><Size>7</Size></Contents>", name)
+				_, _ = fmt.Fprintf(&found, "<Contents><Key>%s</Key><LastModified>2026-12-26T14:30:00.250Z</LastModified><Size>7</Size></Contents>", name)
 				n++
 			}
 		}
@@ -60,7 +60,8 @@ func TestList(t *testing.T) {
 
 	b := Bucket{Endpoint: server.URL, Name: "safe", AccessKey: "me", SecretKey: "x"}
 	got, err := b.List(t.Context(), "a/", "a/1")
-	if want := []File{{"a/2", 7}, {"a/3", 7}, {"a/4 5", 7}}; err != nil || !slices.Equal(got, want) {
+	at := time.Date(2026, 12, 26, 14, 30, 0, 250e6, time.UTC)
+	if want := []File{{"a/2", 7, at}, {"a/3", 7, at}, {"a/4 5", 7, at}}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %v, %v, want %v", got, err, want)
 	}
 	b.Name = "other"
@@ -82,5 +83,10 @@ func TestListIsWhole(t *testing.T) {
 	defer server.Close()
 	if got, err := (Bucket{Endpoint: server.URL, Name: "safe"}).List(t.Context(), "a/", ""); err == nil || got != nil {
 		t.Errorf("got %d names, %v: whoever counts them takes the rest for missing", len(got), err)
+	}
+	n = 0
+	err := (Bucket{Endpoint: server.URL, Name: "safe"}).Each(t.Context(), "a/", "", func(file File) bool { return file.Name != "a/003" })
+	if err != nil || n != 3 {
+		t.Errorf("read %d pages, %v: what it looks for is on the third", n, err)
 	}
 }
