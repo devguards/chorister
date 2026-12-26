@@ -238,6 +238,18 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionBudgetExceeded)
 
+	if !exists {
+		// The namespace of one with this name that was just deleted takes a while to go. Begun in it, this one would look as if
+		// somebody had taken away the seal that a new sandbox gets, see sealNewSandbox.
+		if ns, err := liveNamespace(ctx, targetClient, nsName); err != nil {
+			return ctrl.Result{}, err
+		} else if !ns.DeletionTimestamp.IsZero() {
+			setCondition(&sandbox.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NamespaceGoes", ObservedGeneration: sandbox.Generation,
+				Message: fmt.Sprintf("Namespace %s of an earlier sandbox with this name is being deleted. chorister makes this one as soon as that is gone", nsName)})
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, r.Status().Update(ctx, sandbox)
+		}
+	}
+
 	// Saved with the record of the creation, so that the namespace can be found again if
 	// making it fails half way and the registered clusters change.
 	sandbox.Status.Cluster = targetClusterName

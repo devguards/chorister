@@ -22,8 +22,11 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -81,5 +84,58 @@ var _ = Describe("Who changed a ChoNetwork of a sandbox", func() {
 		noteComponent(sandbox, networkPrefix+live.Name, *networkRecord(live, *live.Status.Audited))
 		Expect(k8sClient.Delete(ctx, live)).To(Succeed())
 		Expect(check()).To(ConsistOf(HaveField("Action", actionEditorsRefused)))
+	})
+})
+
+var _ = Describe("A sandbox that somebody deletes and makes again at once", func() {
+	It("waits for its namespace, and nobody is accused of having changed it", func() {
+		log := &audit.MemoryLogger{}
+		name := fmt.Sprintf("again%d", time.Now().UnixNano())
+		make := func() *choristerv1alpha1.ChoSandbox {
+			sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x", Owner: "ada@x"}}
+			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+			return sandbox
+		}
+		look := func() {
+			GinkgoHelper()
+			for range 4 {
+				r := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: name}})
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		actions := func() (all []string) {
+			for _, e := range log.GetEvents() {
+				all = append(all, e.Action)
+			}
+			log.Events = nil
+			return all
+		}
+		sandbox := make()
+		look()
+		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
+		look()
+		Expect(actions()).To(Equal([]string{"SandboxCreated", "SandboxDestroyed"}))
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: SandboxNamespace(name, "api", "x")}, ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).NotTo(BeNil())
+
+		sandbox = make()
+		look()
+		Expect(actions()).To(BeEmpty())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		Expect(meta.FindStatusCondition(sandbox.Status.Conditions, "Ready")).To(HaveField("Message", ContainSubstring("is being deleted")))
+
+		By("Kubernetes having removed the namespace")
+		ns.Spec.Finalizers = nil
+		Expect(k8sClient.SubResource("finalize").Update(ctx, ns)).To(Succeed())
+		look()
+		Expect(actions()).To(Equal([]string{"SandboxCreated"}))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		Expect(sandbox.Status.Editors).To(BeEmpty())
+		Expect(editorsSealed(sandbox)).To(BeTrue())
+		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
+		look()
 	})
 })

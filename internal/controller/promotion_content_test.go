@@ -812,6 +812,8 @@ var _ = Describe("What was approved is what runs", func() {
 
 		By("deleting it, and not copying onto one that is on its way out")
 		Expect(k8sClient.Delete(ctx, inSandbox)).To(Succeed())
+		_, err := nr.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(inSandbox)}) // The requests gave it its finalizer.
+		Expect(err).NotTo(HaveOccurred())
 		promote(app.Name+"-3", "frank@example.com", "carol@example.com", "erin@example.com")
 		inSandbox.ObjectMeta = metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace}
 		content := promotionContent{{"ChoNetwork", inSandbox}}
