@@ -200,6 +200,9 @@ func TestQueryAuditLog_LokiFails(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: want an error with %q, got %v", name, tc.want, err)
 		}
+		if strings.HasPrefix(name, "hangs") && !strings.Contains(fmt.Sprint(err), "set grpc_server_max_recv_msg_size") {
+			t.Errorf("%s: nobody says what to do if it is a Loki with short messages: %v", name, err)
+		}
 		if err != nil && strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: the summary of the evidence shows a line break as \\n: %v", name, err)
 		}

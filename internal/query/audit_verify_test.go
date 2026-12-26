@@ -23,8 +23,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +135,8 @@ func TestReadAuditLog_Earlier(t *testing.T) {
 
 // An event with many lines is one event for whoever reads the log, whatever Loki sends at once.
 func TestReadAuditLog_BigEvents(t *testing.T) {
+	defer func(timeout, pause time.Duration) { lokiTimeout, lokiPause = timeout, pause }(lokiTimeout, lokiPause)
+	lokiTimeout, lokiPause = time.Second, time.Millisecond
 	ctx := context.Background()
 	loki := lokitest.New(t)
 	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
@@ -161,8 +166,10 @@ func TestReadAuditLog_BigEvents(t *testing.T) {
 	// A period that begins in the middle of the last big one.
 	var cut time.Time
 	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
-		last := stored[len(stored)-3:]
-		cut = time.Unix(0, last[0].Time+(last[1].Time-last[0].Time)/2)
+		for i := len(stored) - 2; i < len(stored); i++ {
+			stored[i].Time += int64(2 * time.Second)
+		}
+		cut = time.Unix(0, stored[len(stored)-2].Time).Add(-time.Second)
 		return stored
 	})
 	for _, earlier := range [][]string{nil, {"Small"}, {"Big"}} {
@@ -176,6 +183,64 @@ func TestReadAuditLog_BigEvents(t *testing.T) {
 		if r := log.Verify(); len(r.Problems) != 0 {
 			t.Errorf("got %+v", r)
 		}
+	}
+}
+
+// The parts of a Loki of one's own send each other 4 MiB at most, and if an answer is longer, Loki says nothing at all, or that it is
+// too long after 17 seconds. The check has to end all the same, with every event, and without asking for that again and again.
+func TestReadAuditLog_LokiWithShortMessages(t *testing.T) {
+	defer func(timeout, pause time.Duration) { lokiTimeout, lokiPause = timeout, pause }(lokiTimeout, lokiPause)
+	lokiTimeout, lokiPause = time.Second, time.Millisecond
+	for _, tc := range []struct {
+		name         string
+		events, size int
+		waits        int32 // for a Loki that can't answer
+		added        int   // lines of 256 KB that somebody else wrote, as long as Loki takes them
+	}{
+		{"300 events of 20 KB", 300, 20 << 10, 1, 0},
+		{"20 events of 256 KB", 20, 256 << 10, 1, 0},
+		{"somebody adds the longest lines that Loki takes", 10, 20 << 10, 2, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			loki := lokitest.New(t)
+			cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+			logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+			spec := strings.Repeat("0123456789 ", tc.size/11)
+			for i := range tc.events {
+				if err := logger.Log(ctx, audit.Event{Action: "Big", Resource: fmt.Sprint(i), Details: map[string]string{"spec": spec}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range tc.added {
+				loki.Add(time.Now(), fmt.Sprintf(`{"action":"%d %s"}`, i, strings.Repeat("x", 255<<10)))
+			}
+			var waits atomic.Int32
+			front := lokitest.Behind(t, loki, func(w http.ResponseWriter, r *http.Request) bool {
+				answer := httptest.NewRecorder()
+				loki.Config.Handler.ServeHTTP(answer, r)
+				if r.Context().Err() != nil || answer.Code != http.StatusOK {
+					waits.Add(1)
+				}
+				w.WriteHeader(answer.Code)
+				_, _ = w.Write(answer.Body.Bytes())
+				return true
+			})
+			q := NewQuerier(cluster)
+			for range 2 {
+				log, err := q.ReadAuditLog(ctx, front, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r := log.Verify(); r.Verified != tc.events || len(r.Problems) != tc.added {
+					t.Errorf("want %d events and %d problems, got %d and %.500v", tc.events, tc.added, r.Verified, r.Problems)
+				}
+			}
+			if n := waits.Load(); n > tc.waits {
+				t.Errorf("waited %d times for a Loki that can't answer, want %d", n, tc.waits)
+			}
+		})
 	}
 }
 

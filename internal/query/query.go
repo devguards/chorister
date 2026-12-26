@@ -19,6 +19,7 @@ package query
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -30,6 +31,10 @@ type Querier struct {
 	client client.Client
 	// Progress, if set, is told every few seconds how far a long read has come.
 	Progress func(string)
+
+	// smaller is how often a Loki could not answer a question for lines because there were too many, so how
+	// few this asks for at once (see lokiPages). It is kept, or each question would wait for the same Loki again.
+	smaller atomic.Int32
 }
 
 // NewQuerier creates a new Querier with the given client.

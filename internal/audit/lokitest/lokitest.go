@@ -38,7 +38,7 @@ const (
 	maxRange    = 30*24*time.Hour + time.Hour // max_query_length
 	maxLineSize = 256 << 10                   // max_line_size
 	maxAge      = 7 * 24 * time.Hour          // reject_old_samples_max_age
-	maxMessage  = 4 << 20                     // grpc_server_max_send_msg_size
+	maxMessage  = 4 << 20                     // grpc_server_max_recv_msg_size
 )
 
 // Line is one stored log line.
@@ -254,7 +254,8 @@ var (
 
 func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	stored := slices.Clone(s.lines)
+	s.mu.Unlock() // One question that gets no answer doesn't hold up the others.
 	q := r.URL.Query()
 	start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
 	end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
@@ -273,12 +274,17 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 	fields := matcher.FindAllStringSubmatch(line.ReplaceAllString(selector.ReplaceAllString(logql, ""), ""), -1)
 
 	var hits []Line
-	for _, l := range s.lines {
-		var event map[string]any
-		_ = json.Unmarshal([]byte(l.Text), &event)
-		ok := l.Time >= start && l.Time < end && fits(l.Text)
+	for _, l := range stored {
+		if l.Time < start || l.Time >= end || !fits(l.Text) {
+			continue
+		}
+		ok := true
 		for _, m := range labels {
 			ok = ok && strconv.Quote(l.Labels[m[1]]) == m[2]
+		}
+		var event map[string]any
+		if len(fields) > 0 {
+			_ = json.Unmarshal([]byte(l.Text), &event)
 		}
 		for _, m := range fields {
 			value, _ := event[m[1]].(string)
@@ -295,12 +301,22 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		hits = append(hits[:limit-1:limit-1], hits[limit])
 	}
 
+	// Tried with a real one. The part that has the lines sends 128 at once. If those are too long, it says so, after 17
+	// seconds. If only the answer is, the part that has it can't hand it over, and the one that was asked waits for it.
 	size := 0
-	for _, l := range hits {
-		size += len(l.Text)
+	for some := range slices.Chunk(hits, 128) {
+		batch := 0
+		for _, l := range some {
+			batch += len(l.Text)
+		}
+		if batch > maxMessage {
+			http.Error(w, fmt.Sprintf("rpc error: code = ResourceExhausted desc = trying to send message larger than max (%d vs. %d)", batch, maxMessage), http.StatusInternalServerError)
+			return
+		}
+		size += batch
 	}
 	if size > maxMessage {
-		http.Error(w, fmt.Sprintf("rpc error: code = ResourceExhausted desc = grpc: trying to send message larger than max (%d vs. %d)", size, maxMessage), http.StatusInternalServerError)
+		<-r.Context().Done()
 		return
 	}
 

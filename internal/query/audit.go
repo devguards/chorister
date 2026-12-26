@@ -17,6 +17,7 @@ limitations under the License.
 package query
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,14 +30,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 const (
-	// lokiPageSize stays below Loki's default max_entries_limit_per_query (5000).
-	lokiPageSize = 1000
 	// lokiSpan is the longest period of one query for lines.
 	lokiSpan = 24 * time.Hour
 	// lokiTries is how often in a row Loki may fail before that is an error. A day with many events
@@ -55,6 +55,17 @@ const (
 	// unreadable marks a log line that is not an audit event.
 	unreadable = "unreadable"
 )
+
+// lokiPages is how many lines one question asks for. The first stays below Loki's default
+// max_entries_limit_per_query (5000).
+//
+// The parts of Loki send each other 4 MiB at most by default (grpc_server_max_recv_msg_size). If an
+// answer is longer, Loki 3.5.5 says nothing at all: the part that has the answer can't hand it over, and the
+// one that was asked waits for it. Only if 128 lines of it are longer it says so, after 17 seconds. A shorter period alone helps only when it is down to a few seconds, and
+// each try costs lokiTimeout. Fewer lines help at once: 50 of chorister's longest, about 64 KB each, or 15 of the longest
+// that a Loki takes by default (256 KB). The last is for a Loki that takes longer ones: somebody else can add those.
+// It isn't 1, because a full page counts as cut (see fetch).
+var lokiPages = []int{1000, 50, 15, 2}
 
 // Variables for the tests.
 var (
@@ -258,7 +269,7 @@ func (q *Querier) fetchAuditLines(ctx context.Context, lokiURL, logql string, st
 	if err != nil {
 		return nil, false, err
 	}
-	loki.tell, loki.told, loki.start = q.Progress, time.Now(), start
+	loki.tell, loki.told, loki.start, loki.smaller = q.Progress, time.Now(), start, &q.smaller
 	if loki.tell == nil {
 		loki.tell = func(string) {}
 	}
@@ -311,6 +322,13 @@ type lokiClient struct {
 	told  time.Time    // when it last said how far it is
 	start time.Time    // how far back it will go
 	lines int          // how many it has read
+
+	smaller *atomic.Int32 // see Querier.smaller
+}
+
+// page is how many lines to ask for.
+func (l *lokiClient) page() int {
+	return lokiPages[min(int(l.smaller.Load()), len(lokiPages)-1)]
 }
 
 // progress says how far back the log is read, if that wasn't said just now.
@@ -353,6 +371,9 @@ func (e *lokiStatusError) Error() string {
 type passing struct{ error }
 
 func (p *passing) Unwrap() error { return p.error }
+
+// silence is no answer for as long as this waits.
+type silence struct{ error }
 
 // get asks Loki and decodes the answer into result.
 func (l *lokiClient) get(ctx context.Context, path string, params url.Values, result any) error {
@@ -410,8 +431,7 @@ func (l *lokiClient) connectionError(err error) error {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return fmt.Errorf("the Loki at %s did not answer within %s: is it overloaded? %s",
-			l, lokiTimeout, tip)
+		return &silence{fmt.Errorf("the Loki at %s did not answer within %s: is it overloaded? %s", l, lokiTimeout, tip)}
 	}
 	return fmt.Errorf("can't reach Loki at %s: %w. %s", l, err, tip)
 }
@@ -438,12 +458,16 @@ func (l *lokiClient) isEmpty(ctx context.Context, from, to int64) bool {
 // so a line in the middle may be missing (seen with 3.5.5, whose detected_level
 // makes such groups). Reading on from its last line would lose that event.
 func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (lines []auditLine, err error) {
-	type period struct{ from, to int64 }
-	failed := 0
-	for left := []period{{from, to}}; len(left) > 0; {
+	type period struct {
+		from, to int64
+		limit    int // how many lines to ask for, if not page()
+	}
+	failed, silent := 0, false
+	for left := []period{{from: from, to: to}}; len(left) > 0; {
 		p := left[len(left)-1]
-		page, err := l.fetchPage(ctx, logql, p.from, p.to)
-		if err == nil && len(page) < lokiPageSize {
+		limit := cmp.Or(p.limit, l.page())
+		page, err := l.fetchPage(ctx, logql, p.from, p.to, limit)
+		if err == nil && len(page) < limit {
 			failed = 0
 			lines = append(lines, page...)
 			left = left[:len(left)-1]
@@ -451,12 +475,12 @@ func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (l
 			l.progress(p.from)
 			continue
 		}
+		middle := p.from + (p.to-p.from)/2
 		if tooMuch := (*lokiStatusError)(nil); errors.As(err, &tooMuch) && strings.Contains(tooMuch.body, "larger than max") {
-			// Loki sends 4 MiB at once by default (grpc_server_max_send_msg_size), which are 64 lines of a
-			// long event. A shorter period helps, however often that takes. chorister sets up its own Loki with more.
-			if p.to-p.from > 1 {
-				middle := p.from + (p.to-p.from)/2
-				left = append(left[:len(left)-1], period{p.from, middle}, period{middle, p.to})
+			// See lokiPages. It has waited long enough before it said so.
+			if middle > p.from {
+				l.smaller.Add(1)
+				left = append(left[:len(left)-1], period{from: p.from, to: middle}, period{from: middle, to: p.to})
 				continue
 			}
 		}
@@ -465,22 +489,38 @@ func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (l
 			if again := (*passing)(nil); !errors.As(err, &again) || ctx.Err() != nil {
 				return nil, err
 			}
+			fewer := ""
+			if none := (*silence)(nil); errors.As(err, &none) {
+				silent = true
+				l.smaller.Add(1)
+				fewer = fmt.Sprintf(", for %d lines at a time", l.page())
+			}
 			if failed == lokiTries {
-				return nil, fmt.Errorf("asked %d times for the audit log around %s: %w", failed, stamp(p.from), err)
+				err = fmt.Errorf("asked %d times for the audit log around %s: %w", failed, stamp(p.from), err)
+				if silent {
+					err = fmt.Errorf("%w. A Loki that wasn't set up by chorister may also have an answer that is longer than its parts may send each other: "+
+						"set grpc_server_max_recv_msg_size and grpc_server_max_send_msg_size to %d in its configuration (see docs/audit-log.md)", err, 100<<20)
+				}
+				return nil, err
 			}
 			pause := time.Duration(failed) * lokiPause
-			l.tell(fmt.Sprintf("Trying again in %s: %v", pause, err))
+			l.tell(fmt.Sprintf("Trying again in %s%s: %v", pause, fewer, err))
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(pause):
 			}
 		}
-		middle := p.from + (p.to-p.from)/2
-		if middle > p.from {
-			left = append(left[:len(left)-1], period{p.from, middle}, period{middle, p.to})
-		} else if err == nil {
-			return nil, fmt.Errorf("%d audit lines or more at one instant (%s): can't read past them", lokiPageSize, stamp(p.from))
+		switch {
+		case middle > p.from:
+			left = append(left[:len(left)-1], period{from: p.from, to: middle}, period{from: middle, to: p.to})
+		case err != nil:
+			left[len(left)-1].limit = 0
+		case limit >= lokiPages[0]:
+			return nil, fmt.Errorf("%d audit lines or more at one instant (%s): can't read past them", limit, stamp(p.from))
+		default:
+			// This is as short as a period gets, so it takes more lines after all.
+			left[len(left)-1].limit = min(2*limit, lokiPages[0])
 		}
 	}
 	return lines, nil
@@ -489,13 +529,13 @@ func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (l
 func stamp(ns int64) string { return time.Unix(0, ns).UTC().Format(time.RFC3339Nano) }
 
 // fetchPage runs one query for [from, to) and returns its lines newest first.
-func (l *lokiClient) fetchPage(ctx context.Context, logql string, from, to int64) ([]auditLine, error) {
+func (l *lokiClient) fetchPage(ctx context.Context, logql string, from, to int64, limit int) ([]auditLine, error) {
 	var lokiResp lokiQueryResponse
 	if err := l.get(ctx, lokiQueryRange, url.Values{
 		"query":     []string{logql},
 		"start":     []string{strconv.FormatInt(from, 10)},
 		"end":       []string{strconv.FormatInt(to, 10)},
-		"limit":     []string{strconv.Itoa(lokiPageSize)},
+		"limit":     []string{strconv.Itoa(limit)},
 		"direction": []string{"backward"},
 	}, &lokiResp); err != nil {
 		return nil, err
