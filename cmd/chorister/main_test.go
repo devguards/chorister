@@ -1984,6 +1984,29 @@ func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 	}
 }
 
+// Somebody is a member of an application in cho-system, and of shop, which is in another namespace. Without a domain
+// nothing says where that is, so the list is empty.
+func TestCLI_AnEmptyListSaysWhereItDidntLook(t *testing.T) {
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+		&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay-1", Namespace: "team"},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "shop", Domain: "pay"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/team/shop"}}},
+	).Build(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if (&client.ListOptions{}).ApplyOptions(opts).Namespace == "" {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "all"}, "", errors.New("no access"))
+		}
+		return c.List(ctx, list, opts...)
+	}})
+	out, err := executeCmdWithClient(c, "requests", "--app", "shop")
+	if err != nil || !strings.Contains(out, "This looked only in the namespace cho-system") || strings.Contains(out, "shop-pay-1") {
+		t.Errorf("got %v, %s", err, out)
+	}
+	out, err = executeCmdWithClient(c, "requests", "--app", "shop", "--domain", "pay")
+	if err != nil || strings.Contains(out, "This looked only") || !strings.Contains(out, "shop-pay-1") {
+		t.Errorf("got %v, %s", err, out)
+	}
+}
+
 // approverClient is server as testUsername sees it: applications can't be read,
 // and the real webhook checks each write to a status.
 func approverClient(server client.WithWatch) client.Client {

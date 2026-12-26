@@ -659,6 +659,9 @@ Filter by domain or application. Members see their own.`,
 				return err
 			}
 
+			if len(sandboxes) == 0 {
+				sayOverlooked(cmd, q, app, domain, "")
+			}
 			td := report.SandboxListReport(sandboxes)
 			format := getOutputFormat(cmd)
 			return renderOutput(cmd.OutOrStdout(), format, sandboxes, &td)
@@ -1143,6 +1146,13 @@ You need an active membership in the domain with one of the roles that the appli
 	return cmd
 }
 
+// sayOverlooked warns beside an empty list if there can be something that it doesn't show.
+func sayOverlooked(cmd *cobra.Command, q *query.Querier, app, domain, or string) {
+	if where := q.Overlooked(cmd.Context(), app, domain); where != "" {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), where+or)
+	}
+}
+
 // noRightToRequest is what somebody hears who may not read a request.
 func noRightToRequest(name, namespace, user string) error {
 	return fmt.Errorf("%w. If the application is in another namespace, name that with --namespace",
@@ -1154,7 +1164,8 @@ func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user st
 	req := &choristerv1alpha1.ChoOpeningRequest{}
 	err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, req)
 	if apierrors.IsNotFound(err) {
-		return fmt.Errorf("there is no request %q in namespace %s: chorister requests lists them", name, namespace)
+		return fmt.Errorf("there is no request %q in namespace %s: chorister requests lists them. "+
+			"If the application is in another namespace, name that with --namespace", name, namespace)
 	} else if err != nil {
 		return fmt.Errorf("get ChoOpeningRequest %q: %w", name, err)
 	}
@@ -1352,6 +1363,9 @@ to open in production, with who has to approve it. Supports filtering by applica
 				return err
 			}
 
+			if len(promotions)+len(openings) == 0 && namespace == "" {
+				sayOverlooked(cmd, q, app, domain, ", or --namespace")
+			}
 			td := report.PromotionListReport(promotions)
 			format := getOutputFormat(cmd)
 			if err := renderOutput(cmd.OutOrStdout(), format, struct {

@@ -98,6 +98,17 @@ func (q *Querier) Home(ctx context.Context, app, domain string) (string, error) 
 	return ControlPlaneNamespace, nil // What is asked for there says what is wrong.
 }
 
+// Overlooked says where else to look when a list is empty, or "" if nothing can be missing. Who may not list
+// applications, and gives no domain, gets only what is in cho-system.
+func (q *Querier) Overlooked(ctx context.Context, app, domain string) string {
+	err := q.list(ctx, &choristerv1alpha1.ChoApplicationList{})
+	if !apierrors.IsForbidden(err) || q.homeIn(ctx, app+"-"+domain) != "" {
+		return ""
+	}
+	return "This looked only in the namespace " + ControlPlaneNamespace + ", because you may not list applications. " +
+		"If the application is in another one, give --app and a --domain that you are a member of"
+}
+
 // homeIn returns the namespace of the application that a namespace of a domain belongs to, or "".
 func (q *Querier) homeIn(ctx context.Context, namespace string) string {
 	ns := &corev1.Namespace{}

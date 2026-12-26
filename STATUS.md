@@ -26,7 +26,8 @@ means:
   another namespace, and says where that is. `NamespaceRefused` is for one that came past it. Commands with `--app`,
   `approve` and `reject` find the application in whatever namespace it is. A member may not list applications, so the
   namespace of their domain says it; `requests` without `--domain`, and `approve` and `reject` for an opening, need
-  `--namespace` from a member if that isn't `cho-system`. A name can move to another namespace when the first
+  `--namespace` from a member if that isn't `cho-system`. If a member gets an empty list without it, the command says that it looked only
+  there. A name can move to another namespace when the first
   application is gone. The evidence then says that there was one before, in which namespace, and until when.
 - **ChoApplication** → per-domain namespaces with PSA labels, default-deny
   NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
