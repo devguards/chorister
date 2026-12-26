@@ -830,7 +830,7 @@ func isRoleAllowed(role string, allowed []string) bool {
 }
 
 // recordedApprovals counts those of approvals whose approver has the role according to the
-// audit log too, and says which memberships wait, as the log doesn't have the latest change. until is
+// audit log too, and says whose memberships wait, as the log doesn't have the latest change. until is
 // how long the first of all these memberships still lasts, or 0.
 func (r *ChoPromotionRequestReconciler) recordedApprovals(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, approvals []choristerv1alpha1.PromotionApproval) (count int, waits []string, until time.Duration, err error) {
 	now := time.Now()
@@ -845,9 +845,7 @@ func (r *ChoPromotionRequestReconciler) recordedApprovals(ctx context.Context, p
 			}
 		}
 		switch {
-		case standing.Waits != "":
-			waits = append(waits, "membership "+standing.Waits)
-		case standing.Lost != "": // just now, see endLostApprovals
+		case standing.Waits, standing.Lost != "": // the latter just now, see endLostApprovals
 			waits = append(waits, "the membership of "+a.Approver)
 		default:
 			count++

@@ -144,14 +144,15 @@ var _ = Describe("The approvers of a promotion", func() {
 	}
 
 	// given returns the details of the event about the first approval.
-	given := func() map[string]string {
+	first := func(action string) map[string]string {
 		for _, e := range log.GetEvents() {
-			if e.Action == "PromotionApprovalGiven" {
+			if e.Action == action {
 				return e.Details
 			}
 		}
 		return nil
 	}
+	given := func() map[string]string { return first("PromotionApprovalGiven") }
 
 	begins := func(approvers int) {
 		_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{filepath.Join("..", "..", "controller", "testdata", "crds")}, ErrorIfPathMissing: true})
@@ -216,7 +217,9 @@ var _ = Describe("The approvers of a promotion", func() {
 		settle(members, theirs)
 		settle(promotions, pr)
 		Expect(pr.Status.Approvals).To(BeEmpty())
-		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApprovalsStand").Message).To(ContainSubstring("dana@x wrote it"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApprovalsStand").Message).To(And(HaveSuffix("because somebody who has a part in what waits wrote the membership after that"),
+			Not(ContainSubstring("dana@x")), Not(ContainSubstring(theirs.Name))), "members of other applications read it")
+		Expect(first("PromotionApprovalEnded")).To(HaveKeyWithValue("reason", And(ContainSubstring("dana@x wrote it"), ContainSubstring("the membership "+theirs.Name))))
 	})
 
 	It("says of one that whoever asked has made before that they did", func() {
@@ -225,10 +228,10 @@ var _ = Describe("The approvers of a promotion", func() {
 		time.Sleep(time.Second)
 		pr := asks(dana)
 		Expect(approves(eve, pr)).To(Succeed())
-		says := ContainSubstring("eve@x may approve because of the membership " + mine.Name + ", which dana@x wrote")
-		Expect(pr.Status.Approvals).To(HaveExactElements(HaveField("Remark", says)))
+		Expect(pr.Status.Approvals).To(HaveExactElements(HaveField("Remark", "Somebody who approved is an approver because of a membership that was written by somebody who also "+
+			"asked for this promotion. The membership was there before.")), "members of other applications read it")
 		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting))
-		Expect(given()).To(HaveKeyWithValue("remarks", says))
+		Expect(given()).To(HaveKeyWithValue("remarks", ContainSubstring("eve@x may approve because of the membership "+mine.Name+", which dana@x wrote")))
 	})
 
 	It("counts one that the service account made that also asked, and says so", func() {
@@ -238,6 +241,8 @@ var _ = Describe("The approvers of a promotion", func() {
 		gives(argo, eve)
 		Expect(approves(eve, pr)).To(Succeed())
 		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting))
+		Expect(pr.Status.Approvals).To(HaveExactElements(HaveField("Remark", And(HavePrefix("The same service account asked for this promotion and made somebody an approver who approved"),
+			Not(ContainSubstring("membership"))))))
 		Expect(given()).To(HaveKeyWithValue("remarks", ContainSubstring("The same service account asked for this promotion and made eve@x an approver")))
 	})
 

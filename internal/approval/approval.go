@@ -95,15 +95,11 @@ func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1
 }
 
 // byPromoter is byAuthor for the promotion pr. Without the key it says nothing: the webhook judges.
-func byPromoter(pr *choristerv1alpha1.ChoPromotionRequest, m *choristerv1alpha1.ChoDomainMembership) (remark string, refused error) {
+func byPromoter(pr *choristerv1alpha1.ChoPromotionRequest, m *choristerv1alpha1.ChoDomainMembership) (said remark, refused *reason) {
 	if !vouch.HasKey() {
-		return "", nil
+		return remark{}, nil
 	}
-	said, no := byAuthor(promotedBy(pr), m, true)
-	if no != nil { // not a nil *reason in an error
-		return "", no
-	}
-	return said.full, nil
+	return byAuthor(promotedBy(pr), m, true)
 }
 
 // isFor tells whether m is about identity and the application and domain of pr.
@@ -114,19 +110,25 @@ func isFor(m *choristerv1alpha1.ChoDomainMembership, pr *choristerv1alpha1.ChoPr
 
 // ended says why m gives nobody its role at now, or returns "".
 func ended(m *choristerv1alpha1.ChoDomainMembership, now time.Time) string {
+	why, more := endedHow(m, now)
+	return why + more
+}
+
+// endedHow is ended in two parts. The second one can have names.
+func endedHow(m *choristerv1alpha1.ChoDomainMembership, now time.Time) (why, more string) {
 	ready := meta.FindStatusCondition(m.Status.Conditions, "Ready")
 	switch {
 	case !m.DeletionTimestamp.IsZero():
-		return "was deleted"
+		return "was deleted", ""
 	case m.Spec.ExpiresAt != nil && m.Spec.ExpiresAt.Time.Before(now):
-		return "ended at " + m.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+		return "ended at " + m.Spec.ExpiresAt.UTC().Format(time.RFC3339), ""
 	case ready != nil && ready.Status == metav1.ConditionFalse &&
 		ready.Reason != choristerv1alpha1.ReasonAuditWriteFailed && ready.Reason != choristerv1alpha1.ReasonWaitingForAuditLog:
-		return "gives no rights: " + ready.Message
+		return "gives no rights", ": " + ready.Message
 	case m.Status.Phase == "Expired" || m.Status.Phase == "Deprovisioned":
-		return "is " + strings.ToLower(m.Status.Phase)
+		return "is " + strings.ToLower(m.Status.Phase), ""
 	}
-	return ""
+	return "", ""
 }
 
 // waitsForLog tells whether the audit log doesn't have the latest change of m yet, or that
@@ -137,15 +139,17 @@ func waitsForLog(m *choristerv1alpha1.ChoDomainMembership) bool {
 
 // Standing says whether somebody who approved still has the role they did it in.
 type Standing struct {
-	// Lost says why not, or is empty.
+	// Lost says why not, or is empty. It names memberships and who wrote them, so it is for the audit log.
 	Lost string
-	// Waits is the membership that gives the role, but whose latest change the audit log
-	// doesn't have yet. Until then, the approval opens nothing.
-	Waits string
+	// LostTold says it without those names, for the request: members of all applications in the namespace read it.
+	LostTold string
+	// Waits says that the audit log doesn't have the latest change yet of the membership that gives the role.
+	// Until then, the approval opens nothing.
+	Waits bool
 	// Until is when the membership ends, or nil.
 	Until *metav1.Time
-	// Remark is what others should know about the membership.
-	Remark string
+	// remark is what others should know about the membership.
+	remark remark
 }
 
 // StandingOf returns where a, an approval of pr, stands at now. Another role that the approver
@@ -156,28 +160,29 @@ func StandingOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoP
 		return Standing{}, fmt.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	var waits *Standing
-	var lost []string
+	var lost, told []string
 	for _, m := range memberships {
 		if !isFor(&m, pr, a.Approver) || m.Spec.Role != a.Role {
 			continue
 		}
-		if why := ended(&m, now); why != "" {
-			lost = append(lost, fmt.Sprintf("their membership %s %s", m.Name, why))
-		} else if remark, no := byPromoter(pr, &m); no != nil {
-			lost = append(lost, no.Error())
+		if why, more := endedHow(&m, now); why != "" {
+			lost, told = append(lost, fmt.Sprintf("their membership %s %s%s", m.Name, why, more)), append(told, "their membership "+why)
+		} else if said, no := byPromoter(pr, &m); no != nil {
+			lost, told = append(lost, no.text), append(told, no.kind)
 		} else if waitsForLog(&m) {
-			waits = &Standing{Waits: m.Name, Until: m.Spec.ExpiresAt, Remark: remark}
+			waits = &Standing{Waits: true, Until: m.Spec.ExpiresAt, remark: said}
 		} else {
-			return Standing{Until: m.Spec.ExpiresAt, Remark: remark}, nil
+			return Standing{Until: m.Spec.ExpiresAt, remark: said}, nil
 		}
 	}
 	switch {
 	case waits != nil:
 		return *waits, nil
 	case len(lost) == 0:
-		return Standing{Lost: "no ChoDomainMembership gives them that role anymore"}, nil
+		const gone = "no ChoDomainMembership gives them that role anymore"
+		return Standing{Lost: gone, LostTold: gone}, nil
 	}
-	return Standing{Lost: strings.Join(lost, ", and ")}, nil
+	return Standing{Lost: strings.Join(lost, ", and "), LostTold: strings.Join(told, ", and ")}, nil
 }
 
 // readableMemberships returns the memberships in namespace. A member may only read

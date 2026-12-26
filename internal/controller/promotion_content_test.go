@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1715,21 +1716,22 @@ var _ = Describe("What was approved is what runs", func() {
 
 	for name, test := range map[string]struct {
 		lose func()
-		why  string
+		why  string // in the request, which members of other applications read
+		full string // in the audit log, if that says more
 	}{
 		"it ended": {func() { olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = &past }) },
-			" ended at " + past.UTC().Format(time.RFC3339)},
+			"because their membership ended at " + past.UTC().Format(time.RFC3339), " ended at " + past.UTC().Format(time.RFC3339)},
 		"it is gone": {func() { Expect(k8sClient.Delete(ctx, memberWith("developer", "olga@example.com", pr))).To(Succeed()) },
-			"because no ChoDomainMembership gives them that role anymore"},
+			"because no ChoDomainMembership gives them that role anymore", ""},
 		"another role": {func() { olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = "viewer" }) },
-			"because no ChoDomainMembership gives them that role anymore"},
+			"because no ChoDomainMembership gives them that role anymore", ""},
 		"another domain": {func() { olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "web" }) },
-			"because no ChoDomainMembership gives them that role anymore"},
+			"because no ChoDomainMembership gives them that role anymore", ""},
 		"not valid": {func() {
 			m := memberWith("developer", "olga@example.com", pr)
 			setCondition(&m.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "DomainNotFound", Message: "no such domain"})
 			Expect(k8sClient.Status().Update(ctx, m)).To(Succeed())
-		}, "gives no rights: no such domain"},
+		}, "because their membership gives no rights", "gives no rights: no such domain"},
 	} {
 		It("ends an approval with the membership it came from: "+name, func() {
 			settle()
@@ -1740,6 +1742,7 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(stands()).To(BeEmpty())
 
 			By("ending it while the audit log is away")
+			member := memberWith("developer", "olga@example.com", pr)
 			test.lose()
 			log.broken = true
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
@@ -1747,11 +1750,15 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
 			Expect(pr.Status.Approvals).To(BeEmpty())
 			Expect(stands()).To(And(HavePrefix("ApproverLostRole: Doesn't count anymore: the approval that olga@example.com gave as developer at "), HaveSuffix(test.why)))
+			Expect(stands()).NotTo(ContainSubstring(member.Name))
 			log.broken = false
 			settle()
 			Expect(pr.Status.Phase).To(Equal("Pending"))
 			Expect(actions()).To(Equal("PromotionRequested alice@example.com, PromotionApprovalGiven olga@example.com, PromotionApprovalEnded " + auditActorController))
-			Expect(log.GetEvents()[2].Details).To(And(HaveKeyWithValue("named", "olga@example.com"), HaveKeyWithValue("reason", HaveSuffix(strings.TrimPrefix(test.why, "because ")))))
+			Expect(log.GetEvents()[2].Details).To(And(HaveKeyWithValue("named", "olga@example.com"), HaveKeyWithValue("reason", HaveSuffix(cmp.Or(test.full, strings.TrimPrefix(test.why, "because "))))))
+			if test.full != "" {
+				Expect(log.GetEvents()[2].Details["reason"]).To(HavePrefix("their membership " + member.Name))
+			}
 
 			By("refusing the old approval, which still has its seal")
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, memberWith("developer", "olga@example.com", pr)))).To(Succeed())
@@ -1825,8 +1832,8 @@ var _ = Describe("What was approved is what runs", func() {
 		olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = nil })
 		waits()
 		Expect(pr.Status.Approvals).To(HaveLen(2))
-		m := memberWith("developer", "olga@example.com", pr) // on record now
-		Expect(message("ChangesRecorded")).To(HaveSuffix("has the latest change of membership " + m.Name))
+		memberWith("developer", "olga@example.com", pr) // on record now
+		Expect(message("ChangesRecorded")).To(HaveSuffix("has the latest change of the membership of olga@example.com"))
 		settle()
 		Expect(pr.Status.Phase).To(Equal("Completed"))
 	})

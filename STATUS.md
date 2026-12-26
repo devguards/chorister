@@ -745,7 +745,7 @@ means:
     at most once (enforced in CLI, web, controller counting, and webhook).
   - An approver whom the requester made with a membership after the request doesn't count, also if the requester only
     changed that membership then. If they did it before, the approval counts, and `status.approvals[].remark` and the event
-    `PromotionApprovalGiven` say so. A service account that asks and writes the memberships too (GitOps) gets the same remark, whenever
+    `PromotionApprovalGiven` say so. Only the event names the membership and who wrote it: members of all applications in the namespace read the request. A service account that asks and writes the memberships too (GitOps) gets the same remark, whenever
     that was. If chorister doesn't know who wrote a membership, it counts for nobody until it is made again.
   - Whoever changed or deleted something in the sandbox since the last promotion from it was completed can't approve the next one,
     also if somebody else asks for it. chorister keeps the names in `status.editors` of the ChoSandbox and puts them
@@ -795,7 +795,7 @@ means:
     Rejecting doesn't wait for the log.
   - **An approval ends with the role it was given in**, until the promotion copies: when the membership
     ends, is deleted, stops being valid or gets another role. It is taken out, the condition
-    `ApprovalsStand=False` says whose and why, and the log has `PromotionApprovalEnded`. A pending request then waits for
+    `ApprovalsStand=False` says whose and why, without the name of the membership or of who wrote it, and the log has `PromotionApprovalEnded` with these names. A pending request then waits for
     another approval, also by the same person once they have the role again. One that was approved
     already fails (`ApproverLostRole`), unless enough others are left.
 - **Production RBAC lockdown**: memberships bind the member's role only in

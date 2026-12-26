@@ -41,7 +41,7 @@ func TestNoNoteCanComeFromAnUpdate(t *testing.T) {
 	}
 
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{Editors: []choristerv1alpha1.ContentEditor{{User: choristerv1alpha1.UnknownEditor}}}
-	if said := strings.Join(remarksOn(pr, Standing{}), " "); !strings.Contains(said, "its webhook was off, or an older version") {
+	if said := strings.Join(remarksOn(pr, ""), " "); !strings.Contains(said, "its webhook was off, or an older version") {
 		t.Errorf("the remark is %q", said)
 	}
 }

@@ -42,16 +42,26 @@ func Seal(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromoti
 	if err != nil {
 		return err
 	}
-	a.ApplicationGeneration, a.Remark = app.Generation, strings.Join(remarksOn(pr, standing), " ")
+	a.ApplicationGeneration, a.Remark = app.Generation, strings.Join(remarksOn(pr, standing.remark.told), " ")
 	a.Seal = vouch.Seal(approvalParts(pr, *a))
 	return nil
 }
 
-// remarksOn returns what others should know about an approval of pr by somebody with this standing.
-func remarksOn(pr *choristerv1alpha1.ChoPromotionRequest, standing Standing) []string {
+// FullRemark is the remark on a, an approval of pr, with the name of the membership and of who wrote it. That is for the
+// audit log: fewer people read it than the request. If the membership isn't as it was any more, it is the one in the request.
+func FullRemark(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) (string, error) {
+	standing, err := StandingOf(ctx, c, pr, a, time.Now())
+	if err != nil || standing.remark.full == "" {
+		return a.Remark, err
+	}
+	return strings.Join(remarksOn(pr, standing.remark.full), " "), nil
+}
+
+// remarksOn returns what others should know about an approval of pr, beginning with that about the membership.
+func remarksOn(pr *choristerv1alpha1.ChoPromotionRequest, onMembership string) []string {
 	var remarks []string
-	if standing.Remark != "" {
-		remarks = append(remarks, standing.Remark)
+	if onMembership != "" {
+		remarks = append(remarks, onMembership)
 	}
 	if pr.Status.Content == nil {
 		return remarks

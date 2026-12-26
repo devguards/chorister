@@ -1024,10 +1024,15 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 		}
 		details := map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339),
 			"rules": rulesIn(a.ApplicationGeneration, pr.Spec.Application)}
-		if a.Remark != "" {
-			details["remarks"] = a.Remark
+		fact := "approval=" + a.Approver
+		if a.Remark != "" && !slices.Contains(known, fact) {
+			full, err := approval.FullRemark(ctx, c, pr, a)
+			if err != nil {
+				return err
+			}
+			details["remarks"] = full
 		}
-		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess, contentDetails(pr, details), a.Approver))
+		record(fact, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess, contentDetails(pr, details), a.Approver))
 	}
 	if rej := pr.Status.Rejection; rej != nil && !approval.RejectionOfLater(pr) {
 		record(factRejected, newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,

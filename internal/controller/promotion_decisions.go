@@ -160,7 +160,7 @@ func endLostApprovals(ctx context.Context, c client.Client, pr *choristerv1alpha
 		events = append(events, newAuditEvent(pr, "PromotionApprovalEnded", auditActorController, auditResultSuccess, contentDetails(pr, map[string]string{
 			"named": a.Approver, "role": a.Role, "approvedAt": at, "reason": standing.Lost,
 		}), a.Approver, at))
-		lost = append(lost, fmt.Sprintf("the approval that %s gave as %s at %s, because %s", a.Approver, a.Role, at, standing.Lost))
+		lost = append(lost, fmt.Sprintf("the approval that %s gave as %s at %s, because %s", a.Approver, a.Role, at, standing.LostTold))
 	}
 	if len(lost) == 0 {
 		return nil, nil, nil
