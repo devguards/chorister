@@ -19,6 +19,7 @@ package audit_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -142,5 +143,19 @@ func TestMissingEventsHaveATime(t *testing.T) {
 	drop(2)
 	if r := verify(t, cluster, loki); len(r.Problems) != 2 || !strings.Contains(r.Problems[1].Detail, "The one before is from 2026-12-26T10:00:00Z, and the last of them from") {
 		t.Errorf("the last one: got %+v", r.Problems)
+	}
+	// Loki's retention can only be the reason if they are older than a day.
+	const retention = "Loki's retention can leave such a hole"
+	if r := verify(t, cluster, loki); strings.Contains(fmt.Sprint(r.Problems), retention) {
+		t.Errorf("Loki keeps everything for a day, got %+v", r.Problems)
+	}
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line {
+		for i := range l {
+			l[i].Time -= (25 * time.Hour).Nanoseconds()
+		}
+		return l
+	})
+	if r := verify(t, cluster, loki); len(r.Problems) != 2 || strings.Count(fmt.Sprint(r.Problems), retention) != 2 {
+		t.Errorf("want both to say that it can be the retention, got %+v", r.Problems)
 	}
 }

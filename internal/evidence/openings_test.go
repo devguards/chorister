@@ -116,3 +116,21 @@ func TestWhatIsInForceIsInTheLog(t *testing.T) {
 	app.Status.InForce.Spec = opening.Wanted(&app).Rules().Text()
 	expectText(t, says(), nil, []string{title, "doesn't have the approval"})
 }
+
+// Loki's retention can remove the last lines before the period while older ones are left. So if the line right before the period is gone, what the log
+// lacks about an approval can be from before that. Nobody is accused, as if there were no older lines at all.
+func TestAnApprovalThatRetentionMayHaveRemoved(t *testing.T) {
+	whole := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), logged(ada, actionOpeningAsked, appShop, "request", "shop-opens-1"),
+		logged("ben@example.com", actionOpeningApproved, appShop, "request", "shop-opens-1"), logged("chorister", actionInForce, appShop, "request", "shop-opens-1", "approvedBy", "ben@example.com", "writtenBy", ada))
+	for name, before := range map[string]*audit.Before{"the one before": {Line: &whole.Lines[2]}, "an older one": {Line: &whole.Lines[0]}, "nothing": {}} {
+		log := *whole
+		log.From, log.Lines, log.Before = firstDay.AddDate(0, 0, 3), whole.Lines[3:], before
+		f := foundIn(&log, &content{})
+		if named(f.holds, "A link is in force without an approval in the audit log", "") || !named(f.unknown, "An approval of a link can be from before the audit log", "request shop-opens-1: it says that ben@example.com approved it") {
+			t.Errorf("%s: want only a doubt, got %+v\nwrong %+v", name, f.unknown, f.holds)
+		}
+		if broken := named(f.holds, "The audit log is not intact", ""); broken != (name != "the one before") {
+			t.Errorf("%s: want the gap to be a problem, got %+v", name, f.holds)
+		}
+	}
+}

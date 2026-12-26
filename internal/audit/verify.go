@@ -301,7 +301,7 @@ type ChainReport struct {
 type ChainProblem struct {
 	// Kind is one of
 	//   - changed: an event doesn't match its hash
-	//   - missing: an event is not in the log
+	//   - missing: an event is not in the log. Loki's retention can only be the reason if it was stopped halfway, see holeOf
 	//   - expired: the oldest events are not in the log, and Loki's retention may
 	//     be the reason
 	//   - added: an event the cluster never wrote
@@ -312,7 +312,8 @@ type ChainProblem struct {
 	//   - unchained: an event without a hash from a time when all had one
 	//   - unreadable: a line that isn't an event
 	//   - incomplete: an event has several lines, and some are not in the log
-	//   - unproven: an event from before the period may be one that chorister wrote, or not
+	//   - unproven: an event from before the period may be one that chorister wrote, or not, or the last one from before it is gone, and
+	//     Loki's retention may be the reason
 	Kind   string `json:"kind"`
 	Detail string `json:"detail"`
 }
@@ -409,7 +410,7 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 		r.problem("missing", "the cluster has no end of a log in ConfigMap %s/%s, so nothing shows which events belong in the log",
 			headNamespace, HeadName)
 		for _, id := range sortedKeys(chains) {
-			r.checkLinks(chains[id], changed[id], 0)
+			r.checkLinks(chains[id], changed[id], 0, x.Read)
 			r.checkParts(t, id, chains[id], nil)
 		}
 		if len(plain) > 0 {
@@ -426,7 +427,7 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	}
 	own := chains[head.Chain]
 	r.checkNewer(own, head, after)
-	r.checkLinks(own, changed[head.Chain], head.StdoutOnly)
+	r.checkLinks(own, changed[head.Chain], head.StdoutOnly, x.Read)
 	r.checkParts(t, head.Chain, own, head)
 	r.checkEarly(t, head)
 	r.checkLoose(t)
@@ -434,7 +435,7 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	since := maps.Clone(own)
 	maps.DeleteFunc(since, func(seq uint64, _ []link) bool { return seq <= head.StdoutOnly })
 	r.checkStart(since, changed[head.Chain], x, t)
-	r.checkEnd(since, changed[head.Chain], head, from)
+	r.checkEnd(since, changed[head.Chain], head, from, x.Read)
 	r.checkPlain(plain, head.Began, from)
 	for _, seq := range sortedKeys(own) {
 		for _, e := range own[seq] {
@@ -521,7 +522,7 @@ func (r *ChainReport) checkLoose(t *trail) {
 }
 
 // checkLinks checks that each event follows the one before. Those up to number early can be missing.
-func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool, early uint64) {
+func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool, early uint64, read time.Time) {
 	seqs := sortedKeys(events)
 	for i, seq := range seqs {
 		if len(events[seq]) > 1 {
@@ -539,8 +540,8 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 				continue // checkStart looks at the first one after those.
 			}
 			// Nobody else knows what happened between these two.
-			r.missing(before+1, seq-1, changed, fmt.Sprintf(". The one before is from %s, the one after from %s",
-				stamp(events[before][0].Timestamp), stamp(events[seq][0].Timestamp)))
+			r.missing(before+1, seq-1, changed, fmt.Sprintf(". The one before is from %s, the one after from %s%s",
+				stamp(events[before][0].Timestamp), stamp(events[seq][0].Timestamp), holeOf(events[before][0].filed, read)))
 			continue
 		}
 		for _, e := range events[seq] {
@@ -630,7 +631,7 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 			seqs[0], stamp(x.From), oldest)
 		return
 	}
-	// Retention removes the oldest events only, and none of the last day.
+	// Retention removes none of the last day. It can leave older ones than it removes, see holeOf, but then the log has those.
 	end := first
 	for end < seqs[0] && !changed[end] {
 		end++
@@ -644,7 +645,7 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 }
 
 // checkEnd checks that the last event the cluster knows of is there.
-func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool, head *Head, from time.Time) {
+func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool, head *Head, from, read time.Time) {
 	seqs := sortedKeys(events)
 	at, found := events[head.Seq]
 	switch {
@@ -655,12 +656,21 @@ func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool
 		// Also if the last event is older than the period: then those before it
 		// have no place in the period either.
 		last := seqs[len(seqs)-1]
-		r.missing(last+1, head.Seq, changed, fmt.Sprintf(". The one before is from %s, and the last of them from %s", stamp(events[last][0].Timestamp), stamp(head.Time)))
+		r.missing(last+1, head.Seq, changed, fmt.Sprintf(". The one before is from %s, and the last of them from %s%s", stamp(events[last][0].Timestamp), stamp(head.Time), holeOf(events[last][0].filed, read)))
 	case head.Time.Before(from):
 		r.note("nothing to check since %s: the last event the cluster wrote, event %d, is from %s", stamp(from), head.Seq, stamp(head.Time))
 	default:
 		r.problem("missing", "the cluster wrote event %d at %s, but the log has none of its events", head.Seq, stamp(head.Time))
 	}
+}
+
+// holeOf says whether Loki's retention can have made a hole after an event that was filed then. It removes whole chunks, once their last line is
+// old enough, and goes through the days beginning with the newest. If Loki is stopped in between, or can't read a day, older lines stay for a while.
+func holeOf(filed, read time.Time) string {
+	if read.Sub(filed) <= minRetention {
+		return ""
+	}
+	return ". Loki's retention can leave such a hole if it was stopped halfway, but only among events that are older than its period"
 }
 
 // missing reports events first to last, unless a changed event stands in their place. when says from

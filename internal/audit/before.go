@@ -116,9 +116,13 @@ func (r *ChainReport) checkBefore(x *Excerpt, t *trail, f *Follows, oldest strin
 	case line != nil:
 		var c chained
 		_ = json.Unmarshal([]byte(line.Text), &c) // Older could read it.
-		r.problem("missing", "event %d, which has to stand before event %d, the first one of the period, is not in the log as chorister wrote it, and nobody knows how many before it aren't either. "+
-			"There are older ones, so it wasn't Loki's retention, which removes the oldest first. The newest one from before the period is %s",
-			first-1, first, &entry{link: link{chained: c, filed: line.Time}})
+		kind, why := "missing", "The older ones are from the last day, and Loki keeps everything for a day, so it wasn't its retention"
+		if x.Read.Sub(line.Time) > minRetention {
+			kind, why = "unproven", "Either Loki's retention removed them, or somebody took them out: this check can't tell. The retention goes day by day, the newest of those that are due first, "+
+				"so older ones can be left if it was stopped halfway. They go with its next run then, and the check says that the oldest are missing. If they stay, or if the retention period is longer than that, it was something else"
+		}
+		r.problem(kind, "event %d, which has to stand before event %d, the first one of the period, is not in the log as chorister wrote it, and nobody knows how many before it aren't either. "+
+			"%s. The newest one from before the period is %s", first-1, first, why, &entry{link: link{chained: c, filed: line.Time}})
 	case t.moved(first) != nil:
 		r.note("%s in the log: event %d says that chorister went on in another Loki, so those before are in the old one. %s", lack, t.moved(first).Seq, oldest)
 	case x.Read.Sub(x.Head.Began) > minRetention:

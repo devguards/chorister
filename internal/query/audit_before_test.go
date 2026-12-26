@@ -72,6 +72,15 @@ func TestReadAuditLog_FirstOfPeriodMissing(t *testing.T) {
 		line.Text = strings.Replace(line.Text, "person", "nobody", 1)
 		return line
 	}
+	// Loki's retention goes by the day and begins with the newest one that is due. If it is stopped in between, or can't read one,
+	// older lines are left while newer ones are gone.
+	aged := func(lines []lokitest.Line, by time.Duration) []lokitest.Line {
+		lines = slices.Clone(lines)
+		for i := range lines {
+			lines[i].Time -= by.Nanoseconds()
+		}
+		return lines
+	}
 	const day, short = 24 * time.Hour, 30 * time.Minute
 	for name, tc := range map[string]struct {
 		lines    []lokitest.Line
@@ -82,7 +91,9 @@ func TestReadAuditLog_FirstOfPeriodMissing(t *testing.T) {
 		"nobody did anything":                   {real, 50 * day, "", "event 5, is in the log, so nothing is missing between it and the period"},
 		"the first two are gone":                {slices.Concat(real[:5], real[7:]), 50 * day, "missing", `event 7, which has to stand before event 8`},
 		"the one before is gone":                {slices.Concat(real[:4], real[5:]), 50 * day, "missing", `The newest one from before the period is the line filed at`},
-		"only a very old one is left":           {slices.Concat(real[:1], real[7:]), 50 * day, "missing", `says it is event 1 (`},
+		"only a very old one is left":           {slices.Concat(real[:1], real[7:]), 50 * day, "unproven", `says it is event 1 (`},
+		"retention stopped halfway":             {slices.Concat(aged(real[:3], 2*day), real[5:]), 50 * day, "unproven", "Either Loki's retention removed them, or somebody took them out: this check can't tell"},
+		"gone since less than a day":            {slices.Concat(aged(real[:3], day-time.Hour), real[5:]), 50 * day, "missing", "Loki keeps everything for a day, so it wasn't its retention"},
 		"somebody adds the one before":          {slices.Concat(real[:5], []lokitest.Line{invented(7, "x", from.Add(-time.Second))}, real[7:]), 50 * day, "missing", `says it is event 7 ("Now" on "x" by "eve")`},
 		"somebody adds one that goes on":        {slices.Concat(real[:5], []lokitest.Line{invented(6, hashIn(real[4].Text), from.Add(time.Second))}, real[7:]), 50 * day, "missing", `event 7 is not in the log`},
 		"one with its number, and nothing else": {slices.Concat([]lokitest.Line{invented(5, "x", from.Add(-time.Second))}, real), 50 * day, "", "event 5, is in the log"},
