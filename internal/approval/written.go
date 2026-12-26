@@ -90,7 +90,8 @@ func isOneOf(names []string, name string) bool {
 }
 
 // byAuthor says why m makes nobody an approver of what waits in app, because one of its authors wrote
-// m after the change. If they did before it, m counts, and remark is what the approvers should know.
+// m after the change. If they did before it, m counts, and remark is what the approvers should know. So it
+// does if the author is a service account: with GitOps the same one writes everything, whoever wanted it.
 func byAuthor(app *choristerv1alpha1.ChoApplication, m *choristerv1alpha1.ChoDomainMembership) (remark string, refused error) {
 	by, known := writersOf(m)
 	if !known {
@@ -99,15 +100,21 @@ func byAuthor(app *choristerv1alpha1.ChoApplication, m *choristerv1alpha1.ChoDom
 	}
 	authors, _ := opening.Authors(app)
 	since := opening.ChangedSince(app)
+	var remarks []string
 	for _, w := range by {
 		if !isOneOf(authors, w.User) {
+			continue
+		}
+		if opening.IsServiceAccount(w.User) { // It writes all that is in Git, again and again, so the times say nothing.
+			remarks = append(remarks, fmt.Sprintf("The same service account wrote the change and made %s an approver (%s, membership %s): chorister can't tell who was behind it. A required review in the repository does.",
+				m.Spec.Identity, w.User, m.Name))
 			continue
 		}
 		if !w.At.Before(since) {
 			return "", fmt.Errorf("the membership %s of %q doesn't count for this: %s wrote it, and also changed application %q, before that. Somebody whom no author made an approver has to approve",
 				m.Name, m.Spec.Identity, w.User, app.Name)
 		}
-		remark = fmt.Sprintf("%s may approve because of the membership %s, which %s wrote, who also changed the application. That was before the change.", m.Spec.Identity, m.Name, w.User)
+		remarks = append(remarks, fmt.Sprintf("%s may approve because of the membership %s, which %s wrote, who also changed the application. That was before the change.", m.Spec.Identity, m.Name, w.User))
 	}
-	return remark, nil
+	return strings.Join(remarks, " "), nil
 }

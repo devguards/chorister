@@ -90,11 +90,11 @@ Somebody with an active membership in the domain, in one of the roles in `policy
 
 - **Whoever changed the application since the last approval**, whatever they changed. If that is everybody who could approve, take the change back, wait for `kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved`, and let somebody else declare it.
 - **A service account.** It takes a person.
-- **Somebody whom the author made an approver after the change.** If the author did it before the change, the approval counts, and the request says who wrote that membership. So write the memberships before the links, or let another administrator write them. One person who sets up an application alone can't open its links.
+- **Somebody whom the author made an approver after the change**, if the author is a person. If the author did it before the change, the approval counts, and the request says who wrote that membership. So write the memberships before the links, or let another administrator write them. One person who sets up an application alone can't open its links.
 
 ## With Argo CD, Flux or another program that applies from Git
 
-chorister sees the account of the program and not who wrote the change. So whoever wrote it can approve it. The request says that: `Written by the service account …: chorister can't tell whether the approver wrote it.` Require a review by somebody else in the repository, for the files of the ChoApplications.
+chorister sees the account of the program and not who wrote the change. So whoever wrote it can approve it. The request says that: `Written by the service account …: chorister can't tell whether the approver wrote it.` If the same account also made the approver, with a membership from the repository, the approval counts too, whenever that was. Beside it stands: `The same service account wrote the change and made … an approver …: chorister can't tell who was behind it. A required review in the repository does.` So require a review by somebody else in the repository, for the files of the ChoApplications and of the ChoDomainMemberships.
 
 ## What chorister can't prevent
 

@@ -854,6 +854,29 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"fay@x"}))
 	})
 
+	It("counts an approver whom the service account made that also wrote the change, and says so", func() {
+		edit(account, shop, link)
+		settle()
+		cat := gives(account, "cat@x", "cat")
+		says := And(ContainSubstring("The same service account wrote the change and made cat@x an approver"), ContainSubstring("can't tell who was behind it"))
+		Expect(approves("cat@x", shop)).To(Succeed())
+		settle()
+		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"cat@x"}))
+		Expect(requests(shop)[0].Status.Approvals[0].Remark).To(says)
+		Expect(actions("OpeningInForce")[0].Details).To(HaveKeyWithValue("remarks", says))
+
+		By("letting a person who changed the application write the membership too")
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Port = 9090 })
+		Expect(chorister.Get(ctx, client.ObjectKeyFromObject(cat), cat)).To(Succeed())
+		cat.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(24 * time.Hour)}
+		Expect(writes(ann).Update(ctx, cat)).To(Succeed())
+		for range 4 {
+			reconcileOnce(members, cat)
+		}
+		settle()
+		Expect(approves("cat@x", shop)).To(MatchError(ContainSubstring("ann@x wrote it")))
+	})
+
 	It("says of an approver whom an author made before the change that they did", func() {
 		gives(ann, "cat@x", "cat")
 		edit(ann, shop, link)
