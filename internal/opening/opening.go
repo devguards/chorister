@@ -107,7 +107,13 @@ func InForceUnverified(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1
 }
 
 func inForce(app *choristerv1alpha1.ChoApplication, sealed bool) *choristerv1alpha1.ChoApplication {
-	counts, _ := both(app.Name, Wanted(app), standing(app, sealed).content)
+	app, _ = Within(app, standing(app, sealed).content)
+	return app
+}
+
+// Within returns app with what of its spec counts if only approved is, and what is missing for the rest.
+func Within(app *choristerv1alpha1.ChoApplication, approved Content) (*choristerv1alpha1.ChoApplication, []choristerv1alpha1.Opening) {
+	counts, missing := both(app.Name, Wanted(app), approved)
 	app = app.DeepCopy()
 	app.Spec.Links = counts.Links
 	for i := range counts.Domains {
@@ -117,7 +123,7 @@ func inForce(app *choristerv1alpha1.ChoApplication, sealed bool) *choristerv1alp
 	app.Spec.Policy.Compliance = counts.Policy.Compliance
 	app.Spec.Policy.Promotion = counts.Policy.Promotion
 	app.Spec.Policy.Network = counts.Policy.Network
-	return app
+	return app, missing
 }
 
 // InForceAll does it for all of apps.
@@ -138,6 +144,12 @@ func Counts(app *choristerv1alpha1.ChoApplication) (Content, []choristerv1alpha1
 // Missing is what Counts says is missing.
 func Missing(app *choristerv1alpha1.ChoApplication) []choristerv1alpha1.Opening {
 	_, missing := Counts(app)
+	return missing
+}
+
+// MissingUnverified is Missing for a program that doesn't have the key, as in InForceUnverified.
+func MissingUnverified(app *choristerv1alpha1.ChoApplication) []choristerv1alpha1.Opening {
+	_, missing := both(app.Name, Wanted(app), standing(app, true).content)
 	return missing
 }
 

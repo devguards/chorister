@@ -4,10 +4,10 @@
   "read": "2026-12-24T13:53:22.892907006Z",
   "head": {
     "chain": "2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1",
-    "seq": 29,
-    "hash": "286f2ce8ad02b0e84d30384e2c7025e0571f30df89904037a3b3db291af16226",
-    "time": "2026-12-24T13:53:09.754242491Z",
-    "checked": "2026-12-24T13:53:09.763551041Z",
+    "seq": 32,
+    "hash": "ac07801925747f4da6d4bcb7b09463348e57d33e877a518bf07f6173fa556bb1",
+    "time": "2026-12-24T13:53:14.754242491Z",
+    "checked": "2026-12-24T13:53:14.754242491Z",
     "began": "2026-12-24T13:50:53.142339993Z",
     "recentIDs": [
       "dafe7012bea7134b3f7694578b97a9c1b26ce72ba6b7ef95468f803d673243dc",
@@ -38,16 +38,19 @@
       "6821e30709b7097fe3133a186097dd457806fe9912fb7c47882711c08604cbd7",
       "904258c5273d72923b113b24d6437d9532c78866a9745b349934d532c7db1e0b",
       "417290c02ac47e8866756b425cd72374107350517d7af5a88b6a5c8bc6a140a5",
-      "8bdd4c259ff46bfe46a0d3a733a747252a546496cf391edc6dad2b9a3efdd243"
+      "8bdd4c259ff46bfe46a0d3a733a747252a546496cf391edc6dad2b9a3efdd243",
+      "abb06b717d690f8b7483af4e0049a3ba023a2b235ddca0120171d1e7f1dbb8fe",
+      "dbbfc9b70d44d8fa9b8907fd0a06d876b537fc9655140dd94e5d18005ef4a4aa",
+      "6e329bea2a8c9fb732e47d57dd53fa3355f890655077fd9eca503792b7fd0324"
     ],
     "delivered": true
   },
   "after": {
     "chain": "2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1",
-    "seq": 29,
-    "hash": "286f2ce8ad02b0e84d30384e2c7025e0571f30df89904037a3b3db291af16226",
-    "time": "2026-12-24T13:53:09.754242491Z",
-    "checked": "2026-12-24T13:53:09.763551041Z",
+    "seq": 32,
+    "hash": "ac07801925747f4da6d4bcb7b09463348e57d33e877a518bf07f6173fa556bb1",
+    "time": "2026-12-24T13:53:14.754242491Z",
+    "checked": "2026-12-24T13:53:14.754242491Z",
     "began": "2026-12-24T13:50:53.142339993Z",
     "recentIDs": [
       "dafe7012bea7134b3f7694578b97a9c1b26ce72ba6b7ef95468f803d673243dc",
@@ -78,11 +81,26 @@
       "6821e30709b7097fe3133a186097dd457806fe9912fb7c47882711c08604cbd7",
       "904258c5273d72923b113b24d6437d9532c78866a9745b349934d532c7db1e0b",
       "417290c02ac47e8866756b425cd72374107350517d7af5a88b6a5c8bc6a140a5",
-      "8bdd4c259ff46bfe46a0d3a733a747252a546496cf391edc6dad2b9a3efdd243"
+      "8bdd4c259ff46bfe46a0d3a733a747252a546496cf391edc6dad2b9a3efdd243",
+      "abb06b717d690f8b7483af4e0049a3ba023a2b235ddca0120171d1e7f1dbb8fe",
+      "dbbfc9b70d44d8fa9b8907fd0a06d876b537fc9655140dd94e5d18005ef4a4aa",
+      "6e329bea2a8c9fb732e47d57dd53fa3355f890655077fd9eca503792b7fd0324"
     ],
     "delivered": true
   },
   "lines": [
+    {
+      "time": "2026-12-24T13:53:14.754242491Z",
+      "text": "{\"id\":\"6e329bea2a8c9fb732e47d57dd53fa3355f890655077fd9eca503792b7fd0324\",\"timestamp\":\"2026-12-24T13:53:14.754242491Z\",\"actor\":\"system:chorister-controller\",\"action\":\"OpeningInForce\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"result\":\"success\",\"details\":{\"approvedBy\":\"olga@example.com\",\"checksum\":\"made-for-the-sample\",\"opens\":\"everything in store/payments may reach api in store/auth on port 8080; other domains of store that declare it may reach api in store/auth, on port 8080 if it is a ChoCompute\",\"request\":\"store-opens-7KQ2MZ4TXA\",\"rules\":\"1 of org-admin, for each domain\",\"writtenBy\":\"kubernetes-admin\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":32,\"prev\":\"4d564cb1433b470eb97cba6fdffa6ce2084114e135a1b08a02f42e3a5204dd9f\",\"hash\":\"ac07801925747f4da6d4bcb7b09463348e57d33e877a518bf07f6173fa556bb1\"}"
+    },
+    {
+      "time": "2026-12-24T13:53:13.254242491Z",
+      "text": "{\"id\":\"dbbfc9b70d44d8fa9b8907fd0a06d876b537fc9655140dd94e5d18005ef4a4aa\",\"timestamp\":\"2026-12-24T13:53:13.254242491Z\",\"actor\":\"olga@example.com\",\"action\":\"OpeningApproved\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"result\":\"success\",\"details\":{\"approvedAt\":\"2026-12-24T13:53:13Z\",\"checksum\":\"made-for-the-sample\",\"opens\":\"everything in store/payments may reach api in store/auth on port 8080; other domains of store that declare it may reach api in store/auth, on port 8080 if it is a ChoCompute\",\"request\":\"store-opens-7KQ2MZ4TXA\",\"role\":\"org-admin\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":31,\"prev\":\"e8f6d48907471b6fbdfac2db3c690128ad19ae1cff5ad499e33fd538b0f47972\",\"hash\":\"4d564cb1433b470eb97cba6fdffa6ce2084114e135a1b08a02f42e3a5204dd9f\"}"
+    },
+    {
+      "time": "2026-12-24T13:53:11.754242491Z",
+      "text": "{\"id\":\"abb06b717d690f8b7483af4e0049a3ba023a2b235ddca0120171d1e7f1dbb8fe\",\"timestamp\":\"2026-12-24T13:53:11.754242491Z\",\"actor\":\"kubernetes-admin\",\"action\":\"OpeningRequested\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"result\":\"success\",\"details\":{\"checksum\":\"made-for-the-sample\",\"opens\":\"everything in store/payments may reach api in store/auth on port 8080; other domains of store that declare it may reach api in store/auth, on port 8080 if it is a ChoCompute\",\"request\":\"store-opens-7KQ2MZ4TXA\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":30,\"prev\":\"286f2ce8ad02b0e84d30384e2c7025e0571f30df89904037a3b3db291af16226\",\"hash\":\"e8f6d48907471b6fbdfac2db3c690128ad19ae1cff5ad499e33fd538b0f47972\"}"
+    },
     {
       "time": "2026-12-24T13:53:09.759968884Z",
       "text": "{\"id\":\"8bdd4c259ff46bfe46a0d3a733a747252a546496cf391edc6dad2b9a3efdd243\",\"timestamp\":\"2026-12-24T13:53:09.734567994Z\",\"actor\":\"kubernetes-admin\",\"action\":\"DomainIsolated\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"web\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-24T13:53:09Z\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":29,\"prev\":\"f3158e8178e6b4ccb9f82df26b13233733213deb2fd402bd4f6c3d63d151c407\",\"hash\":\"286f2ce8ad02b0e84d30384e2c7025e0571f30df89904037a3b3db291af16226\"}"

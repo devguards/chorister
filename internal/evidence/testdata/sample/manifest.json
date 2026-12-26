@@ -1,5 +1,5 @@
 {
-  "format": 23,
+  "format": 24,
   "application": "store",
   "collectedAt": "2026-12-24T13:53:22.065408198Z",
   "collectedBy": "kubernetes-admin",
@@ -13,20 +13,20 @@
   "files": [
     {
       "name": "SUMMARY.html",
-      "sha256": "4c236e3d1f439589b608021f5a640cecf1352be783ad794de1983937ab6a0d45",
-      "size": 41573,
+      "sha256": "5fa48ae0d73f70c15fd4f667bf3fcd510f467cf63308729c1c8731da2f5f892d",
+      "size": 43605,
       "about": "What the other files say, in words, as a page for a browser. Start here"
     },
     {
       "name": "SUMMARY.md",
-      "sha256": "94f0e949ccac9c46f37db8eb31a85133563a921ea78d564f1c5747c4e3cc773d",
-      "size": 25518,
+      "sha256": "d77314f7d7b8b77e7d5a7364bdf26df5a39439ba902f60a4691fc58692614fbe",
+      "size": 26664,
       "about": "The same as plain text (Markdown)"
     },
     {
       "name": "application.json",
-      "sha256": "f1acb0ebf0af21d7ca0691128d3f385cad9c7f16075992e616e884ed470936af",
-      "size": 9411,
+      "sha256": "f2ba3b77076ef700166e49fed17dc041ce926ad526a7dca46a1296733f863364",
+      "size": 10375,
       "about": "What the application declares, with its sandboxes and its openings to the internet"
     },
     {
@@ -67,8 +67,8 @@
     },
     {
       "name": "audit-log.json",
-      "sha256": "39316e903840d208d518c796adf47de817940f73851de31e86fdd5167da10ccf",
-      "size": 35401,
+      "sha256": "e40c13c56a7fe34f7316dbc407675799ec67f1b9192a64e7bc4524e7b3737d77",
+      "size": 38670,
       "about": "The audit log of the period as it is stored, with the numbers and hashes that show gaps and changes. It covers every application in the cluster"
     }
   ]

@@ -258,14 +258,22 @@ var _ = Describe("The evidence of changes to production", func() {
 		promote("bank-payments-second", "payments", dana)
 
 		By("declaring a link and taking it back")
-		alone := app.DeepCopy().Spec.Domains
+		alone := app.DeepCopy().Spec.Domains[1]
 		app.Spec.Domains[0].Supplies.Services, app.Spec.Domains[0].Supplies.Port = []string{"ledger", "api"}, 8080
 		app.Spec.Domains[1].Consumes = append(app.Spec.Domains[1].Consumes, choristerv1alpha1.ConsumeRef{Domain: "payments", Services: []string{"api"}, Port: 8080, Computes: []string{"web"}})
 		Expect(ada.Update(ctx, app)).To(Succeed())
 		approve()
-		app.Spec.Domains = alone
+		app.Spec.Domains[1] = alone
 		Expect(as(olga, developers).Update(ctx, app)).To(Succeed())
 		settle(apps, app)
+
+		By("declaring it again from Git, which waits")
+		argo := "system:serviceaccount:argocd:argocd-application-controller"
+		app.Spec.Domains[1].Consumes = append(app.Spec.Domains[1].Consumes, choristerv1alpha1.ConsumeRef{Domain: "payments", Services: []string{"api"}, Port: 8080, Computes: []string{"web"}})
+		Expect(as(argo, developers).Update(ctx, app)).To(Succeed())
+		settle(apps, app)
+		waiting := meta.FindStatusCondition(app.Status.Conditions, opening.Condition)
+		Expect(waiting).To(HaveField("Status", metav1.ConditionFalse))
 
 		databases := &controller.ChoDatabaseReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
 		production := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: "bank-payments"}}
@@ -287,6 +295,11 @@ var _ = Describe("The evidence of changes to production", func() {
 		Expect(slices.Collect(maps.Values(b.Files))).NotTo(ContainElement(ContainSubstring("of-the-bucket")))
 		for _, want := range []string{
 			"| bank-reports/web | bank-payments: api, port 8080 | by ada@example.com at ",
+			"| by olga@example.com with request bank-opens-",
+			"\n**1 request waits for approval now**, and what is asked for is closed until then.",
+			"Waits for approval now, so it is closed:\n\n- In application bank: web in bank/reports may reach api in bank/payments on port 8080. Request bank-opens-",
+			", asked for by system:serviceaccount:argocd:argocd-application-controller at ",
+			"Written by the service account system:serviceaccount:argocd:argocd-application-controller: chorister can't tell whether the approver wrote it. Nobody approved it yet",
 			"| bank-reports (all programs) | bank-payments: database ledger (may read), port 5432 | by ada@example.com at ",
 			"### Request bank-payments-first\n\n- Authors: dana@example.com made ChoCompute/api",
 			"- ChoDatabase/ledger begins with the backup " + backup + "\n",

@@ -70,7 +70,7 @@ td strong { color: #a4161a; }
 </ul></nav>
 <p>How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.</p>
 <p>What this bundle can&#39;t show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period. Nor who read a Secret (the login of a database, for instance) or used <code>kubectl exec</code>: look for that in the audit log of the Kubernetes API server, if it is on.</p>
-<p>Links between domains that were declared or taken back in the period: 1 link. The table of links in part 2 says by whom and when.</p>
+<p>Links between domains that were opened or taken back in the period: 1 link. The table of links in part 2 says by whom and when.</p>
 <p>Collected at <span class="time">2026-12-24 13:53:22</span> by kubernetes-admin. All times are UTC.</p>
 <ul>
 <li>What happened: from <span class="time">2026-09-25 13:53:22</span> to <span class="time">2026-12-24 13:53:22</span>.</li>
@@ -160,13 +160,13 @@ td strong { color: #a4161a; }
 <li>Ingress from the internet also needs a route at the gateway. This compares what the network lets through.</li>
 </ul>
 <p>Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. The audit log says who did it.</p>
-<h3>Links declared or taken back in the period</h3>
-<p><strong>Nobody has to approve a link.</strong> Whoever has the right to change an application can declare one or take it back alone, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one person can ask and offer. A link between two applications needs a change in both, which can be the same person too. Whoever has this right can also change how many approvals a promotion needs. chorister gives it to nobody: an administrator of the cluster does, and this bundle doesn&#39;t show to whom. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.</p>
-<p>From <code>audit-log.json</code> alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.</p>
+<h3>Links opened or taken back in the period</h3>
+<p><strong>A link opens only after somebody else approved it</strong>, who has a role for that and changed nothing in the application since the last approval. Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one request is about both. A link between two applications needs an approval in both, which can be of the same person. Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way. What chorister can&#39;t tell: whether two accounts belong to one person, and who wrote what a service account declared, for example from Git. The right to change an application comes from an administrator of the cluster, not from chorister, and this bundle doesn&#39;t show who has it. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.</p>
+<p>From <code>audit-log.json</code> alone, so links that are gone today are here too. A link is there while both sides declare it and that is approved: one domain asks for something, and the other one offers it.</p>
 <div class="table"><table>
-<thead><tr><th>From</th><th>To</th><th>Declared</th><th>Taken back</th><th>Open at most</th></tr></thead>
+<thead><tr><th>From</th><th>To</th><th>Declared</th><th>Approved</th><th>Taken back</th><th>Open at most</th></tr></thead>
 <tbody>
-<tr><td data-label="From">store-payments (all programs)</td><td data-label="To">store-auth: api, port 8080</td><td data-label="Declared">by kubernetes-admin at <span class="time">2026-12-24 13:52:25</span> (event 12)</td><td data-label="Taken back">no</td><td data-label="Open at most">since <span class="time">2026-12-24 13:52:25</span></td></tr>
+<tr><td data-label="From">store-payments (all programs)</td><td data-label="To">store-auth: api, port 8080</td><td data-label="Declared">by kubernetes-admin at <span class="time">2026-12-24 13:52:25</span> (event 12)</td><td data-label="Approved">by olga@example.com with request <span class="long">store-opens-7KQ2MZ4TXA</span> of application store at <span class="time">2026-12-24 13:53:14</span> (event 32)</td><td data-label="Taken back">no</td><td data-label="Open at most">since <span class="time">2026-12-24 13:53:14</span></td></tr>
 </tbody></table></div>
 <p>What the log can&#39;t tell:</p>
 <ul>
@@ -176,7 +176,7 @@ td strong { color: #a4161a; }
 </ul>
 <h2 id="part-3">3. Who approved changes to production</h2>
 <p>From <code>promotions.json</code>.</p>
-<p>What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.</p>
+<p>What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. A link opens only after somebody else approved it too, see part 2. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.</p>
 <p>The application now asks for 1 approval, by somebody with one of these roles: org-admin. Nobody can approve their own request.</p>
 <p>Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. The number of the event stands behind each decision. Where there is none, the top says why. Images are named with the beginning of their checksum.</p>
 <div class="table"><table>
@@ -229,7 +229,7 @@ td strong { color: #a4161a; }
 </tbody></table></div>
 <h2 id="part-7">7. What happened</h2>
 <p>From <code>audit-log.json</code>.</p>
-<p>chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 29 events have an intact checksum.</p>
+<p>chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 32 events have an intact checksum.</p>
 <p>No event of the period is missing or was changed, up to the last one the cluster knows of.</p>
 <p>Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones, and says only once what all events of a promotion have in common.</p>
 <p>Where it says &#34;unknown&#34;, chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.</p>
@@ -257,6 +257,9 @@ td strong { color: #a4161a; }
 <tr><td data-label="Nr">27</td><td data-label="Time"><span class="time">2026-12-24 13:53:04</span></td><td data-label="What">Foreign network policy gone</td><td data-label="Who">unknown</td><td data-label="Domain">auth</td><td data-label="Object"><span class="long">ChoApplication/store</span></td><td data-label="Details">policy: NetworkPolicy store-auth/tryout</td></tr>
 <tr><td data-label="Nr">28</td><td data-label="Time"><span class="time">2026-12-24 13:53:09</span></td><td data-label="What">Admission rules restored</td><td data-label="Who">unknown</td><td data-label="Domain">-</td><td data-label="Object">ChoCluster/cluster</td><td data-label="Details">-</td></tr>
 <tr><td data-label="Nr">29</td><td data-label="Time"><span class="time">2026-12-24 13:53:09</span></td><td data-label="What">Domain isolated</td><td data-label="Who">kubernetes-admin</td><td data-label="Domain">web</td><td data-label="Object"><span class="long">ChoApplication/store</span></td><td data-label="Details">-</td></tr>
+<tr><td data-label="Nr">30</td><td data-label="Time"><span class="time">2026-12-24 13:53:11</span></td><td data-label="What">Opening requested</td><td data-label="Who">kubernetes-admin</td><td data-label="Domain">-</td><td data-label="Object"><span class="long">ChoApplication/store</span></td><td data-label="Details">opens: everything in store/payments may reach api in store/auth on port 8080; other domains of store that declare it may reach api.... request: <span class="long">store-opens-7KQ2MZ4TXA</span></td></tr>
+<tr><td data-label="Nr">31</td><td data-label="Time"><span class="time">2026-12-24 13:53:13</span></td><td data-label="What">Opening approved</td><td data-label="Who">olga@example.com</td><td data-label="Domain">-</td><td data-label="Object"><span class="long">ChoApplication/store</span></td><td data-label="Details">request: <span class="long">store-opens-7KQ2MZ4TXA.</span> role: org-admin</td></tr>
+<tr><td data-label="Nr">32</td><td data-label="Time"><span class="time">2026-12-24 13:53:14</span></td><td data-label="What">Opening in force</td><td data-label="Who"><span class="long">system:chorister-controller</span></td><td data-label="Domain">-</td><td data-label="Object"><span class="long">ChoApplication/store</span></td><td data-label="Details">approved by: olga@example.com. request: <span class="long">store-opens-7KQ2MZ4TXA.</span> written by: kubernetes-admin</td></tr>
 </tbody></table></div>
 <h2 id="part-8">8. Before the application was made</h2>
 <p>This was wrong or not known in the cluster, and over when the application was made at <span class="time">2026-12-24 13:52:25</span>. The audit log of this bundle has no earlier application with this name. What somebody did to the cluster then can still be there, and the other parts show how it is now. The worst first:</p>
@@ -285,7 +288,7 @@ td strong { color: #a4161a; }
 <li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
 <li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
 </ul>
-<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 23 of bundles, as the version named at the top does.</p>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 24 of bundles, as the version named at the top does.</p>
 <p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
 </body>
 </html>

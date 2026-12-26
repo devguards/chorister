@@ -1,0 +1,289 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/opening"
+)
+
+// What an application opens waits for the approval of somebody else. chorister lets nobody approve what they
+// wrote. Whether it kept to that is looked up here in the events themselves, and what waits now is said.
+
+const (
+	actionOpeningAsked    = "OpeningRequested"
+	actionOpeningApproved = "OpeningApproved"
+	actionOpeningIgnored  = "OpeningApprovalIgnored"
+	actionOpeningRejected = "OpeningRejected"
+	actionOpeningReplaced = "OpeningReplaced"
+	actionOpeningDeleted  = "OpeningRequestDeleted"
+
+	ofRequest = "request" // names the request in the events above and in actionInForce
+)
+
+// asking are the events about a request that still waits, and ending those after which it doesn't.
+var (
+	asking = []string{actionOpeningAsked, actionOpeningApproved, actionOpeningRejected}
+	ending = []string{actionInForce, actionOpeningReplaced, actionOpeningDeleted}
+)
+
+// openingRequest is what the log says about one request to open something.
+type openingRequest struct {
+	name, application string
+	asked, rejected   *audit.Record
+	approvals         []*audit.Record
+	ended             *audit.Record
+	// authors are those who changed the application since nothing waited, going by the events about it.
+	authors []string
+	needed  int // approvals, by the rules in force when it ended
+}
+
+// openingRequests plays events, the oldest first, and returns the requests in the order in which they began.
+func openingRequests(events []audit.Record) (all []*openingRequest) {
+	current := map[string]*openingRequest{}
+	apps, authors := map[string]*declaration{}, map[string][]string{}
+	for i := range events {
+		e := &events[i]
+		if e.Seq == 0 || !about(e, e.Application) {
+			continue
+		}
+		app := apps[e.Application]
+		if name := e.Details[ofRequest]; slices.Contains(asking, e.Action) || slices.Contains(ending, e.Action) {
+			key := e.Application + "/" + name
+			r := current[key]
+			if r == nil || e.Action == actionOpeningAsked {
+				r = &openingRequest{name: name, application: e.Application}
+				current[key], all = r, append(all, r)
+			}
+			switch e.Action {
+			case actionOpeningAsked:
+				r.asked = e
+			case actionOpeningApproved:
+				r.approvals = append(r.approvals, e)
+			case actionOpeningRejected:
+				r.rejected = e
+			default:
+				r.ended, r.authors = e, slices.Clone(authors[e.Application])
+				if app != nil {
+					counts, _ := app.inForce()
+					r.needed = counts.Spec.Policy.Promotion.RequiredApprovers
+				}
+				delete(current, key)
+			}
+		}
+		if !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
+			continue
+		}
+		if app, _ = app.play(e); app == nil {
+			delete(apps, e.Application)
+			delete(authors, e.Application)
+			continue
+		}
+		apps[e.Application] = app
+		if e.Action == actionApplicationCreated || e.Action == actionApplicationChanged {
+			authors[e.Application] = append(authors[e.Application], e.Actor)
+		}
+		if _, waits := app.inForce(); len(waits) == 0 {
+			delete(authors, e.Application)
+		}
+	}
+	return all
+}
+
+// waitingBefore returns the events in log.Earlier about requests that had no end when the period began.
+func waitingBefore(log *audit.Excerpt) (needed []uint64) {
+	for _, r := range openingRequests(log.EarlierRecords()) {
+		if r.ended != nil {
+			continue
+		}
+		for _, e := range append(slices.Clone(r.approvals), r.asked, r.rejected) {
+			if e != nil {
+				needed = append(needed, e.Seq)
+			}
+		}
+	}
+	return needed
+}
+
+// has says whether name is in a detail that joins several.
+func has(names, name string) bool { return strings.Contains(", "+names+", ", ", "+name+", ") }
+
+// findOpenings finds what is in force without the approval of somebody else.
+func (s *summary) findOpenings(f *findings) {
+	if s.c.log == nil {
+		return
+	}
+	mine := func(r *openingRequest) bool { return r.application == s.m.Application }
+	requests := openingRequests(s.history())
+	for i, r := range requests {
+		if !mine(r) || r.ended == nil || r.ended.Action != actionInForce || s.before(r.ended) {
+			continue
+		}
+		e, by := r.ended, r.ended.Details["approvedBy"]
+		found := finding{rank: notApproved, from: e.Timestamp, look: []string{"part 2"}, events: []uint64{e.Seq}, about: []string{"request " + r.name},
+			advice: "Take back what nobody else approved, declare it again, and find out how it came into force: chorister counts no such approval"}
+		// The next one that came into force was approved as a whole.
+		if next := slices.IndexFunc(requests[i+1:], func(o *openingRequest) bool {
+			return mine(o) && o.ended != nil && o.ended.Action == actionInForce && o.ended.Seq > e.Seq
+		}); next >= 0 {
+			found.until = requests[i+1+next].ended.Timestamp
+		}
+		add := func(title, format string, args ...any) {
+			found.title, found.detail = title, fmt.Sprintf("request %s of application %s: ", r.name, r.application)+fmt.Sprintf(format, args...)+". It opened: "+e.Details["opens"]
+			f.add(found)
+		}
+		unseen, count := ", "+by+", ", 0
+		for _, a := range r.approvals {
+			if !has(by, a.Actor) {
+				continue
+			}
+			if at := strings.Index(unseen, ", "+a.Actor+", "); at >= 0 {
+				unseen, count = unseen[:at]+unseen[at+len(", "+a.Actor):], count+1
+			}
+			if has(e.Details["writtenBy"], a.Actor) || slices.Contains(r.authors, a.Actor) {
+				add("Somebody approved a link that they declared", "%s approved it, and changed the application since the last approval", a.Actor)
+			}
+			if opening.IsServiceAccount(a.Actor) {
+				add("No person approved a link", "the service account %s did", a.Actor)
+			}
+		}
+		if unseen = strings.Trim(unseen, ", "); unseen != "" || count < max(1, r.needed) {
+			says := fmt.Sprintf("the log has %s of %d that it took", number(count, "approval", "approvals"), max(1, r.needed))
+			if unseen != "" {
+				says = "it says that " + unseen + " approved it, but there is no event about that"
+			}
+			if r.asked == nil && !s.logFrom().Equal(s.c.log.Head.Began) {
+				f.doubt("An approval of a link can be from before the audit log", "request "+r.name+": "+says, "part 2")
+			} else {
+				add("A link is in force without an approval in the audit log", "%s", says)
+			}
+		}
+	}
+	s.findUnrecordedOpenings(f)
+}
+
+// findUnrecordedOpenings compares what the cluster has in force with what the log says was approved.
+func (s *summary) findUnrecordedOpenings(f *findings) {
+	if s.c.declared == nil || s.c.declared.Application.Status.InForce == nil {
+		return
+	}
+	app := &s.c.declared.Application
+	l, _ := s.linkHistory()
+	recorded := l.apps[app.Name]
+	if recorded == nil {
+		return
+	}
+	_, missing := opening.Within(app, recorded.approved)
+	waits := opening.MissingUnverified(app)
+	missing = slices.DeleteFunc(missing, func(o choristerv1alpha1.Opening) bool { return slices.Contains(waits, o) })
+	if len(missing) == 0 {
+		return
+	}
+	detail := openingTexts(missing) + ". The cluster says that it is approved"
+	in := app.Status.InForce
+	switch {
+	case in.Since != nil && s.c.log.Read.Sub(in.Since.Time).Abs() < justNow:
+		f.doubt("The audit log doesn't have the approval of a link yet", detail+", but only just before this was collected. Collect again to know", "part 2")
+	case len(l.unclear) > 0:
+		f.doubt("The audit log can't confirm the approval of a link", detail+". An event had no room for all that changed", "part 2")
+	default:
+		if in.Request != "" {
+			detail += fmt.Sprintf(" by %s with request %s", strings.Join(in.ApprovedBy, ", "), in.Request)
+		}
+		f.add(finding{rank: notApproved, title: "A link is in force without an approval in the audit log", detail: detail, look: []string{"part 2"}, about: []string{"application " + app.Name},
+			advice: "Take back what nobody else approved, declare it again, and find out how it came into force: chorister writes an event before it opens anything"})
+	}
+}
+
+func openingTexts(opens []choristerv1alpha1.Opening) string {
+	all := make([]string, 0, len(opens))
+	for _, o := range opens {
+		all = append(all, o.Text)
+	}
+	return strings.Join(all, "; ")
+}
+
+// waits says what waits for approval when this was collected, in this application and, about it, in others.
+// Each item is safe for Markdown.
+func (s *summary) waits() (items []string) {
+	if s.m.Deleted != nil {
+		return nil
+	}
+	var inCluster []choristerv1alpha1.Opening
+	if s.c.declared != nil {
+		inCluster = opening.MissingUnverified(&s.c.declared.Application)
+	}
+	if s.c.log != nil {
+		l, _ := s.linkHistory()
+		requests := openingRequests(append(s.c.log.EarlierRecords(), s.c.log.Records()...))
+		for _, name := range slices.Sorted(maps.Keys(l.apps)) {
+			_, missing := l.apps[name].inForce()
+			if name != s.m.Application {
+				missing = slices.DeleteFunc(missing, func(o choristerv1alpha1.Opening) bool { return !strings.Contains(o.Text, " "+s.m.Application+"/") })
+			} else {
+				inCluster = slices.DeleteFunc(inCluster, func(o choristerv1alpha1.Opening) bool { return slices.Contains(missing, o) })
+			}
+			if len(missing) == 0 {
+				continue
+			}
+			said := fmt.Sprintf("In application %s: %s", text(name), text(openingTexts(missing)))
+			var r *openingRequest
+			for _, one := range requests {
+				if one.application == name && one.ended == nil {
+					r = one
+				}
+			}
+			if r == nil {
+				items = append(items, said+". The log has no request for it yet")
+				continue
+			}
+			said += ". Request " + text(r.name)
+			if r.asked != nil {
+				who := strings.ReplaceAll(", "+r.asked.Actor+", ", ", unknown, ", ", somebody whom chorister didn't see, ")
+				said += fmt.Sprintf(", asked for by %s at %s (event %d)", text(strings.Trim(who, ", ")), at(r.asked.Timestamp), r.asked.Seq)
+				if r.asked.Details["remarks"] != "" {
+					said += ". " + text(r.asked.Details["remarks"])
+				}
+			}
+			said = strings.TrimSuffix(said, ".")
+			for _, a := range r.approvals {
+				said += fmt.Sprintf(". Approved by %s at %s (event %d), which isn't enough", text(a.Actor), at(a.Timestamp), a.Seq)
+			}
+			if e := r.rejected; e != nil {
+				said += fmt.Sprintf(". **Rejected** by %s at %s (event %d)", text(e.Actor), at(e.Timestamp), e.Seq)
+			} else if len(r.approvals) == 0 {
+				said += ". Nobody approved it yet"
+			}
+			items = append(items, said)
+		}
+	}
+	if len(inCluster) > 0 {
+		items = append(items, fmt.Sprintf("In application %s: %s. Who asked for it isn't in the log", text(s.m.Application), text(openingTexts(inCluster))))
+	}
+	return items
+}
+
+// approvalNotNeeded is said of a link that began without an approval, because it is a part of one that had it.
+func approvalNotNeeded(began *audit.Record) string {
+	return fmt.Sprintf("it took none: at %s (event %d) it became less than what was approved before", at(edited(began)), began.Seq)
+}

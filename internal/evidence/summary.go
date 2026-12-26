@@ -33,6 +33,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
 )
@@ -458,10 +459,10 @@ func (s *summary) promotionSection() {
 	if !s.section("3. Who approved changes to production", promotionsFile, s.c.promotions != nil) {
 		return
 	}
-	s.line("What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. " +
+	s.line("What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. " + linkApproval +
 		"These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.\n")
 	if d := s.c.declared; d != nil {
-		rule := d.Application.Spec.Policy.Promotion
+		rule := opening.InForceUnverified(&d.Application).Spec.Policy.Promotion
 		s.line("The application now asks for %s, by somebody with one of these roles: %s. Nobody can approve their own request.\n",
 			number(rule.RequiredApprovers, "approval", "approvals"), texts(rule.AllowedRoles))
 	}
@@ -798,14 +799,14 @@ func (s *summary) logSection() {
 
 // notShown are details that say again what stands in another column, or that nobody can
 // read: those are in the file.
-var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|changes|found|found\\..*|previous\\..*|generation|source|state|" +
+var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|checksum|changes|found|found\\..*|previous\\..*|generation|source|state|" +
 	"rules|" + edits.WebhooksDetail + "|editedAt|firstEditedAt|readAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
 
 // byRules is the end of a message that says which version of the application's rules counted. The file has it.
 var byRules = regexp.MustCompile(`, by the rules in generation \d+ of application \S+$`)
 
 // detailer says the most important details of each event in a few words. It knows what it has said about a promotion:
-// each of its events has again what it copies.
+// each of its events has again what it copies. The same with a request to open something.
 type detailer struct{ said map[string]string }
 
 func newDetailer() *detailer { return &detailer{said: map[string]string{}} }
@@ -817,8 +818,12 @@ func (d *detailer) of(e *audit.Record) string {
 		if notShown.MatchString(key) || e.Details[key] == "" || key == "reason" && e.Details["message"] != "" {
 			continue
 		}
-		if strings.HasPrefix(e.Action, "Promotion") {
+		ofOpening := slices.Contains(asking, e.Action) || slices.Contains(ending, e.Action)
+		if ofOpening && key != ofRequest || strings.HasPrefix(e.Action, "Promotion") {
 			about := e.Resource + " " + key
+			if ofOpening {
+				about = e.Resource + " " + e.Details[ofRequest] + " " + key
+			}
 			if d.said[about] == e.Details[key] {
 				continue
 			}

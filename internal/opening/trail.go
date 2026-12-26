@@ -70,8 +70,8 @@ func (c *Content) hasWays() bool {
 		})
 }
 
-// rules returns c without any way.
-func (c Content) rules() Content {
+// Rules returns c without any way.
+func (c Content) Rules() Content {
 	c.Links, c.Policy.Network, c.Domains = nil, nil, slices.Clone(c.Domains)
 	for i := range c.Domains {
 		c.Domains[i].Consumes, c.Domains[i].Supplies = nil, nil
@@ -92,7 +92,7 @@ type stand struct {
 func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 	in := app.Status.InForce
 	// The rules that an application begins with are those it declares itself.
-	none := stand{content: Wanted(app).rules(), unknown: true}
+	none := stand{content: Wanted(app).Rules(), unknown: true}
 	if in != nil {
 		var content Content
 		if err := json.Unmarshal([]byte(in.Spec), &content); err != nil {
@@ -101,7 +101,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 		if sealed && in.Generation == generation(app) {
 			return stand{content: content}
 		}
-		none.content, _ = both(app.Name, none.content, content.rules())
+		none.content, _ = both(app.Name, none.content, content.Rules())
 	}
 	if !sealed || in != nil && in.Refused >= app.Generation {
 		return none
@@ -116,7 +116,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 // Note returns the annotation for after, which user makes of before. before is nil for a new
 // application. after must have the generation that it gets.
 func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
-	was := stand{content: Wanted(after).rules()}
+	was := stand{content: Wanted(after).Rules()}
 	if before != nil {
 		was = standing(before, !Broken(before))
 	}

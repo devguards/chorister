@@ -11,7 +11,7 @@ How often chorister looks: while it runs, it compares what is open with what is 
 
 What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period. Nor who read a Secret (the login of a database, for instance) or used `kubectl exec`: look for that in the audit log of the Kubernetes API server, if it is on.
 
-Links between domains that were declared or taken back in the period: 1 link. The table of links in part 2 says by whom and when.
+Links between domains that were opened or taken back in the period: 1 link. The table of links in part 2 says by whom and when.
 
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
 
@@ -117,15 +117,15 @@ To know when reading this:
 
 Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. The audit log says who did it.
 
-### Links declared or taken back in the period
+### Links opened or taken back in the period
 
-**Nobody has to approve a link.** Whoever has the right to change an application can declare one or take it back alone, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one person can ask and offer. A link between two applications needs a change in both, which can be the same person too. Whoever has this right can also change how many approvals a promotion needs. chorister gives it to nobody: an administrator of the cluster does, and this bundle doesn't show to whom. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.
+**A link opens only after somebody else approved it**, who has a role for that and changed nothing in the application since the last approval. Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one request is about both. A link between two applications needs an approval in both, which can be of the same person. Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way. What chorister can't tell: whether two accounts belong to one person, and who wrote what a service account declared, for example from Git. The right to change an application comes from an administrator of the cluster, not from chorister, and this bundle doesn't show who has it. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.
 
-From `audit-log.json` alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.
+From `audit-log.json` alone, so links that are gone today are here too. A link is there while both sides declare it and that is approved: one domain asks for something, and the other one offers it.
 
-| From | To | Declared | Taken back | Open at most |
-|---|---|---|---|---|
-| store-payments (all programs) | store-auth: api, port 8080 | by kubernetes-admin at 2026-12-24 13:52:25 (event 12) | no | since 2026-12-24 13:52:25 |
+| From | To | Declared | Approved | Taken back | Open at most |
+|---|---|---|---|---|---|
+| store-payments (all programs) | store-auth: api, port 8080 | by kubernetes-admin at 2026-12-24 13:52:25 (event 12) | by olga@example.com with request store-opens-7KQ2MZ4TXA of application store at 2026-12-24 13:53:14 (event 32) | no | since 2026-12-24 13:53:14 |
 
 What the log can't tell:
 
@@ -137,7 +137,7 @@ What the log can't tell:
 
 From `promotions.json`.
 
-What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.
+What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. A link opens only after somebody else approved it too, see part 2. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.
 
 The application now asks for 1 approval, by somebody with one of these roles: org-admin. Nobody can approve their own request.
 
@@ -202,7 +202,7 @@ A check supports the controls named with it; it doesn't satisfy them. It looks a
 
 From `audit-log.json`.
 
-chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 29 events have an intact checksum.
+chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 32 events have an intact checksum.
 
 No event of the period is missing or was changed, up to the last one the cluster knows of.
 
@@ -234,6 +234,9 @@ Admission rules let only chorister change the network, access and production.
 | 27 | 2026-12-24 13:53:04 | Foreign network policy gone | unknown | auth | ChoApplication/store | policy: NetworkPolicy store-auth/tryout |
 | 28 | 2026-12-24 13:53:09 | Admission rules restored | unknown | - | ChoCluster/cluster | - |
 | 29 | 2026-12-24 13:53:09 | Domain isolated | kubernetes-admin | web | ChoApplication/store | - |
+| 30 | 2026-12-24 13:53:11 | Opening requested | kubernetes-admin | - | ChoApplication/store | opens: everything in store/payments may reach api in store/auth on port 8080; other domains of store that declare it may reach api.... request: store-opens-7KQ2MZ4TXA |
+| 31 | 2026-12-24 13:53:13 | Opening approved | olga@example.com | - | ChoApplication/store | request: store-opens-7KQ2MZ4TXA. role: org-admin |
+| 32 | 2026-12-24 13:53:14 | Opening in force | system:chorister-controller | - | ChoApplication/store | approved by: olga@example.com. request: store-opens-7KQ2MZ4TXA. written by: kubernetes-admin |
 
 ## 8. Before the application was made
 
@@ -266,6 +269,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 23 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 24 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

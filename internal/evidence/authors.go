@@ -25,6 +25,7 @@ import (
 
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -184,10 +185,10 @@ func (a *authorship) ownApprovers() (own, others []string) {
 	return own, others
 }
 
-// approversAt returns how many approvals the application asked for at a time, or 0 if the log
-// doesn't say.
+// approversAt returns how many approvals the application needed at a time, or 0 if the log
+// doesn't say. More count at once, and fewer once that is approved.
 func (s *summary) approversAt(t time.Time) int {
-	needed, later := 0, false
+	needed, wanted, later := 0, 0, false
 	for _, e := range s.history() {
 		if e.Resource != "ChoApplication/"+s.m.Application {
 			continue
@@ -195,6 +196,13 @@ func (s *summary) approversAt(t time.Time) int {
 		if e.Timestamp.After(t) {
 			later = later || e.Details["spec"] != ""
 			continue
+		}
+		switch e.Action {
+		case actionInForce:
+			needed = wanted
+			continue
+		case actionApplicationCreated: // Maybe after another one of the same name.
+			needed = 0
 		}
 		type policy struct {
 			Promotion struct {
@@ -205,13 +213,14 @@ func (s *summary) approversAt(t time.Time) int {
 			Policy policy `json:"policy"`
 		}
 		if json.Unmarshal([]byte(e.Details["spec"]), &spec) == nil {
-			needed = spec.Policy.Promotion.RequiredApprovers
+			wanted = spec.Policy.Promotion.RequiredApprovers
 		} else if part := (policy{}); json.Unmarshal([]byte(e.Details["spec.policy"]), &part) == nil {
-			needed = part.Promotion.RequiredApprovers
+			wanted = part.Promotion.RequiredApprovers
 		}
+		needed = max(needed, wanted)
 	}
 	if needed == 0 && !later && s.c.declared != nil {
-		return s.c.declared.Application.Spec.Policy.Promotion.RequiredApprovers // as nobody changed it since
+		return opening.InForceUnverified(&s.c.declared.Application).Spec.Policy.Promotion.RequiredApprovers // as nobody changed it since
 	}
 	return needed
 }

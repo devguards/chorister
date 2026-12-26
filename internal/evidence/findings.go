@@ -231,6 +231,7 @@ func (s *summary) find() *findings {
 		f.doubt(r.title, r.detail, "part 3")
 	}
 	s.findOwnApprovals(f)
+	s.findOpenings(f)
 	s.findUnknownAuthors(f)
 	s.findPaths(f)
 	s.findScans(f)
@@ -879,7 +880,7 @@ func (e *episode) addProblems(problems string) {
 // is over, and those that say that, and the events about access and about what is declared. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationDeleted, actionApplicationGone}, slices.Concat(declaring, membershipEvents)...)
+	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationDeleted, actionApplicationGone}, slices.Concat(declaring, asking, ending, membershipEvents)...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
@@ -917,7 +918,7 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 			needed[said[len(said)-1].Seq] = true
 		}
 	}
-	for _, seq := range declarations(log, application) {
+	for _, seq := range append(declarations(log, application), waitingBefore(log)...) {
 		needed[seq] = true
 	}
 	for _, line := range log.Earlier {
@@ -1300,6 +1301,13 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		case "PromotionRejectionRefused":
 			found.title = "A rejection that chorister did not count"
 			found.detail = fmt.Sprintf("in the name of %s in request %s, which ended as failed. The reason: %s", e.Details["named"], name, e.Details["reason"])
+		case actionInForceRefused:
+			found.title = "What was in force in an application was changed, and not by chorister"
+			found.detail = fmt.Sprintf("%s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], e.Details["reason"])
+			found.about, found.advice = []string{e.Resource}, whoDidIt
+		case actionOpeningIgnored:
+			found.title = "An approval that chorister did not count"
+			found.detail = fmt.Sprintf("in the name of %s in request %s. The reason: %s", e.Actor, e.Details[ofRequest], e.Details["reason"])
 		case "AuditEventsRefused":
 			found.title = "Events that chorister did not take into the audit log"
 			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])

@@ -53,6 +53,8 @@ const (
 
 // sample is a bundle from a real cluster: a promotion that one person asked for and another
 // approved, a policy added by hand while the admission rules were off, an isolated domain.
+// It is older than the approval of links: the last three events and status.inForce were put in later, as
+// chorister writes them.
 func sample(t *testing.T) *Bundle {
 	t.Helper()
 	return bundleIn(t, "sample")
@@ -1034,7 +1036,7 @@ func TestWhatWasBeforeTheApplicationIsApart(t *testing.T) {
 			all := slices.Concat(test.events...)
 			quiet(t, c, all...)
 			c.compliance, c.promotions, c.memberships = &report.ComplianceResult{}, []choristerv1alpha1.ChoPromotionRequest{}, []choristerv1alpha1.ChoDomainMembership{}
-			c.declared.Application.Status.Access = nil
+			c.declared.Application.Status.Access, c.declared.Application.Status.InForce = nil, nil
 			last := 0
 			for i, e := range all {
 				if e.Action == actionApplicationCreated {

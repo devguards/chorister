@@ -42,7 +42,7 @@ const (
 )
 
 func inStats(e audit.Event) audit.Event {
-	e.Application = "stats"
+	e.Application, e.Resource = "stats", "ChoApplication/stats"
 	return e
 }
 
@@ -56,13 +56,19 @@ func linksOf(t *testing.T, days int, all ...audit.Event) string {
 	return s.String()
 }
 
-// A reader must not take the approvals of part 3 for approvals of links.
-func TestNobodyApprovesALink(t *testing.T) {
-	const alone = "**Nobody has to approve a link.** Whoever has the right to change an application can declare one or take it back alone"
+// inForce is the event that what the application says was approved, by ben.
+func inForce(request string) audit.Event {
+	return logged("chorister", actionInForce, appShop, "approvedBy", "ben@example.com", "request", request)
+}
+
+// The approvals of part 3 are about what runs, and a link needs one of its own.
+func TestEveryBundleSaysThatALinkNeedsApproval(t *testing.T) {
+	const needed = "**A link opens only after somebody else approved it**"
+	never := []string{"\nProduction changes only", "Nobody has to approve", "need no approval"}
 	for _, name := range samples {
-		expectText(t, string(bundleIn(t, name).Files[SummaryFile]), []string{alone, "What runs in production changes only by a promotion"}, []string{"\nProduction changes only"})
+		expectText(t, string(bundleIn(t, name).Files[SummaryFile]), []string{needed, "What runs in production changes only by a promotion"}, never)
 	}
-	expectText(t, linksOf(t, 200, logged(ada, actionApplicationCreated, appShop)), []string{alone}, nil)
+	expectText(t, linksOf(t, 200, logged(ada, actionApplicationCreated, appShop)), []string{needed}, never)
 }
 
 func TestLinksDeclaredOrTakenBack(t *testing.T) {
@@ -75,59 +81,103 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 		"used and taken back": {200, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone+","+dataSells, "")),
 			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, "")),
+			inForce("shop-opens-1"),
 			logged("chorister", "DatabaseLoginMade", appShop, "database", "data/ledger", "consumer", "shop/web", "domain", "data"),
 			logged(olga, "DomainIsolated", appShop, "domain", "data"),
 			logged(olga, "DomainRestored", appShop, "domain", "data"),
-			logged("chorister", "DatabaseLoginGone", appShop, "database", "data/ledger", "consumer", "shop/web", "domain", "data", "droppedAt", "2025-03-06T11:20:00Z"),
+			logged("chorister", "DatabaseLoginGone", appShop, "database", "data/ledger", "consumer", "shop/web", "domain", "data", "droppedAt", "2025-03-07T11:20:00Z"),
 			logged(olga, changed, appShop, "spec", spec(webAlone+","+dataSells, "")),
 		}, []string{"| shop-web (all programs) | shop-data: database ledger (may read), port 5432 " +
 			"| asked for by dana@example.com at 2025-03-02 12:00:00 (event 2), offered by ada@example.com at 2025-03-01 12:00:00 (event 1) " +
-			"| by olga@example.com at 2025-03-07 12:00:00 (event 7) " +
-			"| from 2025-03-02 12:00:00 to 2025-03-07 12:00:00, but closed from 2025-03-04 12:00:00 to 2025-03-05 12:00:00, because a domain was isolated. " +
-			"Login to the database made at 2025-03-03 12:00:00 (event 3), taken away at 2025-03-06 11:20:00 (event 6) |"}, nil},
+			"| by ben@example.com with request shop-opens-1 of application shop at 2025-03-03 12:00:00 (event 3) " +
+			"| by olga@example.com at 2025-03-08 12:00:00 (event 8) " +
+			"| from 2025-03-03 12:00:00 to 2025-03-08 12:00:00, but closed from 2025-03-05 12:00:00 to 2025-03-06 12:00:00, because a domain was isolated. " +
+			"Login to the database made at 2025-03-04 12:00:00 (event 4), taken away at 2025-03-07 11:20:00 (event 7) |"}, nil},
 		"only one program, and one side takes it back": {200, []audit.Event{
-			logged(ada, actionApplicationCreated, appShop, "spec", spec(webCalls+","+dataSells, "")),
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webCalls+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(olga, changed, appShop, "spec", spec(webCalls+","+dataAlone, "")),
-		}, []string{"| shop-web/cart | shop-data: api, port 8080 | by ada@example.com at 2025-03-01 12:00:00 (event 1) | by olga@example.com at 2025-03-02 12:00:00 (event 2) |"}, nil},
+		}, []string{"| shop-web/cart | shop-data: api, port 8080 | by ada@example.com at 2025-03-01 12:00:00 (event 1) | by ben@example.com with request shop-opens-1 of application shop at 2025-03-02 12:00:00 (event 2) | by olga@example.com at 2025-03-03 12:00:00 (event 3) |"}, nil},
 		"more rights in a database": {200, []audit.Event{
-			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
-			logged(olga, changed, appShop, "spec", spec(webReads+","+dataWrite, "")),
-		}, []string{"(may read), port 5432 | by ada@example.com", "(may read and write), port 5432 | asked for by ada@example.com at 2025-03-01 12:00:00 (event 1), offered by olga@example.com at 2025-03-02 12:00:00 (event 2) | no |",
-			"by olga@example.com at 2025-03-02 12:00:00 (event 2), who changed it to another line here"}, nil},
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", spec(webReads+","+dataWrite, "")), inForce("shop-opens-2"),
+		}, []string{"(may read), port 5432 | by ada@example.com", "(may read and write), port 5432 | asked for by ada@example.com at 2025-03-01 12:00:00 (event 1), offered by olga@example.com at 2025-03-03 12:00:00 (event 3) | by ben@example.com with request shop-opens-1 of application shop at 2025-03-02 12:00:00 (event 2), and by ben@example.com with request shop-opens-2 of application shop at 2025-03-04 12:00:00 (event 4) | no |",
+			"| no, but request shop-opens-2 changed it to another line here at 2025-03-04 12:00:00 (event 4) |",
+			"(may read), port 5432 | by ada@example.com at 2025-03-01 12:00:00 (event 1) | by ben@example.com with request shop-opens-1"}, nil},
 		"from another application that was deleted": {200, []audit.Event{
-			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")),
-			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))),
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
+			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))), inStats(inForce("stats-opens-1")),
 			inStats(logged(dana, actionApplicationDeleted, appStats)),
-		}, []string{"| stats-night (all programs) | shop-data: what it offers on port 8080, out of: api, ledger | asked for by dana@example.com at 2025-03-02 12:00:00 (event 2), offered by ada",
-			"| by dana@example.com at 2025-03-03 12:00:00 (event 3), with the application stats |"}, nil},
+		}, []string{"| stats-night (all programs) | shop-data: what it offers on port 8080, out of: api, ledger | asked for by dana@example.com at 2025-03-03 12:00:00 (event 3), offered by ada",
+			"| by ben@example.com with request stats-opens-1 of application stats at 2025-03-04 12:00:00 (event 4), and by ben@example.com with request shop-opens-1 of application shop at 2025-03-02 12:00:00 (event 2) |",
+			"| by dana@example.com at 2025-03-05 12:00:00 (event 5), with the application stats |"}, nil},
 		"nobody agreed": {200, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataAlone, "")),
 			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))),
-		}, []string{"stats-night (all programs) to shop-data, port 8080: asked for by dana@example.com at 2025-03-02 12:00:00 (event 2)", "No link was agreed on or taken back"}, []string{"| stats-night"}},
-		"there before the period": {98, []audit.Event{
-			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
+		}, []string{"stats-night (all programs) to shop-data, port 8080: asked for by dana@example.com at 2025-03-02 12:00:00 (event 2)", "No link was opened or taken back"}, []string{"| stats-night"}},
+		"there before the period": {97, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "changed", "policy"),
 			logged("chorister", "NothingElse", appShop),
 			logged(olga, changed, appShop, "spec", spec(dataSells+","+webAlone, "")),
-		}, []string{"| before the period | by olga@example.com at 2025-03-04 12:00:00 (event 4) | from before the period to 2025-03-04 12:00:00 |"}, []string{"dana"}},
-		"nothing in the period": {97, []audit.Event{
-			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
+		}, []string{"| before the period | before the period | by olga@example.com at 2025-03-05 12:00:00 (event 5) | from before the period to 2025-03-05 12:00:00 |"}, []string{"dana"}},
+		"nothing in the period": {96, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged("chorister", "NothingElse", appShop), logged("chorister", "NothingElse", appShop), logged("chorister", "NothingElse", appShop),
-		}, []string{"No link was agreed on or taken back", "1 link was there before the period and stayed"}, nil},
+		}, []string{"No link was opened or taken back", "1 link was there before the period and stayed"}, nil},
 		"the log begins later": {200, []audit.Event{
 			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, "")),
 		}, []string{"| not known: event 1 is the first that says what was declared |", "doesn't say what application shop declared before event 1"}, []string{"by dana"}},
 		"too long for the log": {200, []audit.Event{
-			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(olga, changed, appShop, "spec", `{"owners":[ [cut, was 9000 bytes]`, "spec.domains[web]", webAlone, "changed", "domains[web]"),
 			logged(dana, changed, appShop, "spec", `{"owners":[ [cut, was 9000 bytes]`, "spec.domains[data]", `{"name [cut, was 9000 bytes]`, "partsNotShown", "1 of 2 changed parts had no room"),
-		}, []string{"| by olga@example.com at 2025-03-02 12:00:00 (event 2) |", "Event 3 had no room for all that changed in application shop"}, nil},
+		}, []string{"| by olga@example.com at 2025-03-03 12:00:00 (event 3) |", "Event 4 had no room for all that changed in application shop"}, nil},
 		"nobody knows who": {200, []audit.Event{
-			logged("unknown", actionApplicationCreated, appShop, actorUnknown, "the webhook was off", "spec", spec(webReads+","+dataSells, "")),
+			logged("unknown", actionApplicationCreated, appShop, actorUnknown, "the webhook was off", "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 		}, []string{"| by somebody whom chorister didn't see at 2025-03-01 12:00:00 or shortly before (event 1) |", "the webhooks were off"}, nil},
 		"names of people": {200, []audit.Event{
-			logged("eve|<b>", actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
+			logged("eve|<b>", actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 		}, []string{`by eve\|&lt;b&gt; at`}, []string{"<b>"}},
+		"waits, asked for before the period": {98, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone+","+dataAlone, "")),
+			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, "")),
+			logged(dana+", unknown", actionOpeningAsked, appShop, "request", "shop-opens-1", "remarks", "Written by a robot."),
+			logged("NothingElse", "NothingElse", appShop),
+		}, []string{"Waits for approval now, so it is closed:\n\n- In application shop: everything in shop/web may reach ledger in shop/data on port 5432; ",
+			". Request shop-opens-1, asked for by dana@example.com, somebody whom chorister didn't see at 2025-03-03 12:00:00 (event 3). Written by a robot. Nobody approved it yet"},
+			[]string{"| shop-web", "never opened"}},
+		"one of two approved": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
+			logged(ada, actionOpeningAsked, appShop, "request", "shop-opens-1"),
+			logged("ben@example.com", actionOpeningApproved, appShop, "request", "shop-opens-1"),
+		}, []string{"Approved by ben@example.com at 2025-03-03 12:00:00 (event 3), which isn't enough"}, []string{"Nobody approved it yet", "| shop-web"}},
+		"rejected, and then taken back": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")),
+			logged("ben@example.com", actionOpeningRejected, appShop, "request", "shop-opens-1"),
+			logged(ada, changed, appShop, "spec", spec(webAlone+","+dataAlone, "")),
+		}, []string{"not approved at both before somebody took it back, so it never opened:\n\n- shop-web (all programs) to shop-data/ledger, port 5432: asked for by ada@example.com at 2025-03-01 12:00:00 (event 1), taken back by ada"},
+			[]string{"Waits for approval now", "| shop-web"}},
+		"declared again": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", spec(webAlone+","+dataSells, "")),
+			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, "")),
+			logged(dana, actionOpeningAsked, appShop, "request", "shop-opens-2"),
+			logged("ben@example.com", actionOpeningRejected, appShop, "request", "shop-opens-2"),
+		}, []string{"| from 2025-03-02 12:00:00 to 2025-03-03 12:00:00 |",
+			"- In application shop: everything in shop/web may reach ledger in shop/data on port 5432. Request shop-opens-2, asked for by dana@example.com at 2025-03-05 12:00:00 (event 5). **Rejected** by ben@example.com at 2025-03-06"},
+			[]string{"| no |"}},
+		"no good seal": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged("unknown", actionInForceRefused, appShop),
+		}, []string{"| no, but chorister closed it at 2025-03-03 12:00:00 (event 3)", "Waits for approval now", "The log has no request for it yet"}, nil},
+		"approved at one side only": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
+			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))),
+		}, []string{"- In application stats: everything in stats/night may reach shop/data on port 8080, once shop lets it in too. The log has no request for it yet"}, []string{"| stats-night", "- In application shop"}},
+		"less than before": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(strings.Replace(webCalls, `,"computes":["cart"]`, "", 1)+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(dana, changed, appShop, "spec", spec(webCalls+","+strings.Replace(dataSells, `"ledger",`, "", 1), "")),
+		}, []string{"| shop-web/cart | shop-data: api, port 8080 | asked for by dana"}, []string{"Waits for approval"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			expectText(t, strings.TrimSpace(linksOf(t, test.days, test.events...)), test.want, test.never)
@@ -172,7 +222,7 @@ func TestADifferenceIsAboutTheLinkThatItNames(t *testing.T) {
 		"open, past the pooler as well": {true, found(access.NotDeclared, "shop-web/cart -> shop-data/data-ledger, TCP all"), open, []string{database}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			events := []audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", spec(both+","+sells, ""))}
+			events := []audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", spec(both+","+sells, "")), inForce("shop-opens-1")}
 			if test.over {
 				events = append(events, logged(olga, actionApplicationChanged, appShop, "spec", spec(webAlone+","+sells, "")))
 			}

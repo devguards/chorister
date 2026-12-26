@@ -60,6 +60,16 @@
       ]
     },
     "status": {
+      "inForce": {
+        "spec": "{\"policy\":{\"compliance\":\"standard\",\"promotion\":{\"requiredApprovers\":1,\"allowedRoles\":[\"org-admin\"]}},\"domains\":[{\"name\":\"payments\",\"sensitivity\":\"internal\",\"consumes\":[{\"domain\":\"auth\",\"services\":[\"api\"],\"port\":8080}]},{\"name\":\"auth\",\"sensitivity\":\"internal\",\"supplies\":{\"services\":[\"api\"],\"port\":8080}},{\"name\":\"web\",\"sensitivity\":\"internal\"}]}",
+        "generation": 1,
+        "request": "store-opens-7KQ2MZ4TXA",
+        "approvedBy": [
+          "olga@example.com"
+        ],
+        "since": "2026-12-24T13:53:14Z",
+        "seal": "made-for-the-sample"
+      },
       "conditions": [
         {
           "type": "DomainHealthy-payments",
@@ -147,6 +157,14 @@
           "lastTransitionTime": "2026-12-24T13:52:49Z",
           "reason": "NoneFound",
           "message": "The last scans found nothing critical in the images that run"
+        },
+        {
+          "type": "OpeningsApproved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T13:53:14Z",
+          "reason": "Approved",
+          "message": "Approved by olga@example.com with request store-opens-7KQ2MZ4TXA"
         }
       ],
       "audited": {

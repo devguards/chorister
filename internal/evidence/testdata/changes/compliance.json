@@ -162,6 +162,30 @@
     },
     {
       "Framework": "chorister",
+      "ControlID": "chorister-can-work",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.1",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC7.2",
+          "Title": "System Operations"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.9",
+          "Title": "Configuration management"
+        }
+      ],
+      "Description": "chorister has its rights in the cluster, and the API server reaches its webhooks",
+      "Status": "Fail",
+      "Evidence": "Compared the ClusterRoles bound to the account of chorister, the Service of its webhooks and the EndpointSlices of that with those chorister ships. Whether they were others before is in the audit log: OwnRightsMissing, WebhookServiceMissing. failed: chorister can't make or delete the storage of components (it may not create, delete, get, list, patch, update, watch persistentvolumeclaims and not get persistentvolumes and not get, list, watch storageclasses.storage.k8s.io); chorister can't make passwords, and renew certificates (it may not create, delete, get, list, patch, update, watch secrets); chorister can't see whether something else opens a path (it may not get endpoints and not get, list, watch ciliumclusterwidenetworkpolicies.cilium.io, nodes); chorister can't close links, or open declared ones (it may not create, delete, get, list, patch, update, watch ciliumnetworkpolicies.cilium.io, networkpolicies.networking.k8s.io); chorister can't make, back up or change databases (it may not create, delete, get, list, patch, update, watch sgclusters.stackgres.io, sginstanceprofiles.stackgres.io, sgobjectstorages.stackgres.io, sgscripts.stackgres.io and not create, delete, get, list, update, watch sgbackups.stackgres.io); chorister can't make or mark the namespaces of applications (it may not create, delete, get, list, patch, update, watch namespaces); chorister can't make names lead to components, or away from them (it may not create, delete, get, list, patch, update, watch gateways.gateway.networking.k8s.io, httproutes.gateway.networking.k8s.io, services); chorister can't put back the rules and webhooks that keep others out (it may not create, get, list, update, watch customresourcedefinitions.apiextensions.k8s.io, mutatingwebhookconfigurations.admissionregistration.k8s.io, validatingwebhookconfigurations.admissionregistration.k8s.io and not get, list, update, watch validatingadmissionpolicies.admissionregistration.k8s.io, validatingadmissionpolicybindings.admissionregistration.k8s.io and not list mutatingadmissionpolicies.admissionregistration.k8s.io, mutatingadmissionpolicybindings.admissionregistration.k8s.io and not list, watch endpointslices.discovery.k8s.io); chorister can't write down what it found, or what is on record (it may not create, delete, get, list, patch, update, watch choapplications.chorister.dev, chocaches.chorister.dev, choclusters.chorister.dev, chocomputes.chorister.dev, chodatabases.chorister.dev, chodomainmemberships.chorister.dev, chonetworks.chorister.dev, choopeningrequests.chorister.dev, chopromotionrequests.chorister.dev, choqueues.chorister.dev, chosandboxes.chorister.dev, chostorages.chorister.dev, chovulnerabilityreports.chorister.dev and not get, patch, update choapplications/status.chorister.dev, chocaches/status.chorister.dev, choclusters/status.chorister.dev, chocomputes/status.chorister.dev, chodatabases/status.chorister.dev, chodomainmemberships/status.chorister.dev, chonetworks/status.chorister.dev, choopeningrequests/status.chorister.dev, chopromotionrequests/status.chorister.dev, choqueues/status.chorister.dev, chosandboxes/status.chorister.dev, chostorages/status.chorister.dev, chovulnerabilityreports/status.chorister.dev and not update choapplications/finalizers.chorister.dev, chocaches/finalizers.chorister.dev, choclusters/finalizers.chorister.dev, chocomputes/finalizers.chorister.dev, chodatabases/finalizers.chorister.dev, chodomainmemberships/finalizers.chorister.dev, chonetworks/finalizers.chorister.dev, chopromotionrequests/finalizers.chorister.dev, choqueues/finalizers.chorister.dev, chosandboxes/finalizers.chorister.dev, chostorages/finalizers.chorister.dev); chorister can't have programs watched (it may not create, delete, get, list, patch, update, watch tracingpoliciesnamespaced.cilium.io); chorister can't give people access, or take it away (it may not bind clusterroles.rbac.authorization.k8s.io and not create, delete, get, list, patch, update, watch rolebindings.rbac.authorization.k8s.io, roles.rbac.authorization.k8s.io); chorister can't write settings and the end of the audit log (it may not create, delete, get, list, patch, update, watch configmaps); chorister can't start, change or stop what runs (it may not create, delete, get, list, patch, update, watch cronjobs.batch, deployments.apps, horizontalpodautoscalers.autoscaling, jobs.batch, limitranges, poddisruptionbudgets.policy, resourcequotas, statefulsets.apps and not delete, get, list, watch pods and not get serviceaccounts and not list controllerrevisions.apps, events, replicasets.apps); the Service chorister-webhook-service is missing"
+    },
+    {
+      "Framework": "chorister",
       "ControlID": "only-admins-bypass-rules",
       "Controls": [
         {
@@ -223,9 +247,9 @@
           "Title": "Information backup"
         }
       ],
-      "Description": "Backups of each database in production work, with a complete one of the last two days",
+      "Description": "Backups of each database in production work, with a complete one of the last two days, and later changes get into the bucket within minutes",
       "Status": "Unknown",
-      "Evidence": "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete. The bucket wasn't looked at, and no backup was restored for this. could not check: bank-payments/ledger (It has no backup yet)"
+      "Evidence": "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete, and when it looked whether that and which files with changes are in the bucket. No backup was restored for this. could not check: bank-payments/ledger (It has no backup yet)"
     },
     {
       "Framework": "chorister",
@@ -314,7 +338,7 @@
       ],
       "Description": "Audit events stored in Loki, with a retention set",
       "Status": "Fail",
-      "Evidence": "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-25T15:09:27Z"
+      "Evidence": "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-26T03:09:44Z"
     },
     {
       "Framework": "chorister",

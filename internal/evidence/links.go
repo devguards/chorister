@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"regexp"
 	"slices"
@@ -32,24 +33,27 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // Which links were declared when, and by whom, stands in the events about the applications: each has what
-// the application said from then on. Here they are played again, with the rules that chorister
-// opens links by. So links that are gone show too, which the cluster knows nothing of any more.
+// the application said from then on, and when that was approved. Here they are played again, with the
+// rules that chorister opens links by. So links that are gone show too, which the cluster knows nothing of any more.
 
 const (
 	partDomains, partLinks   = "domains", "links" // of a spec, in the details of an event
 	actionApplicationChanged = "ApplicationChanged"
 	actionIsolated           = "DomainIsolated"
 	actionRestored           = "DomainRestored"
+	actionInForce            = "OpeningInForce" // Enough people approved what the application says.
+	actionInForceRefused     = "InForceRefused" // What was approved counts no more.
 	actionLoginMade          = "DatabaseLoginMade"
 	actionLoginGone          = "DatabaseLoginGone"
 )
 
-// declaring are the events that say what an application declares, and whether its domains are isolated.
-var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionIsolated, actionRestored}
+// declaring are the events that say what an application declares, what of that is approved, and whether its domains are isolated.
+var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionInForce, actionInForceRefused, actionIsolated, actionRestored}
 
 // place is a domain in production.
 type place struct{ app, domain string }
@@ -78,7 +82,7 @@ type offer struct {
 	writes   string // as in way
 }
 
-// way is a link that both sides declare.
+// way is a link that both sides declare, and that is approved at both if it is one of links.all.
 type way struct {
 	ask
 	kind   string // of what it leads to, if that holds data
@@ -124,6 +128,7 @@ type link struct {
 	way
 	began          since
 	asked, offered since
+	approved       []*audit.Record // of each side, where the log has it
 	ended          *audit.Record
 	replaced       bool // something else with the same ends began when it ended
 	isolated       []span
@@ -133,25 +138,77 @@ type request struct {
 	ask
 	began  since
 	ended  *audit.Record
-	agreed bool
+	both   bool // The other side offered it.
+	opened bool
 }
 
 // history of links, as the audit log has it.
 type links struct {
 	application string
-	apps        map[string]*choristerv1alpha1.ChoApplication
+	apps        map[string]*declaration
 	all         []*link
 	requests    []*request
 	offers      map[offer]since
+	// Since which event a side is in force.
+	asksInForce   map[ask]*audit.Record
+	offersInForce map[offer]*audit.Record
 	// unclear says what the log can't tell.
 	unclear []string
 	// related are the other applications that a link ever led to, or came from.
 	related map[string]bool
 }
 
+// declaration is what an application says, and what of that is approved.
+type declaration struct {
+	*choristerv1alpha1.ChoApplication
+	approved opening.Content
+}
+
+// play takes in what an event says. d is nil for an application that the events before e don't know.
+// If they should, the log begins too late, and then everything counts as approved: so nothing passes for
+// closed that may have been open. lost is as in readSpec.
+func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
+	switch e.Action {
+	case actionApplicationCreated, actionApplicationChanged:
+		known := d != nil || e.Action == actionApplicationCreated
+		if d == nil {
+			d = &declaration{ChoApplication: &choristerv1alpha1.ChoApplication{}}
+			d.Name, d.Namespace, d.Annotations = e.Application, e.Namespace, map[string]string{}
+		}
+		lost = readSpec(e, &d.Spec)
+		if !known {
+			d.approved = opening.Wanted(d.ChoApplication)
+		} else if e.Action == actionApplicationCreated { // The rules that it begins with are those it declares.
+			d.approved = opening.Wanted(d.ChoApplication).Rules()
+		}
+		inForce, _ := d.inForce()
+		d.approved = opening.Wanted(inForce) // What was taken out has to be approved again.
+	case actionApplicationDeleted, actionApplicationGone:
+		return nil, false
+	case actionInForce:
+		if d != nil {
+			d.approved = opening.Wanted(d.ChoApplication)
+		}
+	case actionInForceRefused:
+		if d != nil {
+			d.approved = d.approved.Rules()
+		}
+	case actionIsolated, actionRestored:
+		if d != nil {
+			d.Annotations[choristerv1alpha1.IsolateAnnotationPrefix+e.Domain] = fmt.Sprint(e.Action == actionIsolated)
+		}
+	}
+	return d, lost
+}
+
+func (d *declaration) inForce() (*choristerv1alpha1.ChoApplication, []choristerv1alpha1.Opening) {
+	return opening.Within(d.ChoApplication, d.approved)
+}
+
 // playLinks goes through events, the oldest first.
 func playLinks(events []audit.Record, application string) *links {
-	l := &links{application: application, apps: map[string]*choristerv1alpha1.ChoApplication{}, offers: map[offer]since{}, related: map[string]bool{}}
+	l := &links{application: application, apps: map[string]*declaration{}, offers: map[offer]since{}, related: map[string]bool{},
+		asksInForce: map[ask]*audit.Record{}, offersInForce: map[offer]*audit.Record{}}
 	for i := range events {
 		if e := &events[i]; e.Seq > 0 && about(e, e.Application) { // Anybody can write an event without a number.
 			l.play(e)
@@ -161,15 +218,17 @@ func playLinks(events []audit.Record, application string) *links {
 }
 
 func (l *links) play(e *audit.Record) {
-	app, known := l.apps[e.Application], true
-	switch e.Action {
-	case actionApplicationCreated, actionApplicationChanged:
-		if app == nil {
-			app = &choristerv1alpha1.ChoApplication{}
-			app.Name, app.Namespace, app.Annotations = e.Application, e.Namespace, map[string]string{}
-			l.apps[app.Name], known = app, e.Action == actionApplicationCreated
-		}
-		if readSpec(e, &app.Spec) {
+	if !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
+		return
+	}
+	app := l.apps[e.Application]
+	known := app != nil || e.Action != actionApplicationChanged
+	app, lost := app.play(e)
+	if app == nil {
+		delete(l.apps, e.Application)
+	} else {
+		l.apps[e.Application] = app
+		if lost {
 			l.unclear = append(l.unclear, fmt.Sprintf("Event %d had no room for all that changed in application %s. Its links may have changed then without being here.", e.Seq, app.Name))
 		}
 		for _, to := range app.Spec.Links {
@@ -179,27 +238,48 @@ func (l *links) play(e *audit.Record) {
 				l.related[to.Target] = true
 			}
 		}
-	case actionApplicationDeleted, actionApplicationGone:
-		delete(l.apps, e.Application)
-	case actionIsolated, actionRestored:
-		if app == nil {
-			return
-		}
-		app.Annotations[choristerv1alpha1.IsolateAnnotationPrefix+e.Domain] = fmt.Sprint(e.Action == actionIsolated)
-	default:
-		return
 	}
 	now := since{e, !known}
-	asks, offers, ways := l.declared()
-	if !known && slices.ContainsFunc(ways, func(w way) bool { return w.from.app == e.Application || w.to.app == e.Application }) {
-		l.unclear = append(l.unclear, fmt.Sprintf("The log doesn't say what application %s declared before event %d.", e.Application, e.Seq))
+	said, inForce := applications{}, applications{}
+	for name, app := range l.apps {
+		counts, _ := app.inForce()
+		said[name], inForce[name] = app.DeepCopy(), counts
+		// Isolating a domain closes a link, but takes nothing back.
+		said[name].Annotations, counts.Annotations = nil, nil
 	}
-	l.follow(now, asks, offers, ways)
+	wanted, both := said.links(l.application)
+	asks, ways := inForce.links(l.application)
+	noteInForce(l.asksInForce, slices.Values(asks), e)
+	noteInForce(l.offersInForce, maps.Keys(inForce.offers()), e)
+	for _, a := range asks { // One program can have a way while all of its domain wait for it.
+		if !slices.Contains(wanted, a) {
+			wanted = append(wanted, a)
+		}
+	}
+	offers := said.offers()
+	maps.Copy(offers, inForce.offers())
+	if !known && slices.ContainsFunc(ways, func(w way) bool { return w.from.app == e.Application || w.to.app == e.Application }) {
+		l.unclear = append(l.unclear, fmt.Sprintf("The log doesn't say what application %s declared before event %d, and whether somebody approved it.", e.Application, e.Seq))
+	}
+	l.follow(now, wanted, offers, both, ways)
 	l.noteIsolation(e)
 }
 
-// follow notes what began and what ended with an event, after which the applications declare this.
-func (l *links) follow(now since, asks []ask, offers map[offer]bool, ways []way) {
+// noteInForce keeps in known since which event each of now is in force.
+func noteInForce[K comparable](known map[K]*audit.Record, now iter.Seq[K], e *audit.Record) {
+	current := map[K]bool{}
+	for key := range now {
+		current[key] = true
+		if known[key] == nil {
+			known[key] = e
+		}
+	}
+	maps.DeleteFunc(known, func(key K, _ *audit.Record) bool { return !current[key] })
+}
+
+// follow notes what began and what ended with an event, after which the applications declare this. both are
+// the links that both sides declare, and ways those of them that are approved.
+func (l *links) follow(now since, asks []ask, offers map[offer]bool, both, ways []way) {
 	maps.DeleteFunc(l.offers, func(o offer, _ since) bool { return !offers[o] })
 	for o := range offers {
 		if _, ok := l.offers[o]; !ok {
@@ -229,9 +309,18 @@ func (l *links) follow(now since, asks []ask, offers map[offer]bool, ways []way)
 			ways = slices.Delete(ways, at, at+1)
 		}
 	}
+	for _, w := range both {
+		lasting[w.ask].both = true
+	}
 	for _, w := range ways {
-		lasting[w.ask].agreed = true
-		l.all = append(l.all, &link{way: w, began: now, asked: lasting[w.ask].began, offered: l.offers[w.offer()]})
+		lasting[w.ask].opened = true
+		one := &link{way: w, began: now, asked: lasting[w.ask].began, offered: l.offers[w.offer()]}
+		for _, e := range []*audit.Record{l.asksInForce[w.ask], l.offersInForce[w.offer()]} {
+			if e != nil && e.Action == actionInForce && !slices.Contains(one.approved, e) {
+				one.approved = append(one.approved, e)
+			}
+		}
+		l.all = append(l.all, one)
 		for _, old := range ended {
 			old.replaced = old.replaced || old.from == w.from && old.to == w.to && old.port == w.port
 		}
@@ -304,14 +393,10 @@ func (a applications) offers() map[offer]bool {
 	return offers
 }
 
-// declared returns what the applications say now about links from and to the one of the bundle.
-func (l *links) declared() (asks []ask, offers map[offer]bool, ways []way) {
+// links returns what the applications say about links from and to application: who asks, and what both sides declare.
+func (a applications) links(application string) (asks []ask, ways []way) {
 	owners := ownership.Owners{}
-	open := applications{}
-	for name, app := range l.apps {
-		// Isolating a domain closes a link, but takes nothing back.
-		open[name] = app.DeepCopy()
-		open[name].Annotations = nil
+	for _, app := range a {
 		for _, d := range app.Spec.Domains {
 			claim := ownership.ForDomain(app, d.Name)
 			owners[claim.Namespace] = claim.Owner
@@ -323,19 +408,19 @@ func (l *links) declared() (asks []ask, offers map[offer]bool, ways []way) {
 		}
 		for _, program := range programs {
 			for _, service := range services {
-				if a := (ask{from, to, program, service, port}); !slices.Contains(asks, a) {
-					asks = append(asks, a)
+				if one := (ask{from, to, program, service, port}); !slices.Contains(asks, one) {
+					asks = append(asks, one)
 				}
 			}
 		}
 	}
-	agreed := func(w way) {
+	declared := func(w way) {
 		// Nobody gets into a store of a restricted domain: the rest is for HTTP.
-		if _, restricted := open.supplies(w.to); (!restricted || w.kind == "") && !slices.Contains(ways, w) {
+		if _, restricted := a.supplies(w.to); (!restricted || w.kind == "") && !slices.Contains(ways, w) {
 			ways = append(ways, w)
 		}
 	}
-	if app := open[l.application]; app != nil {
+	if app := a[application]; app != nil {
 		for _, d := range app.Spec.Domains {
 			for _, c := range d.Consumes {
 				from, to := place{app.Name, d.Name}, place{app.Name, c.Domain}
@@ -348,37 +433,37 @@ func (l *links) declared() (asks []ask, offers map[offer]bool, ways []way) {
 				to := place{app.Name, p.Supplier}
 				w := way{ask: ask{place{app.Name, p.Consumer}, to, p.Compute, service, p.Port}, kind: p.Kind}
 				if p.Kind == compiler.KindDatabase {
-					w.writes = open.writable(to, []string{service})
+					w.writes = a.writable(to, []string{service})
 				}
-				agreed(w)
+				declared(w)
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(open)) {
-		app := open[name]
+	for _, name := range slices.Sorted(maps.Keys(a)) {
+		app := a[name]
 		for _, link := range app.Spec.Links {
-			if name != l.application && link.Target != l.application {
+			if name != application && link.Target != application {
 				continue
 			}
 			to := place{link.Target, link.TargetDomain}
 			for _, consumer := range link.Consumers {
 				from := place{name, consumer}
 				want(from, to, link.Computes, []string{""}, link.Port)
-				if compiler.LinkProblem(app, link, consumer, open[link.Target], owners, compiler.Undiscovered) != "" {
+				if compiler.LinkProblem(app, link, consumer, a[link.Target], owners, compiler.Undiscovered) != "" {
 					continue
 				}
-				paths, _ := compiler.LinkPaths(app, link, open[link.Target], compiler.Undiscovered)
+				paths, _ := compiler.LinkPaths(app, link, a[link.Target], compiler.Undiscovered)
 				for _, p := range paths {
 					w := way{ask: ask{from, to, p.Compute, "", link.Port}, kind: p.Kind, offers: strings.Join(p.Services, ", ")}
 					if p.Kind == compiler.KindDatabase {
-						w.writes = open.writable(to, p.Services)
+						w.writes = a.writable(to, p.Services)
 					}
-					agreed(w)
+					declared(w)
 				}
 			}
 		}
 	}
-	return asks, open.offers(), ways
+	return asks, ways
 }
 
 // readSpec puts what an event says about an application into spec. An event has room for a part of a
@@ -430,25 +515,35 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 	related := playLinks(append(before, log.Records()...), application).related
 	related[application] = true
 	for _, name := range slices.Sorted(maps.Keys(related)) {
-		var specs []uint64
+		var specs []uint64 // Those that it takes to know what it says and what of that is approved.
+		var app *declaration
+		whole := 0
 		isolated := map[string]uint64{}
 		for i := range before {
 			e := &before[i]
 			if e.Seq == 0 || !about(e, name) {
 				continue
 			}
+			app, _ = app.play(e)
 			switch e.Action {
 			case actionApplicationCreated, actionApplicationChanged:
-				if json.Valid([]byte(e.Details["spec"])) {
-					specs = nil // It has everything.
+				if json.Valid([]byte(e.Details["spec"])) { // It has everything.
+					if _, waits := app.inForce(); len(waits) == 0 {
+						specs = nil // Without the ones before, play takes everything for approved.
+					}
+					whole = len(specs)
 				}
+				specs = append(specs, e.Seq)
+			case actionInForce:
+				specs, whole = append(specs[min(whole, len(specs)):], e.Seq), 0
+			case actionInForceRefused:
 				specs = append(specs, e.Seq)
 			case actionIsolated:
 				isolated[e.Domain] = e.Seq
 			case actionRestored:
 				delete(isolated, e.Domain)
 			case actionApplicationDeleted, actionApplicationGone:
-				specs, isolated = nil, map[string]uint64{}
+				specs, whole, isolated = nil, 0, map[string]uint64{}
 			}
 		}
 		needed = slices.AppendSeq(append(needed, specs...), maps.Values(isolated))
@@ -504,10 +599,31 @@ func (s *summary) sinceWhen(e since) string {
 }
 
 func (s *summary) declaredBy(l *link) string {
-	if l.asked.Record == nil || l.offered.Record == nil || l.asked.Seq == l.offered.Seq {
+	if l.asked.Record == nil || l.offered.Record == nil {
 		return s.sinceWhen(l.began)
 	}
+	if l.asked.Seq == l.offered.Seq {
+		return s.sinceWhen(l.asked)
+	}
 	return "asked for " + s.sinceWhen(l.asked) + ", offered " + s.sinceWhen(l.offered)
+}
+
+// approvedBy says who approved a link, of each side that the log has it of.
+func (s *summary) approvedBy(l *link) string {
+	if len(l.approved) == 0 && !s.before(l.began.Record) && !l.began.first {
+		return approvalNotNeeded(l.began.Record)
+	} else if len(l.approved) == 0 {
+		return s.sinceWhen(l.began)
+	}
+	all := make([]string, 0, len(l.approved))
+	for _, e := range l.approved {
+		said := fmt.Sprintf("by %s with request %s of application %s at %s (event %d)", text(e.Details["approvedBy"]), text(e.Details["request"]), text(e.Application), at(e.Timestamp), e.Seq)
+		if e.Details["remarks"] != "" {
+			said += ". " + text(e.Details["remarks"])
+		}
+		all = append(all, said)
+	}
+	return strings.Join(all, ", and ")
 }
 
 func takenBack(l *link) string {
@@ -516,6 +632,10 @@ func takenBack(l *link) string {
 		return "no"
 	case isEnd(l.ended.Action):
 		return by(l.ended) + ", with the application " + text(l.ended.Application)
+	case l.ended.Action == actionInForceRefused:
+		return fmt.Sprintf("no, but chorister closed it at %s (event %d): the approval in application %s had no seal of chorister", at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Application))
+	case l.ended.Action == actionInForce:
+		return fmt.Sprintf("no, but request %s changed it to another line here at %s (event %d)", text(l.ended.Details[ofRequest]), at(l.ended.Timestamp), l.ended.Seq)
 	case l.replaced:
 		return by(l.ended) + ", who changed it to another line here"
 	}
@@ -703,59 +823,85 @@ func (s *summary) sayChanges() {
 		}
 		said += ". The table of links in part 2 says by whom and when"
 	}
-	s.line("Links between domains that were declared or taken back in the period: %s.\n", said)
+	s.line("Links between domains that were opened or taken back in the period: %s.\n", said)
+	if waits := len(s.waits()); waits > 0 {
+		s.line("**%s for approval now**, and what is asked for is closed until then. Part 2 says what it is and who asked.\n", number(waits, "request waits", "requests wait"))
+	}
 }
 
-// sayNoApproval says that the approvals of part 3 aren't about links. The webhooks check what an application
-// says, not who says it, and no membership gives a right to change one.
-func (s *summary) sayNoApproval() {
-	s.line("**Nobody has to approve a link.** Whoever has the right to change an application can declare one or take it back alone, and chorister follows within seconds. " +
-		"Both sides of a link between two domains of this application are in the same object, so one person can ask and offer. " +
-		"A link between two applications needs a change in both, which can be the same person too. " +
-		"Whoever has this right can also change how many approvals a promotion needs. " +
-		"chorister gives it to nobody: an administrator of the cluster does, and this bundle doesn't show to whom. " +
+// linkApproval is said wherever the bundle says how production changes.
+const linkApproval = "A link opens only after somebody else approved it too, see part 2. "
+
+// sayApproval says what the approval of a link is worth, and what it isn't.
+func (s *summary) sayApproval() {
+	s.line("**A link opens only after somebody else approved it**, who has a role for that and changed nothing in the application since the last approval. " +
+		"Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. " +
+		"Both sides of a link between two domains of this application are in the same object, so one request is about both. " +
+		"A link between two applications needs an approval in both, which can be of the same person. " +
+		"Fewer approvals than before, another role that can approve and a less sensitive domain wait for approval in the same way. " +
+		"What chorister can't tell: whether two accounts belong to one person, and who wrote what a service account declared, for example from Git. " +
+		"The right to change an application comes from an administrator of the cluster, not from chorister, and this bundle doesn't show who has it. " +
 		"A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.\n")
+}
+
+func (s *summary) sayWaits() {
+	if waits := s.waits(); len(waits) > 0 {
+		s.line("Waits for approval now, so it is closed:\n")
+		s.list(waits)
+	}
 }
 
 // linksSection says which links were declared or taken back in the period.
 func (s *summary) linksSection() {
-	s.line("### Links declared or taken back in the period\n")
+	s.line("### Links opened or taken back in the period\n")
 	if s.c.log == nil {
-		s.sayNoApproval()
+		s.sayApproval()
 		s.line("Not known, because the audit log is missing.\n")
+		s.sayWaits()
 		return
 	}
-	s.sayNoApproval()
+	s.sayApproval()
 	l, first := s.linkHistory()
 	changed, stayed := s.inPeriod(l, first)
-	s.line("From `%s` alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.\n", auditLogFile)
+	s.line("From `%s` alone, so links that are gone today are here too. A link is there while both sides declare it and that is approved: one domain asks for something, and the other one offers it.\n", auditLogFile)
 	rows := [][]string{}
 	for _, w := range changed {
-		rows = append(rows, []string{text(w.who()), text(w.what()), s.declaredBy(w), takenBack(w), s.wasOpen(w)})
+		rows = append(rows, []string{text(w.who()), text(w.what()), s.declaredBy(w), s.approvedBy(w), takenBack(w), s.wasOpen(w)})
 	}
 	if len(rows) > 0 {
-		s.table([]string{"From", "To", "Declared", "Taken back", "Open at most"}, rows)
+		s.table([]string{"From", "To", "Declared", "Approved", "Taken back", "Open at most"}, rows)
 	} else {
-		s.line("No link was agreed on or taken back.\n")
+		s.line("No link was opened or taken back.\n")
 	}
 	if stayed > 0 {
 		s.line("%s there before the period and stayed.\n", number(stayed, "link was", "links were"))
 	}
-	var alone []string
+	var alone, waited []string
 	for _, r := range l.requests {
-		if r.agreed || s.before(r.began.Record) && r.ended == nil || r.ended != nil && (s.before(r.ended) || r.ended.Seq < first) {
+		if r.opened || s.before(r.began.Record) && r.ended == nil || r.ended != nil && (s.before(r.ended) || r.ended.Seq < first) {
 			continue
 		}
 		said := fmt.Sprintf("%s to %s, port %d: asked for %s", text(r.who()), text(strings.TrimSuffix(r.to.String()+"/"+r.service, "/")), r.port, s.sinceWhen(r.began))
 		if r.ended != nil {
 			said += ", taken back " + by(r.ended)
 		}
-		alone = append(alone, said)
+		if r.both && r.ended == nil {
+			continue // It waits, see below.
+		} else if r.both {
+			waited = append(waited, said)
+		} else {
+			alone = append(alone, said)
+		}
 	}
 	if len(alone) > 0 {
 		s.line("Asked for by one side only, so it never opened:\n")
 		s.list(alone)
 	}
+	if len(waited) > 0 {
+		s.line("Declared by both sides, but not approved at both before somebody took it back, so it never opened:\n")
+		s.list(waited)
+	}
+	s.sayWaits()
 	s.outside(first)
 
 	s.line("What the log can't tell:\n")
@@ -770,7 +916,9 @@ func (s *summary) linksSection() {
 		unclear = append(unclear, "Anything before "+at(from)+", when the log begins.")
 	}
 	if slices.ContainsFunc(changed, func(w *link) bool {
-		return !s.before(w.began.Record) && w.began.Details[actorUnknown] != "" || w.ended != nil && w.ended.Details[actorUnknown] != ""
+		return slices.ContainsFunc([]*audit.Record{w.began.Record, w.asked.Record, w.offered.Record, w.ended}, func(e *audit.Record) bool {
+			return e != nil && !s.before(e) && e.Details[actorUnknown] != ""
+		})
 	}) {
 		unclear = append(unclear, "Who it was where it says \"somebody whom chorister didn't see\": the webhooks were off, and only the audit log of the Kubernetes API server can tell.")
 	}
