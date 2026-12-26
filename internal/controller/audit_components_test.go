@@ -72,7 +72,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		edit.At, edit.Generation = time.Now(), obj.GetGeneration()+1
 		list, err := edits.AddSingly(edits.Of(obj), 0, edit)
 		ExpectWithOffset(1, err).NotTo(HaveOccurred())
-		obj.SetAnnotations(map[string]string{edits.Annotation: edits.Encode(list)})
+		obj.SetAnnotations(map[string]string{edits.Annotation: edits.Encode(obj, list)})
 	}
 	create := func(user string) {
 		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: sandbox.Status.Namespace},
@@ -96,6 +96,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		status(func(s *choristerv1alpha1.ChoSandboxStatus) {
 			s.Deletions = append(s.Deletions, choristerv1alpha1.ComponentDeletion{Component: "ChoCompute/web", UID: web.UID, User: user,
 				At: metav1.NewTime(at), Generation: web.Generation, Notes: web.Annotations[edits.Annotation]})
+			edits.SealDeletion(sandbox, &s.Deletions[len(s.Deletions)-1])
 		})
 	}
 	remove := func(user string) {
@@ -289,6 +290,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		status(func(s *choristerv1alpha1.ChoSandboxStatus) {
 			s.Deletions = append(s.Deletions, choristerv1alpha1.ComponentDeletion{Component: "ChoCompute/gone", UID: gone.UID, User: "erin",
 				At: metav1.Now(), Generation: 1, Notes: gone.Annotations[edits.Annotation]})
+			edits.SealDeletion(sandbox, &s.Deletions[len(s.Deletions)-1])
 		})
 		Expect(k8sClient.Delete(ctx, gone)).To(Succeed())
 

@@ -715,7 +715,7 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	if state == membershipActive {
 		result = auditResultStarted
 	}
-	next.Facts = append(facts, askedFact+asker(m))
+	next.Facts = append(facts, askedBy(m))
 	events := append(append(changed, others...), newAuditEvent(m, action, actor, result, details))
 	if len(changed) == 0 {
 		events = append(events, editedSince(m, &next, actor)...)
@@ -861,7 +861,7 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 	} else {
 		actor, others = giver(sb, details)
 	}
-	facts = append(facts, askedFact+asker(sb))
+	facts = append(facts, askedBy(sb))
 	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: editedGeneration(sb), Facts: facts, Edits: edits.Last(edits.Of(sb))},
 		append(others, newAuditEvent(sb, action, actor, result, details))...)
 }

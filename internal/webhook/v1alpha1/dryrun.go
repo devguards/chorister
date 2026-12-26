@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
 )
 
@@ -61,17 +62,29 @@ func noteFor(req admission.Request, note string) (string, error) {
 	return string(data), err
 }
 
-// asSaved returns app as it is about to be saved. On a dry run, the note about what is approved has no
-// seal, so nothing would count as approved. Then this one makes it again, for itself.
+// asSaved returns app as it is about to be saved. On a dry run, the notes in there about what is approved and who
+// changed something have no seal, so they wouldn't count. Then this one makes them again, for itself.
 func asSaved(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
 	req, err := admission.RequestFromContext(ctx)
-	var note struct {
-		Seal string `json:"seal"`
-	}
-	if err != nil || json.Unmarshal([]byte(app.Annotations[opening.Annotation]), &note) != nil || !wouldHaveSeal(req, note.Seal) {
+	if err != nil || !isDryRun(req) {
 		return app
 	}
 	app = app.DeepCopy()
-	app.Annotations[opening.Annotation] = opening.Note(before, app, req.UserInfo.Username)
+	var note struct {
+		Seal string `json:"seal"`
+	}
+	if json.Unmarshal([]byte(app.Annotations[opening.Annotation]), &note) == nil && wouldHaveSeal(req, note.Seal) {
+		app.Annotations[opening.Annotation] = opening.Note(before, app, req.UserInfo.Username)
+	}
+	if notes := edits.OfNotes(app.Annotations[edits.Annotation]); len(notes) > 0 {
+		for i := range notes {
+			if wouldHaveSeal(req, notes[i].Seal) {
+				notes[i].Seal = ""
+			} else if notes[i].Seal == "" {
+				notes[i].Seal = "none" // Encode would seal it.
+			}
+		}
+		app.Annotations[edits.Annotation] = edits.Encode(app, notes)
+	}
 	return app
 }

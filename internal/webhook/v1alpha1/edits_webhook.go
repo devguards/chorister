@@ -172,9 +172,9 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 
 	// What the author of the request sends as the notes doesn't count. Only the
 	// controller writes them itself, see deletionRecorder.
-	notes := edits.Of(&before.Metadata)
+	notes := edits.Of(before.typed(req.Kind.Kind))
 	if own && req.Operation == admissionv1.Update {
-		notes = edits.Of(&after.Metadata)
+		notes = edits.Of(after.typed(req.Kind.Kind))
 	}
 	recorded := before.recordedEdits()
 	notes = slices.DeleteFunc(notes, func(e edits.Edit) bool {
@@ -225,7 +225,7 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 			return admission.Denied(err.Error())
 		}
 	}
-	annotations := map[string]string{edits.Annotation: notesText(notes)}
+	annotations := map[string]string{edits.Annotation: notesText(req, &after, notes)}
 	if req.Kind.Kind == applicationKind {
 		if annotations[opening.Annotation], err = sinceApproval(req, slices.Contains(changes, edits.Spec), generation, user); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
@@ -359,7 +359,7 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 			recorded = known.Edits
 		}
 	}
-	notes := slices.DeleteFunc(edits.Of(&before.Metadata), func(e edits.Edit) bool { return e.Seq <= recorded })
+	notes := slices.DeleteFunc(edits.Of(before.typed(req.Kind.Kind)), func(e edits.Edit) bool { return e.Seq <= recorded })
 	if !equality.Semantic.DeepEqual(before.content, after.content) {
 		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1, Webhooks: others}
 		if req.Operation == admissionv1.Update {
@@ -376,19 +376,20 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 			return admission.Denied(err.Error())
 		}
 	}
-	return patchNotes(&after.Metadata, notes)
+	return patchAnnotations(&after.Metadata, map[string]string{edits.Annotation: notesText(req, after, notes)})
 }
 
-// patchNotes changes the annotation and nothing else.
-func patchNotes(meta *metav1.ObjectMeta, notes []edits.Edit) admission.Response {
-	return patchAnnotations(meta, map[string]string{edits.Annotation: notesText(notes)})
-}
-
-func notesText(notes []edits.Edit) string {
+// notesText returns the annotation for obj with these notes, those of this request among them.
+func notesText(req admission.Request, obj *auditedObject, notes []edits.Edit) string {
 	if len(notes) == 0 {
 		return ""
 	}
-	return edits.Encode(notes)
+	for i := range notes {
+		if notes[i].Seal == "" && isDryRun(req) {
+			notes[i].Seal = dryRunSeal
+		}
+	}
+	return edits.Encode(obj.typed(req.Kind.Kind), notes)
 }
 
 // patchAnnotations changes the annotations in want and nothing else. An empty one goes away.
@@ -460,6 +461,10 @@ type auditedObject struct {
 	Metadata metav1.ObjectMeta `json:"metadata"`
 	status   map[string]any
 	content  map[string]any // all but metadata and status
+}
+
+func (o *auditedObject) typed(kind string) edits.Typed {
+	return edits.Typed{Object: &o.Metadata, Kind: kind}
 }
 
 func (o *auditedObject) parse(raw []byte) error {
@@ -577,7 +582,7 @@ func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) ad
 		if annotations == nil {
 			annotations = map[string]string{}
 		}
-		annotations[edits.Annotation] = edits.Encode(notes)
+		annotations[edits.Annotation] = edits.Encode(obj, notes)
 		obj.SetAnnotations(annotations)
 		return client.IgnoreNotFound(r.writer.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 	})

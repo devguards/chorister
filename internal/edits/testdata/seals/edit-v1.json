@@ -1,0 +1,157 @@
+{
+ "bare": {
+  "metadata": {
+   "annotations": {
+    "chorister.dev/edits": "[{\"seq\":0,\"user\":\"\",\"what\":\"\",\"at\":\"0001-01-01T00:00:00Z\",\"first\":\"0001-01-01T00:00:00Z\",\"count\":0,\"seal\":\"v1:1629abb6111341add39e3c21cb04b012b9ba223a7989c46dabf250687d24c077\"}]"
+   }
+  },
+  "spec": {
+   "application": "",
+   "domain": "",
+   "type": ""
+  },
+  "status": {}
+ },
+ "filled": {
+  "kind": "TypeMeta.Kind",
+  "apiVersion": "TypeMeta.APIVersion",
+  "metadata": {
+   "name": "ObjectMeta.Name",
+   "generateName": "ObjectMeta.GenerateName",
+   "namespace": "ObjectMeta.Namespace",
+   "selfLink": "ObjectMeta.SelfLink",
+   "uid": "ObjectMeta.UID",
+   "resourceVersion": "ObjectMeta.ResourceVersion",
+   "generation": 1,
+   "creationTimestamp": "2026-03-02T12:00:00Z",
+   "deletionTimestamp": "2026-03-02T12:00:00Z",
+   "deletionGracePeriodSeconds": 1,
+   "labels": {
+    "ObjectMeta.Labels.key": "ObjectMeta.Labels"
+   },
+   "annotations": {
+    "chorister.dev/edits": "[{\"seq\":1,\"user\":\"User\",\"what\":\"What\",\"at\":\"2026-03-02T12:00:00Z\",\"first\":\"2026-03-02T12:00:00Z\",\"generation\":1,\"count\":1,\"fields\":[\"Fields\"],\"closed\":[\"Closed\"],\"webhooks\":[\"Webhooks\"],\"uids\":[\"UIDs\"],\"seal\":\"v1:1f69d2928473c9d403124ada4c5211cfebd540658b8100861ae3f2f3be5726b9\"}]"
+   },
+   "ownerReferences": [
+    {
+     "apiVersion": "ObjectMeta.OwnerReferences.APIVersion",
+     "kind": "ObjectMeta.OwnerReferences.Kind",
+     "name": "ObjectMeta.OwnerReferences.Name",
+     "uid": "ObjectMeta.OwnerReferences.UID",
+     "controller": true,
+     "blockOwnerDeletion": true
+    }
+   ],
+   "finalizers": [
+    "ObjectMeta.Finalizers"
+   ],
+   "managedFields": [
+    {
+     "manager": "ObjectMeta.ManagedFields.Manager",
+     "operation": "ObjectMeta.ManagedFields.Operation",
+     "apiVersion": "ObjectMeta.ManagedFields.APIVersion",
+     "time": "2026-03-02T12:00:00Z",
+     "fieldsType": "ObjectMeta.ManagedFields.FieldsType",
+     "fieldsV1": {},
+     "subresource": "ObjectMeta.ManagedFields.Subresource"
+    }
+   ]
+  },
+  "spec": {
+   "application": "Spec.Application",
+   "domain": "Spec.Domain",
+   "type": "Spec.Type",
+   "size": "Spec.Size",
+   "resources": {
+    "limits": {
+     "Spec.Resources.Limits.key": "1"
+    },
+    "requests": {
+     "Spec.Resources.Requests.key": "1"
+    },
+    "claims": [
+     {
+      "name": "Spec.Resources.Claims.Name",
+      "request": "Spec.Resources.Claims.Request"
+     }
+    ]
+   },
+   "storageSize": "Spec.StorageSize",
+   "jetStream": {
+    "maxBytes": "Spec.JetStream.MaxBytes",
+    "retention": "Spec.JetStream.Retention",
+    "maxAge": "Spec.JetStream.MaxAge"
+   }
+  },
+  "status": {
+   "conditions": [
+    {
+     "type": "Status.Conditions.Type",
+     "status": "Status.Conditions.Status",
+     "observedGeneration": 1,
+     "lastTransitionTime": "2026-03-02T12:00:00Z",
+     "reason": "Status.Conditions.Reason",
+     "message": "Status.Conditions.Message"
+    }
+   ],
+   "audited": {
+    "revision": 1,
+    "generation": 1,
+    "edits": 1,
+    "facts": [
+     "Status.Audited.Facts"
+    ],
+    "specParts": {
+     "Status.Audited.SpecParts.key": "Status.Audited.SpecParts"
+    },
+    "specKind": "Status.Audited.SpecKind",
+    "unedited": {
+     "Status.Audited.Unedited.key": "Status.Audited.Unedited"
+    },
+    "written": {
+     "Status.Audited.Written.key": "Status.Audited.Written"
+    },
+    "repeated": {
+     "Status.Audited.Repeated.key": {
+      "times": 1,
+      "last": "2026-03-02T12:00:00Z",
+      "gone": true,
+      "seen": [
+       "Status.Audited.Repeated.Seen"
+      ],
+      "held": "Status.Audited.Repeated.Held",
+      "heldTimes": 1,
+      "seal": "Status.Audited.Repeated.Seal"
+     }
+    },
+    "pending": [
+     "Status.Audited.Pending"
+    ],
+    "pendingSeals": [
+     "Status.Audited.PendingSeals"
+    ]
+   },
+   "altered": [
+    {
+     "kind": "Status.Altered.Kind",
+     "name": "Status.Altered.Name",
+     "fields": [
+      "Status.Altered.Fields"
+     ],
+     "by": "Status.Altered.By",
+     "since": "2026-03-02T12:00:00Z",
+     "written": "2026-03-02T12:00:00Z",
+     "putBack": true,
+     "kept": true,
+     "left": "Status.Altered.Left"
+    }
+   ],
+   "ready": true,
+   "credentialsSecretRef": "Status.CredentialsSecretRef",
+   "lifecycle": "Status.Lifecycle",
+   "archivedAt": "2026-03-02T12:00:00Z",
+   "deletableAfter": "2026-03-02T12:00:00Z",
+   "compiledWithRevision": "Status.CompiledWithRevision"
+  }
+ }
+}

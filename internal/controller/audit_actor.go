@@ -30,6 +30,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // The controller sees what an object looks like, not who made it so. The webhook
@@ -56,13 +57,46 @@ func byOwnAccount(obj client.Object, actor string, details map[string]string) {
 	}
 }
 
+// claimedDetail has the names in notes without a good seal. Nothing goes by them.
+const claimedDetail = "claimed"
+
+// noteClaimed adds to the details of an event about somebody unknown that notes there name these people, but
+// didn't come from the webhook.
+func noteClaimed(details map[string]string, claimed []string, why string) {
+	if len(claimed) == 0 {
+		return
+	}
+	slices.Sort(claimed)
+	details[claimedDetail] = strings.Join(slices.Compact(claimed), ", ")
+	details[actorUnknownDetail] = "there are notes about who did this, but " + why
+}
+
+// noteRefused does that for the notes on obj about what isn't on record yet.
+func noteRefused(details map[string]string, obj client.Object, recorded int64, about func(edits.Edit) bool) {
+	var claimed []string
+	refused, why := edits.Refused(obj)
+	for _, e := range refused {
+		if e.Seq > recorded && about(e) {
+			claimed = append(claimed, e.User)
+		}
+	}
+	noteClaimed(details, claimed, why)
+}
+
+// recordedEdits returns up to which note the edits of obj are in the log.
+func recordedEdits(obj client.Object) int64 {
+	if audited := *auditSubjectOf(obj).audited; audited != nil {
+		return audited.Edits
+	}
+	return 0
+}
+
+func isSpec(e edits.Edit) bool { return e.What == edits.Spec }
+
 // unrecordedEdits returns the notes about edits that no event tells of yet, oldest
 // first.
 func unrecordedEdits(obj client.Object) []edits.Edit {
-	var recorded int64
-	if audited := *auditSubjectOf(obj).audited; audited != nil {
-		recorded = audited.Edits
-	}
+	recorded := recordedEdits(obj)
 	return slices.DeleteFunc(edits.Of(obj), func(e edits.Edit) bool {
 		return e.Seq <= recorded || e.What == edits.Deletion || strings.HasPrefix(e.What, edits.RemovedDomain) ||
 			strings.HasPrefix(e.What, edits.WithoutBackup) // In the event of the deletion, see lastbackup.AllowedBy.
@@ -122,6 +156,7 @@ func editor(obj client.Object, details map[string]string) (actor string, others 
 		if known == recordRefused {
 			details[actorUnknownDetail] = actorOffRecordReason
 		}
+		noteRefused(details, obj, recordedEdits(obj), isSpec)
 		return auditActorUnknown, editEvents(obj, list)
 	}
 	last := list[len(list)-1]
@@ -154,12 +189,24 @@ func unnamedEdits(obj client.Object, list []edits.Edit) int64 {
 // gone with the next edit after their event, but chorister can give what it asks for much later.
 const askedFact = "askedBy="
 
+func askedParts(obj client.Object, who string) vouch.Parts {
+	return vouch.Parts{{"asked by", auditSubjectOf(obj).kind, string(obj.GetUID()), strconv.FormatInt(editedGeneration(obj), 10), who}}
+}
+
+// askedBy returns the fact about who asked for what the spec of obj says, with a seal: the log names them when chorister
+// gives it, and nothing else would say so if somebody wrote another name there.
+func askedBy(obj client.Object) string {
+	who := asker(obj)
+	return askedFact + who + " " + vouch.Seal(askedParts(obj, who))
+}
+
 // asker returns who asked for what the spec of obj says, also if that edit is on record.
 func asker(obj client.Object) string {
 	if audited := *auditSubjectOf(obj).audited; audited != nil && audited.Generation == editedGeneration(obj) {
 		for _, fact := range audited.Facts {
-			if who, ok := strings.CutPrefix(fact, askedFact); ok {
-				return who
+			line, ok := strings.CutPrefix(fact, askedFact)
+			if at := strings.LastIndex(line, " "); ok && at >= 0 && vouch.Good(line[at+1:], askedParts(obj, line[:at])) {
+				return line[:at]
 			}
 		}
 	}
@@ -184,6 +231,7 @@ func giver(obj client.Object, details map[string]string) (actor string, others [
 	}
 	if actor = asker(obj); actor == auditActorUnknown {
 		details[actorUnknownDetail] = actorUnknownReason
+		noteRefused(details, obj, 0, func(e edits.Edit) bool { return isSpec(e) && e.Generation == editedGeneration(obj) })
 	}
 	details["note"] = "the edit that asked for this is on record already: chorister could not give it then, or took it away in between"
 	byOwnAccount(obj, actor, details)
@@ -201,6 +249,7 @@ func remover(app *choristerv1alpha1.ChoApplication, domain string, details map[s
 		}
 	}
 	details[actorUnknownDetail] = actorUnknownReason
+	noteRefused(details, app, 0, func(e edits.Edit) bool { return e.What == edits.RemovedDomain+domain })
 	return auditActorUnknown
 }
 
@@ -226,6 +275,7 @@ func deleter(obj client.Object, details map[string]string) string {
 	}
 	if actor == "" {
 		details[actorUnknownDetail] = actorUnknownReason
+		noteRefused(details, obj, 0, func(e edits.Edit) bool { return e.What == edits.Deletion })
 		return auditActorUnknown
 	}
 	if len(others) > 0 {

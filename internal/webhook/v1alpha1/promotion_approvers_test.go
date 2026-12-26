@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,9 +27,11 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -362,6 +365,106 @@ var _ = Describe("The approvers of a promotion", func() {
 			Expect(as(dana).Status().Update(ctx, sb)).To(Succeed())
 		})
 		tells(dana)
+	})
+
+	// noted is the annotation with one note that names ada, as somebody writes it who has no key.
+	noted := func(what string, seq, generation int64) map[string]string {
+		return map[string]string{"chorister.dev/edits": fmt.Sprintf(`[{"seq":%d,"user":%q,"what":%q,"at":%q,"first":%q,"generation":%d,"count":1}]`,
+			seq, ada, what, time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339), generation)}
+	}
+	// blames expects that dana may approve, that nobody knows who changed the sandbox, and that the log has whom the notes named.
+	blames := func(action string, resources ...string) {
+		GinkgoHelper()
+		pr := asks(ben)
+		Expect(pr.Status.Content.Editors).To(ContainElement(HaveField("User", "unknown")))
+		Expect(approves(dana, pr)).To(Succeed())
+		Expect(given()).To(HaveKeyWithValue("remarks", ContainSubstring("doesn't know everybody who changed the sandbox")))
+		for _, resource := range resources {
+			Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", action), HaveField("Resource", resource), HaveField("Actor", "unknown"),
+				HaveField("Details", And(HaveKeyWithValue("claimed", ada), HaveKeyWithValue("actorUnknown", ContainSubstring("seal")))))))
+		}
+	}
+
+	It("says so when somebody changed a component and wrote another name there", func() {
+		begins(1)
+		gives(admin, dana)
+		settle(sandboxes, sandboxNow())
+		queue := &choristerv1alpha1.ChoQueue{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: sandbox, Name: "jobs"}, queue)).To(Succeed())
+		withoutWebhooks(func() {
+			queue.Spec.Size, queue.Annotations = "large", noted("spec", 2, queue.Generation+1)
+			Expect(as(dana).Update(ctx, queue)).To(Succeed())
+		})
+		blames("SandboxComponentChanged", "ChoQueue/jobs")
+	})
+
+	It("says so when somebody made a component with the note of another one", func() {
+		begins(1)
+		gives(admin, dana)
+		settle(sandboxes, sandboxNow())
+		queue := &choristerv1alpha1.ChoQueue{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: sandbox, Name: "jobs"}, queue)).To(Succeed())
+		withoutWebhooks(func() {
+			// Its name was in generateName for the first one, and its kind is another one.
+			for _, obj := range []client.Object{
+				&choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "more", GenerateName: "jobs"}, Spec: queue.Spec},
+				&choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "jobs"}, Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}},
+			} {
+				obj.SetNamespace(sandbox)
+				obj.SetAnnotations(queue.Annotations)
+				Expect(as(dana).Create(ctx, obj)).To(Succeed())
+			}
+		})
+		blames("SandboxComponentCreated", "ChoQueue/more", "ChoStorage/jobs")
+	})
+
+	It("says so when somebody deleted a component and wrote another name into the status of the sandbox", func() {
+		begins(1)
+		gives(admin, dana)
+		deploys(ada, "more", "small")
+		settle(sandboxes, sandboxNow())
+		queue := &choristerv1alpha1.ChoQueue{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: sandbox, Name: "jobs"}, queue)).To(Succeed())
+		writes(dana, func(status *choristerv1alpha1.ChoSandboxStatus) {
+			status.Deletions = append(status.Deletions, choristerv1alpha1.ComponentDeletion{Component: "ChoQueue/jobs", UID: queue.UID, User: ada,
+				At: metav1.Now(), Generation: queue.Generation, Notes: queue.Annotations["chorister.dev/edits"]})
+		})
+		withoutWebhooks(func() { Expect(as(dana).Delete(ctx, queue)).To(Succeed()) })
+		blames("SandboxComponentDeleted", "ChoQueue/jobs")
+	})
+
+	It("says so when somebody changed a ChoNetwork and wrote another name there", func() {
+		begins(1)
+		gives(admin, dana)
+		networks := &controller.ChoNetworkReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "ways", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		Expect(as(ada).Create(ctx, network)).To(Succeed())
+		settle(networks, network)
+		withoutWebhooks(func() {
+			network.Spec.Egress = &choristerv1alpha1.NetworkEgressSpec{}
+			network.Annotations = noted("spec", network.Status.Audited.Edits+1, network.Generation+1)
+			Expect(as(dana).Update(ctx, network)).To(Succeed())
+		})
+		settle(networks, network)
+		blames("NetworkChanged", "ChoNetwork/ways")
+	})
+
+	It("takes no approval of a request in whose status somebody took out that they changed the sandbox", func() {
+		begins(1)
+		gives(admin, dana)
+		deploys(dana, "jobs", "medium")
+		pr := asks(ben)
+		Expect(approves(dana, pr)).To(changed(dana))
+		withoutWebhooks(func() {
+			now := pr.DeepCopy()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), now)).To(Succeed())
+			now.Status.Content.Editors = slices.DeleteFunc(now.Status.Content.Editors, func(e choristerv1alpha1.ContentEditor) bool { return e.User == dana })
+			Expect(as(dana).Status().Update(ctx, now)).To(Succeed())
+		})
+		Expect(approves(dana, pr)).To(MatchError(ContainSubstring("isn't as chorister wrote it")))
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed))
+		Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "PromotionFailed"), HaveField("Details", HaveKeyWithValue("reason", ContainSubstring("ContentRefused"))))))
 	})
 
 	It("doesn't take an old status of the sandbox, from before somebody changed it", func() {

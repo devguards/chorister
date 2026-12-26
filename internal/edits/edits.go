@@ -23,11 +23,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // Annotation holds the notes as JSON. The webhook lets nobody else write it.
@@ -105,6 +110,9 @@ type Edit struct {
 	// UIDs are of the ChoDatabase that WithoutBackup is about, of its SGCluster and of its volume claims.
 	// Another database that gets its name later isn't given up.
 	UIDs []string `json:"uids,omitempty"`
+	// Seal is by the webhook, over this note and the object that it is on. Without it, somebody could write a note with
+	// another name while the webhooks are off, and approve what they changed themselves.
+	Seal string `json:"seal,omitempty"`
 }
 
 // Closing returns what to put into Closed when somebody takes this back at a time.
@@ -126,10 +134,60 @@ func Ownership(owner, sandbox, application, domain string) string {
 // become one.
 const maxSingly = 20
 
-// Of returns the notes on obj, oldest first.
-func Of(obj metav1.Object) []Edit { return OfNotes(obj.GetAnnotations()[Annotation]) }
+// Typed is the metadata of an object together with its kind, for whoever has no more of it. Of all else, the
+// functions here find out the kind themselves.
+type Typed struct {
+	metav1.Object
+	Kind string
+}
 
-// OfNotes reads the value of the annotation.
+func kindOf(obj metav1.Object) string {
+	if t, ok := obj.(Typed); ok {
+		return t.Kind
+	}
+	if o, ok := obj.(runtime.Object); ok {
+		if kind := o.GetObjectKind().GroupVersionKind().Kind; kind != "" {
+			return kind
+		}
+	}
+	return reflect.Indirect(reflect.ValueOf(obj)).Type().Name() // An object from a client doesn't say what it is.
+}
+
+// parts has all of a note, so that a new field in there can't be forgotten. See vouch.Parts for how to add one.
+func parts(obj metav1.Object, uid, name string, e Edit) vouch.Parts {
+	e.Seal = ""
+	note, _ := json.Marshal(e) // plain values can't fail
+	return vouch.Parts{{"edit", kindOf(obj), uid, obj.GetNamespace(), obj.GetGenerateName(), name, string(note)}}
+}
+
+// sealed tells whether the webhook made this note, about this object. The first one comes before the API server gives
+// the object a UID, and a name if it has generateName. So an old one could be put on another object of the same name.
+func sealed(obj metav1.Object, e Edit) bool {
+	if vouch.Good(e.Seal, parts(obj, string(obj.GetUID()), obj.GetName(), e)) {
+		return true
+	}
+	return opening.Created(obj, e.At) && (vouch.Good(e.Seal, parts(obj, "", obj.GetName(), e)) ||
+		obj.GetGenerateName() != "" && vouch.Good(e.Seal, parts(obj, "", "", e)))
+}
+
+// Of returns the notes on obj that have a good seal, oldest first. The command line has no key for the seals and
+// returns all of them.
+func Of(obj metav1.Object) []Edit {
+	return slices.DeleteFunc(OfNotes(obj.GetAnnotations()[Annotation]), func(e Edit) bool { return vouch.HasKey() && !sealed(obj, e) })
+}
+
+// Refused returns the notes on obj that Of leaves out, and why.
+func Refused(obj metav1.Object) (list []Edit, why string) {
+	for _, e := range OfNotes(obj.GetAnnotations()[Annotation]) {
+		if vouch.HasKey() && !sealed(obj, e) {
+			list = append(list, e)
+			why = vouch.NoSeal(time.Now(), e.Seal, parts(obj, string(obj.GetUID()), obj.GetName(), e))
+		}
+	}
+	return list, why
+}
+
+// OfNotes reads the value of the annotation. It doesn't look at the seals.
 func OfNotes(notes string) []Edit {
 	var list []Edit
 	// Only the webhook writes this. If it can't be read after all, the controller
@@ -138,8 +196,15 @@ func OfNotes(notes string) []Edit {
 	return list
 }
 
-// Encode returns the notes as the value of the annotation.
-func Encode(list []Edit) string {
+// Encode returns the notes as the value of the annotation of obj, and seals those that are new. A note has to come from Of
+// or Add: whatever else is in list gets a seal too.
+func Encode(obj metav1.Object, list []Edit) string {
+	list = slices.Clone(list)
+	for i, e := range list {
+		if e.Seal == "" {
+			list[i].Seal = vouch.Seal(parts(obj, string(obj.GetUID()), obj.GetName(), e))
+		}
+	}
 	data, _ := json.Marshal(list) // plain values can't fail
 	return string(data)
 }
@@ -156,7 +221,7 @@ func Last(list []Edit) int64 {
 func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 	edit.Seq = max(Last(list), recorded) + 1
 	edit.At = edit.At.UTC().Truncate(time.Second)
-	edit.First, edit.Count = edit.At, 1
+	edit.First, edit.Count, edit.Seal = edit.At, 1, ""
 	list = slices.Clone(list)
 	if i := slices.IndexFunc(list, func(e Edit) bool {
 		return e.Seq > recorded && e.User == edit.User && e.What == edit.What
@@ -201,6 +266,7 @@ func Merge(list []Edit) []Edit {
 			e.Closed = short(append(slices.Clone(merged[i].Closed), e.Closed...), maxClosed, maxClosedLen)
 			merged = slices.Delete(merged, i, i+1)
 		}
+		e.Seal = "" // It was for one of them.
 		merged = append(merged, e)
 	}
 	return merged

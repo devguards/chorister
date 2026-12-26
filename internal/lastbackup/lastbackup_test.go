@@ -99,7 +99,7 @@ func TestOf(t *testing.T) {
 				t.Errorf("the event says %v", details)
 			}
 			app.Annotations = map[string]string{choristerv1alpha1.WithoutBackupAnnotation: "pay/main",
-				edits.Annotation: edits.Encode([]edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(all[0].UID)}}})}
+				edits.Annotation: edits.Encode(app, []edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(all[0].UID)}}})}
 			details = map[string]string{}
 			Note(details, app, all...)
 			if older := all[0].Backup != nil; !tt.goes && (!strings.Contains(details["withoutBackup"], "allowed by dana") || strings.Contains(details["withoutBackup"], "lastBackup") != older) {

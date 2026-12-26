@@ -347,7 +347,7 @@ var _ = Describe("Audit events", func() {
 				m.Spec.Application = app
 				list, err := edits.Add(nil, edits.Last(edits.Of(m)), edits.Edit{User: user, What: edits.Spec, At: time.Now(), Generation: m.Generation + 1, Webhooks: []string{"mesh", "roles"}})
 				Expect(err).NotTo(HaveOccurred())
-				m.Annotations = map[string]string{edits.Annotation: edits.Encode(list)}
+				m.Annotations = map[string]string{edits.Annotation: edits.Encode(m, list)}
 				Expect(k8sClient.Update(ctx, m)).To(Succeed())
 			}
 			later := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name + "-later", Namespace: ns}, Spec: app.Spec}
@@ -562,7 +562,7 @@ var _ = Describe("Audit events", func() {
 			ExpectWithOffset(2, err).NotTo(HaveOccurred())
 			annotations := map[string]string{}
 			maps.Copy(annotations, obj.GetAnnotations())
-			annotations[edits.Annotation] = edits.Encode(list)
+			annotations[edits.Annotation] = edits.Encode(obj, list)
 			obj.SetAnnotations(annotations)
 		}
 		note(what, obj.GetGeneration()+1)
@@ -934,7 +934,7 @@ var _ = Describe("Audit events", func() {
 		deletedBy := func(at time.Time) string {
 			list, err := edits.Add(nil, 0, edits.Edit{User: "alice", What: edits.Deletion, At: at})
 			Expect(err).NotTo(HaveOccurred())
-			app.Annotations[edits.Annotation] = edits.Encode(list)
+			app.Annotations[edits.Annotation] = edits.Encode(app, list)
 			return deleter(app, map[string]string{})
 		}
 		Expect(deletedBy(now.Add(-time.Hour))).To(Equal("unknown"))
@@ -1645,10 +1645,15 @@ var _ = Describe("Audit events", func() {
 	// Whoever has the token of chorister's pod can give somebody access with it. chorister never edits
 	// these objects and never makes one, and deletes them for two reasons only.
 	It("tells what somebody did with chorister's own account from what chorister does itself", func() {
-		meta := func(n string) metav1.ObjectMeta {
+		meta := func(kind, n string) metav1.ObjectMeta {
 			list, err := edits.Add(nil, 0, edits.Edit{User: auditActorController, What: edits.Spec, At: time.Now(), Generation: 1})
 			Expect(err).NotTo(HaveOccurred())
-			return metav1.ObjectMeta{Name: n, Namespace: ns, Annotations: map[string]string{edits.Annotation: edits.Encode(list)}}
+			object := metav1.ObjectMeta{Name: n, Namespace: ns}
+			if kind == "ChoCluster" {
+				object.Namespace = ""
+			}
+			object.Annotations = map[string]string{edits.Annotation: edits.Encode(edits.Typed{Object: &object, Kind: kind}, list)}
+			return object
 		}
 		// said returns the events, with a star for the note that somebody used the account.
 		said := func() []string {
@@ -1675,15 +1680,15 @@ var _ = Describe("Audit events", func() {
 		log.Events = nil
 
 		member := func(n string) *choristerv1alpha1.ChoDomainMembership {
-			return &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta(name + n),
+			return &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta("ChoDomainMembership", name+n),
 				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "mallory", Role: "viewer"}}
 		}
 		sandbox := func(n string) *choristerv1alpha1.ChoSandbox {
-			return &choristerv1alpha1.ChoSandbox{ObjectMeta: meta(name + n),
+			return &choristerv1alpha1.ChoSandbox{ObjectMeta: meta("ChoSandbox", name+n),
 				Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x" + n, Owner: "mallory"}}
 		}
 		m, sb := member(""), sandbox("")
-		request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta(name),
+		request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta("ChoPromotionRequest", name),
 			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: name, Domain: "api", Sandbox: "x", RequestedBy: "system:serviceaccount:cho-system:x"}}
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		create := func(obj client.Object) func() {
@@ -1717,7 +1722,7 @@ var _ = Describe("Audit events", func() {
 			{"asks for a promotion", pr, request, create(request), []string{"PromotionRequested by system:serviceaccount:cho-system:x *"}},
 			{"deletes the request", pr, request, change(request, edits.Deletion, func() {}), []string{"PromotionDeleted" + used}},
 			{"deletes the sandbox", sr, sb, change(sb, edits.Deletion, func() {}), []string{"SandboxDestroyed" + used}},
-			{"makes a cluster", cr, cluster, func() { cluster.Annotations = meta("").Annotations; create(cluster)() }, nil},
+			{"makes a cluster", cr, cluster, func() { cluster.Annotations = meta("ChoCluster", cluster.Name).Annotations; create(cluster)() }, nil},
 			{"changes it", cr, cluster, change(cluster, edits.Spec, func() { cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)} }), []string{"ClusterChanged" + used}},
 			{"deletes it", cr, cluster, change(cluster, edits.Deletion, func() {}), []string{"ClusterDeleted" + used}},
 		} {
@@ -1748,7 +1753,7 @@ var _ = Describe("Audit events", func() {
 
 		By("chorister deletes what names an application that somebody else deletes")
 		m, sb, request = member("-last"), sandbox("-last"), request.DeepCopy()
-		request.ObjectMeta = meta(name + "-last")
+		request.ObjectMeta = meta("ChoPromotionRequest", name+"-last")
 		for _, obj := range []client.Object{m, sb, request} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
@@ -1910,7 +1915,7 @@ func (c notingClient) Delete(ctx context.Context, obj client.Object, opts ...cli
 		if err != nil {
 			return err
 		}
-		there.SetAnnotations(map[string]string{edits.Annotation: edits.Encode(list)})
+		there.SetAnnotations(map[string]string{edits.Annotation: edits.Encode(there, list)})
 		if err := c.Update(ctx, there); err != nil {
 			return err
 		}

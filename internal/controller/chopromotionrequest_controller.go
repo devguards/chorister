@@ -127,6 +127,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 		return ctrl.Result{}, nil
 	}
+	if err := approval.CheckContent(pr); err != nil {
+		return ctrl.Result{}, r.askAgain(ctx, pr, "ContentRefused", err.Error())
+	}
 
 	if unconnected != nil {
 		setCondition(&pr.Status.Conditions, clusterNotConnected(conditionClusterConnected, pr, unconnected))
@@ -564,6 +567,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		summary.Warnings = append(summary.Warnings, problem)
 	}
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
+	approval.SealContent(pr)
 	return content, r.Status().Update(ctx, pr)
 }
 

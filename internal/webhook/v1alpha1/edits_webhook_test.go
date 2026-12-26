@@ -485,7 +485,9 @@ var _ = Describe("The notes about who changed an object", func() {
 		}
 		Expect(controller.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 		got := app.Status.Deletions
+		Expect(edits.InProduction(app)).To(Equal(got), "each has its seal")
 		for i := range got {
+			got[i].Seal = ""
 			Expect(time.Since(got[i].At.Time)).To(BeNumerically("<", time.Minute))
 			got[i].At = metav1.Time{}
 		}
@@ -514,7 +516,7 @@ var _ = Describe("The notes about who changed an object", func() {
 		for i := range 100 {
 			list = append(list, edits.Edit{Seq: int64(i + 1), User: fmt.Sprint("user", i), What: edits.Spec, Count: 1, At: time.Now()})
 		}
-		update(controller, func() { annotate(edits.Annotation, edits.Encode(list)) })
+		update(controller, func() { annotate(edits.Annotation, edits.Encode(app, list)) })
 		app.Spec.Owners = []string{"b@x"}
 		Expect(bob.Update(ctx, app)).To(MatchError(ContainSubstring("not in the audit log yet")))
 		Expect(as("user7").Update(ctx, app)).To(Succeed(), "this name is already there")
@@ -599,7 +601,7 @@ func TestNobodyDeletesProductionDataUnsaid(t *testing.T) {
 		{"somebody gave up the one before it", "pay/main", "before", true}} {
 		app := app.DeepCopy()
 		app.Annotations = map[string]string{choristerv1alpha1.WithoutBackupAnnotation: tt.allowed,
-			edits.Annotation: edits.Encode([]edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{tt.uid}}})}
+			edits.Annotation: edits.Encode(app, []edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{tt.uid}}})}
 		c := fake.NewClientBuilder().WithScheme(known).WithObjects(app, namespace("shop-pay"), namespace("shop-web"), claim).Build()
 		raw, err := json.Marshal(app)
 		if err != nil {
@@ -687,7 +689,11 @@ func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	} else if !strings.Contains(got, `\"uids\":[\"database\",\"volume\"]`) {
 		t.Errorf("nobody can tell it from the next one with this name: %s", got)
 	}
-	note := `[{"seq":9,"user":"dana","what":"without-backup:pay/main","at":"2026-01-01T00:00:00Z","count":1}]`
+	sealed := func(what string) string {
+		shop := edits.Typed{Object: &metav1.ObjectMeta{Name: "shop", Namespace: "cho-system"}}
+		return edits.Encode(shop, []edits.Edit{{Seq: 9, User: "dana", What: what, At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Count: 1}})
+	}
+	note := sealed("without-backup:pay/main")
 	if got := update("erin", object("pay/main", note), object("pay/main", "[]")); !strings.Contains(got, "dana") {
 		t.Errorf("the name is lost while the database is there: %s", got)
 	}
@@ -696,8 +702,8 @@ func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	}
 
 	asked := func(names string) string {
-		return fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:%q}},%s}`, choristerv1alpha1.NewPasswordAnnotation, names, edits.Annotation,
-			`[{"seq":9,"user":"dana","what":"new-password:pay/main","at":"2026-01-01T00:00:00Z","count":1}]`, recorded)
+		return fmt.Sprintf(`{"metadata":{"name":"shop","namespace":"cho-system","annotations":{%q:%q,%q:%q}},%s}`, choristerv1alpha1.NewPasswordAnnotation, names, edits.Annotation,
+			sealed("new-password:pay/main"), recorded)
 	}
 	if got := update("erin", asked("pay/main"), asked("pay/main, web/main")); !strings.Contains(got, "dana") || !strings.Contains(got, "new-password:web/main") || strings.Count(got, "erin") != 1 {
 		t.Errorf("nobody knows who asked for a new password: %s", got)

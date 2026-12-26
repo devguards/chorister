@@ -266,6 +266,11 @@ func editsOfComponent(sandbox *choristerv1alpha1.ChoSandbox, component string, o
 		last, list = list[len(list)-1], list[:len(list)-1]
 	} else {
 		missing--
+		// Also if the others have too many edits, see noteMissing: the last one has no name.
+		noteEditor(change.editors, choristerv1alpha1.UnknownEditor, time.Now())
+	}
+	if last.User == auditActorUnknown {
+		noteRefused(details, obj, known.Edits, func(edits.Edit) bool { return true })
 	}
 	change.events = unseenEdits(sandbox, obj.GetNamespace(), component, list)
 	noteMissing(details, missing)
@@ -288,12 +293,22 @@ func eventsOfDeletion(sandbox *choristerv1alpha1.ChoSandbox, namespace, componen
 	}
 	details := map[string]string{}
 	actor := auditActorUnknown
+	var claimed []string
+	why := ""
+	notes = slices.DeleteFunc(slices.Clone(notes), func(d choristerv1alpha1.ComponentDeletion) bool {
+		if edits.DeletionSealed(sandbox, d) {
+			return false
+		}
+		claimed, why = append(claimed, d.User), edits.WhyDeletionRefused(sandbox, d)
+		return true
+	})
 	if len(notes) == 0 {
 		change.editors = editorsIn(nil, 1)
 		details[actorUnknownDetail] = actorUnknownReason
 		if sandbox.Status.Cluster != "" {
 			details[actorUnknownDetail] = "the sandbox is on another cluster, which doesn't tell chorister who deletes a component"
 		}
+		noteClaimed(details, claimed, why)
 	} else {
 		last := notes[len(notes)-1]
 		actor = last.User
@@ -362,7 +377,9 @@ func componentEvent(sandbox *choristerv1alpha1.ChoSandbox, namespace, component 
 		action = actionComponentCreated
 	}
 	if e.User == auditActorUnknown {
-		details[actorUnknownDetail] = actorUnknownReason
+		if details[actorUnknownDetail] == "" {
+			details[actorUnknownDetail] = actorUnknownReason
+		}
 	} else {
 		maps.Copy(details, editDetails(e))
 	}

@@ -607,6 +607,11 @@ type ChoPromotionRequestStatus struct {
 	// +optional
 	Content *PromotionContent `json:"content,omitempty"`
 
+	// contentSeal shows that chorister wrote the content, for this request. Without a good one nobody can approve, and
+	// the request fails.
+	// +optional
+	ContentSeal string `json:"contentSeal,omitempty"`
+
 	// approvals lists the approvals received.
 	// +optional
 	Approvals []PromotionApproval `json:"approvals,omitempty"`

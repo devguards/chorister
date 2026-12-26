@@ -817,6 +817,10 @@ spec:
                       description: object is its kind, namespace and name, such as
                         ChoQueue/shop-web/jobs.
                       type: string
+                    seal:
+                      description: seal shows that the webhook of chorister wrote
+                        this. A note without a good one names nobody.
+                      type: string
                     uid:
                       description: uid is that of what was deleted.
                       type: string

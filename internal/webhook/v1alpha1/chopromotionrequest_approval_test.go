@@ -80,7 +80,7 @@ func approvalValidator(t *testing.T, memberships ...*choristerv1alpha1.ChoDomain
 }
 
 func approvalPR(approvals ...choristerv1alpha1.PromotionApproval) *choristerv1alpha1.ChoPromotionRequest {
-	return &choristerv1alpha1.ChoPromotionRequest{
+	pr := &choristerv1alpha1.ChoPromotionRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: approvalTestNS},
 		Spec: choristerv1alpha1.ChoPromotionRequestSpec{
 			Application: "myproduct",
@@ -94,6 +94,9 @@ func approvalPR(approvals ...choristerv1alpha1.PromotionApproval) *choristerv1al
 			Approvals: approvals,
 		},
 	}
+	vouch.Use([]byte("the key of the tests"))
+	approval.SealContent(pr)
+	return pr
 }
 
 func approverMembership(identity, role string) *choristerv1alpha1.ChoDomainMembership {

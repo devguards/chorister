@@ -620,6 +620,10 @@ type ProductionDeletion struct {
 
 	// at is when.
 	At metav1.Time `json:"at"`
+
+	// seal shows that the webhook of chorister wrote this. A note without a good one names nobody.
+	// +optional
+	Seal string `json:"seal,omitempty"`
 }
 
 // GoneDatabase is a database whose deletion is on record.

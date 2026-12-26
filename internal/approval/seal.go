@@ -19,6 +19,7 @@ package approval
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,25 @@ func WhyRejectionUnsealed(pr *choristerv1alpha1.ChoPromotionRequest) string {
 		return vouch.NoSeal(time.Now(), "", nil)
 	}
 	return vouch.NoSeal(time.Now(), pr.Status.Rejection.Seal, rejectionParts(pr))
+}
+
+// contentParts has all of the content and the spec, so that a new field in there can't be forgotten.
+func contentParts(pr *choristerv1alpha1.ChoPromotionRequest) vouch.Parts {
+	return vouch.Parts{append([]string{"content of a promotion"}, about(pr)...)}
+}
+
+// SealContent seals what the approvers see and who can't be one of them. While the webhooks are off, somebody who changed the
+// sandbox could take their name out there and then approve, and that approval would have a good seal.
+func SealContent(pr *choristerv1alpha1.ChoPromotionRequest) {
+	pr.Status.ContentSeal = vouch.Seal(contentParts(pr))
+}
+
+// CheckContent returns an error if chorister didn't write the content of pr.
+func CheckContent(pr *choristerv1alpha1.ChoPromotionRequest) error {
+	if pr.Status.Content == nil || vouch.Good(pr.Status.ContentSeal, contentParts(pr)) {
+		return nil
+	}
+	return fmt.Errorf("status.content, what this request promotes and who changed that, isn't as chorister wrote it: %s", vouch.NoSeal(time.Now(), pr.Status.ContentSeal, contentParts(pr)))
 }
 
 // approvalParts and rejectionParts have an empty second list for the restorePoints of the content, which are in its JSON.

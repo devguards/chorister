@@ -32,6 +32,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
@@ -466,19 +467,29 @@ const actorNotAskedReason = "chorister has no note about who did this. The webho
 // destroyer returns who deleted what had uid in production, and adds when to the details. deleted
 // is when that began, if the object says so or said so while it was there, and after is when chorister last saw it.
 func destroyer(app *choristerv1alpha1.ChoApplication, uid types.UID, deleted, after *metav1.Time, details map[string]string) string {
-	var notes []choristerv1alpha1.ProductionDeletion
-	for _, d := range app.Status.Deletions {
+	about := func(d choristerv1alpha1.ProductionDeletion) bool {
 		// An older note is about a deletion that something else refused.
-		if d.UID == "" || d.UID != uid || deleted != nil && deleted.Sub(d.At.Time).Abs() > maxDeletionTime ||
-			deleted == nil && after != nil && d.At.Before(after) {
-			continue
+		return d.UID != "" && d.UID == uid && (deleted == nil || deleted.Sub(d.At.Time).Abs() <= maxDeletionTime) &&
+			(deleted != nil || after == nil || !d.At.Before(after))
+	}
+	var notes []choristerv1alpha1.ProductionDeletion
+	for _, d := range edits.InProduction(app) {
+		if about(d) {
+			notes = append(notes, d)
 		}
-		notes = append(notes, d)
 	}
 	if len(notes) == 0 {
 		if details["sgCluster"] == "" { // chorister is never asked about those.
 			details[actorUnknownDetail] = actorNotAskedReason
 		}
+		var claimed []string
+		refused, why := edits.RefusedInProduction(app)
+		for _, d := range refused {
+			if about(d) {
+				claimed = append(claimed, d.User)
+			}
+		}
+		noteClaimed(details, claimed, why)
 		return auditActorUnknown
 	}
 	last := notes[len(notes)-1]

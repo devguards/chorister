@@ -360,7 +360,10 @@ means:
   chorister is `ApplicationGone`, with the times between which it went, also if it was made again with the same name. If somebody
   changes the list, the log gets `ApplicationRecordRefused`, and chorister makes a new one of those that are there.
   `WebhooksRecorded` and `AdmissionRulesRecorded` say when chorister first had them on record. Part 1 of the evidence names the objects that
-  could have been changed during a gap, see `SECURITY_COMPLIANCE.md`. The records of other objects have no seal.
+  could have been changed during a gap, see `SECURITY_COMPLIANCE.md`. The records of what the log has about other objects have no seal,
+  but the notes about who did something do: each one in the annotation `chorister.dev/edits` and in `status.deletions` of an application or a sandbox
+  is sealed by the webhook for its object. One that somebody else wrote names nobody: the event is by "unknown", has the name as `claimed`, and says why.
+  Which records have a seal, and why others have none, is in `internal/vouch/records_test.go`. A new one can't be left out there.
   An Ingress or route that somebody made while the admission policies were off isn't
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
@@ -699,7 +702,9 @@ means:
   - `status.editors` has a seal, together with the record of what is in the sandbox. If somebody takes their name out while the webhooks are off, or
     puts an older status back, chorister adds `unknown`, so approvals get that remark until the next promotion is completed, and the log gets
     `SandboxEditorsRefused`, which part 1 of the evidence shows. It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
-    What it can't see either: somebody who changes a component while the webhooks are off and writes another name into its annotation `chorister.dev/edits`.
+    If somebody changes or deletes a component while the webhooks are off and writes that somebody else did, that is `unknown` too: such a note has no seal.
+  - `status.content` of a request has a seal of its own (`status.contentSeal`). If somebody takes their name out there while the webhooks are off, the webhook
+    refuses every approval, and the request fails with `ContentRefused`. So does one that is open during the update that brought this seal: ask again.
   - The ChoPromotionRequest validating webhook intercepts **status**
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed

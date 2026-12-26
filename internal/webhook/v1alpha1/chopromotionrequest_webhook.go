@@ -248,6 +248,9 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 			return forbidPromotion(newPR, "%w", err)
 		}
 
+		if err := approval.CheckContent(oldPR); err != nil {
+			return forbidPromotion(newPR, "%w. Ask again with a new request", err)
+		}
 		if err := approval.CanApprove(oldPR, a.Approver); err != nil {
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},

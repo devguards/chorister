@@ -2152,7 +2152,7 @@ var _ = Describe("A database with StackGres", func() {
 			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"}, Status: choristerv1alpha1.ChoApplicationStatus{
 				DomainNamespaces: map[string]string{"pay": "bank-pay"}, Audited: &choristerv1alpha1.AuditedState{Edits: 6}}}
 			ask := func(notes ...edits.Edit) {
-				app.Annotations = map[string]string{choristerv1alpha1.NewPasswordAnnotation: "web/main,pay/main", edits.Annotation: edits.Encode(notes)}
+				app.Annotations = map[string]string{choristerv1alpha1.NewPasswordAnnotation: "web/main,pay/main", edits.Annotation: edits.Encode(app, notes)}
 			}
 			credentials := []corev1.EnvVar{{Name: "DB", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: "pay--database--main-credentials"}, Key: "uri"}}}}
@@ -2346,7 +2346,7 @@ var _ = Describe("A database with StackGres", func() {
 			By("the database being deleted before another one is made")
 			askFor(12, 12)
 			app.Annotations[choristerv1alpha1.WithoutBackupAnnotation] = "pay/main"
-			app.Annotations[edits.Annotation] = edits.Encode(append(edits.Of(app), edits.Edit{Seq: 1, User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(db.UID)}}))
+			app.Annotations[edits.Annotation] = edits.Encode(app, append(edits.Of(app), edits.Edit{Seq: 1, User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(db.UID)}}))
 			Expect(c.Update(ctx, app)).To(Succeed())
 			Expect(c.Delete(ctx, db)).To(Succeed())
 			_, err = databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
@@ -2477,7 +2477,7 @@ var _ = Describe("A database with StackGres", func() {
 			}
 			edit(func() {
 				bank.Annotations = map[string]string{choristerv1alpha1.NewPasswordAnnotation: "pay/main/shop.web",
-					edits.Annotation: edits.Encode([]edits.Edit{{Seq: 7, User: "olga", What: edits.NewPassword + "pay/main/shop.web"}})}
+					edits.Annotation: edits.Encode(bank, []edits.Edit{{Seq: 7, User: "olga", What: edits.NewPassword + "pay/main/shop.web"}})}
 			})
 			second := look()
 			Expect(second["bank-web"]).To(Equal(first["bank-web"]))

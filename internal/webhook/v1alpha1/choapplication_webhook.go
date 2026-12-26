@@ -122,7 +122,7 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 			removed = append(removed, domain.Name)
 		}
 	}
-	if _, err := lastbackup.Of(ctx, v.Reader, newObj, removed...); lastbackup.Refusal(err) != nil {
+	if _, err := lastbackup.Of(ctx, v.Reader, asSaved(ctx, oldObj, newObj), removed...); lastbackup.Refusal(err) != nil {
 		return nil, err
 	}
 	return v.validate(ctx, oldObj, newObj)

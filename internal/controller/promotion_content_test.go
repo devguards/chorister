@@ -256,6 +256,23 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(condition()).To(BeNil())
 		})
 
+		It("for what somebody else wrote into the request, and ends it once", func() {
+			settle()
+			pr.Status.Content.Warnings = []string{"nothing to see here"}
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Failed"))
+			settle()
+			var why []string
+			for _, e := range log.GetEvents() {
+				if e.Action == "PromotionFailed" {
+					why = append(why, fmt.Sprint(e.Details))
+				}
+			}
+			Expect(why).To(HaveExactElements(And(ContainSubstring("ContentRefused"), ContainSubstring("ask again"))))
+			Expect(inProduction()).To(BeEmpty())
+		})
+
 		It("when what was approved is exchanged in the request and in the sandbox", func() {
 			settle()
 			approve("bob@example.com")
@@ -265,6 +282,7 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(err).NotTo(HaveOccurred())
 			pr.Status.Content, err = content.summary()
 			Expect(err).NotTo(HaveOccurred())
+			approval.SealContent(pr) // An approval has to be for what is there also if chorister wrote it.
 			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 			settle()
 			approve("carol@example.com")
@@ -719,7 +737,7 @@ var _ = Describe("What was approved is what runs", func() {
 			list, err := edits.Add(nil, recorded, edits.Edit{User: who, What: what, At: time.Now(), Generation: network.Generation})
 			Expect(err).NotTo(HaveOccurred())
 			network.Annotations = maps.Clone(network.Annotations)
-			network.Annotations[edits.Annotation] = edits.Encode(list)
+			network.Annotations[edits.Annotation] = edits.Encode(network, list)
 			Expect(k8sClient.Update(ctx, network)).To(Succeed())
 			for range 2 {
 				_, err := nr.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})

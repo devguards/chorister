@@ -37,6 +37,10 @@ func TestSealsFromBefore(t *testing.T) {
 	vouchtest.Keeps(t, "rejection", promotion{Status: v1.ChoPromotionRequestStatus{Rejection: &v1.PromotionRejection{}}},
 		func(pr *promotion) string { SealRejection(pr); return pr.Status.Rejection.Seal }, RejectionSealed)
 
+	vouchtest.Keeps(t, "content", promotion{Status: v1.ChoPromotionRequestStatus{Content: &v1.PromotionContent{}}},
+		func(pr *promotion) string { SealContent(pr); return pr.Status.ContentSeal },
+		func(pr *promotion) bool { return CheckContent(pr) == nil })
+
 	type request = v1.ChoOpeningRequest
 	vouchtest.Keeps(t, "opening-approval", request{Status: v1.ChoOpeningRequestStatus{Approvals: make([]v1.PromotionApproval, 1)}},
 		func(req *request) string {

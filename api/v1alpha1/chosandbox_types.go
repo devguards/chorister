@@ -168,6 +168,10 @@ type ComponentDeletion struct {
 	// +listType=set
 	// +optional
 	EarlierEditors []string `json:"earlierEditors,omitempty"`
+
+	// seal shows that the webhook of chorister wrote this. A note without a good one names nobody.
+	// +optional
+	Seal string `json:"seal,omitempty"`
 }
 
 // +kubebuilder:object:root=true

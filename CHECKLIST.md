@@ -76,8 +76,12 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
-- [ ] **A seal on the notes about edits.** The annotation `chorister.dev/edits`, from which the log and `status.editors` have their names, has none.
-      Whoever changes a component while chorister's webhooks are off can write there that somebody else did, instead of being `unknown`. Found by reading, not tried.
+- [ ] **The seals on who changed something, on a cluster.** New: each note in `chorister.dev/edits` and in `status.deletions`, and `status.content` of a
+      promotion. To try: an update with pending requests (they fail once with `ContentRefused`), `generateName`, and that normal use never names `unknown`.
+- [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs` and `rules`. Whoever
+      writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
+- [ ] **Who asked for a promotion, while the webhooks were off.** `spec.requestedBy` can name somebody else then, and the log says that they asked. Whoever wrote it can
+      then approve, if they changed nothing in the sandbox. The note in `chorister.dev/edits` would tell. Found by reading, not tried.
 - [ ] **Too many ways in a promotion.** `status.content.ways` has a line for each service that a link reaches and each program that uses it. If
       the other application supplies some ten thousand names, and its approvers let that through, promotions of this one can't be saved. A limit has
       to tell the approvers what it leaves out. Found by reading, not tried.

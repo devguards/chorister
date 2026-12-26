@@ -202,7 +202,7 @@ func TestAnEventSaysWhatWasClosedInBetween(t *testing.T) {
 		}
 		list, err := edits.Add(edits.Of(after), after.Status.Audited.Edits, edit)
 		o.must(err)
-		after.Annotations[edits.Annotation] = edits.Encode(list)
+		after.Annotations[edits.Annotation] = edits.Encode(after, list)
 		o.must(o.Update(o.Context(), after))
 	}
 	record := func() error {

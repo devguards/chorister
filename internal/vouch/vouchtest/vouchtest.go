@@ -109,6 +109,12 @@ func write[T any](t *testing.T, file string, now sample[T]) []byte {
 	return bytes.TrimSpace(data)
 }
 
+// Fill puts something into every field of what v points to, for a part that is text in an object, such as an annotation.
+func Fill(t *testing.T, v any) {
+	t.Helper()
+	fill(t, reflect.ValueOf(v).Elem(), "")
+}
+
 // fill puts something into every field of v, so that one that is new shows. A text says where it is.
 func fill(t *testing.T, v reflect.Value, path string) {
 	t.Helper()

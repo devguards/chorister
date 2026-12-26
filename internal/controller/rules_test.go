@@ -331,7 +331,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			for _, person := range []string{"ann@x", "bea@x"} {
 				list, err := edits.Add(edits.Of(cluster), 0, edits.Edit{User: person, What: edits.Spec, At: time.Now(), Generation: cluster.Generation + 1})
 				Expect(err).NotTo(HaveOccurred())
-				cluster.Annotations = map[string]string{edits.Annotation: edits.Encode(list)}
+				cluster.Annotations = map[string]string{edits.Annotation: edits.Encode(cluster, list)}
 				cluster.Spec.ControllerRevision = person[:3]
 				Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
 			}

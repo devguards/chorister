@@ -245,6 +245,7 @@ var _ = Describe("What promotions put into production", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: obj.GetUID(),
 				Object: "x", User: user, At: metav1.NewTime(time.Now().Add(-ago))})
+			edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
 			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		}
 		who := func() (out []string) {
@@ -300,6 +301,7 @@ var _ = Describe("What promotions put into production", func() {
 		// note is what the webhook does before a deletion.
 		note := func(user string, at time.Time) {
 			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: database.UID, Object: "x", User: user, At: metav1.NewTime(at)})
+			edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
 		}
 		reconcileApp()
 		last := app.Status.Promoted["api"]
@@ -327,6 +329,7 @@ var _ = Describe("What promotions put into production", func() {
 		}
 		for i := range app.Status.Deletions {
 			app.Status.Deletions[i].At = metav1.NewTime(app.Status.Deletions[i].At.Add(-long))
+			edits.SealProduction(app, &app.Status.Deletions[i])
 		}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		reconcileApp()                             // another look
@@ -452,6 +455,7 @@ var _ = Describe("What promotions put into production", func() {
 		// The webhook notes who asks for the deletion of a claim: here the garbage collector of Kubernetes.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: claim.UID, Object: "x", User: garbageCollector, At: metav1.Now()})
+		edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		letGo(claim)
 		if byHand {
@@ -557,6 +561,7 @@ var _ = Describe("What promotions put into production", func() {
 			state: volumeDeleted, volume: &choristerv1alpha1.PromotedVolume{Component: owner, UID: "claim"}}
 		by := func(user string, at time.Time) bool {
 			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: "claim", User: user, At: metav1.NewTime(at)})
+			edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
 			defer func() { app.Status.Deletions = nil }()
 			return collected(app, claim)
 		}

@@ -136,7 +136,9 @@ func (r *activityRecorder) noteDeletion(ctx context.Context, sandbox *choristerv
 		User:       req.UserInfo.Username,
 		At:         metav1.Now(),
 		Generation: old.Metadata.Generation,
-		Notes:      old.Metadata.Annotations[edits.Annotation],
+	}
+	if notes := edits.Of(old.typed(req.Kind.Kind)); len(notes) > 0 {
+		note.Notes = edits.Encode(old.typed(req.Kind.Kind), notes)
 	}
 	if own {
 		note.User = edits.Controller
@@ -152,7 +154,7 @@ func (r *activityRecorder) noteDeletion(ctx context.Context, sandbox *choristerv
 			return nil
 		}
 		before := fresh.DeepCopy()
-		fresh.Status.Deletions = addDeletion(fresh.Status.Deletions, note)
+		fresh.Status.Deletions = addDeletion(fresh, note)
 		return client.IgnoreNotFound(r.client.Status().Patch(ctx, fresh, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 	})
 }
@@ -219,6 +221,7 @@ func (r *activityRecorder) noteInProduction(ctx context.Context, req admission.R
 			return nil
 		}
 		before := app.DeepCopy()
+		edits.SealProduction(app, &note)
 		// The API server can ask twice about one deletion.
 		app.Status.Deletions = append(slices.DeleteFunc(app.Status.Deletions, func(d choristerv1alpha1.ProductionDeletion) bool {
 			return d.UID == note.UID && d.User == note.User
@@ -239,9 +242,9 @@ func (r *activityRecorder) goesAlready(ctx context.Context, req admission.Reques
 	return obj.UID != uid || !obj.DeletionTimestamp.IsZero()
 }
 
-// addDeletion adds a note after the others. The API server can ask twice about one deletion.
-func addDeletion(list []choristerv1alpha1.ComponentDeletion, note choristerv1alpha1.ComponentDeletion) []choristerv1alpha1.ComponentDeletion {
-	list = slices.DeleteFunc(slices.Clone(list), func(d choristerv1alpha1.ComponentDeletion) bool {
+// addDeletion returns the notes of sandbox with this one after the others, sealed. The API server can ask twice about one deletion.
+func addDeletion(sandbox *choristerv1alpha1.ChoSandbox, note choristerv1alpha1.ComponentDeletion) []choristerv1alpha1.ComponentDeletion {
+	list := slices.DeleteFunc(slices.Clone(sandbox.Status.Deletions), func(d choristerv1alpha1.ComponentDeletion) bool {
 		return d.UID == note.UID && d.User == note.User
 	})
 	if len(list) >= maxDeletions {
@@ -249,14 +252,19 @@ func addDeletion(list []choristerv1alpha1.ComponentDeletion, note choristerv1alp
 			return d.User == note.User && d.Component == note.Component
 		}); i >= 0 {
 			note.Earlier += list[i].Earlier + 1
-			note.EarlierEditors = append(note.EarlierEditors, list[i].EarlierEditors...)
-			for _, e := range edits.OfNotes(list[i].Notes) {
-				note.EarlierEditors = append(note.EarlierEditors, e.User)
+			if edits.DeletionSealed(sandbox, list[i]) {
+				note.EarlierEditors = append(note.EarlierEditors, list[i].EarlierEditors...)
+				for _, e := range edits.OfNotes(list[i].Notes) {
+					note.EarlierEditors = append(note.EarlierEditors, e.User)
+				}
+			} else {
+				note.EarlierEditors = append(note.EarlierEditors, choristerv1alpha1.UnknownEditor)
 			}
 			slices.Sort(note.EarlierEditors)
 			note.EarlierEditors = slices.Compact(note.EarlierEditors)
 			list = slices.Delete(list, i, i+1)
 		}
 	}
+	edits.SealDeletion(sandbox, &note)
 	return append(list, note)
 }

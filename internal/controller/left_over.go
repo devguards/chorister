@@ -34,6 +34,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 )
 
 // When a database goes, what StackGres made for it goes a moment later, or stays: its last pods,
@@ -67,7 +68,7 @@ func collected(app *choristerv1alpha1.ChoApplication, one *loss) bool {
 		}
 	}
 	noted := false
-	for _, d := range app.Status.Deletions {
+	for _, d := range edits.InProduction(app) {
 		if d.UID != types.UID(one.volume.UID) {
 			continue
 		}

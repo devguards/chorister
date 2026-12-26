@@ -572,7 +572,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			Expect(ready.Message).To(ContainSubstring("choapplication lastword -n default chorister.dev/delete-without-backup=pay/main"))
 
 			metav1.SetMetaDataAnnotation(&app.ObjectMeta, choristerv1alpha1.WithoutBackupAnnotation, "pay/main")
-			metav1.SetMetaDataAnnotation(&app.ObjectMeta, edits.Annotation, edits.Encode([]edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(db.UID)}}}))
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, edits.Annotation, edits.Encode(app, []edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(db.UID)}}}))
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())

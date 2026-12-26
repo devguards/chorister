@@ -675,6 +675,11 @@ spec:
                 required:
                 - hash
                 type: object
+              contentSeal:
+                description: |-
+                  contentSeal shows that chorister wrote the content, for this request. Without a good one nobody can approve, and
+                  the request fails.
+                type: string
               phase:
                 description: phase is the promotion lifecycle state.
                 enum:
