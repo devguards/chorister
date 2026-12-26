@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -49,15 +50,16 @@ import (
 
 // What an application opens in production waits for a second person. These are the events about it.
 const (
-	actionOpeningAsked    = "OpeningRequested"
-	actionOpeningApproved = "OpeningApproved"
-	actionOpeningIgnored  = "OpeningApprovalIgnored"
-	actionOpeningInForce  = "OpeningInForce"
-	actionOpeningRejected = "OpeningRejected"
-	actionOpeningReplaced = "OpeningReplaced"
-	actionOpeningDeleted  = "OpeningRequestDeleted"
-	actionInForceRefused  = "InForceRefused"
-	actionOtherReplaced   = "LinkedApplicationReplaced"
+	actionOpeningAsked     = "OpeningRequested"
+	actionOpeningApproved  = "OpeningApproved"
+	actionOpeningIgnored   = "OpeningApprovalIgnored"
+	actionOpeningInForce   = "OpeningInForce"
+	actionOpeningRejected  = "OpeningRejected"
+	actionRejectionIgnored = "OpeningRejectionIgnored"
+	actionOpeningReplaced  = "OpeningReplaced"
+	actionOpeningDeleted   = "OpeningRequestDeleted"
+	actionInForceRefused   = "InForceRefused"
+	actionOtherReplaced    = "LinkedApplicationReplaced"
 )
 
 // settleOpenings brings what is in force up to date, and asks for what is missing. Nothing here
@@ -310,26 +312,51 @@ func (r *ChoApplicationReconciler) askForOpening(ctx context.Context, app *chori
 const rejectedText = "Rejected"
 
 // recordDecisions puts what people decided about req into the audit log. Before that, it doesn't count.
+// While req waits, it takes out what has no good seal: it would keep the person named from deciding.
 func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
 	before := req.DeepCopy()
-	for _, a := range req.Status.Approvals[max(0, min(req.Status.Recorded, len(req.Status.Approvals))):] {
-		action, details := actionOpeningApproved, openingDetails(req)
-		details["role"], details["approvedAt"] = a.Role, a.ApprovedAt.UTC().Format(time.RFC3339)
-		if a.Remark != "" {
-			details["remarks"] = a.Remark
-		}
-		if !approval.OpeningSealed(req, a) {
-			action, details["reason"] = actionOpeningIgnored, vouch.NoSeal(time.Now())
-		}
-		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, action, a.Approver, auditResultSuccess, details,
-			string(req.UID), a.Approver, details["approvedAt"], a.Seal)); err != nil {
+	waits := req.Status.Phase == "" || req.Status.Phase == choristerv1alpha1.OpeningPending
+	// The webhook never let these in. The person named may know nothing of it, and can still decide.
+	ignore := func(action, who, role string, at metav1.Time, seal string) error {
+		details := openingDetails(req)
+		details["named"], details["role"], details["at"] = who, role, at.UTC().Format(time.RFC3339)
+		details["reason"], details[actorUnknownDetail] = vouch.NoSeal(time.Now()), actorNotSeenReason
+		return writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, action, auditActorUnknown, auditResultFailure, details,
+			string(req.UID), who, details["at"], seal, req.ResourceVersion)) // the last one, because somebody can write the same again
+	}
+	if (req.Status.Phase == choristerv1alpha1.OpeningRejected || waits && req.Status.Rejection != nil) && !approval.OpeningRejectionSealed(req) {
+		rejection := cmp.Or(req.Status.Rejection, &choristerv1alpha1.PromotionRejection{RejectedBy: "nobody"})
+		if err := ignore(actionRejectionIgnored, rejection.RejectedBy, rejection.Role, rejection.RejectedAt, rejection.Seal); err != nil {
 			return err
 		}
+		req.Status.Phase, req.Status.Rejection, waits = choristerv1alpha1.OpeningPending, nil, true
 	}
-	req.Status.Recorded = len(req.Status.Approvals)
-	if req.Status.Phase == choristerv1alpha1.OpeningRejected && !approval.OpeningRejectionSealed(req) {
-		req.Status.Phase, req.Status.Rejection = choristerv1alpha1.OpeningPending, nil // The webhook never let that in.
+	var approvals []choristerv1alpha1.PromotionApproval
+	for i, a := range req.Status.Approvals {
+		isNew := i >= req.Status.Recorded // Whoever writes an approval past the webhook can say that it isn't.
+		if !approval.OpeningSealed(req, a) {
+			if isNew || waits {
+				if err := ignore(actionOpeningIgnored, a.Approver, a.Role, a.ApprovedAt, a.Seal); err != nil {
+					return err
+				}
+			}
+			if waits {
+				continue
+			}
+		} else if isNew {
+			details := openingDetails(req)
+			details["role"], details["approvedAt"] = a.Role, a.ApprovedAt.UTC().Format(time.RFC3339)
+			if a.Remark != "" {
+				details["remarks"] = a.Remark
+			}
+			if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, actionOpeningApproved, a.Approver, auditResultSuccess, details,
+				string(req.UID), a.Approver, details["approvedAt"], a.Seal)); err != nil {
+				return err
+			}
+		}
+		approvals = append(approvals, a)
 	}
+	req.Status.Approvals, req.Status.Recorded = approvals, len(approvals)
 	if rejection := req.Status.Rejection; rejection != nil && !strings.HasPrefix(req.Status.WaitsFor, rejectedText) {
 		details := openingDetails(req)
 		details["role"] = rejection.Role

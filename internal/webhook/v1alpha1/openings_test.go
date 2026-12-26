@@ -385,6 +385,23 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(shop.Status.InForce.ApprovedBy).To(BeEmpty())
 	})
 
+	It("lets somebody approve although an approval in their name was written while the webhooks were off", func() {
+		edit(ann, shop, link)
+		settle()
+		withoutWebhooks(func() {
+			forged := waiting(shop)
+			forged.Status.Recorded = 1
+			forged.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: ben, Role: "domain-admin", ApprovedAt: metav1.Now()}}
+			Expect(writes(ann).Status().Update(ctx, forged)).To(Succeed())
+		})
+		settle()
+		Expect(actions("OpeningApprovalIgnored")).To(ConsistOf(HaveField("Details", HaveKeyWithValue("named", ben))))
+		Expect(waiting(shop).Status.Approvals).To(BeEmpty())
+		Expect(approves(ben, shop)).To(Succeed())
+		settle()
+		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{ben}))
+	})
+
 	It("knows nobody as somebody else if something was written while the webhooks were off", func() {
 		opened()
 		withoutWebhooks(func() {

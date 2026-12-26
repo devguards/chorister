@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const ns = "cho-system"
@@ -168,12 +169,26 @@ func TestCanApprove(t *testing.T) {
 	if err := CanApprove(pr("Pending", "alice"), "alice"); err == nil {
 		t.Error("requester must not approve their own request")
 	}
+	approved := pr("Pending", "alice", "bob")
+	vouch.Use([]byte("the key of the tests"))
+	approved.Status.Approvals[0].Seal = vouch.Seal(approvalParts(approved, approved.Status.Approvals[0]))
 	for _, name := range []string{"Alice", " alice ", "BOB"} {
-		if err := CanApprove(pr("Pending", "alice", "bob"), name); err == nil {
+		if err := CanApprove(approved, name); err == nil {
 			t.Errorf("%q is alice, who asked, or bob, who has approved", name)
 		}
 	}
-	if err := CanApprove(pr("Pending", "alice", "bob"), "bob"); err == nil {
+	if err := CanApprove(approved, "bob"); err == nil {
 		t.Error("duplicate approver must be rejected")
+	}
+
+	// Somebody can write one in bob's name while the webhooks are off.
+	vouch.Use(nil)
+	forged := pr("Pending", "alice", "bob")
+	if err := CanApprove(forged, "bob"); err == nil {
+		t.Error("without the key, nobody can tell whether bob did")
+	}
+	vouch.Use([]byte("the key of the tests"))
+	if err := CanApprove(forged, "bob"); err != nil {
+		t.Errorf("an approval without a good seal keeps the real one away: %v", err)
 	}
 }

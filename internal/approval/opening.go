@@ -129,7 +129,9 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 		if opening.IsServiceAccount(identity) {
 			return "", fmt.Errorf("%q is a service account, and this takes a person", identity)
 		}
-		if slices.ContainsFunc(req.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool { return SamePerson(a.Approver, identity) }) {
+		if slices.ContainsFunc(req.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
+			return SamePerson(a.Approver, identity) && (OpeningSealed(req, a) || !vouch.HasKey())
+		}) {
 			return "", fmt.Errorf("%q has already approved this", identity)
 		}
 	}

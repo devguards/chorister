@@ -171,7 +171,8 @@ means:
   (`LinkedApplicationReplaced`), and so does one that wasn't there yet at the approval.
   A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status, or a change
   while the webhooks were off, closes all ways of the application (`InForceRefused` in the audit log). Then the strictest rules hold until
-  2 people with the role org-admin approve easier ones. Each seal says by which version of its rule it was made, so an
+  2 people with the role org-admin approve easier ones. An approval or a rejection without a good seal is taken out of a
+  request that waits, and the audit log names whose name was used (`OpeningApprovalIgnored`, `OpeningRejectionIgnored`), so that person can still decide. Each seal says by which version of its rule it was made, so an
   update of chorister that adds something to a seal closes nothing: what an older version sealed stays good, though not for
   something that has a part which that version knew nothing of. Going back to an older version is not covered. This about updates
   was tried in tests only, the rest on a cluster

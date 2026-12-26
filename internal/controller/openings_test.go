@@ -194,18 +194,46 @@ func TestOpeningNeedsAGoodApproval(t *testing.T) {
 	o.settle()
 	o.wantOpen(false)
 
-	// Somebody writes it into the status while the webhooks are off.
-	o.approve(o.waiting(), false)
-	o.settle()
-	o.wantOpen(false)
-	o.wantLogged(actionOpeningIgnored, 1)
-	o.wantLogged(actionOpeningApproved, 0)
+	// Somebody writes it into the status while the webhooks are off, also as one that the log has already.
+	for _, recorded := range []int{0, 1} {
+		forged := o.waiting()
+		forged.Status.Recorded = recorded
+		o.approve(forged, false)
+		o.settle()
+		o.wantOpen(false)
+		o.wantLogged(actionOpeningIgnored, recorded+1)
+		o.wantLogged(actionOpeningApproved, 0)
+		if status := o.waiting().Status; len(status.Approvals) > 0 || status.Recorded != 0 {
+			t.Fatalf("what nobody admitted stands in the way of ben: %+v", status)
+		}
+	}
+	last := o.log.GetEvents()[len(o.log.GetEvents())-1]
+	if last.Actor != auditActorUnknown || last.Details["named"] != "ben" {
+		t.Errorf("the event has to name ben, but not as the one who did it: %+v", last)
+	}
 
 	o.approve(o.waiting(), true)
 	o.settle()
 	o.wantOpen(true)
-	o.wantLogged(actionOpeningIgnored, 1)
+	o.wantLogged(actionOpeningIgnored, 2)
 	o.wantLogged(actionOpeningApproved, 1)
+}
+
+// A rejection that nobody admitted doesn't end the request, whether it says so or not, and the log has it.
+func TestForgedRejection(t *testing.T) {
+	for _, phase := range []string{choristerv1alpha1.OpeningPending, choristerv1alpha1.OpeningRejected} {
+		o := newOpeningsTest(t)
+		o.settle()
+		req := o.waiting()
+		req.Status.Phase, req.Status.Rejection = phase, &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Now()}
+		o.must(o.Status().Update(o.Context(), req))
+		o.settle()
+		o.wantLogged(actionOpeningRejected, 0)
+		o.wantLogged(actionRejectionIgnored, 1)
+		o.approve(o.waiting(), true)
+		o.settle()
+		o.wantOpen(true)
+	}
 }
 
 type fullLog struct{}

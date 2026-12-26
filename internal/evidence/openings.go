@@ -31,12 +31,13 @@ import (
 // wrote. Whether it kept to that is looked up here in the events themselves, and what waits now is said.
 
 const (
-	actionOpeningAsked    = "OpeningRequested"
-	actionOpeningApproved = "OpeningApproved"
-	actionOpeningIgnored  = "OpeningApprovalIgnored"
-	actionOpeningRejected = "OpeningRejected"
-	actionOpeningReplaced = "OpeningReplaced"
-	actionOpeningDeleted  = "OpeningRequestDeleted"
+	actionOpeningAsked     = "OpeningRequested"
+	actionOpeningApproved  = "OpeningApproved"
+	actionOpeningIgnored   = "OpeningApprovalIgnored"
+	actionRejectionIgnored = "OpeningRejectionIgnored"
+	actionOpeningRejected  = "OpeningRejected"
+	actionOpeningReplaced  = "OpeningReplaced"
+	actionOpeningDeleted   = "OpeningRequestDeleted"
 
 	ofRequest = "request" // names the request in the events above and in actionInForce
 )

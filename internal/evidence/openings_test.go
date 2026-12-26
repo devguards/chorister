@@ -65,8 +65,9 @@ func TestALinkThatNobodyElseApproved(t *testing.T) {
 		"one of two": {[]audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", two), logged(dana, actionApplicationChanged, appShop, "spec",
 			strings.Replace(two, webAlone+","+dataAlone, webReads+","+dataSells, 1)), asked, approvedIt, about("chorister", actionInForce, "approvedBy", ben, "writtenBy", dana)},
 			[]string{"the log has 1 approval of 2 that it took"}, []string{own}},
-		"refused": {[]audit.Event{nothing, declares(dana), asked, about("eve", actionOpeningIgnored, "reason", "no seal"), logged("unknown", actionInForceRefused, appShop, "claims", "all of it", "reason", "no seal")},
+		"refused": {[]audit.Event{nothing, declares(dana), asked, about("unknown", actionOpeningIgnored, "named", "eve", "reason", "no seal"), about("unknown", actionRejectionIgnored, "named", "zoe", "reason", "no seal"), logged("unknown", actionInForceRefused, appShop, "claims", "all of it", "reason", "no seal")},
 			[]string{"**An approval that chorister did not count**: in the name of eve in request shop-opens-1. The reason: no seal",
+				"**A rejection that chorister did not count**: in the name of zoe in request shop-opens-1. The reason: no seal",
 				"**Nothing trustworthy said any more what was approved in an application**: The status of ChoApplication/shop said that this is approved: all of it. chorister closed all links of the application. The reason: no seal"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

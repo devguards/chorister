@@ -1347,9 +1347,12 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 				found.look = []string{"part 2"}
 			}
 			found.about, found.advice = []string{e.Resource}, whoDidIt
-		case actionOpeningIgnored:
+		case actionOpeningIgnored, actionRejectionIgnored:
 			found.title = "An approval that chorister did not count"
-			found.detail = fmt.Sprintf("in the name of %s in request %s. The reason: %s", e.Actor, e.Details[ofRequest], e.Details["reason"])
+			if e.Action == actionRejectionIgnored {
+				found.title = "A rejection that chorister did not count"
+			}
+			found.detail = fmt.Sprintf("in the name of %s in request %s. The reason: %s", cmp.Or(e.Details["named"], e.Actor), e.Details[ofRequest], e.Details["reason"])
 		case "AuditEventsRefused":
 			found.title = "Events that chorister did not take into the audit log"
 			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])

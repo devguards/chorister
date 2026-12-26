@@ -22,12 +22,15 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
@@ -147,6 +150,24 @@ var _ = Describe("Decisions about an opening request, past the command line", fu
 		rejected.Status = decided()
 		Expect(rejected.Status.Rejection).To(HaveField("RejectedBy", "dan@x"))
 		Expect(approval.OpeningRejectionSealed(rejected)).To(BeTrue())
+	})
+
+	It("lets the controller take out an approval that it never let in, and no other", func() {
+		// Nobody can get a forged one past the webhook that the API server asks, so this one is asked directly.
+		v := &ChoOpeningRequestValidator{Client: webhookClient, ControllerUser: "chorister"}
+		asked := admission.NewContextWithRequest(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{UserInfo: authenticationv1.UserInfo{Username: "chorister"}}})
+		good, forged := by(ben, admin), by(dora, "org-admin")
+		approval.SealOpening(req, &good)
+		before, after := req.DeepCopy(), req.DeepCopy()
+		before.Status.Approvals = []choristerv1alpha1.PromotionApproval{forged, good}
+		after.Status.Approvals = []choristerv1alpha1.PromotionApproval{good}
+		_, err := v.ValidateUpdate(asked, before, after)
+		Expect(err).NotTo(HaveOccurred())
+		for _, wrong := range [][]choristerv1alpha1.PromotionApproval{nil, {forged}} {
+			after.Status.Approvals = wrong
+			_, err = v.ValidateUpdate(asked, before, after)
+			Expect(err).To(MatchError(ContainSubstring("approvals stay as they are")))
+		}
 	})
 
 	// What a dry run gives out could be written later, past the webhooks. It has to say what the real one says, but vouch for nothing.

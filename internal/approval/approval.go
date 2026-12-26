@@ -273,7 +273,8 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 		return err
 	}
 	for _, a := range pr.Status.Approvals {
-		if SamePerson(a.Approver, approver) {
+		// One that the webhook never let in doesn't keep the real one away. Without the key nobody can tell.
+		if SamePerson(a.Approver, approver) && (Sealed(pr, a) || !vouch.HasKey()) {
 			return fmt.Errorf("%q has already approved this promotion request", approver)
 		}
 	}

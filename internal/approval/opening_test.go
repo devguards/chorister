@@ -71,6 +71,24 @@ func admitted(req *choristerv1alpha1.ChoOpeningRequest, users ...string) {
 	req.Status.Recorded = len(req.Status.Approvals)
 }
 
+// Somebody can write an approval in the name of ben while the webhooks are off. ben can still approve.
+func TestForgedApprovalKeepsNobodyAway(t *testing.T) {
+	app, req := waits(t)
+	c := newClient(t, admin("ben", nil)).Build()
+	approves := func() error {
+		_, err := MayDecide(context.Background(), c, app, req, "ben", "domain-admin", true, time.Now())
+		return err
+	}
+	req.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "ben", Role: "domain-admin", Seal: "made up"}}
+	if err := approves(); err != nil {
+		t.Errorf("a made up approval keeps the real one away: %v", err)
+	}
+	admitted(req, "ben")
+	if err := approves(); err == nil || !strings.Contains(err.Error(), "already approved") {
+		t.Errorf("ben has approved, and may again: %v", err)
+	}
+}
+
 // Two people have to approve. ben has, and here the second one counts, or there is something wrong with them.
 func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
 	past := &metav1.Time{Time: time.Now().Add(-time.Minute)}

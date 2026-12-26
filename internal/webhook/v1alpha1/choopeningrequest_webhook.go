@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"gomodules.xyz/jsonpatch/v2"
@@ -86,6 +87,10 @@ func (v *ChoOpeningRequestValidator) ValidateUpdate(ctx context.Context, before,
 		return nil, fmt.Errorf("changing an opening request requires admission context: %w", err)
 	}
 	old, added := before.Status.Approvals, after.Status.Approvals
+	if byController(v.ControllerUser, req.UserInfo) && len(added) < len(old) {
+		// It takes out what this webhook never let in.
+		old = slices.DeleteFunc(slices.Clone(old), func(a choristerv1alpha1.PromotionApproval) bool { return !approval.OpeningSealed(before, a) })
+	}
 	if len(added) >= len(old) && equality.Semantic.DeepEqual(old, added[:len(old)]) {
 		added = added[len(old):]
 	} else {
