@@ -185,7 +185,7 @@ func (r *activityRecorder) noteInProduction(ctx context.Context, req admission.R
 		return client.IgnoreNotFound(err)
 	}
 	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
-	if len(owner) != 3 || owner[0] != "ChoApplication" {
+	if len(owner) != 3 || owner[0] != applicationKind {
 		return nil
 	}
 	if !ns.DeletionTimestamp.IsZero() && strings.HasPrefix(req.UserInfo.Username, "system:serviceaccount:kube-system:") {

@@ -38,6 +38,8 @@ import (
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
+const applicationKind = "ChoApplication"
+
 // nolint:unused
 // log is for logging in this package.
 var choapplicationlog = logf.Log.WithName("choapplication-resource")
@@ -139,7 +141,7 @@ func (v *ChoApplicationCustomValidator) newPasswords(ctx context.Context, before
 	if len(problems) == 0 {
 		return nil
 	}
-	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, problems)
+	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: applicationKind}, app.Name, problems)
 }
 
 // validate refuses a spec with problems. On an update, before is the object as it
@@ -187,7 +189,7 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 	if len(allErrs) == 0 {
 		return append(waiting, closedUntilApproved(app)...), nil
 	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, allErrs)
+	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: applicationKind}, app.Name, allErrs)
 }
 
 // closedUntilApproved tells whoever saves app, with kubectl apply too, what of it doesn't open yet.

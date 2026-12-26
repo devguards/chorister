@@ -29,6 +29,11 @@ import (
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
+const (
+	write     = "write"
+	essential = "essential"
+)
+
 func shop() *v1.ChoApplication {
 	app := &v1.ChoApplication{}
 	app.Name, app.Namespace, app.UID, app.Generation = "shop", "default", "1", 1
@@ -78,12 +83,12 @@ func TestWhatOpensWaits(t *testing.T) {
 			s.Domains[0].Supplies = &v1.SupplySpec{Services: []string{"x"}, Port: 1}
 		}, "web", "x in shop/web"},
 		"supplies on port": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Port = 22 }, "db", "port 22"},
-		"write":            {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Databases[0].Access = "write" }, "db", "change what is in it"},
+		write:              {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Databases[0].Access = write }, "db", "change what is in it"},
 		"consumer": {func(s *v1.ChoApplicationSpec) {
 			s.Domains[1].Supplies.Consumers = append(s.Domains[1].Supplies.Consumers, v1.SupplyConsumer{Application: "evil", Domain: "y"})
 		}, "db", "evil/y"},
 		"sensitivity": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Sensitivity = "" }, "db", "from confidential to internal"},
-		"compliance":  {func(s *v1.ChoApplicationSpec) { s.Policy.Compliance = "essential" }, "", "from standard to essential"},
+		"compliance":  {func(s *v1.ChoApplicationSpec) { s.Policy.Compliance = essential }, "", "from standard to essential"},
 		"approvers":   {func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 1 }, "", "1 instead of 2"},
 		"role": {func(s *v1.ChoApplicationSpec) {
 			s.Policy.Promotion.AllowedRoles = append(s.Policy.Promotion.AllowedRoles, "viewer")
@@ -244,7 +249,7 @@ func TestApproverReadsWhoGetsIn(t *testing.T) {
 		"nobody else": {func(s *v1.ChoApplicationSpec) {
 			s.Domains[0].Supplies = &v1.SupplySpec{Services: []string{"x"}, Port: 1}
 		}, []string{"may reach x in shop/web, on port 1 if it is a ChoCompute. None declares it now. One that declares it later needs an approval for itself only"}},
-		"write": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Databases[0].Access = "write" }, []string{"Those let in now: shop/web, bank/x"}},
+		write: {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Databases[0].Access = write }, []string{"Those let in now: shop/web, bank/x"}},
 		"consumer": {func(s *v1.ChoApplicationSpec) { s.Domains[1].Supplies.Consumers[0].Domain = "y" },
 			[]string{"bank/y, of another application, may reach all that shop/db supplies (main, rest)"}},
 		"link": {func(s *v1.ChoApplicationSpec) { s.Links[0].Target = "farm" }, []string{"also what farm adds later"}},
@@ -297,7 +302,7 @@ func TestNoteOfAnApplicationWithAGeneratedName(t *testing.T) {
 func TestRulesDontGetEasierWithoutStatus(t *testing.T) {
 	vouch.Use([]byte("the key of the tests"))
 	easier := func(s *v1.ChoApplicationSpec) {
-		s.Policy.Compliance = "essential"
+		s.Policy.Compliance = essential
 		s.Policy.Promotion = v1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"viewer"}}
 		s.Domains[1].Sensitivity = "public"
 	}
@@ -334,7 +339,7 @@ func TestRulesDontGetEasierWithoutStatus(t *testing.T) {
 					counts := InForce(app).Spec
 					rules := counts.Policy.Promotion
 					if rules.RequiredApprovers != 2 || slices.Contains(rules.AllowedRoles, "viewer") || !slices.Contains(rules.AllowedRoles, "org-admin") || !rules.RequireSecurityScan ||
-						counts.Policy.Compliance == "essential" || slices.Contains([]string{"", "public", "internal"}, counts.Domains[1].Sensitivity) {
+						counts.Policy.Compliance == essential || slices.Contains([]string{"", "public", "internal"}, counts.Domains[1].Sensitivity) {
 						t.Errorf("nobody approved these rules: %+v of %q, db %s", rules, counts.Policy.Compliance, counts.Domains[1].Sensitivity)
 					}
 					if authors, known := Authors(app); known && !slices.Contains(authors, "mallory") {

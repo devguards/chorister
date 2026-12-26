@@ -1741,8 +1741,8 @@ func TestApprover_ReadsEveryLine(t *testing.T) {
 		Warnings: []string{erases}, Ways: []string{erases}, Hash: erases,
 	}
 
-	cmd, opening, promotion := newApproveCmd(), &bytes.Buffer{}, &bytes.Buffer{}
-	cmd.SetOut(opening)
+	cmd, link, promotion := newApproveCmd(), &bytes.Buffer{}, &bytes.Buffer{}
+	cmd.SetOut(link)
 	cmd.SetContext(t.Context())
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(req).WithObjects(app, member, req).Build()
 	err := decideOpening(cmd, c, "default", "r", "ben", true)
@@ -1752,7 +1752,7 @@ func TestApprover_ReadsEveryLine(t *testing.T) {
 	if err := printPromotionContent(promotion, pr); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[*bytes.Buffer]int{opening: 5, promotion: 6} { // Lines, one for each text.
+	for name, want := range map[*bytes.Buffer]int{link: 5, promotion: 6} { // Lines, one for each text.
 		if text := name.String(); strings.ContainsAny(text, "\x1b\r") || strings.Count(text, "\n") != want {
 			t.Errorf("want %d whole lines: %q", want, text)
 		}

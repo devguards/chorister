@@ -60,7 +60,8 @@ func TestTheControllerMayPutBackWhatItGuards(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, rule := range role.Rules {
-				if len(rule.ResourceNames) == 0 && slices.Contains(rule.Verbs, "update") && has(rule.Resources, guarded.resources[:1]) {
+				everyOne := len(rule.ResourceNames) == 0 && slices.Contains(rule.Verbs, "update")
+				if everyOne && has(rule.Resources, guarded.resources[:1]) {
 					t.Errorf("%s may change all %s in the cluster", role.Name, guarded.resources[0])
 				}
 				if has(rule.Resources, guarded.resources) && has(rule.Verbs, guarded.verbs) {

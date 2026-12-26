@@ -925,7 +925,8 @@ With a domain argument, shows production resource health and all active sandboxe
 			if err != nil {
 				return err
 			}
-			if waits := meta.FindStatusCondition(app.Status.Conditions, opening.Condition); waits != nil && waits.Status == metav1.ConditionFalse {
+			waits := meta.FindStatusCondition(app.Status.Conditions, opening.Condition)
+			if waits != nil && waits.Status == metav1.ConditionFalse {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", safeText(waits.Message))
 			}
 			return nil
@@ -1097,7 +1098,8 @@ You need an active membership in the domain with one of the roles that the appli
 			}
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{}
-			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); apierrors.IsNotFound(err) {
+			err = c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr)
+			if apierrors.IsNotFound(err) {
 				return decideOpening(cmd, c, namespace, name, approver, true)
 			} else if err != nil {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
@@ -1133,7 +1135,8 @@ You need an active membership in the domain with one of the roles that the appli
 // decideOpening approves or rejects what an application wants to open.
 func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user string, approve bool) error {
 	req := &choristerv1alpha1.ChoOpeningRequest{}
-	if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, req); apierrors.IsNotFound(err) {
+	err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, req)
+	if apierrors.IsNotFound(err) {
 		return fmt.Errorf("there is no request %q in namespace %s: chorister requests lists them", name, namespace)
 	} else if err != nil {
 		return fmt.Errorf("get ChoOpeningRequest %q: %w", name, err)
@@ -1173,9 +1176,10 @@ func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user st
 	}
 	done := fmt.Sprintf("Rejected by %s: it stays closed", user)
 	if approve {
-		done = fmt.Sprintf("Approval recorded by %s (role: %s). It opens as soon as nothing more is missing: chorister requests --app %s", user, role, req.Spec.Application)
+		done = fmt.Sprintf("Approval recorded by %s (role: %s). It opens as soon as nothing more is missing: "+
+			"chorister requests --app %s", user, role, req.Spec.Application)
 	}
-	_, err := fmt.Fprintln(cmd.OutOrStdout(), safeText(done))
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), safeText(done))
 	return err
 }
 
@@ -1258,7 +1262,8 @@ until it wants something else, or somebody deletes the request.`,
 			}
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{}
-			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); apierrors.IsNotFound(err) {
+			err = c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr)
+			if apierrors.IsNotFound(err) {
 				return decideOpening(cmd, c, namespace, name, user, false)
 			} else if err != nil {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
@@ -1286,8 +1291,8 @@ func newRequestsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "requests",
 		Short: "List promotion requests, and what applications want to open",
-		Long: `Lists ChoPromotionRequests with their current phase, approval count, and age, and then what applications want to
-open in production, with who has to approve it. Supports filtering by application, domain, and status.`,
+		Long: `Lists ChoPromotionRequests with their current phase, approval count, and age, and then what applications want
+to open in production, with who has to approve it. Supports filtering by application, domain, and status.`,
 		Example: `  chorister requests
   chorister requests --status pending
   chorister requests --domain payments --app myproduct`,

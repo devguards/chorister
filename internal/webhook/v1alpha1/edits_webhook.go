@@ -221,7 +221,7 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 		}
 	}
 	annotations := map[string]string{edits.Annotation: notesText(notes)}
-	if req.Kind.Kind == "ChoApplication" {
+	if req.Kind.Kind == applicationKind {
 		if annotations[opening.Annotation], err = sinceApproval(req, slices.Contains(changes, edits.Spec), generation, user); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
@@ -482,7 +482,7 @@ const sameDeletion = time.Minute
 
 // Handle implements admission.Handler.
 func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
-	if req.Kind.Kind == "ChoApplication" {
+	if req.Kind.Kind == applicationKind {
 		app := &choristerv1alpha1.ChoApplication{}
 		if err := json.Unmarshal(req.OldObject.Raw, app); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)

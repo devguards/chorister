@@ -349,7 +349,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	before := req.DeepCopy()
 	waiting := metav1.Condition{Type: opening.Condition, Status: metav1.ConditionFalse, Reason: "WaitsForApproval", ObservedGeneration: app.Generation}
 	if req.Status.Phase == choristerv1alpha1.OpeningRejected {
-		waiting.Reason = "Rejected"
+		waiting.Reason = rejectedText
 		waiting.Message = shortened(fmt.Sprintf("Closed: %s. Request %s: %s", openingTexts(req.Spec.Opens), req.Name, req.Status.WaitsFor))
 		setCondition(&app.Status.Conditions, waiting)
 		return nil

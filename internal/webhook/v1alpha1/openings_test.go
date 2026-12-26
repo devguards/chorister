@@ -200,7 +200,7 @@ var _ = Describe("Approval of what an application opens", func() {
 		mutating, validating := &admissionregistrationv1.MutatingWebhookConfigurationList{}, &admissionregistrationv1.ValidatingWebhookConfigurationList{}
 		Expect(chorister.List(ctx, mutating)).To(Succeed())
 		Expect(chorister.List(ctx, validating)).To(Succeed())
-		var configs []client.Object
+		configs := make([]client.Object, 0, len(mutating.Items)+len(validating.Items))
 		for i := range mutating.Items {
 			configs = append(configs, &mutating.Items[i])
 		}
