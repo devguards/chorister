@@ -63,6 +63,7 @@ func TestE2E_NetworkIsolation(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("namespace %s not created: %v", authNS, err)
 			}
+			approveWays(ctx, t, appName)
 			return ctx
 		}).
 		Assess("payments can reach auth on declared port", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -165,6 +166,7 @@ func TestE2E_EgressUndeclaredFQDNBlocked(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("namespace %s not created: %v", paymentsNS, err)
 			}
+			approveWays(ctx, t, appName)
 
 			// Deploy test pod
 			applyManifest(ctx, t, cfg, "testdata/egress-fqdn-pod.yaml")
@@ -313,7 +315,7 @@ func TestE2E_CrossApplicationLink(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("a link opens when both applications declare it and closes when one side withdraws", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a link opens when both applications declare it and somebody else approved both, and closes when one side withdraws", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			patch := func(app, patch string) {
 				t.Helper()
 				out, err := exec.CommandContext(ctx, "kubectl", "patch", "choapplication", app, "-n", "cho-system",
@@ -339,6 +341,12 @@ func TestE2E_CrossApplicationLink(t *testing.T) {
 
 			patch(retailApp, `[{"op":"add","path":"/spec/links","value":[{"name":"pricing","target":"`+capitalApp+`","targetDomain":"pricing","port":8080,"consumers":["payments"]}]}]`)
 			patch(capitalApp, `[{"op":"add","path":"/spec/domains/0/supplies","value":{"services":["echo-api"],"port":8080,"consumers":[{"application":"`+retailApp+`","domain":"payments"}]}}]`)
+			// One end is not enough.
+			approveWays(ctx, t, retailApp)
+			if open, err := reachable(); err != nil || open {
+				t.Fatalf("the link is open although only %s has approved it, or it can't be tried: %v", retailApp, err)
+			}
+			approveWays(ctx, t, capitalApp)
 			if err := waitForCondition(ctx, 30*time.Second, time.Second, reachable); err != nil {
 				t.Fatalf("link did not open: %v", err)
 			}

@@ -121,6 +121,21 @@ func waitForCondition(ctx context.Context, timeout, interval time.Duration, chec
 	}
 }
 
+// approveWays lets somebody else approve what an application wants to open in production. Until then
+// it is closed. It is needed after each change that opens something. Closing needs nobody. The scenarios
+// do the same with the same code, as a user of its own.
+func approveWays(ctx context.Context, t *testing.T, appName string) {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "bash", "-c", `set -euo pipefail
+export CHORISTER="$(command -v chorister)"
+source ../scenarios/lib/kubectl.sh
+source ../scenarios/lib/chorister.sh
+open_ways cho-system "$1"`, "approveWays", appName)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("approve what %s opens: %v: %s", appName, err, out)
+	}
+}
+
 // cleanupApp deletes a ChoApplication via CLI. Best-effort; logs errors but does not fail.
 func cleanupApp(ctx context.Context, t *testing.T, appName string) {
 	t.Helper()
