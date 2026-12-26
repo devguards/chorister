@@ -1021,7 +1021,7 @@ means:
   Grafana shows them in one dashboard, "Components", for an application and a domain that one chooses: how many pods answer,
   and each metric as reported. Whoever can log in sees all domains. There is no CPU, memory or network traffic, because nobody collects it.
   A change of the list starts Alloy again. Tested in a cluster, also with a restricted domain: the collector gets the declared path and
-  nothing else on that port, and nobody else gets it. Isolating such a domain and taking `metrics` away weren't tried there.
+  nothing else on that port, and nobody else gets it. In another run the queries of that dashboard, sent through Grafana after its login, had both pods of a program with their own metric (nobody opened the page in a browser). Isolating such a domain and taking `metrics` away weren't tried there.
   The metrics stay for 30 days, or for `observability.retention.metrics`, on a volume of their own (`mimir-data`, 20 GiB of the default StorageClass),
   so they survive a restart of Mimir. With a bucket, too: they get there only every two hours. chorister never changes or deletes the volume,
   and it stays after `chorister uninstall`. The program of the pinned image, run with these settings as the same user on a root that can't be
