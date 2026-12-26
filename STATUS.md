@@ -843,7 +843,9 @@ means:
   Part 4 says the same of access: which role of whom was gone from when to when, who took it away and who gave it back, and also of the owner of a sandbox.
   chorister takes such rights away at once, also while earlier events wait for the audit log, and notes that behind them (`MembershipReplaced`, `MembershipExpired`,
   `SandboxOwnerRemoved`), once. What the membership says by then comes with `MembershipGranted` when the log has room. So a role that was taken away and given back
-  meanwhile is there, and so is an end that came while a later one waited. If chorister didn't run, nothing was gone; then part 4 says who took what back in the object (`takenBack`). (tests; not tried on a cluster)
+  meanwhile is there, and so is an end that came while a later one waited. If chorister didn't run, nothing was gone; then part 4 says who took what back in the object (`takenBack`).
+  Tried on a cluster on 2026-12-26 with a full log: a developer made viewer and developer again, an end that was moved after it had come, and a sandbox that changed hands and back. `kubectl auth can-i` said no
+  in between, and part 4 had a line for each with both times. With chorister stopped instead, only in tests. Until the log has room, `kubectl get` still shows such a membership as `Active` after its end.
   It says of each link who approved it, and which still wait. One that is in force without an approval in the log, or that somebody
   approved who had changed the application, is wrong (part 1).
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table
