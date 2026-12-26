@@ -260,11 +260,18 @@ func TestAWayOnTheWrongPortIsRefused(t *testing.T) {
 		"hot":    `service "hot", which is a ChoCache, on port 5555: that kind is supplied on port 6379 only`,
 	} {
 		app := shop(service, 5555)
-		if _, err := v.ValidateCreate(t.Context(), app); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("says %v, want %q", err, want)
-		}
-		if _, err := v.ValidateUpdate(t.Context(), shop("api", 5555), app); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("an edit says %v, want %q", err, want)
+		for how, before := range map[string]*choristerv1alpha1.ChoApplication{"new": nil, "an edit": shop("api", 5555)} {
+			warnings, err := v.ValidateCreate(t.Context(), app)
+			if before != nil {
+				warnings, err = v.ValidateUpdate(t.Context(), before, app)
+			}
+			if service == "hot" { // only in ann's sandbox, which stops nobody else
+				if i := slices.IndexFunc(warnings, func(w string) bool { return strings.Contains(w, want) }); err != nil || i < 0 || !strings.HasSuffix(warnings[i], "only a sandbox has it so far") {
+					t.Errorf("%s: warns %q (%v), want %q", how, warnings, err, want)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(strings.Join(warnings, " "), want) {
+				t.Errorf("%s: says %v, want %q", how, err, want)
+			}
 		}
 		more := app.DeepCopy()
 		more.Spec.Domains = append(more.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "more"})

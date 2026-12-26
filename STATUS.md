@@ -41,7 +41,8 @@ means:
   Another network plugin may keep them; Kubernetes doesn't promise either.
 - **The data of another domain** → a domain can supply its ChoDatabase, ChoCache or ChoQueue by name in
   `supplies.services`, like an API. The consumer names it too, with the port of that kind: 5432 (through the pooler), 6379 or 4222.
-  A `consumes` with another port than what is in production or in a sandbox has is refused. For a link there is a warning, because the other
+  A `consumes` with another port than what is in production has is refused. If only a sandbox has it so far there is a warning, because that can be anybody's
+  experiment. The name of a compute that isn't there is refused, in `consumes` and in a link, once production of the domain has computes; until then it's a warning too. For the port of a link there is a warning, because the other
   application may be about to change. It says what is there, and on which port, only if that application names this one as a consumer. What came later than the declaration is named in the request, so that nobody approves in vain.
   `supplies.port` is only for the computes, so a domain can supply an API and its database. If a compute there has another port, `Valid` says
   so, before anybody uses it. Whoever saves such a port hears it at once, also for a compute in a sandbox, and for a port next to data alone. A link between applications

@@ -334,8 +334,15 @@ var _ = Describe("ChoApplication Webhook", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).To(waits)
 
-			By("refusing a name that isn't there once a sandbox has a compute")
+			By("asking whether the name is right once a sandbox has another compute")
 			compute("early-web-sandbox-dana", "cart")
+			warnings, err = validator.ValidateCreate(ctx, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(And(ContainElement(And(ContainSubstring(`domain "web" has no ChoCompute "mail"`), ContainSubstring("Look whether the name is right"))),
+				Not(ContainElement(And(ContainSubstring("has no ChoCompute"), ContainSubstring(`"cart"`))))))
+
+			By("refusing a name that isn't there once production has a compute")
+			compute("early-web", "front")
 			warnings, err = validator.ValidateCreate(ctx, app)
 			Expect(err).To(MatchError(And(ContainSubstring(`domain "web" has no ChoCompute "mail"`), Not(ContainSubstring(`"cart"`)))))
 			Expect(warnings).To(BeEmpty())

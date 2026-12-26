@@ -254,9 +254,10 @@ func closedUntilApproved(app *choristerv1alpha1.ChoApplication) admission.Warnin
 
 // unknownComputes refuses to name a compute for a way into another domain that is neither in
 // production of its domain nor in a sandbox of it. A name that is wrong would only show when the
-// program that needs the way doesn't get in. A domain without any compute is new, and its
+// program that needs the way doesn't get in. A domain without any compute in production is new, and its
 // application may come from Git with everything in it: there it only warns, and the way stays
-// closed until production has the compute. Only names that the edit adds count.
+// closed until production has the compute. What is in a sandbox refuses nothing: it can be anybody's, and has
+// nothing to do with this edit. Only names that the edit adds count.
 func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, field.ErrorList, error) {
 	type compute struct{ domain, name string }
 	named := func(app *choristerv1alpha1.ChoApplication, found func(at *field.Path, c compute)) {
@@ -296,15 +297,17 @@ func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, bef
 	var problems field.ErrorList
 	for c, at := range added {
 		namespace := app.Name + "-" + c.domain
-		empty, found := true, false
+		production, sandboxes, found := false, false, false
 		for _, there := range list.Items {
-			if there.Namespace == namespace || strings.HasPrefix(there.Namespace, namespace+"-sandbox-") {
-				empty, found = false, found || there.Name == c.name
-			}
+			inProduction, inSandbox := there.Namespace == namespace, strings.HasPrefix(there.Namespace, namespace+"-sandbox-")
+			production, sandboxes = production || inProduction, sandboxes || inSandbox
+			found = found || (inProduction || inSandbox) && there.Name == c.name
 		}
 		switch {
 		case found:
-		case empty:
+		case !production && sandboxes:
+			warnings = append(warnings, fmt.Sprintf("domain %q has no ChoCompute %q, in production or in a sandbox, where it has others. Look whether the name is right: the way stays closed until production has a ChoCompute of that name", c.domain, c.name))
+		case !production:
 			warnings = append(warnings, fmt.Sprintf("domain %q has no ChoCompute yet: the way of %q stays closed until production has a ChoCompute of that name", c.domain, c.name))
 		default:
 			problems = append(problems, field.Invalid(at, c.name, fmt.Sprintf("domain %q has no ChoCompute %q, in production or in a sandbox: put it into a sandbox first, then name it here", c.domain, c.name)))
@@ -317,7 +320,8 @@ func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, bef
 
 // wrongPorts refuses to consume something on a port that it doesn't have, such as a ChoDatabase on another one
 // than 5432. Otherwise somebody would approve that, and then nothing would open. It can only tell for what is in
-// production or in a sandbox. For a link it only warns: the other application may be about to change. So it does
+// production. For what is only in a sandbox it warns, because that can be anybody's experiment, and production may get
+// something else of that name. For a link it only warns: the other application may be about to change. So it does
 // for supplies.port, because the program may be about to get that port.
 func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, field.ErrorList, error) {
 	if before != nil && equality.Semantic.DeepEqual(before.Spec.Domains, app.Spec.Domains) && equality.Semantic.DeepEqual(before.Spec.Links, app.Spec.Links) {
@@ -330,32 +334,37 @@ func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, 
 	if err != nil {
 		return nil, nil, err
 	}
-	databases = databases.WithSandboxes()
+	planned := databases.WithSandboxes()
 	others := &choristerv1alpha1.ChoApplicationList{}
 	if err := v.Reader.List(ctx, others, client.InNamespace(app.Namespace)); err != nil {
 		return nil, nil, err
 	}
-	wrong, ofNoUse := compiler.WrongSupplies(app, databases)
+	wrong, ofNoUse := compiler.WrongSupplies(app, planned)
 	warnings := admission.Warnings(append(wrong, ofNoUse...))
 	for _, link := range app.Spec.Links {
 		i := slices.IndexFunc(others.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == link.Target })
 		if i < 0 {
 			continue
 		}
-		if problem := compiler.WrongLinkPort(app, link, &others.Items[i], databases); problem != "" {
+		if problem := compiler.WrongLinkPort(app, link, &others.Items[i], planned); problem != "" {
 			warnings = append(warnings, fmt.Sprintf("link %q opens nothing like this, also once it is approved: %s", link.Name, problem))
 		}
 	}
-	var known []string
-	if before != nil {
-		known = compiler.WrongPorts(before, databases)
-	}
 	// What the spec alone shows to be wrong is refused for that.
-	known = append(known, validation.ValidateConsumesSupplies(app)...)
+	known := validation.ValidateConsumesSupplies(app)
+	if before != nil {
+		known = slices.Concat(known, compiler.WrongPorts(before, databases), compiler.WrongPorts(before, planned))
+	}
 	var problems field.ErrorList
-	for _, problem := range compiler.WrongPorts(app, databases) {
+	refused := compiler.WrongPorts(app, databases)
+	for _, problem := range refused {
 		if !slices.Contains(known, problem) {
 			problems = append(problems, field.Invalid(field.NewPath("spec", "domains"), nil, problem))
+		}
+	}
+	for _, problem := range compiler.WrongPorts(app, planned) {
+		if !slices.Contains(known, problem) && !slices.Contains(refused, problem) {
+			warnings = append(warnings, problem+". This is no error yet, because only a sandbox has it so far")
 		}
 	}
 	return warnings, problems, nil
