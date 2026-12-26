@@ -49,6 +49,7 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	}
 
 	vouch.Use([]byte("the key of this test, 32 bytes long"))
+	t.Cleanup(func() { vouch.Use(nil) }) // The command line has none.
 	before := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "web"}}, "", "essential")
 	before.Namespace, before.Generation = controlPlaneNamespace, 1
 	before.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{
@@ -57,6 +58,13 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	if err := opening.Seal(before, before.Status.InForce); err != nil {
 		t.Fatal(err)
 	}
+	// As in the quick start: the same administrator makes Olga an approver, and then declares the link.
+	olga := testApproverMembership("olga@example.com", "org-admin")
+	olga.Spec.Application, olga.Spec.Domain = "shop", "pay"
+	olga.Generation, olga.CreationTimestamp = 1, metav1.Now()
+	olga.Status.Audited.Generation = 1
+	olga.Annotations = map[string]string{approval.WrittenAnnotation: approval.WrittenNote(nil, olga, "kubernetes-admin")}
+
 	app := before.DeepCopy()
 	app.Generation = 2
 	app.Spec.Domains[0].Supplies = &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}
@@ -70,8 +78,6 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	for _, o := range req.Spec.Opens {
 		shows("kubectl", "Warning: waits for approval: "+o.Text)
 	}
-	olga := testApproverMembership("olga@example.com", "org-admin")
-	olga.Spec.Application, olga.Spec.Domain = "shop", "pay"
 	c := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(req).WithObjects(app, req, olga).Build()
 	state, err := approval.StateOf(t.Context(), c, app, req, time.Now())
 	if err != nil {

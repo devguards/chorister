@@ -173,7 +173,7 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 		"approved at one side only": {200, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
 			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))),
-		}, []string{"- In application stats: everything in stats/night may reach shop/data on port 8080, once shop lets it in too. The log has no request for it yet"}, []string{"| stats-night", "- In application shop"}},
+		}, []string{"- In application stats: everything in stats/night may reach shop/data on port 8080, once shop lets it in too. That is all that is supplied there, also what shop adds later. The log has no request for it yet"}, []string{"| stats-night", "- In application shop"}},
 		"less than before": {200, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(strings.Replace(webCalls, `,"computes":["cart"]`, "", 1)+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(dana, changed, appShop, "spec", spec(webCalls+","+strings.Replace(dataSells, `"ledger",`, "", 1), "")),

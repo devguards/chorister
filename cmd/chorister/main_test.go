@@ -1720,7 +1720,8 @@ func TestApprover_ReadsEveryLine(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default"},
 		Spec:       choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}}},
 	}
-	app.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"domain-admin"}}
+	app.Spec.Policy.Promotion.RequiredApprovers = 1
+	app.Spec.Policy.Promotion.AllowedRoles = []string{"domain-admin"}
 	member := &choristerv1alpha1.ChoDomainMembership{
 		ObjectMeta: metav1.ObjectMeta{Name: "ben", Namespace: "default"},
 		Spec: choristerv1alpha1.ChoDomainMembershipSpec{

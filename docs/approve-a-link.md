@@ -8,7 +8,7 @@ You declare links in the ChoApplication. You don't have to ask for the approval:
 
 - a way between two domains (`consumes` and `supplies`) or two applications (`links` and `supplies.consumers`), also to another service or port, for more programs, or for writing into a database instead of reading
 - a host that a domain may ask outside the cluster, and who may come in from the internet (`policy.network`)
-- less protection: a lower `sensitivity` or `compliance`
+- less protection: a lower `sensitivity` or `compliance`. A domain that is taken out and declared again counts as before, until its namespace is gone
 - easier approvals: fewer people, more roles, or promotions that don't wait for the scan of their images
 
 ## What needs nobody
@@ -33,7 +33,7 @@ kubectl patch choapplication shop -n cho-system --type=merge -p '{"spec": {"doma
 Kubernetes saves it, and chorister says what doesn't open yet:
 
 ```
-Warning: waits for approval: other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute
+Warning: waits for approval: other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
 Warning: waits for approval: everything in shop/web may reach api in shop/pay on port 8080
 Warning: until somebody else approves, production stays as it was. See who can: chorister requests --app shop
 ```
@@ -50,7 +50,7 @@ One person can be both. Whoever is `org-admin` in one domain counts for all doma
 
 ```
 Application "shop" wants to open in production:
-  other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute
+  other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
   everything in shop/web may reach api in shop/pay on port 8080
 Changed since the last approval by: kubernetes-admin
 Error: nothing is approved yet. If this is what should open, run it again with --confirm
@@ -88,6 +88,7 @@ Somebody with an active membership in the domain, in one of the roles in `policy
 
 - **Whoever changed the application since the last approval**, whatever they changed. If that is everybody who could approve, take the change back, wait for `kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved`, and let somebody else declare it.
 - **A service account.** It takes a person.
+- **Somebody whom the author made an approver after the change.** If the author did it before the change, the approval counts, and the request says who wrote that membership. So write the memberships before the links, or let another administrator write them. One person who sets up an application alone can't open its links.
 
 ## With Argo CD, Flux or another program that applies from Git
 
@@ -103,7 +104,7 @@ chorister sees the account of the program and not who wrote the change. So whoev
 
 chorister puts a seal on each approval and on what is in force. The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.
 
-If chorister starts without the Secret, it makes a new key. Then no old seal is good, and **every way in production closes, in all applications**. Programs go on running, but don't reach other domains or hosts outside. The audit log has `InForceRefused` for each application. chorister also doesn't know any more who changed the application, so nobody can approve yet. For each application:
+If chorister starts without the Secret, it makes a new key. Then no old seal is good, and **every way in production closes, in all applications**. Programs go on running, but don't reach other domains or hosts outside. The audit log has `InForceRefused` for each application. chorister also doesn't know any more who changed the application and who wrote the memberships, so nobody can approve yet. First delete the ChoDomainMemberships of the approvers and make them again. Then, for each application:
 
 1. Save what it declares:
 
