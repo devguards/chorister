@@ -277,10 +277,16 @@ func editsOfComponent(sandbox *choristerv1alpha1.ChoSandbox, component string, o
 		// Also if the others have too many edits, see noteMissing: the last one has no name.
 		noteEditor(change.editors, choristerv1alpha1.UnknownEditor, time.Now())
 	}
-	if last.User == auditActorUnknown {
-		noteRefused(details, obj, known.Edits, func(edits.Edit) bool { return true })
-	}
 	change.events = unseenEdits(sandbox, obj.GetNamespace(), component, list)
+	since := func(e edits.Edit) bool { return e.Generation == 0 || e.Generation > known.Generation }
+	if unseen := slices.IndexFunc(change.events, func(e audit.Event) bool { return e.Actor == auditActorUnknown }); unseen >= 0 {
+		// Only a creation is in the list without a name, see sinceRecord. Then the last event is about the edits after it.
+		noteRefused(change.events[unseen].Details, obj, known.Edits, func(e edits.Edit) bool { return e.What == edits.Creation })
+		since = func(e edits.Edit) bool { return e.What != edits.Creation }
+	}
+	if last.User == auditActorUnknown {
+		noteRefused(details, obj, known.Edits, since)
+	}
 	noteMissing(details, missing)
 	shown, err := shownSpec(obj)
 	if err != nil {
@@ -362,7 +368,11 @@ func sinceRecord(notes []edits.Edit, known choristerv1alpha1.AuditedComponent, g
 
 func noteMissing(details map[string]string, missing int64) {
 	if missing > 0 {
-		details["unknownEdits"] = fmt.Sprintf("%d more edits have no name: %s", missing, actorUnknownReason)
+		reason := actorUnknownReason
+		if details[claimedDetail] != "" {
+			reason = details[actorUnknownDetail]
+		}
+		details["unknownEdits"] = fmt.Sprintf("%d more edits have no name: %s", missing, reason)
 	} else if missing < 0 {
 		// In another cluster the webhook doesn't know what is on record, and puts many notes together.
 		details["note"] = "the numbers and fields can include earlier edits by the same person that are on record already"

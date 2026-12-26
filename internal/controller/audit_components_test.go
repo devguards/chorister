@@ -17,7 +17,9 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -251,6 +253,41 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		remove("")
 		see()
 		Expect(events()[3:]).To(Equal([]string{"SandboxComponentDeleted by unknown"}))
+	})
+
+	It("says whom notes without a good seal name, and why they don't count", func() {
+		// A version before the seals left such notes, and so does somebody who writes them while the webhooks are off.
+		written := func(obj client.Object, list ...edits.Edit) {
+			for i := range list {
+				list[i].Seq, list[i].Count, list[i].At, list[i].Seal = int64(i+1), 1, time.Now(), cmp.Or(list[i].Seal, "none")
+			}
+			data, err := json.Marshal(list)
+			Expect(err).NotTo(HaveOccurred())
+			obj.SetAnnotations(map[string]string{edits.Annotation: string(data)})
+		}
+		create("")
+		web.Spec.Image = "x:2"
+		written(web, edits.Edit{User: "mallory", What: edits.Creation, Generation: 1}, edits.Edit{User: "eve", What: edits.Spec, Generation: 2})
+		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		see()
+		Expect(events()).To(Equal([]string{"SandboxComponentCreated by unknown", "SandboxComponentChanged by unknown"}))
+		for i, who := range []string{"mallory", "eve"} {
+			Expect(log.GetEvents()[i+len(log.GetEvents())-2].Details).To(And(HaveKeyWithValue(claimedDetail, who),
+				HaveKeyWithValue(actorUnknownDetail, And(HavePrefix("there are notes about who did this, but "), ContainSubstring("seal")))))
+		}
+
+		By("several edits since then")
+		web.Spec.Image = "x:3"
+		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		web.Spec.Image = "x:4"
+		written(web, edits.Edit{User: "mallory", What: edits.Creation, Generation: 1}, edits.Edit{User: "eve", What: edits.Spec, Generation: 2},
+			edits.Edit{User: "dana", What: edits.Spec, Generation: 3}, edits.Edit{User: "finn", What: edits.Spec, Generation: 4})
+		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		later()
+		see()
+		Expect(events()[2:]).To(Equal([]string{"SandboxComponentChanged by unknown"}))
+		Expect(last()).To(HaveKeyWithValue(claimedDetail, "dana, finn"), "the others have their event")
+		Expect(last()).To(HaveKeyWithValue("unknownEdits", And(HavePrefix("1 more edits have no name: there are notes about who did this, but "), ContainSubstring("seal"))))
 	})
 
 	It("waits for the audit log on the objects, while the sandbox goes on", func() {
