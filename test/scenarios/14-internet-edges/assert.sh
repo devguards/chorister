@@ -40,6 +40,7 @@ for port in 18443 18444; do
 done
 
 kctl create -f "${SCRIPT_DIR}/fixtures/application.yaml"
+open_ways "$HOME_NS" "$APP"
 kctl create -f - <<Y
 apiVersion: discovery.k8s.io/v1
 kind: EndpointSlice
@@ -170,6 +171,7 @@ expect_edges "a path without a login closes when the application no longer allow
 kctl patch choapplication "$APP" -n "$HOME_NS" --type=json -p '[
   {"op": "replace", "path": "/spec/policy/network/ingress/allowAnonymousRoutes", "value": true},
   {"op": "add", "path": "/spec/policy/network/egress", "value": {"allowlist": [{"host": "partner.scen14-outside.svc.cluster.local", "port": 18443}, {"host": "approved.example.com", "port": 443}]}}]' >/dev/null
+open_ways "$HOME_NS" "$APP" # What was taken back needs an approval again.
 for cascade in background foreground orphan; do
   if [[ "$cascade" != background ]]; then
     network

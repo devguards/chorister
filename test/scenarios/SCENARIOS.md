@@ -66,6 +66,11 @@ that go with their application.
 Don't run 03 beside other applications in which `approver@scenario.test` is a member: it then asks for approval
 before its own membership counts.
 
+**Ways need an approval.** What an application declares opens in production only after somebody else has approved it. `open_ways <namespace> <application>`
+(`lib/chorister.sh`) waits for the request and approves it as `approver@scenario.test`, whom another administrator than the author makes `org-admin`. 04, 05, 09, 12, 14 and
+17 call it after each change that opens something. `opening_waits` only waits for the request: until the approval everything in it has to be closed.
+None of the six has run on a cluster since they do that. The numbers above are from before.
+
 Components come into production with `into_production` (`lib/chorister.sh`): through a sandbox and a promotion that
 somebody else approves. chorister does nothing with one that came another way. What else only chorister may do in
 production, such as starting a pod, the scenarios do with `chorister_kctl` (`lib/kubectl.sh`). That works for cluster
@@ -370,8 +375,10 @@ The application is `regulated`.
 - [x] **09-setup** — `retail` (`payments`, `web`) links to `pricing` of `capital`. Another team has an application
   that is also called `capital`, with a domain of its own.
 - [x] **09-no-consent** — `capital` hasn't agreed: closed, `expected-no-consent.txt`
-- [x] **09-consent** — `capital` names retail's `payments` in `supplies.consumers`: open for that domain only, `expected-consent.txt`
-- [x] **09-withdrawn** — Consent withdrawn: closed again, and a connection that was open is cut
+- [ ] **09-not-approved** — `capital` names retail's `payments` in `supplies.consumers`, so both declare the link, and nobody has approved that yet:
+  closed. Not run yet
+- [x] **09-consent** — Somebody approves it: open for that domain only, `expected-consent.txt`
+- [x] **09-withdrawn** — Consent withdrawn, which needs nobody: closed again, and a connection that was open is cut
 - [x] **09-same-name** — The other `capital` can't add the domain `pricing`: the webhook refuses it. It never gets a
   path, and deleting it leaves the real `pricing` namespace alone
 
@@ -515,7 +522,7 @@ the time, each next to one that has to work.
 - [x] **17-closes** — Closed while the log is down: an isolated domain, a withdrawn link, a removed and a shortened membership, a deleted sandbox and application, and a policy that somebody opened
 - [x] **17-waits** — Not open for a moment: a new link, a new host, a new membership, a domain that is no longer isolated, and a promotion that is approved
 - [x] **17-killed** — The controller is killed in the middle and forgets nothing
-- [x] **17-back** — The log is back: all that waited opens, each change has one event with the name of who made it, and `admin audit verify` passes
+- [x] **17-back** — The log is back: what waited only for it opens, the new link and the new host open once somebody approved them (this order is not run yet), each change has one event with the name of who made it, and `admin audit verify` passes
 
 Not covered: a Loki that loses its data, and an outage that begins while a promotion is copying.
 

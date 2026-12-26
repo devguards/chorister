@@ -12,7 +12,9 @@ Here is only what somebody would notice, the most important first. Finished line
 ## Decided, being built
 
 - [ ] **A link in production opens only after somebody else has approved it: try it on a cluster.** It is built, and tested against an API
-      server. Nobody has seen yet with real packets that a link stays closed until the approval and opens after it.
+      server. Nobody has seen yet with real packets that a link stays closed until the approval and opens after it. Scenarios
+      04, 05, 09, 12, 14 and 17 in `test/scenarios` and `test/quick-start.sh` approve their links now, and have to run. 09 and 17 also look at
+      what is declared and not approved. The tests in `test/e2e` that declare a way don't approve it yet.
 
 ## The owner decides
 

@@ -131,6 +131,61 @@ cho_grant_approver() {
     --identity "$SCENARIO_APPROVER" --role org-admin
 }
 
+# grant_approver <home namespace> <app> <domain>: as cho_grant_approver, for an application in any
+# namespace. Another administrator does it than the one who runs the scenario and declares the ways.
+grant_approver() {
+  kctl --as=granter@scenario.test --as-group=system:masters --as-group=system:authenticated apply -f - >/dev/null <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoDomainMembership
+metadata: {name: $2-$3-approver, namespace: $1}
+spec: {application: $2, domain: $3, identity: "${SCENARIO_APPROVER}", role: org-admin}
+Y
+}
+
+# opening_waits <home namespace> <app>: waits until chorister has looked at the application as it is
+# now, and prints the name of the request for what it wants to open. Fails if nothing waits for
+# approval after a minute. Until somebody approves it, that has to be closed.
+opening_waits() {
+  local home="$1" app="$2" now seen status request
+  for _ in $(seq 60); do
+    read -r now seen status < <(kctl get choapplication "$app" -n "$home" -o \
+      jsonpath='{.metadata.generation} {.status.conditions[?(@.type=="OpeningsApproved")].observedGeneration} {.status.conditions[?(@.type=="OpeningsApproved")].status}{"\n"}') || true
+    if [[ -n "$now" && "$seen" == "$now" && "$status" == False ]]; then
+      request="$(kctl get choopeningrequests -n "$home" -o jsonpath='{range .items[*]}{.metadata.name} {.spec.application} {.status.phase}{"\n"}{end}' |
+        awk -v app="$app" '$2 == app && $3 == "Pending" {print $1}')"
+      if [[ -n "$request" ]]; then
+        echo "$request"
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  echo "[FAIL] nothing that ${app} declares waits for approval" >&2
+  return 1
+}
+
+# open_ways <home namespace> <app>: somebody else approves what the application wants to open in
+# production now. Before that it is closed. Every scenario that declares a way needs this, after each
+# change that opens something. Closing needs nobody. Prints nothing. Needs kubectl.sh.
+open_ways() {
+  local home="$1" app="$2" request domain said=""
+  request="$(opening_waits "$home" "$app")" || return 1
+  # An org-admin of one domain may decide about all of the application
+  domain="$(kctl get choapplication "$app" -n "$home" -o jsonpath='{.spec.domains[0].name}')"
+  grant_approver "$home" "$app" "$domain" || return 1
+  # The membership takes a moment until it gives its rights
+  for _ in $(seq 30); do
+    if said="$(cho_as "$SCENARIO_APPROVER" approve "$request" --namespace "$home" --confirm 2>&1)"; then
+      if kctl wait choapplication "$app" -n "$home" --for=condition=OpeningsApproved --timeout=60s >/dev/null; then return 0; fi
+      break
+    fi
+    sleep 1
+  done
+  echo "[FAIL] what ${app} wants to open isn't approved with ${request}. ${said}" >&2
+  kctl get choopeningrequest "$request" -n "$home" -o jsonpath='{.status.phase}: {.status.waitsFor}{"\n"}' >&2
+  return 1
+}
+
 # into_production <home namespace> <app> <domain>: what is on stdin becomes everything that chorister
 # runs in that domain. It goes the way it goes for everybody, through a sandbox and a promotion that
 # somebody else approves, because chorister does nothing with a component that no promotion brought.
@@ -147,12 +202,8 @@ apiVersion: chorister.dev/v1alpha1
 kind: ChoSandbox
 metadata: {name: ${app}-${domain}-promoter, namespace: ${home}}
 spec: {application: ${app}, domain: ${domain}, name: promoter, owner: promoter@scenario.test}
----
-apiVersion: chorister.dev/v1alpha1
-kind: ChoDomainMembership
-metadata: {name: ${app}-${domain}-approver, namespace: ${home}}
-spec: {application: ${app}, domain: ${domain}, identity: "${SCENARIO_APPROVER}", role: org-admin}
 Y
+  grant_approver "$home" "$app" "$domain" || return 1
   wait_for_condition "$home" chosandbox "${app}-${domain}-promoter" '{.status.conditions[?(@.type=="Ready")].status}' True 60 >/dev/null || return 1
   kctl delete chocomputes,chodatabases,choqueues,chocaches,chostorages,chonetworks --all -n "$sandbox" --timeout=60s >/dev/null || return 1
   if [[ -n "$manifests" ]]; then kctl apply -n "$sandbox" -f - >/dev/null <<<"$manifests" || return 1; fi

@@ -24,6 +24,7 @@ fi
 trap 'traffic_cleanup scen05 scen05-outside "$PAY"' EXIT
 
 kctl create -f "${SCRIPT_DIR}/fixtures/application.yaml"
+open_ways scen05 scen05-shop
 wait_for_namespace "$PAY"
 traffic_pods scen05-outside
 

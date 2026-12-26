@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Scenario 04: Network Isolation and Cross-Domain Traffic — assert.sh
-# Requires: Cilium
+# Requires: Cilium, the chorister CLI
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
+source "${LIB_DIR}/chorister.sh"
 source "${LIB_DIR}/traffic.sh"
 
 HOME_NS=scen04
@@ -19,6 +20,7 @@ traffic_require_cluster "$HOME_NS" "${NAMESPACES[@]}"
 trap 'traffic_cleanup "$HOME_NS" "${NAMESPACES[@]}"' EXIT
 
 kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml"
+open_ways "$HOME_NS" "$APP"
 traffic_pods "${NAMESPACES[@]}"
 assert_contains "$(kctl create -f "${SCRIPT_DIR}/fixtures/sandbox-egress.yaml" 2>&1 || true)" \
   "only chorister changes network policies" "nobody can add a policy to a sandbox, not even a cluster administrator"

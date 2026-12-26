@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Scenario 09: Cross-Application Link — assert.sh
-# Requires: Cilium
+# Requires: Cilium, the chorister CLI
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
+source "${LIB_DIR}/chorister.sh"
 source "${LIB_DIR}/traffic.sh"
 
 HOME_NS=scen09
@@ -32,17 +33,24 @@ assert_contains "$refusal" "already belongs to ChoApplication/scen09/scen09-capi
   "an application of the same name in another namespace can't take the domain"
 traffic_pods "${NAMESPACES[@]}"
 
+# Somebody approves both, so only the consent of the other application is missing
+open_ways "$HOME_NS" scen09-retail
+open_ways "$HOME_NS" scen09-capital
 traffic_expect opening "a link stays closed until the other application agrees" "${SCRIPT_DIR}/expected-no-consent.txt" "${NAMESPACES[@]}"
 
 consent '[{"application": "scen09-retail", "domain": "payments"}]'
-traffic_expect opening "with consent the link is open, and nothing else" "${SCRIPT_DIR}/expected-consent.txt" "${NAMESPACES[@]}"
+# Now both declare it. The same pods get through further down, so closed means that chorister closes it.
+opening_waits "$HOME_NS" scen09-capital >/dev/null
+traffic_expect opening "a link that both declare stays closed until somebody else approves it" "${SCRIPT_DIR}/expected-no-consent.txt" "${NAMESPACES[@]}"
+open_ways "$HOME_NS" scen09-capital
+traffic_expect opening "with consent and approval the link is open, and nothing else" "${SCRIPT_DIR}/expected-consent.txt" "${NAMESPACES[@]}"
 
 traffic_hold link scen09-retail-payments/api scen09-capital-pricing/api
 traffic_hold control scen09-capital-pricing/db scen09-capital-pricing/api
 traffic_wait_held link control
 
 consent '[]'
-traffic_expect closing "withdrawing consent closes the link" "${SCRIPT_DIR}/expected-no-consent.txt" "${NAMESPACES[@]}"
+traffic_expect closing "withdrawing consent closes the link, and nobody has to approve that" "${SCRIPT_DIR}/expected-no-consent.txt" "${NAMESPACES[@]}"
 traffic_expect_cut control link
 
 kctl delete choapplication scen09-capital -n scen09-team --timeout=60s

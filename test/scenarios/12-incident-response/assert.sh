@@ -41,6 +41,8 @@ SERVER=$!
 
 kctl get namespace cho-system >/dev/null 2>&1 || kctl create namespace cho-system
 kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml"
+open_ways cho-system "$APP"
+open_ways cho-system scen12-bank
 kctl create -f - <<Y2
 apiVersion: discovery.k8s.io/v1
 kind: EndpointSlice

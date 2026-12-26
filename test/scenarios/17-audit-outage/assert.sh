@@ -89,6 +89,7 @@ for port in 18455 18456; do
   PIDS+=($!)
 done
 kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml" >/dev/null
+for app in "$SHOP" "$BANK" "$GONE"; do open_ways cho-system "$app"; done
 kctl create -f - >/dev/null <<Y
 apiVersion: discovery.k8s.io/v1
 kind: EndpointSlice
@@ -141,6 +142,7 @@ out iso partner
 out held partner
 # A host that isn't approved can't be promoted. So it is approved for as long as that takes.
 patch_app setup "$SHOP" '[{"op": "add", "path": "/spec/policy/network/egress/allowlist/-", "value": {"host": "partner2.scen17-outside.svc.cluster.local", "port": 18456}}]'
+open_ways cho-system "$SHOP"
 out web partner2
 patch_app setup "$SHOP" '[{"op": "remove", "path": "/spec/policy/network/egress/allowlist/1"}]'
 into_production cho-system "$GONE" shop < "${SCRIPT_DIR}/fixtures/network-gone.yaml"
@@ -315,7 +317,10 @@ assert_eq "" "$early" "nothing opened for a moment either, in $(awk -v from="$DO
 
 kctl delete ciliumnetworkpolicy "$OUTAGE" -n "$MON" >/dev/null
 OWN="own-held own-iso own-office own-out own-pay own-vault own-web"
-expect "the log is back: everything that waited is open, and what was closed stays closed" "$UP" 150 $OWN \
+expect "the log is back: what waited only for it is open, a new host and a new link wait for approval, and what was closed stays closed" "$UP" 150 $OWN \
+  held-host web-held pay-host vault-office may-kept may-new
+open_ways cho-system "$SHOP"
+expect "somebody else approved them: now they are open too" "$(now)" 60 $OWN \
   held-host web-held web-host2 web-vault pay-host vault-office may-kept may-new
 wait_for_namespace_gone "${GONE}-shop" 60 && wait_for_namespace_gone "$AL" 60 && _assert_pass "the application and the sandbox are gone" ||
   _assert_fail "the application and the sandbox are gone"
