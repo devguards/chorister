@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chorister-dev/chorister/internal/cputime"
 )
 
 func TestText(t *testing.T) {
@@ -91,6 +93,32 @@ func TestTextInTime(t *testing.T) {
 		}
 		if took := time.Since(start); took > 10*time.Second {
 			t.Errorf("%s took %s", part, took)
+		}
+	}
+}
+
+// Somebody who takes something back waits for a webhook that does this with each name. It took 10 times as long as Text,
+// because it tried the whole name with each thing that can follow.
+func TestItemInTime(t *testing.T) {
+	const next = ", hostNetwork"
+	for _, part := range []string{"token: ", "a token", "https://a,", "https://a ", "bearer ", "--token ", "password=\"", "token:", " ", "=", "-"} {
+		name := strings.Repeat(part, 256<<10/len(part)) + "https://u:hunter2@b/,token:"
+		clean, text := cputime.Took(func() { Text(name) }), cputime.Took(func() { Item(name) })
+		for range 4 { // Something else can make one of them slower.
+			clean, text = max(clean, cputime.Took(func() { Text(name) })), min(text, cputime.Took(func() { Item(name) }))
+		}
+		if text > 5*clean && text > 50*time.Millisecond {
+			t.Errorf("%q: Text takes %s, and Item %s", part, clean, text)
+		}
+		if got := Text(Item(name) + next); strings.Contains(got, "hunter2") || !strings.HasSuffix(got, next) {
+			t.Errorf("%q ends in %s", part, got[max(0, len(got)-200):])
+		}
+	}
+	// What is cut is clean before.
+	for n := longestLast - 40; n < longestLast+5; n++ {
+		name := "https://" + strings.Repeat("a", n) + ",https://u:hunter2@b/,ghp_hunter2hunter2hunter2," + strings.Repeat("https://a,", 100) + "token:"
+		if got := Text(Item(name) + next); strings.Contains(got, "hun") || !strings.HasSuffix(got, next) {
+			t.Fatalf("%d: %s", n, got[longestLast-100:])
 		}
 	}
 }

@@ -120,8 +120,9 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 		return nil, nil
 	}
 	var removed []string
+	left := domainNames(newObj)
 	for _, domain := range oldObj.Spec.Domains {
-		if !slices.ContainsFunc(newObj.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }) {
+		if !left[domain.Name] {
 			removed = append(removed, domain.Name)
 		}
 	}
@@ -129,6 +130,16 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 		return nil, err
 	}
 	return v.validate(ctx, oldObj, newObj)
+}
+
+// domainNames has the names of the domains of app. To look for each of thousands in a list would take longer than the API
+// server waits, and then nobody could take back anything.
+func domainNames(app *choristerv1alpha1.ChoApplication) map[string]bool {
+	names := make(map[string]bool, len(app.Spec.Domains))
+	for _, domain := range app.Spec.Domains {
+		names[domain.Name] = true
+	}
+	return names
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
@@ -183,8 +194,12 @@ func (v *ChoApplicationCustomValidator) newPasswords(ctx context.Context, before
 func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	var allErrs field.ErrorList
 
+	there := map[string]bool{}
+	if before != nil {
+		there = domainNames(before)
+	}
 	for i, domain := range app.Spec.Domains {
-		if before != nil && slices.ContainsFunc(before.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }) {
+		if there[domain.Name] {
 			continue
 		}
 		err := ownership.ForDomain(app, domain.Name).Verify(ctx, v.Reader)
@@ -225,34 +240,36 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 	}
 
 	saved := asSaved(ctx, before, app)
-	if request := opening.Request(saved); before == nil || opening.RequestSize(request) > opening.RequestSize(opening.Request(before)) {
-		if err := opening.TooBig(request); err != nil {
-			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec"), err.Error()))
-		}
+	waits := opening.WaitsIn(saved)
+	var waited *opening.Waiting
+	if before != nil {
+		was := opening.WaitsIn(before)
+		waited = &was
+	}
+	if err := waits.TooBig(waited); err != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec"), err.Error()))
 	}
 
 	if len(allErrs) == 0 {
-		return append(waiting, closedUntilApproved(saved)...), nil
+		return append(waiting, closedUntilApproved(saved.Name, waits)...), nil
 	}
 	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: applicationKind}, app.Name, allErrs)
 }
 
 // closedUntilApproved tells whoever saves app, with kubectl apply too, what of it doesn't open yet.
-func closedUntilApproved(app *choristerv1alpha1.ChoApplication) admission.Warnings {
+func closedUntilApproved(app string, waits opening.Waiting) admission.Warnings {
 	const most = 5 // kubectl shows them all, and an application can open a hundred things.
-	missing := opening.Missing(app)
-	if len(missing) == 0 {
+	if waits.Lines() == 0 {
 		return nil
 	}
 	warnings := make(admission.Warnings, 0, most+2)
-	for i, m := range missing {
-		if i == most {
-			warnings = append(warnings, fmt.Sprintf("and %d more", len(missing)-most))
-			break
-		}
-		warnings = append(warnings, "waits for approval: "+m.Text)
+	for _, o := range waits.First(most) {
+		warnings = append(warnings, "waits for approval: "+o.Text)
 	}
-	return append(warnings, "until somebody else approves, production stays as it was. See who can: chorister requests --app "+app.Name)
+	if more := waits.Lines() - len(warnings); more > 0 {
+		warnings = append(warnings, fmt.Sprintf("and %d more", more))
+	}
+	return append(warnings, "until somebody else approves, production stays as it was. See who can: chorister requests --app "+app)
 }
 
 // unknownComputes refuses to name a compute for a way into another domain that is neither in
@@ -344,9 +361,13 @@ func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, 
 	}
 	wrong, ofNoUse := compiler.WrongSupplies(app, planned)
 	warnings := admission.Warnings(append(wrong, ofNoUse...))
+	targets := make(map[string]int, len(others.Items))
+	for i := range others.Items {
+		targets[others.Items[i].Name] = i
+	}
 	for _, link := range app.Spec.Links {
-		i := slices.IndexFunc(others.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == link.Target })
-		if i < 0 {
+		i, there := targets[link.Target]
+		if !there {
 			continue
 		}
 		if problem := compiler.WrongLinkPort(app, link, &others.Items[i], planned); problem != "" {
@@ -358,15 +379,19 @@ func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, 
 	if before != nil {
 		known = slices.Concat(known, compiler.WrongPorts(before, databases), compiler.WrongPorts(before, planned))
 	}
+	said := make(map[string]bool, len(known))
+	for _, problem := range known {
+		said[problem] = true
+	}
 	var problems field.ErrorList
-	refused := compiler.WrongPorts(app, databases)
-	for _, problem := range refused {
-		if !slices.Contains(known, problem) {
+	for _, problem := range compiler.WrongPorts(app, databases) {
+		if !said[problem] {
 			problems = append(problems, field.Invalid(field.NewPath("spec", "domains"), nil, problem))
+			said[problem] = true
 		}
 	}
 	for _, problem := range compiler.WrongPorts(app, planned) {
-		if !slices.Contains(known, problem) && !slices.Contains(refused, problem) {
+		if !said[problem] {
 			warnings = append(warnings, problem+". This is no error yet, because only a sandbox has it so far")
 		}
 	}
@@ -378,20 +403,25 @@ func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, 
 // closed, and the condition Valid shows them, so taking back is always allowed.
 func withdraw(before, after *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
 	result := before.DeepCopy()
+	supplies := make(map[string]*choristerv1alpha1.SupplySpec, len(after.Spec.Domains))
+	for _, now := range after.Spec.Domains {
+		supplies[now.Name] = now.Supplies
+	}
 	for i := range result.Spec.Domains {
 		domain := &result.Spec.Domains[i]
-		for _, now := range after.Spec.Domains {
-			if now.Name != domain.Name || domain.Supplies == nil {
-				continue
-			}
-			if now.Supplies == nil {
-				domain.Supplies = nil
-				continue
-			}
-			domain.Supplies.Services = slices.DeleteFunc(domain.Supplies.Services, func(service string) bool {
-				return !slices.Contains(now.Supplies.Services, service)
-			})
+		now, there := supplies[domain.Name]
+		if !there || domain.Supplies == nil {
+			continue
 		}
+		if now == nil {
+			domain.Supplies = nil
+			continue
+		}
+		left := make(map[string]bool, len(now.Services))
+		for _, service := range now.Services {
+			left[service] = true
+		}
+		domain.Supplies.Services = slices.DeleteFunc(domain.Supplies.Services, func(service string) bool { return !left[service] })
 	}
 	return result
 }

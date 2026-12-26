@@ -227,28 +227,37 @@ var (
 	// The rest of a line after the name of a secret.
 	secretSetting = regexp.MustCompile(`(?im)(` + secretWord + `[\w-]*["']?[ \t]*[:= \t][ \t]*)[^\s].*$`)
 
-	// Each pattern for a text needs one of these. Most texts have none, and then nobody has to try all patterns.
-	needed = []string{"password", "passwd", "passphrase", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential", "credentials",
-		"authorization", "bearer", "://", "@", "eyj", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "private key"}
+	// What a text needs for a pattern. Most texts have none of it, and then nobody has to try the pattern.
+	words   = []string{"password", "passwd", "passphrase", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential"}
+	schemes = []string{"://"}
+	tokens  = []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox"}
+	needed  = slices.Concat(words, schemes, tokens, []string{"credentials", "authorization", "bearer", "@", "eyj", "private key"})
+	blank   = []string{" ", "\t", "\n", "\r", "\f"}
 	// What can come after an item: a word, a name in quotes, the end of a string, the next item. It is long enough for a token.
 	whatFollows       = []string{" " + strings.Repeat("a", 40), ` "a"`, `",a`, ", a", "]: a", ")"}
 	whatFollowsInJSON = []string{`",a`, `": 1, "a"`}
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
-	secrets = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`),
-		regexp.MustCompile(`(?i)(` + secretWord + `=)` + value),
-		regexp.MustCompile(`(?i)((?:^|[^\w-])--?[a-z-]*` + secretWord + `\s+)` + value),
-		regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:bearer|basic|token)\s+)?)` + value),
-		regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`),
-		regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`),
-		regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`),
+	secrets = []pattern{
+		{regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`), [][]string{words, {`"`}, {"=", ":"}}},
+		{regexp.MustCompile(`(?i)(` + secretWord + `=)` + value), [][]string{words, {"="}}},
+		{regexp.MustCompile(`(?i)((?:^|[^\w-])--?[a-z-]*` + secretWord + `\s+)` + value), [][]string{words, {"-"}, blank}},
+		{regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:bearer|basic|token)\s+)?)` + value), [][]string{{"authorization"}, {"=", ":"}}},
+		{regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`), [][]string{{"bearer"}, blank}},
+		{regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`), [][]string{{"eyj"}, {"."}}},
+		{regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`), [][]string{tokens}},
 		// Whoever writes only its first line must not hide what others wrote after it. So a key ends where
 		// something stands that no key has. Its lines can stand in quotes, each on its own.
-		regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY-----` +
-			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`),
+		{regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY-----` +
+			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`), [][]string{{"private key"}}},
 	}
 )
+
+// pattern finds a secret in texts that have, in small letters, one of each list in needs.
+type pattern struct {
+	find  *regexp.Regexp
+	needs [][]string
+}
 
 // Text takes logins and the values of parameters out of the addresses in a text, and what
 // looks like a password or a token. Doing it again changes nothing. It has to come before
@@ -278,12 +287,40 @@ func item(text string, whatFollows []string) string {
 	if !mayGoOn(clean) {
 		return clean
 	}
+	if plain(clean) != clean {
+		return Hidden
+	}
+	last := lastOf(clean)
+	if len(last) > longestLast {
+		// Nobody writes such a name but to keep somebody busy: each try takes as long as the name is.
+		last = lastOf(strings.ToValidUTF8(clean[:longestLast], "")) + Hidden
+		clean = strings.ToValidUTF8(clean[:longestLast], "") + Hidden
+	}
 	for _, end := range []string{"", `"`, `""`} {
-		if !slices.ContainsFunc(whatFollows, func(next string) bool { return plain(clean+end+next) != clean+end+next }) {
+		if !slices.ContainsFunc(whatFollows, func(next string) bool { return plain(last+end+next) != last+end+next }) {
 			return clean + end
 		}
 	}
 	return Hidden // nothing here gets there
+}
+
+// longestLast is how much of a text Item tries out with what can follow.
+const longestLast = 4 << 10
+
+// lastOf returns the last words of a text, which are all that a pattern can go on from: none has more than three with
+// blanks between them, such as "authorization: bearer ". What stands in quotes, or an address, ends there too.
+func lastOf(text string) string {
+	at := len(text)
+	for range 3 {
+		at = len(strings.TrimRight(text[:at], " \t\n\f\r\\\"=:*"))
+		for at > 0 {
+			i := strings.LastIndexAny(text[:at], " \t\n\f\r\"")
+			if at = max(i, 0); i <= 0 || text[i-1] != '\\' {
+				break // An address goes on after a blank with a backslash.
+			}
+		}
+	}
+	return text[at:]
 }
 
 // Join is strings.Join for a text that people read, or that goes into the log: each item is an Item.
@@ -344,20 +381,22 @@ func mayGoOn(text string) bool {
 // lower also has the old long s as an s, like a pattern with (?i).
 func lower(text string) string { return strings.ReplaceAll(strings.ToLower(text), "\u017f", "s") }
 
-func mayHide(text string) bool {
-	text = lower(text)
-	return slices.ContainsFunc(needed, func(part string) bool { return strings.Contains(text, part) })
-}
-
 // plain is Text for what isn't JSON.
 func plain(text string) string {
-	if !mayHide(text) {
-		return text
+	low := lower(text)
+	has := func(parts ...string) bool {
+		return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(low, part) })
 	}
-	text = address.ReplaceAllStringFunc(text, cleanAddress)
-	text = imageLogin.ReplaceAllString(text, "${1}"+Hidden+"${2}")
+	if has(schemes...) {
+		text = address.ReplaceAllStringFunc(text, cleanAddress)
+	}
+	if has("@") && has(":") && has("/") {
+		text = imageLogin.ReplaceAllString(text, "${1}"+Hidden+"${2}")
+	}
 	for _, secret := range secrets {
-		text = secret.ReplaceAllString(text, "${1}"+Hidden+"${end}")
+		if !slices.ContainsFunc(secret.needs, func(parts []string) bool { return !has(parts...) }) {
+			text = secret.find.ReplaceAllString(text, "${1}"+Hidden+"${end}")
+		}
 	}
 	return text
 }

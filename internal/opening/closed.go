@@ -1,7 +1,6 @@
 package opening
 
 import (
-	"slices"
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -13,6 +12,10 @@ import (
 type frame struct {
 	domain, before, after string
 	names                 []string
+	// who is names in one text. shared and rest come after before. Many frames can have the same long lists, so who and
+	// shared are in memory once.
+	who, shared *string
+	rest        string
 	// rule says that the names are how it was before, such as a stricter compliance, and not who gets something.
 	rule bool
 	// others tells whether somebody else still has the way of "everything".
@@ -20,6 +23,32 @@ type frame struct {
 }
 
 const namesBetween = ", "
+
+// frameKey tells which frames have the same text.
+type frameKey struct {
+	domain, before, rest, after string
+	shared, who                 *string
+}
+
+// start is what comes before the names.
+func (f frame) start() string {
+	if f.shared == nil {
+		return f.before + f.rest
+	}
+	return f.before + *f.shared + f.rest
+}
+
+func (f frame) len() int {
+	n := len(f.before) + len(f.rest) + len(*f.who) + len(f.after)
+	if f.shared != nil {
+		n += len(*f.shared)
+	}
+	return n
+}
+
+func (f frame) opening() choristerv1alpha1.Opening {
+	return choristerv1alpha1.Opening{Domain: f.domain, Text: f.start() + *f.who + f.after}
+}
 
 // firstPart cuts off what helps those who have to approve a way. It depends on what else is declared.
 func firstPart(text string) string {
@@ -29,15 +58,16 @@ func firstPart(text string) string {
 
 // closedIn returns which names of o the frame is about, and those that o has besides.
 func (f frame) closedIn(o choristerv1alpha1.Opening) (closed, open []string, found bool) {
-	names, found := strings.CutPrefix(firstPart(o.Text), firstPart(f.before))
-	if !found || f.domain != o.Domain {
+	names, found := strings.CutPrefix(firstPart(o.Text), firstPart(f.start()))
+	if !found {
 		return nil, nil, false
 	}
 	if names, found = strings.CutSuffix(names, firstPart(f.after)); !found {
 		return nil, nil, false
 	}
+	gone := setOf(f.names)
 	for name := range strings.SplitSeq(names, namesBetween) {
-		if f.rule || slices.Contains(f.names, name) {
+		if f.rule || gone[name] {
 			closed = append(closed, name)
 		} else {
 			open = append(open, name)
@@ -59,18 +89,21 @@ func ClosedSince(req *choristerv1alpha1.ChoOpeningRequestSpec, counts Content) (
 	if counts, err = Parse(redact.Text(counts.Text())); err != nil { // as wanted is
 		return nil, false, err
 	}
-	c := compare(req.Application, wanted, counts)
+	frames := map[string][]frame{}
+	for _, f := range compare(req.Application, wanted, counts, everything).frames {
+		frames[f.domain] = append(frames[f.domain], f)
+	}
 	all = true
 	for _, o := range req.Opens {
 		holds := true
-		for _, f := range c.frames {
+		for _, f := range frames[o.Domain] {
 			names, open, found := f.closedIn(o)
 			if !found {
 				continue
 			}
 			text := firstPart(o.Text)
 			if !f.rule {
-				text = firstPart(f.before) + strings.Join(names, namesBetween) + firstPart(f.after)
+				text = firstPart(f.start()) + strings.Join(names, namesBetween) + firstPart(f.after)
 			}
 			closed = append(closed, text)
 			holds = len(open) > 0

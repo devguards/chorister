@@ -19,6 +19,7 @@ package opening
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -187,6 +189,13 @@ func Restricted(name string) choristerv1alpha1.DomainSpec {
 // Note returns the annotation for after, which user makes of before. before is nil for a new
 // application. after must have the generation that it gets.
 func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
+	note, _ := TryNote(before, after, user)
+	return note
+}
+
+// TryNote is Note for a webhook: it says why nobody could store the annotation if what is kept is much too long. Somebody
+// who takes something back never hears that, because then not more is kept than before.
+func TryNote(before, after *choristerv1alpha1.ChoApplication, user string) (string, error) {
 	was, made := stand{content: Wanted(after).Rules()}, user
 	if before != nil {
 		was = standing(before, !Broken(before))
@@ -198,14 +207,19 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 	if t.Since.IsZero() {
 		t.Since = time.Now().UTC()
 	}
-	t.Kept, _ = both(after.Name, Wanted(after), was.content)
+	c := compare(after.Name, Wanted(after), was.content, onlyCounts)
+	if c.full {
+		return "", fmt.Errorf("what of %s is approved already names so many programs, each once for every way of its own, that nobody could store it. "+
+			"Let the whole domain use a way instead of many programs by name, or change fewer ways at once", redact.Item(after.Name))
+	}
+	t.Kept = c.counts
 	if !slices.Contains(t.Authors, user) {
 		t.Authors = append(t.Authors, user)
 		slices.Sort(t.Authors)
 	}
 	t.Seal = vouch.Seal(t.parts(after))
 	data, _ := json.Marshal(t) // plain values can't fail
-	return string(data)
+	return string(data), nil
 }
 
 // ChangedBy returns those of the Authors who changed app itself.

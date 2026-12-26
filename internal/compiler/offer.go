@@ -113,17 +113,24 @@ func (d Databases) offer(application string, domain *choristerv1alpha1.DomainSpe
 // another port. ResolvePaths says that too, among what changes by itself once more is there.
 func WrongPorts(app *choristerv1alpha1.ChoApplication, databases Databases) []string {
 	var problems []string
+	in, supplied, suppliers := databases.byNamespace(), suppliedBy(app), map[string]*choristerv1alpha1.DomainSpec{}
+	for i := range app.Spec.Domains {
+		if d := &app.Spec.Domains[i]; d.Supplies != nil && suppliers[d.Name] == nil {
+			suppliers[d.Name] = d
+		}
+	}
 	for _, domain := range app.Spec.Domains {
 		for _, consume := range domain.Consumes {
-			i := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == consume.Domain && d.Supplies != nil })
-			if i < 0 {
+			supplier := suppliers[consume.Domain]
+			if supplier == nil {
 				continue
 			}
+			there := in(app.Name + "-" + supplier.Name)
 			for _, service := range consume.Services {
-				if !slices.Contains(app.Spec.Domains[i].Supplies.Services, service) {
+				if !supplied[place{supplier.Name, service}] {
 					continue
 				}
-				if _, problem, otherPort := databases.offer(app.Name, &app.Spec.Domains[i], service, consume.Port); otherPort {
+				if _, problem, otherPort := there.offer(app.Name, supplier, service, consume.Port); otherPort {
 					problems = append(problems, fmt.Sprintf("domain %q consumes %q %s", domain.Name, consume.Domain, problem))
 				}
 			}
@@ -137,11 +144,13 @@ func WrongPorts(app *choristerv1alpha1.ChoApplication, databases Databases) []st
 // another one: a way to them opens, and nothing answers. Of no use is a port for data alone, because that has its
 // own: nobody gets it on that port, and consumers are told so.
 func WrongSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) (wrong, ofNoUse []string) {
+	in := databases.byNamespace()
 	for _, domain := range app.Spec.Domains {
 		if domain.Supplies == nil {
 			continue
 		}
 		namespace, port := app.Name+"-"+domain.Name, domain.Supplies.Port
+		databases := in(namespace)
 		stores := databases.stores(namespace)
 		var data []string
 		services := suppliedServices(domain.Supplies)
@@ -182,6 +191,7 @@ func WrongLinkPort(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1
 		return ""
 	}
 	domain := &target.Spec.Domains[i]
+	databases = databases.byNamespace()(target.Name + "-" + domain.Name)
 	stores := databases.stores(target.Name + "-" + domain.Name)
 	var others []string
 	for _, service := range suppliedServices(domain.Supplies) {
@@ -203,6 +213,46 @@ func WrongLinkPort(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1
 		return fmt.Sprintf("nothing answers there on port %d", link.Port)
 	}
 	return fmt.Sprintf("it uses port %d but %q supplies %s", link.Port, domain.Name, redact.Join(others, " and "))
+}
+
+// byNamespace returns a function that has what of d is in a namespace. Whoever asks for many services needs it: each
+// question to d goes through all that is in the cluster.
+func (d Databases) byNamespace() func(namespace string) Databases {
+	if d.notRead {
+		return func(string) Databases { return d }
+	}
+	none := d
+	none.List, none.Caches, none.Queues, none.Computes = nil, nil, nil, nil
+	by := map[string]*Databases{}
+	in := func(object client.Object) *Databases {
+		if by[object.GetNamespace()] == nil {
+			one := none
+			by[object.GetNamespace()] = &one
+		}
+		return by[object.GetNamespace()]
+	}
+	for i := range d.List {
+		one := in(&d.List[i])
+		one.List = append(one.List, d.List[i])
+	}
+	for i := range d.Caches {
+		one := in(&d.Caches[i])
+		one.Caches = append(one.Caches, d.Caches[i])
+	}
+	for i := range d.Queues {
+		one := in(&d.Queues[i])
+		one.Queues = append(one.Queues, d.Queues[i])
+	}
+	for i := range d.Computes {
+		one := in(&d.Computes[i])
+		one.Computes = append(one.Computes, d.Computes[i])
+	}
+	return func(namespace string) Databases {
+		if one := by[namespace]; one != nil {
+			return *one
+		}
+		return none
+	}
 }
 
 // WithSandboxes is d for somebody who asks what a name will be: what isn't in production of its domain, but in a

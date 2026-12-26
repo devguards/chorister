@@ -86,6 +86,39 @@ func (d Databases) users(application, domain string, names []string) (users, pro
 // problems, so one wrong line never closes the paths that are right. databases tells what
 // the supplied names are, and whether it is there.
 func ResolvePaths(app *choristerv1alpha1.ChoApplication, databases Databases) (paths []Path, problems []string) {
+	type key struct {
+		consumer, supplier string
+		port               int
+		kind, compute      string
+	}
+	places := map[key]int{}
+	problems = resolve(app, databases, func(path Path, services []string) {
+		at := key{path.Consumer, path.Supplier, path.Port, path.Kind, path.Compute}
+		i, there := places[at]
+		if !there {
+			i, paths = len(paths), append(paths, path)
+			places[at] = i
+		}
+		paths[i].Services = append(paths[i].Services, services...)
+	})
+	for i := range paths {
+		slices.Sort(paths[i].Services)
+		paths[i].Services = slices.Compact(paths[i].Services)
+	}
+	return paths, problems
+}
+
+// Problems returns only the problems of ResolvePaths. A webhook needs no more, and there is a path for each program that a
+// consumes names, with all services: that can be a thousand times as much as the application says.
+func Problems(app *choristerv1alpha1.ChoApplication, databases Databases) []string {
+	return resolve(app, databases, nil)
+}
+
+// resolve calls open, if it isn't nil, for each path of each consumes. It takes about as long as the application is, and
+// not the square of that: somebody who takes something back waits for it.
+func resolve(app *choristerv1alpha1.ChoApplication, databases Databases, open func(path Path, services []string)) (problems []string) {
+	in, supplied := databases.byNamespace(), suppliedBy(app)
+	said := map[string]bool{}
 	domains := make(map[string]*choristerv1alpha1.DomainSpec, len(app.Spec.Domains))
 	for i := range app.Spec.Domains {
 		name := app.Spec.Domains[i].Name
@@ -115,31 +148,61 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication, databases Databases) (p
 				continue
 			}
 
-			users, unknown := databases.users(app.Name, domain.Name, consume.Computes)
+			users, unknown := in(app.Name+"-"+domain.Name).users(app.Name, domain.Name, consume.Computes)
 			for _, problem := range unknown {
 				problems = append(problems, fmt.Sprintf("%s on port %d and %s", prefix, consume.Port, problem))
 			}
+			there, services := in(app.Name+"-"+supplier.Name), map[string][]string{}
+			var kinds []string
 			for _, service := range consume.Services {
-				switch kind, problem, _ := databases.offer(app.Name, supplier, service, consume.Port); {
+				switch kind, problem, _ := there.offer(app.Name, supplier, service, consume.Port); {
 				case !validService(service):
 					problems = append(problems, fmt.Sprintf("%s service %q, which is not a valid service name", prefix, service))
-				case !slices.Contains(supplier.Supplies.Services, service):
+				case !supplied[place{supplier.Name, service}]:
 					problems = append(problems, fmt.Sprintf("%s service %q, which %q does not supply: add %q to the supplies of %q or remove it from the consumes of %q",
 						prefix, service, consume.Domain, service, consume.Domain, domain.Name))
 				case problem != "":
 					// Several services can have the same one.
-					if problem = prefix + " " + problem; !slices.Contains(problems, problem) {
-						problems = append(problems, problem)
+					if problem = prefix + " " + problem; !said[problem] {
+						said[problem], problems = true, append(problems, problem)
 					}
 				default:
-					for _, user := range users {
-						paths = addService(paths, Path{Consumer: domain.Name, Supplier: consume.Domain, Port: consume.Port, Kind: kind, Compute: user}, service)
+					if services[kind] == nil {
+						kinds = append(kinds, kind)
 					}
+					services[kind] = append(services[kind], service)
+				}
+			}
+			for _, kind := range kinds {
+				if open == nil {
+					break
+				}
+				for _, user := range users {
+					open(Path{Consumer: domain.Name, Supplier: consume.Domain, Port: consume.Port, Kind: kind, Compute: user}, services[kind])
 				}
 			}
 		}
 	}
-	return paths, problems
+	return problems
+}
+
+// place is a service of a domain.
+type place struct{ domain, service string }
+
+// suppliedBy returns what the domains of app supply. Of two with the same name, the first counts.
+func suppliedBy(app *choristerv1alpha1.ChoApplication) map[place]bool {
+	supplied, seen := map[place]bool{}, map[string]bool{}
+	for _, domain := range app.Spec.Domains {
+		if seen[domain.Name] || domain.Supplies == nil {
+			seen[domain.Name] = true
+			continue
+		}
+		seen[domain.Name] = true
+		for _, service := range domain.Supplies.Services {
+			supplied[place{domain.Name, service}] = true
+		}
+	}
+	return supplied
 }
 
 // addService puts service into the one of paths that is like path, or adds that. Everything

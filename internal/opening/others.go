@@ -33,7 +33,9 @@ import (
 // approvers of their choice.
 
 // names returns the other applications that c has a way to or from.
-func (c Content) names() []string {
+func (c Content) names() []string { return slices.Sorted(maps.Keys(c.named())) }
+
+func (c Content) named() map[string]bool {
 	names := map[string]bool{}
 	for _, link := range c.Links {
 		names[link.Target] = true
@@ -45,44 +47,48 @@ func (c Content) names() []string {
 			}
 		}
 	}
-	return slices.Sorted(maps.Keys(names))
+	return names
 }
 
 // Names tells whether app declares a way to or from the application called other.
 func Names(app *choristerv1alpha1.ChoApplication, other string) bool {
-	return slices.Contains(Wanted(app).names(), other)
+	return Wanted(app).named()[other]
 }
 
-// Without returns c without the ways to and from the application called other.
-func (c Content) Without(other string) Content {
-	c.Links = slices.DeleteFunc(slices.Clone(c.Links), func(l choristerv1alpha1.LinkSpec) bool { return l.Target == other })
+// Without returns c without the ways to and from the other applications with these names.
+func (c Content) Without(others ...string) Content {
+	gone := setOf(others)
+	c.Links = slices.DeleteFunc(slices.Clone(c.Links), func(l choristerv1alpha1.LinkSpec) bool { return gone[l.Target] })
 	c.Domains = slices.Clone(c.Domains)
 	for i, d := range c.Domains {
 		if d.Supplies != nil {
 			supplies := d.Supplies.DeepCopy()
-			supplies.Consumers = slices.DeleteFunc(supplies.Consumers, func(s choristerv1alpha1.SupplyConsumer) bool { return s.Application == other })
+			supplies.Consumers = slices.DeleteFunc(supplies.Consumers, func(s choristerv1alpha1.SupplyConsumer) bool { return gone[s.Application] })
 			c.Domains[i].Supplies = supplies
 		}
 	}
 	c.Others = maps.Clone(c.Others)
-	delete(c.Others, other)
+	maps.DeleteFunc(c.Others, func(name, _ string) bool { return gone[name] })
 	return c
 }
 
-// approve notes that what c has about the application called name is for the one with uid.
-func (c *Content) approve(name, uid string) {
-	if !slices.Contains(c.names(), name) {
-		return
+// approve notes which application each way of c to or from another one is for, by the name and the UID of each.
+func (c *Content) approve(others map[string]string) {
+	named := c.named()
+	for name, uid := range others {
+		if !named[name] {
+			continue
+		}
+		if c.Others == nil {
+			c.Others = map[string]string{}
+		}
+		c.Others[name] = uid
 	}
-	if c.Others == nil {
-		c.Others = map[string]string{}
-	}
-	c.Others[name] = uid
 }
 
 // isFor tells whether what c has about the application called name was approved for the one with uid.
 func (c Content) isFor(name, uid string) bool {
-	return !slices.Contains(c.names(), name) || c.Others[name] == uid
+	return !c.named()[name] || c.Others[name] == uid
 }
 
 // Stranger is an application that nobody approved a link with, although one with its name is approved.
@@ -118,26 +124,30 @@ func (s stand) know(in *choristerv1alpha1.InForce) stand {
 	if in == nil {
 		return s
 	}
+	named, gone, known := s.content.named(), []string(nil), setOf(s.authors)
+	s.authors, s.others = slices.Clone(s.authors), maps.Clone(s.others)
 	for _, other := range in.Others {
-		if s.content.isFor(other.Name, other.UID) {
+		if !named[other.Name] || s.content.Others[other.Name] == other.UID {
 			continue
 		}
 		s.strangers = append(s.strangers, Stranger{other, s.content.Others[other.Name]})
-		s.content = s.content.Without(other.Name)
-		s.authors, s.others = slices.Clone(s.authors), maps.Clone(s.others)
+		gone, named[other.Name] = append(gone, other.Name), false
 		if s.others == nil {
 			s.others = map[string]string{}
 		}
 		for _, author := range other.WrittenBy {
-			if !slices.Contains(s.authors, author) {
-				s.authors, s.others[author] = append(s.authors, author), other.Name
+			if !known[author] {
+				s.authors, s.others[author], known[author] = append(s.authors, author), other.Name, true
 			}
 		}
-		slices.Sort(s.authors)
 		s.unknown = s.unknown || other.Unknown
 		if s.since.IsZero() || other.Since.Time.Before(s.since) {
 			s.since = other.Since.Time
 		}
+	}
+	if len(gone) > 0 {
+		s.content = s.content.Without(gone...)
+		slices.Sort(s.authors)
 	}
 	return s
 }

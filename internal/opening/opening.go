@@ -24,6 +24,7 @@ package opening
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -57,9 +58,11 @@ func Approved(app *choristerv1alpha1.ChoApplication) Content {
 	content := AllOf(app)
 	content.Left = counts.Left
 	if in := app.Status.InForce; in != nil {
+		others := make(map[string]string, len(in.Others))
 		for _, other := range in.Others {
-			content.approve(other.Name, other.UID)
+			others[other.Name] = other.UID
 		}
+		content.approve(others)
 	}
 	return content
 }
@@ -84,22 +87,32 @@ func (c Content) And(app string, other Content) Content {
 }
 
 // Closes returns in words what is in force of before and isn't any more once somebody makes after of it, also if they
-// declare it again later. It isn't about rules: to make one stricter closes nothing.
+// declare it again later. It isn't about rules: to make one stricter closes nothing. Of very many or very long ones, it
+// names the first, and the others by their number.
 func Closes(before, after *choristerv1alpha1.ChoApplication) (closed []string) {
-	was, _ := Counts(before)
-	kept := was.Kept(after)
+	was := compare(before.Name, Wanted(before), standing(before, !Broken(before)).content, onlyCounts).counts
+	c := compare(after.Name, Wanted(after), was, onlyCounts)
+	if c.full {
+		return nil // TryNote refuses this change, so nothing closes.
+	}
+	kept := c.counts
 	was.Policy.Compliance, was.Policy.Promotion = kept.Policy.Compliance, kept.Policy.Promotion
+	sensitivity := make(map[string]string, len(was.Domains))
+	for _, d := range slices.Concat(kept.Domains, kept.Left) {
+		sensitivity[d.Name] = d.Sensitivity
+	}
 	for i := range was.Domains {
-		for _, d := range slices.Concat(kept.Domains, kept.Left) {
-			if d.Name == was.Domains[i].Name {
-				was.Domains[i].Sensitivity = d.Sensitivity
-			}
+		if now, there := sensitivity[was.Domains[i].Name]; there {
+			was.Domains[i].Sensitivity = now
 		}
 	}
-	_, gone := both(before.Name, was, kept)
-	for _, way := range gone {
+	c = compare(before.Name, was, kept, onlyMissing)
+	for _, way := range c.first(maxTexts) {
 		text, _, _ := strings.Cut(way.Text, ". ") // What follows helps who has to approve it.
 		closed = append(closed, text)
+	}
+	if more := len(c.frames) - len(closed); more > 0 {
+		closed = append(closed, fmt.Sprintf("%d more ways", more))
 	}
 	return closed
 }
@@ -286,8 +299,12 @@ func MissingUnverified(app *choristerv1alpha1.ChoApplication) []choristerv1alpha
 // people may read it than the application, and the audit log keeps it, so no secret is in it. The
 // checksum is of all, but with the key: nobody can try out with it what is hidden.
 func Request(app *choristerv1alpha1.ChoApplication) choristerv1alpha1.ChoOpeningRequestSpec {
+	return request(app, Missing(app))
+}
+
+func request(app *choristerv1alpha1.ChoApplication, opens []choristerv1alpha1.Opening) choristerv1alpha1.ChoOpeningRequestSpec {
 	wanted := Wanted(app).Text()
-	return choristerv1alpha1.ChoOpeningRequestSpec{Application: app.Name, Opens: Missing(app), Wanted: redact.Text(wanted), Checksum: vouch.Checksum("wanted", wanted)}
+	return choristerv1alpha1.ChoOpeningRequestSpec{Application: app.Name, Opens: opens, Wanted: redact.Text(wanted), Checksum: vouch.Checksum("wanted", wanted)}
 }
 
 // IsServiceAccount tells whether user is no person.

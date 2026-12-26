@@ -1040,6 +1040,8 @@ means:
   An object can say 256 KiB, and a promotion change 256 KiB; more is refused. So is an object that would take more than 1300 KiB with what
   chorister keeps of it, such as a hash of each link. One that is too big all the same, because the webhooks were off, isn't in force, and
   deleting it works. Tested with an API server and a stand-in for Loki, not with a real Loki.
+  Somebody can take something out of an application of that size in time: both webhooks need less than a second of a processor, and no
+  longer the square of the number of domains, services or programs (13,000 domains took 7 seconds, and the API server waits 10).
 - **Who did it**: a webhook notes the authenticated user of every edit of a spec,
   isolation and deletion in the annotation `chorister.dev/edits` of the object.
   Nobody else can write that, nor the status of these objects, where chorister

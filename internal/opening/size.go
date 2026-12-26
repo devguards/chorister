@@ -57,10 +57,55 @@ func ContentTooBig(content *choristerv1alpha1.PromotionContent) error {
 
 // TooBig says why nobody could store a request, and what helps.
 func TooBig(req choristerv1alpha1.ChoOpeningRequestSpec) error {
-	size := RequestSize(req)
+	return tooBig(RequestSize(req), len(req.Opens))
+}
+
+func tooBig(size, lines int) error {
 	if size <= maxRequest {
 		return nil
 	}
 	return fmt.Errorf("somebody has to approve what this opens, and the request for that would take %s. It can have %s: it has %d lines, and each names all programs that it is about. "+
-		"Name fewer programs or services at once, and add the others when these are approved", mebibytes(size), mebibytes(maxRequest), len(req.Opens))
+		"Name fewer programs or services at once, and add the others when these are approved", mebibytes(size), mebibytes(maxRequest), lines)
+}
+
+// Waiting is what of an application waits for an approval, for a webhook. It doesn't make the whole request, which
+// can be a thousand times as long as the application.
+type Waiting struct {
+	c *comparison
+	// size is what a request for it takes, and texts is about how much of that are its lines.
+	size, texts int
+}
+
+// WaitsIn returns what of app waits.
+func WaitsIn(app *choristerv1alpha1.ChoApplication) Waiting {
+	w := Waiting{c: compare(app.Name, Wanted(app), standing(app, !Broken(app)).content, onlyMissing)}
+	for _, f := range w.c.frames {
+		w.texts += f.len() + len(f.domain) + len(`{"domain":"","text":""},`)
+	}
+	var opens []choristerv1alpha1.Opening
+	if w.texts <= maxTexts {
+		opens = w.c.openings()
+	}
+	if w.size = RequestSize(request(app, opens)); opens == nil {
+		w.size += w.texts
+	}
+	return w
+}
+
+// Lines is how many lines the request has.
+func (w Waiting) Lines() int { return len(w.c.frames) }
+
+// First returns the first of the lines, up to so many.
+func (w Waiting) First(lines int) []choristerv1alpha1.Opening {
+	c := comparison{frames: w.c.frames[:min(lines, len(w.c.frames))]}
+	return c.first(maxTexts)
+}
+
+// TooBig says why nobody could store a request for w, and what helps. If nobody could before the change either, that is
+// only a problem if it is even bigger now: whoever takes something back must not have to wait for it.
+func (w Waiting) TooBig(before *Waiting) error {
+	if before != nil && (before.c.full || !w.c.full && w.texts <= before.texts) {
+		return nil
+	}
+	return tooBig(w.size, w.Lines())
 }

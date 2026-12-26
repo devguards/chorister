@@ -398,7 +398,11 @@ func sinceApproval(req admission.Request, changed bool, generation int64, user s
 		return "", err
 	}
 	after.Generation = generation
-	return noteFor(req, opening.Note(before, after, user))
+	note, err := opening.TryNote(before, after, user)
+	if err != nil {
+		return "", err
+	}
+	return noteFor(req, note)
 }
 
 // webhooksOfOthers returns who else may have changed what somebody sent. What chorister sends itself, it
