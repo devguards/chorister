@@ -31,6 +31,8 @@ If they don't arrive for more than five minutes, the condition `ChangesSaved` is
 
 With the reason `FileMissing`, a file in between isn't there, and a restored database would end before it, without an error. That happens when the machine of the primary is lost while the bucket is away. chorister then starts a backup by itself, at most one an hour. Wait for it if you can: after that, `ChangesSaved` is `True` again.
 
+While the bucket is away, PostgreSQL keeps its changes on its volume. When that is full, the database stops, and it doesn't start again when the bucket is back, only with more room (tried). Nothing that it confirmed is lost. Give it a bigger `size` if its StorageClass lets volumes grow, or let an administrator make the volume bigger. Never delete files in `pg_wal` by hand.
+
 ## When a machine is lost for good
 
 A volume that is on the disk of a machine goes with it. If the pod of a database has no other place to run, its condition `Ready` or `Applied` names the machine. If it can come back, let it: with the same name the database runs again on its volume (tried).

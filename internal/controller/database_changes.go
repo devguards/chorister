@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/bucket"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // Between two backups, PostgreSQL writes every change into a file (a segment of 16 MB) before it confirms
@@ -55,8 +57,9 @@ const (
 
 	// archiveTimeout is how long PostgreSQL waits with a file that isn't full.
 	archiveTimeout = time.Minute
-	// archiveTimeoutText is the same as StackGres writes it. It changes every other spelling.
-	archiveTimeoutText = "1min"
+	// archiveTimeoutText is the same as StackGres writes it, and archiveTimeoutAway what it is while the bucket
+	// is away for long. StackGres changes every other spelling.
+	archiveTimeoutText, archiveTimeoutAway = "1min", "1h"
 	// changesPatience is how long a change may take to the bucket. It takes about a minute, and
 	// chorister looks once a minute.
 	changesPatience = 5 * time.Minute
@@ -78,8 +81,21 @@ const (
 func (r *ChoDatabaseReconciler) ensurePostgresConfig(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
 	return r.ensureMade(ctx, db, ofStackGres(db, sgPostgresConfigGVK, map[string]any{
 		"postgresVersion": compiler.PostgresVersion,
-		"postgresql.conf": map[string]any{"archive_timeout": archiveTimeoutText},
+		"postgresql.conf": map[string]any{"archive_timeout": archiveTimeoutOf(db)},
 	}), nil)
+}
+
+// archiveTimeoutOf returns how long PostgreSQL waits with a file that isn't full. It keeps each one on the
+// volume until it is sent, with 16 MB for however little is in it. At one a minute, the smallest volume is full after nine
+// hours without the bucket, and then the database stops and doesn't start again before it has more room (tried). So
+// when that has taken a tenth of the volume, there is one an hour: a file that can't be sent saves nothing.
+func archiveTimeoutOf(db *choristerv1alpha1.ChoDatabase) string {
+	volume := resource.MustParse(validation.DatabaseVolume(db.Spec.Size))
+	is := db.Status.Changes
+	if is != nil && is.MissingSince == nil && is.Waits != nil && time.Since(is.Waits.Since.Time) > time.Duration(volume.Value()/10/segmentSize)*archiveTimeout {
+		return archiveTimeoutAway
+	}
+	return archiveTimeoutText
 }
 
 // segmentFile is the name of a finished file: the timeline, which gets one more when another instance
@@ -166,7 +182,7 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		return say(metav1.ConditionFalse, reasonFileMissing, fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
 	}
 	if problem != "" && (isBehind || now.Sub(is.Waits.Since.Time) > changesPatience) {
-		return say(metav1.ConditionFalse, "NotSaved", fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
+		return say(metav1.ConditionFalse, "NotSaved", fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s. PostgreSQL keeps those on its volume until they are sent. A full one stops the database", until, problem))
 	}
 	return say(metav1.ConditionTrue, "Saved", fmt.Sprintf("All changes up to %s are in the bucket", until))
 }

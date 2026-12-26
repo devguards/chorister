@@ -141,6 +141,8 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(events()).To(Equal([]string{"DatabaseChangesNotSaved"}))
 		Expect(log.GetEvents()[0]).To(And(HaveField("Result", auditResultFailure), HaveField("Details", HaveKeyWithValue("database", "pay/main"))))
 
+		Expect(said.Message).To(HaveSuffix("A full one stops the database"))
+
 		By("and nothing arrives when it is back")
 		away = false
 		Expect(look(9, 600, 0).Message).To(ContainSubstring("File 3 hasn't arrived"))
@@ -241,6 +243,16 @@ var _ = Describe("The configuration of PostgreSQL", func() {
 			return config
 		}
 		Expect(ensure(&backupPlan{}).Object).NotTo(HaveKey("spec"))
+		Expect(archiveTimeoutOf(db)).To(Equal("1min"))
+		By("less often after an hour in which none arrived, because each file takes 16 MB of the volume")
+		waits := func(since time.Duration, size string) string {
+			db := db.DeepCopy()
+			db.Spec.Size = size
+			db.Status.Changes = &choristerv1alpha1.SavedChanges{Waits: &choristerv1alpha1.AwaitedChanges{Since: metav1.NewTime(time.Now().Add(-since))}}
+			return archiveTimeoutOf(db)
+		}
+		Expect([]string{waits(time.Hour, "small"), waits(65*time.Minute, "small"), waits(5*time.Hour, "medium"), waits(6*time.Hour, "medium")}).
+			To(Equal([]string{"1min", "1h", "1min", "1h"}))
 
 		with := &backupPlan{app: &choristerv1alpha1.ChoApplication{}, storage: "pay-main"}
 		config := ensure(with)

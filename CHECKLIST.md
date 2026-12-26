@@ -70,7 +70,9 @@ Here is only what somebody would notice, the most important first. Finished line
       again afterwards? The other ways to work against chorister were tried, see gap 19 in STATUS.md.
 - [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself
       does met no refusal.
-- [ ] **A bucket outside the cluster**, over https, and one that is away for long: PostgreSQL then keeps its changes on its own volume until that is full.
+- [ ] **A bucket outside the cluster**, over https, and one that is away for long: after a while there is only one file an hour (`archive_timeout`), which was tried in
+      tests only. A database that writes much still fills its volume.
+- [ ] **A database whose volume is full** says `Ready` now and then, although PostgreSQL doesn't start (seen for a minute), and nothing says that the volume is why.
 - [ ] **The list of links in the evidence**, from the log of a real cluster.
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the
       access report have to go. An application "cho" with a domain "monitoring" that is there before the ChoCluster. The dashboard in a browser.
