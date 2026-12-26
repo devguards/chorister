@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -111,6 +112,14 @@ func RestoreFolder(db *choristerv1alpha1.ChoDatabase) (bucket, folder string, er
 		return "", "", fmt.Errorf("%q isn't a backup of PostgreSQL %s, which chorister runs", db.Spec.RestoreFrom, PostgresVersion)
 	}
 	return bucket, folder, nil
+}
+
+// RestoreTimeProblem says why nobody can have db back as it was at spec.restoreTime, whatever is in the bucket, or nothing.
+func RestoreTimeProblem(db *choristerv1alpha1.ChoDatabase) string {
+	if at := db.Spec.RestoreTime; at != nil && at.After(time.Now()) {
+		return fmt.Sprintf("spec.restoreTime is in the future: %s. Name a time that is over", at.UTC().Format(time.RFC3339))
+	}
+	return ""
 }
 
 // BucketAddress is where a bucket is.

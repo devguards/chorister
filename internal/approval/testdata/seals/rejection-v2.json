@@ -1,0 +1,229 @@
+{
+ "bare": {
+  "metadata": {},
+  "spec": {
+   "application": "",
+   "domain": "",
+   "sandbox": "",
+   "requestedBy": ""
+  },
+  "status": {
+   "rejection": {
+    "rejectedBy": "",
+    "rejectedAt": null,
+    "seal": "v2:e28e10059f2d4fda65c277a231744891b88e86afcfefca3e798b88e918158fd8"
+   }
+  }
+ },
+ "filled": {
+  "kind": "TypeMeta.Kind",
+  "apiVersion": "TypeMeta.APIVersion",
+  "metadata": {
+   "name": "ObjectMeta.Name",
+   "generateName": "ObjectMeta.GenerateName",
+   "namespace": "ObjectMeta.Namespace",
+   "selfLink": "ObjectMeta.SelfLink",
+   "uid": "ObjectMeta.UID",
+   "resourceVersion": "ObjectMeta.ResourceVersion",
+   "generation": 1,
+   "creationTimestamp": "2026-03-02T12:00:00Z",
+   "deletionTimestamp": "2026-03-02T12:00:00Z",
+   "deletionGracePeriodSeconds": 1,
+   "labels": {
+    "ObjectMeta.Labels.key": "ObjectMeta.Labels"
+   },
+   "annotations": {
+    "ObjectMeta.Annotations.key": "ObjectMeta.Annotations"
+   },
+   "ownerReferences": [
+    {
+     "apiVersion": "ObjectMeta.OwnerReferences.APIVersion",
+     "kind": "ObjectMeta.OwnerReferences.Kind",
+     "name": "ObjectMeta.OwnerReferences.Name",
+     "uid": "ObjectMeta.OwnerReferences.UID",
+     "controller": true,
+     "blockOwnerDeletion": true
+    }
+   ],
+   "finalizers": [
+    "ObjectMeta.Finalizers"
+   ],
+   "managedFields": [
+    {
+     "manager": "ObjectMeta.ManagedFields.Manager",
+     "operation": "ObjectMeta.ManagedFields.Operation",
+     "apiVersion": "ObjectMeta.ManagedFields.APIVersion",
+     "time": "2026-03-02T12:00:00Z",
+     "fieldsType": "ObjectMeta.ManagedFields.FieldsType",
+     "fieldsV1": {},
+     "subresource": "ObjectMeta.ManagedFields.Subresource"
+    }
+   ]
+  },
+  "spec": {
+   "application": "Spec.Application",
+   "domain": "Spec.Domain",
+   "sandbox": "Spec.Sandbox",
+   "requestedBy": "Spec.RequestedBy",
+   "diff": "Spec.Diff",
+   "externalRef": "Spec.ExternalRef",
+   "compiledWithRevision": "Spec.CompiledWithRevision"
+  },
+  "status": {
+   "conditions": [
+    {
+     "type": "Status.Conditions.Type",
+     "status": "Status.Conditions.Status",
+     "observedGeneration": 1,
+     "lastTransitionTime": "2026-03-02T12:00:00Z",
+     "reason": "Status.Conditions.Reason",
+     "message": "Status.Conditions.Message"
+    }
+   ],
+   "audited": {
+    "revision": 1,
+    "generation": 1,
+    "edits": 1,
+    "facts": [
+     "Status.Audited.Facts"
+    ],
+    "specParts": {
+     "Status.Audited.SpecParts.key": "Status.Audited.SpecParts"
+    },
+    "specKind": "Status.Audited.SpecKind",
+    "unedited": {
+     "Status.Audited.Unedited.key": "Status.Audited.Unedited"
+    },
+    "written": {
+     "Status.Audited.Written.key": "Status.Audited.Written"
+    },
+    "repeated": {
+     "Status.Audited.Repeated.key": {
+      "times": 1,
+      "last": "2026-03-02T12:00:00Z",
+      "gone": true,
+      "seen": [
+       "Status.Audited.Repeated.Seen"
+      ],
+      "held": "Status.Audited.Repeated.Held",
+      "heldTimes": 1,
+      "seal": "Status.Audited.Repeated.Seal"
+     }
+    },
+    "pending": [
+     "Status.Audited.Pending"
+    ],
+    "pendingSeals": [
+     "Status.Audited.PendingSeals"
+    ]
+   },
+   "phase": "Status.Phase",
+   "content": {
+    "hash": "Status.Content.Hash",
+    "readAt": "2026-03-02T12:00:00.000000Z",
+    "editors": [
+     {
+      "user": "Status.Content.Editors.User",
+      "since": "2026-03-02T12:00:00.000000Z"
+     }
+    ],
+    "archives": [
+     {
+      "kind": "Status.Content.Archives.Kind",
+      "name": "Status.Content.Archives.Name",
+      "deletableAfter": "2026-03-02T12:00:00Z"
+     }
+    ],
+    "resources": [
+     {
+      "kind": "Status.Content.Resources.Kind",
+      "name": "Status.Content.Resources.Name",
+      "image": "Status.Content.Resources.Image",
+      "hash": "Status.Content.Resources.Hash"
+     }
+    ],
+    "changes": [
+     {
+      "kind": "Status.Content.Changes.Kind",
+      "name": "Status.Content.Changes.Name",
+      "replaces": "Status.Content.Changes.Replaces",
+      "archived": true,
+      "fields": [
+       {
+        "path": "Status.Content.Changes.Fields.Path",
+        "from": "Status.Content.Changes.Fields.From",
+        "to": "Status.Content.Changes.Fields.To",
+        "private": true
+       }
+      ],
+      "notShown": 1
+     }
+    ],
+    "removes": [
+     {
+      "kind": "Status.Content.Removes.Kind",
+      "name": "Status.Content.Removes.Name",
+      "image": "Status.Content.Removes.Image",
+      "hash": "Status.Content.Removes.Hash"
+     }
+    ],
+    "leaves": [
+     {
+      "component": "Status.Content.Leaves.Component",
+      "claim": "Status.Content.Leaves.Claim",
+      "deletableAfter": "2026-03-02T12:00:00Z"
+     }
+    ],
+    "startsWith": [
+     {
+      "component": "Status.Content.StartsWith.Component",
+      "claim": "Status.Content.StartsWith.Claim",
+      "uid": "Status.Content.StartsWith.UID",
+      "createdAt": "2026-03-02T12:00:00Z",
+      "dataOf": "Status.Content.StartsWith.DataOf"
+     }
+    ],
+    "restorePoints": [
+     {
+      "database": "Status.Content.RestorePoints.Database",
+      "path": "Status.Content.RestorePoints.Path",
+      "time": "2026-03-02T12:00:00Z",
+      "backup": "Status.Content.RestorePoints.Backup",
+      "completedAt": "2026-03-02T12:00:00Z"
+     }
+    ],
+    "warnings": [
+     "Status.Content.Warnings"
+    ],
+    "ways": [
+     "Status.Content.Ways"
+    ],
+    "archived": [
+     {
+      "kind": "Status.Content.Archived.Kind",
+      "name": "Status.Content.Archived.Name",
+      "deletableAfter": "2026-03-02T12:00:00Z"
+     }
+    ]
+   },
+   "approvals": [
+    {
+     "approver": "Status.Approvals.Approver",
+     "role": "Status.Approvals.Role",
+     "approvedAt": "2026-03-02T12:00:00Z",
+     "applicationGeneration": 1,
+     "remark": "Status.Approvals.Remark",
+     "seal": "Status.Approvals.Seal"
+    }
+   ],
+   "rejection": {
+    "rejectedBy": "Status.Rejection.RejectedBy",
+    "role": "Status.Rejection.Role",
+    "rejectedAt": "2026-03-02T12:00:00Z",
+    "seal": "v2:a1902819128711fb569d19b20cbb3b1aabcdf060090b03e55b94b4d0e3b79bdc"
+   },
+   "compiledWithRevision": "Status.CompiledWithRevision",
+   "targetCluster": "Status.TargetCluster"
+  }
+ }
+}

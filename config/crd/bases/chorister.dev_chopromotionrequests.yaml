@@ -552,6 +552,39 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  restorePoints:
+                    description: |-
+                      restorePoints says for each database that begins as it was at a certain time which backup is for that. A later
+                      backup changes nothing about it.
+                    items:
+                      description: RestorePoint is how a database gets back to a certain
+                        time.
+                      properties:
+                        backup:
+                          description: |-
+                            backup is the name in the bucket of the newest one that was complete by then, and completedAt since when it is. The changes
+                            from then on come after it. They are missing if chorister couldn't look into the bucket. A warning says so.
+                          type: string
+                        completedAt:
+                          format: date-time
+                          type: string
+                        database:
+                          description: database is the name of the ChoDatabase.
+                          type: string
+                        path:
+                          description: path and time are its spec.restoreFrom and
+                            spec.restoreTime.
+                          type: string
+                        time:
+                          format: date-time
+                          type: string
+                      required:
+                      - database
+                      - path
+                      - time
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
                   startsWith:
                     description: |-
                       startsWith lists the volume claims that are in production already and that a component

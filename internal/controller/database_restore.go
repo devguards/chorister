@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -98,12 +99,31 @@ func restoreProblem(db *choristerv1alpha1.ChoDatabase, bucket *choristerv1alpha1
 	case bucket.Bucket != from:
 		return fmt.Sprintf("the ChoCluster has the key of bucket %s, and not of the one in %s", bucket.Bucket, db.Spec.RestoreFrom)
 	}
-	return ""
+	return compiler.RestoreTimeProblem(db)
 }
 
-// restoredName is the name of the SGBackup that stands for the backup that db begins with.
+// restoredName is the name of the SGBackup that stands for the backup that db begins with. One for a certain time is an
+// object of its own, because it can stand for another backup in the same folder.
 func restoredName(db *choristerv1alpha1.ChoDatabase) string {
-	return sgClusterName(db) + "-from-" + path.Base(path.Dir(db.Spec.RestoreFrom))
+	name := sgClusterName(db) + "-from-" + path.Base(path.Dir(db.Spec.RestoreFrom))
+	if at := db.Spec.RestoreTime; at != nil {
+		name += "-at-" + at.UTC().Format("2006-01-02-15-04-05")
+	}
+	return name
+}
+
+// hasRestored tells whether db got the data already that its spec wants back.
+func hasRestored(db *choristerv1alpha1.ChoDatabase) bool {
+	was := db.Status.Restored
+	return was != nil && was.Path == db.Spec.RestoreFrom && was.Time.Equal(db.Spec.RestoreTime)
+}
+
+// asOf says after the path of a backup to which time db goes back, or nothing.
+func asOf(at *metav1.Time) string {
+	if at == nil {
+		return ""
+	}
+	return " as it was at " + at.UTC().Format(time.RFC3339)
 }
 
 // wouldBeEmpty begins what a restoreError says while the backup can't be read.
@@ -113,16 +133,26 @@ const wouldBeEmpty = "It isn't made, because it would begin empty and not with i
 // production and has no data yet. Only the files in the bucket have to be there: it writes the
 // SGBackup that StackGres wants to see for them.
 func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured, plan *backupPlan) error {
-	if db.Spec.RestoreFrom == "" || plan.app == nil || db.Status.Restored != nil && db.Status.Restored.Path == db.Spec.RestoreFrom {
+	if db.Spec.RestoreFrom == "" || plan.app == nil || hasRestored(db) {
 		return nil
 	}
 	problem := restoreProblem(db, plan.bucket)
 	if problem == "" {
 		problem = plan.problem
 	}
-	if there, err := lastbackup.WithData(ctx, liveReader{r.Client}, db.Namespace); err != nil {
+	there, err := lastbackup.WithData(ctx, liveReader{r.Client}, db.Namespace)
+	if err != nil {
 		return err
-	} else if slices.Contains(there, own.GetName()) {
+	}
+	hasData := slices.Contains(there, own.GetName())
+	name := "LATEST" // to wal-g, which reads the bucket
+	if db.Spec.RestoreTime != nil && problem == "" && (!hasData || db.Annotations[givesUpAnnotation] != "") {
+		point, cant, unread := plan.restorePoint(ctx, db)
+		if name, problem = point.Backup, cant; unread != nil {
+			problem = unread.Error()
+		}
+	}
+	if hasData {
 		return r.makeRoom(ctx, db, plan, problem)
 	}
 	if problem != "" {
@@ -138,7 +168,7 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": db.Namespace + "." + own.GetName(), "managedLifecycle": false})
 	backup.SetName(restoredName(db))
 	backup.Object["status"] = map[string]any{
-		"internalName":      "LATEST", // to wal-g, which reads the bucket
+		"internalName":      name,
 		"backupPath":        folder,
 		"process":           map[string]any{"status": "Completed"},
 		"backupInformation": map[string]any{"postgresVersion": compiler.PostgresVersion + "0000"},
@@ -154,7 +184,25 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("tell StackGres of the backup %s: %w", db.Spec.RestoreFrom, err)
 	}
-	return unstructured.SetNestedField(own.Object, backup.GetName(), "spec", "initialData", "restore", "fromBackup", "name")
+	from := map[string]any{"name": backup.GetName()}
+	if at := db.Spec.RestoreTime; at != nil {
+		from["pointInTimeRecovery"] = map[string]any{"restoreToTimestamp": at.UTC().Format(time.RFC3339)}
+	}
+	return unstructured.SetNestedField(own.Object, from, "spec", "initialData", "restore", "fromBackup")
+}
+
+// tookBackup returns what wal-g calls the backup that db began with for its spec.restoreTime. That was fixed when chorister made the database.
+func (r *ChoDatabaseReconciler) tookBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (string, error) {
+	if db.Spec.RestoreTime == nil {
+		return "", nil
+	}
+	took := &unstructured.Unstructured{}
+	took.SetGroupVersionKind(sgBackupGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: restoredName(db)}, took); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	name, _, _ := unstructured.NestedString(took.Object, "status", "internalName")
+	return name, nil
 }
 
 // sayRestored adds to ready, the condition of db, what became of the backup that db names, and
@@ -167,7 +215,7 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		ready.Message += ". It began empty: only production begins with the backup in spec.restoreFrom"
 		return nil
 	}
-	if db.Status.Restored == nil || db.Status.Restored.Path != db.Spec.RestoreFrom {
+	if !hasRestored(db) {
 		cluster := &unstructured.Unstructured{}
 		cluster.SetGroupVersionKind(sgClusterGVK)
 		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}, cluster); err != nil {
@@ -181,13 +229,22 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		if noNode && ready.Status != metav1.ConditionTrue {
 			return nil
 		}
+		took, err := r.tookBackup(ctx, db)
+		if err != nil {
+			return fmt.Errorf("read which backup %s took: %w", cluster.GetName(), err)
+		}
 		if ready.Status != metav1.ConditionTrue {
-			ready.Message += ". It begins with the backup " + db.Spec.RestoreFrom + ", and doesn't start if that isn't in the bucket"
+			ready.Message += ". It begins with the backup " + db.Spec.RestoreFrom + asOf(db.Spec.RestoreTime) + ", and doesn't start if that isn't in the bucket"
+			if db.Spec.RestoreTime != nil {
+				ready.Message += ". For that time it takes " + cmp.Or(took, "a backup") + ` and the changes after it. If the log of its container patroni says "recovery ended before configured recovery target was reached", ` +
+					"PostgreSQL found no change after that time, and never starts like this. Then all changes that it can read are from before that time. " +
+					"To get those, have this database archived and deleted, and promote it once more without spec.restoreTime"
+			}
 			return nil
 		}
-		db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: db.Spec.RestoreFrom, At: metav1.Now()}
+		db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: db.Spec.RestoreFrom, Time: db.Spec.RestoreTime.DeepCopy(), Backup: took, At: metav1.Now()}
 	}
-	ready.Message += ". It began with the backup " + db.Status.Restored.Path
+	ready.Message += ". It began with the backup " + db.Status.Restored.Path + asOf(db.Status.Restored.Time)
 	return nil
 }
 
@@ -292,7 +349,9 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 	if !begins {
 		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": db.Spec.RestoreFrom, "givenUp": what,
 			"request": strings.Fields(db.Annotations[givesUpAnnotation])[0]}
-		if last := db.Status.LastBackup; last != nil && last.Path == db.Spec.RestoreFrom {
+		if at := db.Spec.RestoreTime; at != nil {
+			details["asItWasAt"] = at.UTC().Format(time.RFC3339)
+		} else if last := db.Status.LastBackup; last != nil && last.Path == db.Spec.RestoreFrom {
 			details["backupOf"] = last.StartedAt.UTC().Format(time.RFC3339)
 		}
 		event := newAuditEvent(plan.app, "DatabaseBeginsAgain", auditActorController, auditResultStarted, details, string(db.UID), db.Annotations[givesUpAnnotation])
@@ -364,8 +423,12 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 		if err != nil {
 			return nil, err
 		}
-		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again with its backup of %s, and with the changes after that which reached the bucket. "+
-			"All others are given up: the database doesn't get them back, also if a disk still has them. %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
+		with := fmt.Sprintf("with its backup of %s, and with the changes after that which reached the bucket", there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339))
+		if db.Spec.RestoreTime != nil {
+			with = "from its backups" + asOf(db.Spec.RestoreTime)
+		}
+		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again %s. "+
+			"All others are given up: the database doesn't get them back, also if a disk still has them. %s", db.Name, with, what)}
 		if changes := there.Status.Changes; changes != nil {
 			one.until = fmt.Sprintf("Of ChoDatabase %s, chorister knows that all changes up to %s are in the bucket", db.Name, changes.Until.UTC().Format(time.RFC3339))
 		}
@@ -380,6 +443,17 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 	return all, nil
 }
 
+// isBrought tells whether an earlier promotion brought what db in a sandbox wants back. If the data is lost since then, it needs
+// another approval.
+func isBrought(ctx context.Context, target client.Client, namespace string, db *choristerv1alpha1.ChoDatabase, production promotionContent) (bool, error) {
+	there, ok := production.get(kindDatabase, db.Name).(*choristerv1alpha1.ChoDatabase)
+	if !ok || there.Spec.RestoreFrom != db.Spec.RestoreFrom || !there.Spec.RestoreTime.Equal(db.Spec.RestoreTime) {
+		return false, nil
+	}
+	claims, _, _, err := lostForGood(ctx, target, namespace, sgClusterName(db))
+	return len(claims) == 0, err
+}
+
 // cantRestore says why production wouldn't get the backup that a database in content names, or
 // nothing. production is what there is now in namespace.
 func (content promotionContent) cantRestore(ctx context.Context, target client.Client, namespace string, production promotionContent) (string, error) {
@@ -392,19 +466,22 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 		if !ok || db.Spec.RestoreFrom == "" {
 			continue
 		}
-		if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok && there.Spec.RestoreFrom == db.Spec.RestoreFrom {
-			claims, _, _, err := lostForGood(ctx, target, namespace, sgClusterName(db))
-			if err != nil {
-				return "", err
-			} else if len(claims) == 0 {
-				continue // An earlier promotion brought it. If its data is lost since then, it needs another approval.
-			}
+		if brought, err := isBrought(ctx, target, namespace, db, production); err != nil {
+			return "", err
+		} else if brought {
+			continue
 		}
 		bucket, err := compiler.DatabaseBucket(ctx, target)
 		if err != nil {
 			return "", err
 		}
-		if problem := restoreProblem(db, bucket); problem != "" {
+		problem := restoreProblem(db, bucket)
+		if problem == "" && db.Spec.RestoreTime != nil {
+			if _, problem, _, err = pointFor(ctx, target, bucket, db); err != nil {
+				return "", err
+			}
+		}
+		if problem != "" {
 			return "ChoDatabase/" + db.Name + " can't begin with its backup: " + problem, nil
 		}
 		withData, err := lastbackup.WithData(ctx, liveReader{target}, namespace)

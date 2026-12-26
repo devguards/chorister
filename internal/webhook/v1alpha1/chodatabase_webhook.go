@@ -96,6 +96,9 @@ func validateChoDatabase(db *choristerv1alpha1.ChoDatabase) error {
 			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "restoreFrom"), err.Error()))
 		}
 	}
+	if problem := compiler.RestoreTimeProblem(db); problem != "" {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "restoreTime"), problem))
+	}
 
 	if len(allErrs) == 0 {
 		return nil

@@ -374,12 +374,11 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 
 // listBucket returns what is in the bucket under prefix, after the one named.
 func (r *ChoDatabaseReconciler) listBucket(ctx context.Context, plan *backupPlan, prefix, after string) ([]bucket.File, error) {
-	if plan.key == nil {
-		return nil, fmt.Errorf("it has no key")
+	where, err := plan.where()
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, changesTimeout)
 	defer cancel()
-	where := bucket.Bucket{Endpoint: plan.bucket.Endpoint, Name: plan.bucket.Bucket, Region: plan.bucket.Region,
-		AccessKey: string(plan.key[backupAccessKey]), SecretKey: string(plan.key[backupSecretKey])}
 	return where.List(ctx, prefix, after)
 }

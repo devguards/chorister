@@ -1220,7 +1220,10 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	var b strings.Builder
 	safeLine(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:",
 		pr.Spec.Sandbox, pr.Spec.Application, pr.Spec.Domain, pr.Spec.RequestedBy)
-	// First what production loses, because that follows from what is missing, which nobody sees in the sandbox.
+	for _, restore := range pr.Status.Content.Restores() {
+		safeLine(&b, "  %s", restore)
+	}
+	// Then what production loses, because that follows from what is missing, which nobody sees in the sandbox.
 	for _, r := range pr.Status.Content.Removes {
 		safeLine(&b, "  removes from production: %s, which the sandbox doesn't have", r)
 	}

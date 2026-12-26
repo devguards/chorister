@@ -211,6 +211,12 @@ type PromotionContent struct {
 	// +optional
 	StartsWith []FoundClaim `json:"startsWith,omitempty"`
 
+	// restorePoints says for each database that begins as it was at a certain time which backup is for that. A later
+	// backup changes nothing about it.
+	// +listType=atomic
+	// +optional
+	RestorePoints []RestorePoint `json:"restorePoints,omitempty"`
+
 	// warnings are what else somebody who approves should know, for example that a database in
 	// production gets no backups.
 	// +listType=atomic
@@ -228,6 +234,32 @@ type PromotionContent struct {
 	// +listType=atomic
 	// +optional
 	Archived []ArchivedResource `json:"archived,omitempty"`
+}
+
+// RestorePoint is how a database gets back to a certain time.
+type RestorePoint struct {
+	// database is the name of the ChoDatabase.
+	Database string `json:"database"`
+
+	// path and time are its spec.restoreFrom and spec.restoreTime.
+	Path string      `json:"path"`
+	Time metav1.Time `json:"time"`
+
+	// backup is the name in the bucket of the newest one that was complete by then, and completedAt since when it is. The changes
+	// from then on come after it. They are missing if chorister couldn't look into the bucket. A warning says so.
+	// +optional
+	Backup string `json:"backup,omitempty"`
+	// +optional
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+}
+
+// String says it to those who decide.
+func (p RestorePoint) String() string {
+	from := "from the newest backup that was complete by then"
+	if p.Backup != "" && p.CompletedAt != nil {
+		from = fmt.Sprintf("from %s, complete since %s", p.Backup, p.CompletedAt.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("ChoDatabase/%s begins with the backup %s as it was at %s (%s)", p.Database, p.Path, p.Time.UTC().Format(time.RFC3339), from)
 }
 
 // WillArchive returns the entry of a resource in Archives, or nil.
@@ -253,7 +285,7 @@ func (c *PromotionContent) Unchanged() int { return len(c.Resources) - len(c.Cha
 func (c *PromotionContent) Details() map[string]string {
 	details := map[string]string{"contentHash": c.Hash, "resources": texts(c.Resources, ", ")}
 	for name, text := range map[string]string{
-		"restores":   c.restoresText(),
+		"restores":   strings.Join(c.Restores(), "; "),
 		"changes":    c.changesText(),
 		"archives":   texts(c.Archives, "; "),
 		"removes":    texts(c.Removes, ", "),
@@ -273,20 +305,38 @@ func (c *PromotionContent) Details() map[string]string {
 	return details
 }
 
-// RestoreFromPath is the path of spec.restoreFrom of a ChoDatabase in a FieldChange.
-const RestoreFromPath = "restoreFrom"
+// RestoreFromPath and RestoreTimePath are the paths of spec.restoreFrom and spec.restoreTime of a ChoDatabase in a FieldChange.
+const (
+	RestoreFromPath = "restoreFrom"
+	RestoreTimePath = "restoreTime"
+)
 
-// restoresText names the databases that begin with a backup, apart from the other changes, among which nobody would find them.
-func (c *PromotionContent) restoresText() string {
+// Restores names the databases that begin with a backup, apart from the other changes, among which nobody would find them.
+func (c *PromotionContent) Restores() []string {
 	var all []string
+	toTime := map[string]bool{}
+	for _, point := range c.RestorePoints {
+		all, toTime[point.Database] = append(all, point.String()), true
+	}
 	for i := range c.Changes {
+		if toTime[c.Changes[i].Name] {
+			continue
+		}
+		from, at := "", ""
 		for _, f := range c.Changes[i].Fields {
-			if c.Changes[i].Kind == "ChoDatabase" && f.Path == RestoreFromPath && f.To != "" {
-				all = append(all, "ChoDatabase/"+c.Changes[i].Name+" begins with the backup "+strings.Trim(f.To, `"`))
+			switch {
+			case c.Changes[i].Kind != "ChoDatabase" || f.To == "":
+			case f.Path == RestoreFromPath:
+				from = strings.Trim(f.To, `"`)
+			case f.Path == RestoreTimePath: // A request that fails before chorister looked for the backup.
+				at = " as it was at " + strings.Trim(f.To, `"`)
 			}
 		}
+		if from != "" {
+			all = append(all, "ChoDatabase/"+c.Changes[i].Name+" begins with the backup "+from+at)
+		}
 	}
-	return strings.Join(all, "; ")
+	return all
 }
 
 // maxChangesText is how much of the changes an event shows. The audit log cuts a longer text.

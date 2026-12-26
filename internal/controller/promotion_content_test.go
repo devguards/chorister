@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -368,14 +370,76 @@ var _ = Describe("What was approved is what runs", func() {
 			full.Labels[fmt.Sprintf("%0100d", i)] = "x"
 		}
 		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger"}, Spec: choristerv1alpha1.ChoDatabaseSpec{
-			Engine: "postgres", RestoreFrom: "s3://safe/backup"}}
+			Engine: "postgres", RestoreFrom: "s3://safe/backup", RestoreTime: &metav1.Time{Time: time.Date(2026, 12, 26, 14, 30, 0, 0, time.UTC)}}}
 		changes, err := promotionContent{{kindDatabase, db}}.changes(nil, &choristerv1alpha1.ChoPromotionRequest{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(changes[0].Fields[0].Path).To(Equal("restoreFrom"))
 		Expect(len(changes[0].Fields)).To(BeNumerically(">", 1))
 		changes, err = promotionContent{{"ChoCompute", full}, {kindDatabase, db}}.changes(nil, &choristerv1alpha1.ChoPromotionRequest{})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(changes[1].Fields).To(Equal([]choristerv1alpha1.FieldChange{{Path: "restoreFrom", To: `"s3://safe/backup"`}}))
+		Expect(changes[1].Fields).To(Equal([]choristerv1alpha1.FieldChange{{Path: "restoreFrom", To: `"s3://safe/backup"`}, {Path: "restoreTime", To: `"2026-12-26T14:30:00Z"`}}))
+		content := &choristerv1alpha1.PromotionContent{Changes: changes}
+		Expect(content.Details()["restores"]).To(Equal("ChoDatabase/ledger begins with the backup s3://safe/backup as it was at 2026-12-26T14:30:00Z"))
+	})
+
+	It("says from which backup a database goes back to a certain time, or why it can't", func() {
+		folder := "sgbackups.stackgres.io/" + app.Name + "-api/api-ledger/2026-11-25-04-24-21/16"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+			_, _ = fmt.Fprint(w, "<ListBucketResult>")
+			for _, file := range [][2]string{{"basebackups_005/base_000000010000000000000002/tar_partitions/1", "02:00:20"}, {"basebackups_005/base_000000010000000000000002" + backupNote, "02:00:30"},
+				{"wal_005/000000010000000000000002.lz4", "02:00:10"}, {"wal_005/000000010000000000000003.lz4", "14:33:00"}} {
+				if strings.HasPrefix(folder+"/"+file[0], q.URL.Query().Get("prefix")) {
+					_, _ = fmt.Fprintf(w, "<Contents><Key>%s/%s</Key><LastModified>2026-11-26T%sZ</LastModified><Size>9</Size></Contents>", folder, file[0], file[1])
+				}
+			}
+			_, _ = fmt.Fprint(w, "</ListBucketResult>")
+		}))
+		DeferCleanup(server.Close)
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small", RestoreFrom: "s3://safe/" + folder,
+				RestoreTime: &metav1.Time{Time: time.Date(2026, 11, 26, 14, 30, 0, 0, time.UTC)}}}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace()}}))).To(Succeed())
+		for _, obj := range []client.Object{db,
+			&choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: choristerv1alpha1.ChoClusterSpec{
+				DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: server.URL, CredentialsSecret: "bucket"}}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "bucket", Namespace: Namespace()}, Data: map[string][]byte{backupAccessKey: []byte("me"), backupSecretKey: []byte("x")}},
+		} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
+		}
+		settle()
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+		Expect(pr.Status.Content.Details()["restores"]).To(Equal("ChoDatabase/ledger begins with the backup s3://safe/" + folder +
+			" as it was at 2026-11-26T14:30:00Z (from base_000000010000000000000002, complete since 2026-11-26T02:00:30Z)"))
+
+		By("and nobody approves in vain")
+		db.Spec.RestoreTime = &metav1.Time{Time: time.Date(2026, 11, 26, 14, 40, 0, 0, time.UTC)}
+		Expect(k8sClient.Update(ctx, db)).To(Succeed())
+		pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: pr.Name + "-later", Namespace: ns}, Spec: pr.Spec}
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		settle()
+		Expect(failure()).To(ContainSubstring("the last changes got into the bucket at 2026-11-26T14:33:00Z"))
+	})
+
+	It("takes a time to go back to only with its zone, and only for a backup", func() {
+		made := func(at, from string) error {
+			spec := map[string]any{"application": "shop", "domain": "pay", "size": "small", "restoreTime": at}
+			if from != "" {
+				spec["restoreFrom"] = from
+			}
+			one := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+			one.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind("ChoDatabase"))
+			one.SetNamespace(app.Name + "-api")
+			one.SetName("at")
+			return k8sClient.Create(ctx, one, client.DryRunAll)
+		}
+		const from = "s3://safe/sgbackups.stackgres.io/shop-pay/pay-at/2026-11-25-04-24-21/16"
+		Expect(made("2026-11-26T15:30:00+01:00", from)).To(Succeed())
+		Expect(made("2026-11-26T14:30:00Z", from)).To(Succeed())
+		for _, unclear := range []string{"2026-11-26T14:30:00", "2026-11-26 14:30:00Z", "2026-11-26", "14:30", "2026-11-26T14:30Z"} {
+			Expect(made(unclear, from)).To(MatchError(ContainSubstring("spec.restoreTime")), unclear)
+		}
+		Expect(made("2026-11-26T14:30:00Z", "")).To(MatchError(ContainSubstring("restoreTime needs restoreFrom")))
 	})
 
 	It("removes and archives in production what the approvers saw, and nothing else", func() {

@@ -93,13 +93,14 @@ func WhyRejectionUnsealed(pr *choristerv1alpha1.ChoPromotionRequest) string {
 	return vouch.NoSeal(time.Now(), pr.Status.Rejection.Seal, rejectionParts(pr))
 }
 
+// approvalParts and rejectionParts have an empty second list for the restorePoints of the content, which are in its JSON.
 func approvalParts(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) vouch.Parts {
-	return vouch.Parts{append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10), a.Remark}, about(pr)...)}
+	return vouch.Parts{append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10), a.Remark}, about(pr)...), {}}
 }
 
 func rejectionParts(pr *choristerv1alpha1.ChoPromotionRequest) vouch.Parts {
 	r := pr.Status.Rejection
-	return vouch.Parts{append([]string{"rejection", r.RejectedBy, r.Role, r.RejectedAt.UTC().Format(time.RFC3339)}, about(pr)...)}
+	return vouch.Parts{append([]string{"rejection", r.RejectedBy, r.Role, r.RejectedAt.UTC().Format(time.RFC3339)}, about(pr)...), {}}
 }
 
 // about is what a decision is about. The UID differs for a request that somebody makes again

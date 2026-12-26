@@ -19,7 +19,7 @@ After the approval, this says from which backup, and since when it runs:
 kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
 ```
 
-It comes back as it was at the last change that reached the bucket, not at a time of your choice, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. The one exception is data that can't come back, see below.
+It comes back as it was at the last change that reached the bucket, or at an earlier time of your choice, see below, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. The one exception is data that can't come back, see below.
 
 PostgreSQL sends its changes to the bucket once a minute while there are any, so the last minute or so can be missing (tried: with three changes a second, 38 seconds of confirmed ones were gone after the machine was lost. Before chorister set that minute, it was all since the last backup). Up to when they are there for certain, chorister says, and so does the evidence. It is usually two to three minutes ago, because chorister looks once a minute and counts only what it knows from the look before:
 
@@ -36,6 +36,29 @@ If the condition `BackedUp` has the reason `BackupMissing`, somebody (or a rule 
 If the database itself is gone, an older backup may still be in the bucket behind one that has lost its data. A restore takes the latest `base_..._backup_stop_sentinel.json` in `basebackups_005`, whether or not the folder `base_...` beside it still has files in `tar_partitions`, and without those the database doesn't start (tried). Delete that file, and it begins by itself with the backup before, and all changes since (tried: all 8116 confirmed rows were there).
 
 While the bucket is away, PostgreSQL keeps its changes on its volume. When that is full, the database stops, and it doesn't start again when the bucket is back, only with more room (tried). The other way round, more room isn't enough while the bucket is away: PostgreSQL first tries to send each file that waits, for two minutes each (tried). Nothing that it confirmed is lost. `Ready` is `False` then, and has the command that shows whether the volume is full: chorister can't see that itself. Give it a bigger `size` if its StorageClass lets volumes grow, or let an administrator make the volume bigger. Never delete files in `pg_wal` by hand.
+
+## As it was at a certain time
+
+If somebody deleted rows at 14:32, the last change is of no use to you. Name a time before the mistake, beside the path and in the same way, with its time zone (`2026-12-26T14:30:00Z`, or `2026-12-26T15:30:00+01:00` for the same):
+
+```bash
+kubectl patch chodatabase main -n shop-pay-sandbox-dana --type merge -p "{\"spec\":{\"restoreFrom\":\"$path\",\"restoreTime\":\"2026-12-26T14:30:00Z\"}}"
+chorister promote --app shop --domain pay --sandbox dana
+```
+
+chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. This wasn't tried on a cluster yet, only with PostgreSQL 16 alone.
+
+This is **only for a database that has no data in production**, like every restore. chorister doesn't put it over one that runs, and doesn't make a second one beside it: the restored one has the user and the name of the old one. A sandbox doesn't help, because it always begins empty and never gets data of production. So chorister has no quick way to get a few rows back into a database that runs: that one has to be archived first, and deleted when its time in the archive is over, at least 30 days.
+
+The promotion is refused, with the times, if
+
+- the time is in the future.
+- no backup was complete by then. PostgreSQL would begin with what was there at the end of the backup, later changes too, and wouldn't say so (tried).
+- the last changes got into the bucket before that time, or a file with changes before it is missing. PostgreSQL wouldn't start (tried). In the first case take `restoreTime` out: the database then begins with everything there is.
+
+One case is left that chorister can't see beforehand: the last file arrived after your time, but the last change in it was before. PostgreSQL then doesn't start either (tried), and the log of the container `patroni` says `recovery ended before configured recovery target was reached`. `Ready` of the database says what that means. It can't happen if the mistake itself reached the bucket, because that is a later change. So name a time just before the mistake, and not one after it.
+
+The times are those at which files got into the bucket. If somebody copied them into another bucket, they are all new, and chorister finds no backup for an earlier time.
 
 ## When a machine is lost for good
 

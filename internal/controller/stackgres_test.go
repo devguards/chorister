@@ -1333,6 +1333,230 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("but not without a bucket", "names no bucket", nil),
 		)
 
+		Describe("as it was at a certain time", func() {
+			const folder = "sgbackups.stackgres.io/bank-pay/pay-main/2026-12-25-04-24-21/16"
+			clock := func(text string) time.Time {
+				GinkgoHelper()
+				at, err := time.Parse(time.RFC3339, text)
+				Expect(err).NotTo(HaveOccurred())
+				return at
+			}
+			var (
+				files map[string]string // when each got into the bucket
+				away  bool
+				real  *choristerv1alpha1.ChoCluster
+				key   client.Object
+			)
+			backup := func(first, at string) {
+				name := folder + "/basebackups_005/base_0000000100000000000000" + first
+				files[name+"/tar_partitions/part_001.tar.lz4"], files[name+backupNote] = at, at
+			}
+			changed := func(name, at string) { files[folder+"/wal_005/"+name+".lz4"] = at }
+			BeforeEach(func() {
+				away, files = false, map[string]string{}
+				backup("02", "2026-11-25T02:00:30Z")
+				backup("04", "2026-11-26T02:00:30.500Z") // The rows are deleted between that one and the next.
+				backup("07", "2026-11-27T02:00:30Z")
+				for name, at := range map[string]string{"02": "2026-11-25T02:00:20Z", "03": "2026-11-25T12:00:00Z", "04": "2026-11-26T02:00:20Z",
+					"05": "2026-11-26T14:29:10Z", "06": "2026-11-26T14:33:00Z", "07": "2026-11-27T02:00:20Z", "08": "2026-11-27T08:00:00Z"} {
+					changed("0000000100000000000000"+name, at)
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+					if away {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					_, _ = fmt.Fprint(w, "<ListBucketResult>")
+					for _, name := range slices.Sorted(maps.Keys(files)) {
+						if strings.HasPrefix(name, q.URL.Query().Get("prefix")) && name > q.URL.Query().Get("start-after") {
+							_, _ = fmt.Fprintf(w, "<Contents><Key>%s</Key><LastModified>%s</LastModified><Size>9</Size></Contents>", name, files[name])
+						}
+					}
+					_, _ = fmt.Fprint(w, "</ListBucketResult>")
+				}))
+				DeferCleanup(server.Close)
+				real = bucket.DeepCopy()
+				real.Spec.DatabaseBackups.Endpoint = server.URL
+				key = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
+					Data: map[string][]byte{backupAccessKey: []byte("me"), backupSecretKey: []byte("x")}}
+			})
+			goesTo := func(at string) func(*choristerv1alpha1.ChoDatabase) {
+				return func(db *choristerv1alpha1.ChoDatabase) { db.Spec.RestoreTime = &metav1.Time{Time: clock(at)} }
+			}
+			opened := func() *backupPlan {
+				return &backupPlan{app: plan.app, bucket: real.Spec.DatabaseBackups, storage: "pay-main",
+					key: map[string][]byte{backupAccessKey: []byte("me"), backupSecretKey: []byte("x")}}
+			}
+			ready := says
+			// took is what wal-g calls the backup, and the time that StackGres gives PostgreSQL.
+			took := func(c client.Client) (string, string) {
+				GinkgoHelper()
+				cluster, sgBackup := &unstructured.Unstructured{}, &unstructured.Unstructured{}
+				cluster.SetGroupVersionKind(sgClusterGVK)
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"}, cluster)).To(Succeed())
+				at, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "pointInTimeRecovery", "restoreToTimestamp")
+				sgBackup.SetGroupVersionKind(sgBackupGVK)
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: beginsWith(c)}, sgBackup)).To(Succeed())
+				name, _, _ := unstructured.NestedString(sgBackup.Object, "status", "internalName")
+				return name, at
+			}
+			// asks is what a request for that time gets: what it says to those who decide, and why it fails.
+			asks := func(at string, production promotionContent, more ...client.Object) (*choristerv1alpha1.PromotionContent, string) {
+				GinkgoHelper()
+				namespace, db := databaseAtWork()
+				db.Spec.RestoreFrom = of
+				goesTo(at)(db)
+				writes := 0
+				c := withStackGres(&writes, append(more, namespace, real.DeepCopy(), key)...)
+				content, says := promotionContent{{kindDatabase, db}}, &choristerv1alpha1.PromotionContent{}
+				var err error
+				says.RestorePoints, says.Warnings, err = content.restorePoints(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				problem, err := content.cantRestore(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				return says, problem
+			}
+
+			It("with the newest backup that was complete by then, though there is a later one", func() {
+				says, problem := asks("2026-11-26T15:30:00+01:00", nil)
+				Expect(problem).To(BeEmpty())
+				Expect(says.Warnings).To(BeEmpty())
+				Expect(says.Restores()).To(Equal([]string{"ChoDatabase/main begins with the backup " + of + " as it was at 2026-11-26T14:30:00Z " +
+					"(from base_000000010000000000000004, complete since 2026-11-26T02:00:30Z)"}))
+
+				c, db, err := begin(opened(), goesTo("2026-11-26T15:30:00+01:00"))
+				Expect(err).NotTo(HaveOccurred())
+				name, at := took(c)
+				Expect([]string{name, at}).To(Equal([]string{"base_000000010000000000000004", "2026-11-26T14:30:00Z"}))
+
+				waits := ready(c, db, opened(), metav1.ConditionFalse).Message
+				Expect(waits).To(And(ContainSubstring("as it was at 2026-11-26T14:30:00Z"), ContainSubstring("it takes base_000000010000000000000004"),
+					ContainSubstring("recovery ended before configured recovery target was reached"), ContainSubstring("without spec.restoreTime")))
+				Expect(db.Status.Restored).To(BeNil())
+				Expect(ready(c, db, opened()).Message).To(Equal("Runs. It began with the backup " + of + " as it was at 2026-11-26T14:30:00Z"))
+				Expect(db.Status.Restored).To(And(HaveField("Backup", "base_000000010000000000000004"), HaveField("Time.Time", BeTemporally("==", clock("2026-11-26T14:30:00Z")))))
+
+				By("and nothing that gets into the bucket later changes that")
+				backup("05", "2026-11-26T14:29:50Z")
+				r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", opened())).To(Succeed())
+				name, _ = took(c)
+				Expect(name).To(Equal("base_000000010000000000000004"))
+			})
+
+			DescribeTable("but not at a time that nobody can get to", func(at, why string, change func()) {
+				change()
+				_, problem := asks(at, nil)
+				Expect(problem).To(And(HavePrefix("ChoDatabase/main can't begin with its backup: "), ContainSubstring(why)))
+				c, _, err := begin(opened(), goesTo(at))
+				Expect(err).To(And(BeAssignableToTypeOf(restoreError("")), MatchError(ContainSubstring(why))))
+				clusters := &unstructured.UnstructuredList{}
+				clusters.SetGroupVersionKind(sgClusterGVK)
+				Expect(c.List(ctx, clusters)).To(Succeed())
+				Expect(clusters.Items).To(BeEmpty(), "it would be empty, or have later changes")
+			},
+				Entry("because it is in the future", "2999-01-01T00:00:00Z", "spec.restoreTime is in the future", func() {}),
+				Entry("because no backup was complete by then", "2026-11-25T02:00:29Z", "no backup in "+of+" was complete by 2026-11-25T02:00:29Z, which spec.restoreTime names. The first one was at 2026-11-25T02:00:31Z", func() {}),
+				Entry("because it is after the last change in the bucket", "2026-11-27T08:00:01Z",
+					"the last changes got into the bucket at 2026-11-27T08:00:00Z, and spec.restoreTime names a later time: 2026-11-27T08:00:01Z. Take spec.restoreTime out", func() {}),
+				Entry("because a file before it is missing", "2026-11-26T14:30:00Z", "file 5 with changes is missing in the bucket, and what comes before it got there by 2026-11-26T02:00:30Z",
+					func() { delete(files, folder+"/wal_005/000000010000000000000005.lz4") }),
+				Entry("because there is only the note of a backup", "2026-11-26T14:30:00Z", "there is no complete backup in "+of,
+					func() {
+						maps.DeleteFunc(files, func(name, _ string) bool { return strings.Contains(name, "tar_partitions") })
+					}),
+			)
+
+			It("with the backup before one that has lost its data", func() {
+				delete(files, folder+"/basebackups_005/base_000000010000000000000004/tar_partitions/part_001.tar.lz4")
+				says, problem := asks("2026-11-26T14:30:00Z", nil)
+				Expect(problem).To(BeEmpty())
+				Expect(says.RestorePoints).To(ConsistOf(HaveField("Backup", "base_000000010000000000000002")))
+			})
+
+			It("also when another instance took over in between", func() {
+				delete(files, folder+"/wal_005/000000010000000000000005.lz4")
+				changed("00000002.history", "2026-11-26T14:20:00Z")
+				changed("000000020000000000000005", "2026-11-26T14:29:10Z")
+				changed("000000020000000000000006", "2026-11-26T14:33:00Z")
+				_, problem := asks("2026-11-26T14:30:00Z", nil)
+				Expect(problem).To(BeEmpty())
+			})
+
+			It("which those who decide see also while the bucket is away, and it isn't made before that is back", func() {
+				away = true
+				says, problem := asks("2026-11-26T14:30:00Z", nil)
+				Expect(problem).To(BeEmpty())
+				Expect(says.Restores()).To(ConsistOf(And(ContainSubstring("as it was at 2026-11-26T14:30:00Z"), ContainSubstring("the newest backup that was complete by then"))))
+				Expect(says.Warnings).To(ConsistOf(And(HavePrefix("Nobody knows yet whether ChoDatabase main can go back to 2026-11-26T14:30:00Z"), ContainSubstring("503"))))
+				_, _, err := begin(opened(), goesTo("2026-11-26T14:30:00Z"))
+				Expect(err).To(And(BeAssignableToTypeOf(restoreError("")), MatchError(ContainSubstring("503"))))
+			})
+
+			It("but never over the data of one that runs, also if that began with the same backup", func() {
+				there := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"}, Spec: choristerv1alpha1.ChoDatabaseSpec{RestoreFrom: of}}
+				_, problem := asks("2026-11-26T14:30:00Z", promotionContent{{kindDatabase, there}}, claim.DeepCopy())
+				Expect(problem).To(ContainSubstring("has data in production, and a backup is never put over that"))
+				goesTo("2026-11-26T14:30:00Z")(there)
+				says, problem := asks("2026-11-26T15:30:00+01:00", promotionContent{{kindDatabase, there}}, claim.DeepCopy())
+				Expect(problem).To(BeEmpty(), "an earlier promotion brought it")
+				Expect(says.Restores()).To(BeEmpty())
+
+				c, db, err := begin(opened(), func(db *choristerv1alpha1.ChoDatabase) { // Its spec got a time past the promotion.
+					goesTo("2026-11-26T14:30:00Z")(db)
+					db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: of}
+				}, claim.DeepCopy())
+				Expect(err).NotTo(HaveOccurred())
+				Expect(ready(c, db, opened())).To(HaveField("Reason", "NotRestored"), "it has what was at the last change")
+			})
+
+			It("again, when its data can't come back, and deletes nothing for a time that can't be had", func() {
+				namespace, db := databaseAtWork()
+				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}
+				db.Spec.RestoreFrom, db.UID = of, "d"
+				db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: of, StartedAt: metav1.NewTime(clock("2026-11-27T02:00:00Z"))}
+				gone, volume := claim.DeepCopy(), &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv"}}
+				gone.UID, gone.Spec.VolumeName, gone.Status.Phase = "u1", "pv", corev1.ClaimBound
+				volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+				volume.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"m2"}}}}}}}
+				its := ofStackGres(db, sgClusterGVK, map[string]any{})
+				its.SetUID("c1")
+				writes, log := 0, audit.NewMemoryLogger()
+				c := withStackGres(&writes, namespace, db, app, gone, volume, real, key, its,
+					&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "m1", Labels: map[string]string{corev1.LabelHostname: "m1"}}})
+
+				wanted := db.DeepCopy()
+				goesTo("2026-11-26T14:30:00Z")(wanted)
+				content, production := promotionContent{{kindDatabase, wanted}}, promotionContent{{kindDatabase, db}}
+				problem, err := content.cantRestore(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(problem).To(BeEmpty())
+				gives, err := content.givesUp(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(gives["main"].says).To(HavePrefix("ChoDatabase main begins again from its backups as it was at 2026-11-26T14:30:00Z. All others are given up"))
+
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+				Expect(c.Update(ctx, db)).To(Succeed())
+				r, work := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}, opened()
+				work.app = app
+				goesTo("2026-11-28T00:00:00Z")(db)
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", work)).To(Succeed())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(its), its)).To(Succeed(), "nothing brings it back")
+				Expect(log.GetEvents()).To(BeEmpty())
+				goesTo("2026-11-26T14:30:00Z")(db)
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", work)).To(MatchError(ContainSubstring("begins again with its backup")))
+				Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(its), its))).To(BeTrue())
+				Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("asItWasAt", "2026-11-26T14:30:00Z"), Not(HaveKey("backupOf"))))))
+			})
+
+			It("in production only", func() {
+				c, db, err := begin(&backupPlan{}, goesTo("2026-11-26T14:30:00Z"))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(beginsWith(c)).To(BeEmpty())
+				Expect(ready(c, db, &backupPlan{}).Message).To(ContainSubstring("It began empty"))
+			})
+		})
+
 		Describe("again, in place of data that can't come back", func() {
 			made := metav1.NewTime(time.Date(2026, 12, 25, 21, 40, 0, 0, time.UTC))
 			node := func(name string) client.Object {

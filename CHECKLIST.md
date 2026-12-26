@@ -45,8 +45,8 @@ Here is only what somebody would notice, the most important first. Finished line
       if every node has a complete result of the last two weeks and nothing failed; Fail only for a check that saw something (`actual_value`).
       Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
 - [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
-- [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
-      a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
+- [ ] **A backup is restored only into an empty place.** Whoever deleted rows by mistake in a database that runs needs it as it was before that, beside
+      the one that runs. After a wrong path in `spec.restoreFrom`, after a `spec.restoreTime` with no later change in the bucket, or when
       the volume was lost and another one has its name, the database has to be archived and deleted before the next try. The same goes for one that somebody
       deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
       the whole time in the archive.

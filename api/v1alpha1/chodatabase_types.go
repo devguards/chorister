@@ -22,6 +22,7 @@ import (
 )
 
 // ChoDatabaseSpec defines the desired state of ChoDatabase.
+// +kubebuilder:validation:XValidation:rule="!has(self.restoreTime) || has(self.restoreFrom)",message="restoreTime needs restoreFrom, which says where the backups are"
 type ChoDatabaseSpec struct {
 	// application is the parent application name.
 	Application string `json:"application"`
@@ -57,6 +58,12 @@ type ChoDatabaseSpec struct {
 	// +kubebuilder:validation:MaxLength=300
 	// +optional
 	RestoreFrom string `json:"restoreFrom,omitempty"`
+
+	// restoreTime has the database in restoreFrom come back as it was at this time, and not at its last change, for example
+	// 2026-12-26T14:30:00Z or 2026-12-26T15:30:00+01:00. chorister takes the newest backup that was complete by then, and
+	// the changes after it. It takes no time that the files in the bucket can't lead to.
+	// +optional
+	RestoreTime *metav1.Time `json:"restoreTime,omitempty"`
 }
 
 // DatabaseBackup is a complete backup of a database.
@@ -122,6 +129,14 @@ type AwaitedChanges struct {
 type RestoredBackup struct {
 	// path is where it lies, as in spec.restoreFrom.
 	Path string `json:"path"`
+
+	// time is spec.restoreTime, if there was one: what changed later isn't in the database.
+	// +optional
+	Time *metav1.Time `json:"time,omitempty"`
+
+	// backup is the name in the bucket of the one that chorister took for that time. Without a time it is the newest one there.
+	// +optional
+	Backup string `json:"backup,omitempty"`
 
 	// at is when the database could be used with what was in it.
 	At metav1.Time `json:"at"`

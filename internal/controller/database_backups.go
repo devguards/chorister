@@ -146,16 +146,8 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 	}
 
 	name := sgClusterName(db)
-	from, key := &corev1.Secret{}, client.ObjectKey{Namespace: Namespace(), Name: plan.bucket.CredentialsSecret}
-	if err := r.Get(ctx, key, from); client.IgnoreNotFound(err) != nil {
+	if err := plan.readKey(ctx, r.Client); err != nil {
 		return nil, err
-	}
-	credentials := map[string][]byte{}
-	for _, field := range []string{backupAccessKey, backupSecretKey} {
-		if credentials[field] = from.Data[field]; len(credentials[field]) == 0 {
-			plan.problem = fmt.Sprintf("Secret %s/%s, which the ChoCluster names for the bucket, has no %s", key.Namespace, key.Name, field)
-			break
-		}
 	}
 	if plan.problem != "" {
 		// What there is stays: without it, StackGres would stop the database.
@@ -168,7 +160,7 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 		}
 		return plan, nil
 	}
-	plan.key = credentials
+	credentials := plan.key
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.Labels == nil {
@@ -391,7 +383,7 @@ func (r *ChoDatabaseReconciler) inBucket(ctx context.Context, plan *backupPlan, 
 		if strings.HasPrefix(file.Name, base+"/tar_partitions/") {
 			size += file.Size
 		}
-		listed = listed || file.Name == base+"_backup_stop_sentinel.json"
+		listed = listed || file.Name == base+backupNote
 	}
 	return listed, listed && size >= one.Status.Information.Size.Compressed, nil
 }

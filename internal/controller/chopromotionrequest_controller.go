@@ -542,6 +542,11 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if err != nil {
 		return nil, err
 	}
+	points, unsure, err := content.restorePoints(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, production)
+	if err != nil {
+		return nil, err
+	}
+	summary.RestorePoints, summary.Warnings = points, append(summary.Warnings, unsure...)
 	for _, name := range slices.Sorted(maps.Keys(gives)) {
 		summary.Warnings = append(summary.Warnings, gives[name].says)
 		if until := gives[name].until; until != "" {

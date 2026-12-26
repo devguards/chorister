@@ -501,6 +501,8 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	until := metav1.Date(2027, 1, 23, 12, 0, 0, 0, time.UTC)
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{
+		RestorePoints: []choristerv1alpha1.RestorePoint{{Database: "main", Path: "s3://safe/x",
+			Backup: "base_1", CompletedAt: &until, Time: metav1.Date(2027, 1, 23, 15, 30, 0, 0, time.FixedZone("", 3600))}},
 		Warnings: []string{"ChoDatabase main gets no backups"},
 		Removes:  []choristerv1alpha1.PromotedResource{{Kind: "ChoNetwork", Name: "web"}},
 		Archives: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
@@ -520,7 +522,9 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
 	}
-	want := ":\n  removes from production: ChoNetwork/web, which the sandbox doesn't have\n" +
+	want := ":\n  ChoDatabase/main begins with the backup s3://safe/x as it was at 2027-01-23T14:30:00Z " +
+		"(from base_1, complete since 2027-01-23T12:00:00Z)\n" +
+		"  removes from production: ChoNetwork/web, which the sandbox doesn't have\n" +
 		"  archives in production: ChoDatabase/orders, kept at least until 2027-01-23. The sandbox doesn't have it\n" +
 		"  note: ChoDatabase main gets no backups\n" +
 		"  old data: ChoCache/hot starts with the data of ChoCache/hot on volume claim data-hot-1 of 2027-01-23\n" +

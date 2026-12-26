@@ -147,6 +147,13 @@ spec:
                 maxLength: 300
                 pattern: ^s3://[a-z0-9.-]+/sgbackups\.stackgres\.io/[a-z0-9-]+/[a-z0-9-]+/[0-9-]+/[0-9]+$
                 type: string
+              restoreTime:
+                description: |-
+                  restoreTime has the database in restoreFrom come back as it was at this time, and not at its last change, for example
+                  2026-12-26T14:30:00Z or 2026-12-26T15:30:00+01:00. chorister takes the newest backup that was complete by then, and
+                  the changes after it. It takes no time that the files in the bucket can't lead to.
+                format: date-time
+                type: string
               size:
                 description: size is small, medium or large. Any other is small.
                 type: string
@@ -155,6 +162,10 @@ spec:
             - domain
             - engine
             type: object
+            x-kubernetes-validations:
+            - message: restoreTime needs restoreFrom, which says where the backups
+                are
+              rule: '!has(self.restoreTime) || has(self.restoreFrom)'
           status:
             description: ChoDatabaseStatus defines the observed state of ChoDatabase.
             properties:
@@ -607,8 +618,18 @@ spec:
                       in it.
                     format: date-time
                     type: string
+                  backup:
+                    description: backup is the name in the bucket of the one that
+                      chorister took for that time. Without a time it is the newest
+                      one there.
+                    type: string
                   path:
                     description: path is where it lies, as in spec.restoreFrom.
+                    type: string
+                  time:
+                    description: 'time is spec.restoreTime, if there was one: what
+                      changed later isn''t in the database.'
+                    format: date-time
                     type: string
                 required:
                 - at

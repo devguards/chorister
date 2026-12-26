@@ -554,6 +554,12 @@ means:
     database is taken, and never over data that is there (for data that can't come back, see "A machine that never comes back"): then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't
     start, and never begins empty. Approvers see the path first, the events of the promotion and part 3 of the evidence name it, and `status.restored`
     says when it was done. A sandbox begins empty.
+  - **As it was at a certain time:** with `spec.restoreTime` beside it, chorister takes the newest backup in that folder that was complete by then and still has its
+    data, and StackGres has PostgreSQL stop at that time (`pointInTimeRecovery`). The request (`restorePoints`), the page, the CLI, the events and the evidence name
+    the time and the backup, and `status.restored` keeps both. A time in the future, before the end of every backup, after the last file in the bucket, or behind a missing file is refused.
+    Tried with PostgreSQL 16 alone: before the end of the backup it gives later changes too without a word, and if no change after the time is there, it doesn't start.
+    chorister can't see that beforehand if the last file arrived after the time, so `Ready` explains it. While the bucket is away, approvers are warned, and
+    the database isn't made before chorister could look. Not tried on a cluster.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace
     goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the

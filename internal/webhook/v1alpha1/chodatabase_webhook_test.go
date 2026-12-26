@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -103,6 +104,17 @@ var _ = Describe("ChoDatabase Webhook", func() {
 			for _, other := range []string{"bank-pay/pay-main/2026-12-25-04-24-21/16", "shop-pay/pay-other/2026-12-25-04-24-21/16", "shop-pay/pay-main//16"} {
 				Expect(of(other)).To(MatchError(ContainSubstring("isn't a backup of this database")), other)
 			}
+		})
+
+		It("takes no time in the future to go back to", func() {
+			at := func(at time.Time) error {
+				_, err := validator.ValidateUpdate(ctx, nil, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay", Size: "small", RestoreTime: &metav1.Time{Time: at},
+						RestoreFrom: "s3://safe/sgbackups.stackgres.io/shop-pay/pay-main/2026-12-25-04-24-21/16"}})
+				return err
+			}
+			Expect(at(time.Now().Add(-time.Minute))).To(Succeed())
+			Expect(at(time.Now().Add(time.Hour))).To(MatchError(ContainSubstring("spec.restoreTime is in the future")))
 		})
 
 		It("Should deny a size that the volume can't have", func() {

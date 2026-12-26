@@ -163,10 +163,14 @@ func (content promotionContent) changes(production promotionContent, pr *chorist
 		if err != nil {
 			return nil, err
 		}
+		isRestore := func(path string) bool {
+			path = strings.TrimPrefix(path, "spec.")
+			return r.kind == kindDatabase && (path == choristerv1alpha1.RestoreFromPath || path == choristerv1alpha1.RestoreTimePath)
+		}
 		// The backup that production begins with comes first. Anybody can make up any number of labels, so they come after what runs.
 		place := func(f choristerv1alpha1.FieldChange) int {
 			switch {
-			case f.Path == "spec."+choristerv1alpha1.RestoreFromPath:
+			case isRestore(f.Path):
 				return 0
 			case strings.HasPrefix(f.Path, "labels"):
 				return 2
@@ -181,7 +185,7 @@ func (content promotionContent) changes(production promotionContent, pr *chorist
 				field.Path == "domain" && field.To == strconv.Quote(pr.Spec.Domain)) {
 				continue // The request says that already.
 			}
-			if room -= len(field.Path) + len(field.From) + len(field.To); room < 0 && field.Path != choristerv1alpha1.RestoreFromPath {
+			if room -= len(field.Path) + len(field.From) + len(field.To); room < 0 && !isRestore(field.Path) {
 				change.NotShown++
 				continue
 			}

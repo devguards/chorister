@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -137,5 +138,24 @@ func TestThePageOfAnApplicationShowsWhatCounts(t *testing.T) {
 	}
 	if !strings.Contains(list.String(), "standard") {
 		t.Error("the list shows what nobody approved")
+	}
+}
+
+// Who approves on the page has to see that a database begins with old data, from which backup, and as of when.
+func TestThePageShowsWhatARequestRestores(t *testing.T) {
+	at := metav1.Date(2026, 12, 26, 14, 30, 0, 0, time.UTC)
+	content := &choristerv1alpha1.PromotionContent{
+		RestorePoints: []choristerv1alpha1.RestorePoint{{Database: "main", Path: "s3://safe/x", Time: at, Backup: "base_1", CompletedAt: &at}},
+		Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoDatabase", Name: "other",
+			Fields: []choristerv1alpha1.FieldChange{{Path: "restoreFrom", To: `"s3://safe/y"`}}}}}
+	var page bytes.Buffer
+	if err := PromotionsPage([]query.PromotionInfo{{Name: "shop-pay-x", Content: content}}, query.PromotionFilter{}, nil).Render(t.Context(), &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ChoDatabase/main begins with the backup s3://safe/x as it was at 2026-12-26T14:30:00Z (from base_1, complete since 2026-12-26T14:30:00Z)",
+		"ChoDatabase/other begins with the backup s3://safe/y"} {
+		if !bytes.Contains(page.Bytes(), []byte(">"+want+"<")) {
+			t.Errorf("the page lacks %q", want)
+		}
 	}
 }
