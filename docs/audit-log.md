@@ -62,7 +62,7 @@ With a bucket (`cho-observability-<cluster>-metrics`) they go there every two ho
 
 ## When a volume fills up
 
-A small container in the pods of Loki and Mimir says how full their volume is, and the controller asks it at least every five minutes. From 80 percent on, the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster is False, and `Ready` says it too: `kubectl get chocluster -o yaml`. For the audit log, `audit-log-stored` in the evidence and the compliance report fails then.
+A small container in the pods of Loki and Mimir says how full their volume is, and the controller asks it at least every five minutes. From 80 percent on, the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster is False, and `Ready` says it too: `kubectl get chocluster -o yaml`. For the audit log, `audit-log-stored` in the evidence and the compliance report fails then. An application with the compliance `essential` doesn't have that check, and its evidence says nothing about the volume.
 
 Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patch pvc loki-data -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`. The StorageClass has to allow it (`allowVolumeExpansion`). A full Mimir ends, and starts once it has room.
 
@@ -70,7 +70,7 @@ Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patc
 
 1. Enlarge the claim. If the StorageClass keeps volumes on the disk of the node, as in kind, make room there: then everything else on the node can fill it, too. For production take one whose volumes have a size of their own.
 2. A shorter retention helps only with old events: lower `chorister.dev/audit-retention` on ConfigMap `loki-config` (see above), if you may delete them. Loki deletes them two to three hours later. `observability.retention.logs` doesn't help, because there are only audit events in this Loki.
-3. Nothing else. Within a minute of having room, chorister writes what it kept, and changes go on.
+3. Nothing else. About a minute after there is room, chorister writes what it kept, and changes go on.
 
 If the disk fills up faster than that, Loki counts what it couldn't write, and chorister reads that number before and after each event. An event counts as written only if it didn't rise. After that it takes up to four minutes from when there is room until changes go on: what Loki writes next to the damaged end of its own log would be lost too, so chorister waits until Loki has written that log anew. Don't delete Loki's volume or its files for this, as that would lose the log.
 

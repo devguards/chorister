@@ -965,7 +965,7 @@ means:
   The metrics stay for 30 days, or for `observability.retention.metrics`, on a volume of their own (`mimir-data`, 20 GiB of the default StorageClass),
   so they survive a restart of Mimir. With a bucket, too: they get there only every two hours. chorister never changes or deletes the volume,
   and it stays after `chorister uninstall`. The program of the pinned image, run with these settings as the same user on a root that can't be
-  written: a value was there after `kill -9`, also from a block it had written. Not tried in a cluster.
+  written: a value was there after `kill -9`, also from a block it had written. In a cluster the metrics from before were there after its pod was deleted.
 - **A volume of Loki or Mimir that fills up** makes the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster False from 80 percent on, `Ready` names it, and
   for the audit log `audit-log-stored` in the evidence fails. The evidence says nothing about the metrics. A container next to Loki and Mimir answers with `df`, so chorister needs no rights
   at the kubelet; if it gives no answer, the condition is Unknown. Files are counted by size only, not by number. A full Mimir ends.
@@ -973,7 +973,9 @@ means:
   If the disk is full nevertheless, Loki 3.5.5 answers that it took an event and keeps it in memory only, but counts that. chorister reads the count before and after each event, and lets nothing pass
   for written until Loki has made a checkpoint, once a minute: what comes behind the damaged end of its write-ahead log is lost with a kill, also with room again and after a new start.
   chorister and the real Loki 3.5.5 together, without a cluster, on a disk of 40 MB: filled, killed while full and with room again, the log had every event at the end, in one chain.
-  The container with `df` wasn't part of that, and nothing of it was tried in a cluster. Not covered: a node that goes down without a warning can take away the last seconds before that, because Loki
+  On a cluster (Kind, Cilium, a volume of 1.5 GiB) it was tried too, with real changes. With less than 512 MiB left, a link that somebody took back was closed within two seconds,
+  also right after chorister had started again, and one to open waited until 33 to 65 seconds after there was room. Filled to the last byte within ten seconds of the last look, and Loki killed
+  (`kill -9`) while full: the change that Loki hadn't written was in the log afterwards, in one chain, and changes went on 127 seconds after there was room. Not covered: a node that goes down without a warning can take away the last seconds before that, because Loki
   doesn't wait for the disk itself. Nor that the disk fills up within ten seconds, Loki dies between taking an event and saying that it couldn't write it, and is killed once more before its next
   checkpoint: the new one doesn't know of the damage. A Loki elsewhere is asked for its count only, and `AuditReady` says so if it doesn't tell.
 - **Mimir, Alloy, Grafana**: start and answer, in fixed versions tested the same way.

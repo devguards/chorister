@@ -66,6 +66,13 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
+- [ ] **A link that was closed and opened again while the audit log took nothing counts as open all the time.** Somebody takes a link back while an earlier
+      change still waits for the log, and declares it again before there is room. Both become one event `ApplicationChanged` (`edits: 2`) with what was
+      declared at the end. The table of links then says "Taken back: no" and names the old approval, and counts one opening too few, although the log
+      has a new request and approval. Seen on a cluster: closed from 09:16:21 to 09:18:58, and the evidence said open since 09:14:51. Idea: put what is in
+      force (`opening.Counts`) into that event when it stands for several edits, and let `declaration.play` go by it, as it does for `InForceRefused`.
+- [ ] **For an application with the compliance `essential`, part 1 of the evidence doesn't say that the audit log is full** or that a change isn't in it
+      yet. The others have the check `audit-log-stored` for that. Seen on a cluster.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
 
 ## Never tried on a cluster
