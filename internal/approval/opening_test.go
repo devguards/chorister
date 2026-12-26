@@ -254,14 +254,24 @@ func TestStateOfNamesMembershipsToRenew(t *testing.T) {
 	undated := admin("cleo", orgAdmin(func(*choristerv1alpha1.ChoDomainMembership) {}))
 	unknown := admin("dora", orgAdmin(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = later }))
 	unknown.Annotations = nil
+	unknown2 := unknown.DeepCopy()
+	unknown2.Name = "m-dora2"
 	elsewhere := admin("eve", orgAdmin(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Application = "bank" }))
-	c := newClient(t, good, undated, unknown, elsewhere, admin("finn", nil)).Build()
+	// The cache of the controller lists them in any order, and the text stays the same.
+	c := newClient(t, good, undated, unknown, unknown2, elsewhere, admin("finn", nil)).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			err := c.List(ctx, list, opts...)
+			if l, ok := list.(*choristerv1alpha1.ChoDomainMembershipList); ok {
+				slices.Reverse(l.Items)
+			}
+			return err
+		}}).Build()
 	state, err := StateOf(t.Context(), c, app, req, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"2 people with the role org-admin who didn't change shop", "need an expiresAt", "sensitivity: restricted for web",
-		"doesn't know who wrote them: m-dora. These have no expiresAt yet: m-cleo. Somebody who doesn't change shop has to do that"} {
+		"doesn't know who wrote them: m-dora, m-dora2. These have no expiresAt yet: m-cleo. Somebody who doesn't change shop has to do that"} {
 		if !strings.Contains(state.WaitsFor, want) {
 			t.Errorf("no %q in: %s", want, state.WaitsFor)
 		}

@@ -19,6 +19,7 @@ package approval
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,8 @@ func toRenew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 			undated = append(undated, m.Name)
 		}
 	}
+	slices.Sort(again) // The cache lists them in another order each time, and the status would change with it.
+	slices.Sort(undated)
 	text := ""
 	if len(again) > 0 {
 		text += ". Delete the memberships of those who shall approve and make them again if they are among these, because chorister doesn't know who wrote them: " + some(again)
