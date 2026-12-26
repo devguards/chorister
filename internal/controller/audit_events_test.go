@@ -1279,6 +1279,73 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by unknown", "ApplicationDeleted by unknown"}))
 	})
 
+	// A deletion raises the generation by one. It can come while chorister works on an object
+	// that it read before.
+	It("doesn't take a deletion for a change of the spec", func() {
+		app := newApp("api")
+		app.Finalizers = []string{"test/keep"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(&ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}, app)
+		meta := metav1.ObjectMeta{Name: name, Namespace: ns, Finalizers: []string{"test/keep"}}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: meta}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		Expect(auditSpec(ctx, k8sClient, log, network, network.Spec)).To(Succeed())
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta,
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "alice", Role: "viewer"}}
+		Expect(k8sClient.Create(ctx, member)).To(Succeed())
+		Expect(auditMembership(ctx, k8sClient, log, member, membershipActive, "")).To(Succeed())
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: meta,
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "a", Owner: "alice"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		Expect(auditSandbox(ctx, k8sClient, log, sandbox, nil)).To(Succeed())
+		Expect(events()).To(HaveLen(4))
+
+		for _, obj := range []client.Object{app, network, member, sandbox} {
+			before := obj.GetGeneration()
+			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			Expect(obj.GetGeneration()).To(Equal(before + 1))
+			switch o := obj.(type) {
+			case *choristerv1alpha1.ChoDomainMembership:
+				Expect(auditMembership(ctx, k8sClient, log, o, membershipActive, "")).To(Succeed())
+			case *choristerv1alpha1.ChoSandbox:
+				Expect(auditSandbox(ctx, k8sClient, log, o, nil)).To(Succeed())
+			default:
+				Expect(auditSpec(ctx, k8sClient, log, o, specOf(o).Interface())).To(Succeed())
+			}
+			Expect(events()).To(BeEmpty(), "%T", obj)
+			Expect(onRecord(obj)).To(BeFalse(), "nothing may open for what goes")
+			obj.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+		}
+	})
+
+	It("records a change without a note that came right before the deletion", func() {
+		app := newApp("api")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		events()
+		app.Spec.Owners = []string{"mallory@example.com"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		edit(app, "alice", edits.NewPassword+"api/main", func() {})
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(log.Events[1].Details).To(HaveKeyWithValue("spec", ContainSubstring("mallory@example.com")))
+		Expect(events()).To(Equal([]string{"ApplicationEdited by alice", "ApplicationChanged by unknown",
+			"DomainNamespaceDeleted by unknown", "ApplicationDeleted by unknown"}))
+	})
+
+	It("records a change with a note right before the deletion once", func() {
+		app := newApp("api")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		events()
+		edit(app, "alice", edits.Spec, func() { app.Spec.Owners = []string{"bob@example.com"} })
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"ApplicationEdited by alice", "DomainNamespaceDeleted by unknown", "ApplicationDeleted by unknown"}))
+	})
+
 	It("doesn't take an event for a retry because somebody put an old status back", func() {
 		app := newApp("api", "web")
 		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}

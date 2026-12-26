@@ -212,7 +212,7 @@ func auditedIn(obj client.Object) **choristerv1alpha1.AuditedState {
 // what changed since without one. Nobody is told: in a sandbox it can run, and only a
 // promotion of it is refused.
 func noteContent(ctx context.Context, c client.Client, obj client.Object) error {
-	next := &choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), SpecKind: kindOf(obj).version, SpecParts: specHashes(obj)}
+	next := &choristerv1alpha1.AuditedState{Generation: editedGeneration(obj), SpecKind: kindOf(obj).version, SpecParts: specHashes(obj)}
 	keepUnedited(obj, next, map[string]string{})
 	audited := auditedIn(obj)
 	if equality.Semantic.DeepEqual(*audited, next) {
@@ -240,7 +240,7 @@ func unedited(obj client.Object) map[string]string {
 	for _, part := range changedParts(audited.SpecParts, hashes, false) {
 		before, was := audited.Unedited[part]
 		switch {
-		case audited.Generation != obj.GetGeneration():
+		case audited.Generation != editedGeneration(obj):
 			// Somebody edited it. If the part is still as it was found, that was about another one.
 			if !was || before != hashes[part] {
 				continue
@@ -272,7 +272,7 @@ func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]
 		return nil, err
 	}
 	delete(details, undoneDetail)
-	details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
+	details["generation"] = strconv.FormatInt(editedGeneration(obj), 10)
 	next.SpecKind, next.SpecParts = kindOf(obj).version, hashes
 	changed := changedParts(audited.SpecParts, hashes, false)
 	keepUnedited(obj, next, map[string]string{})
@@ -309,7 +309,7 @@ func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]
 // that is what next, the record of a later generation, says.
 func editedSince(obj client.Object, next *choristerv1alpha1.AuditedState, actor string) []audit.Event {
 	audited := auditedOf(obj)
-	if audited == nil || audited.Generation == obj.GetGeneration() || len(audited.Unedited) == 0 || len(next.Unedited) > 0 {
+	if audited == nil || audited.Generation == editedGeneration(obj) || len(audited.Unedited) == 0 || len(next.Unedited) > 0 {
 		return nil
 	}
 	return []audit.Event{newAuditEvent(obj, actionUneditedOver, actor, auditResultSuccess,

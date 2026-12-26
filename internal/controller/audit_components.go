@@ -231,7 +231,9 @@ func (r *ChoSandboxReconciler) isGone(ctx context.Context, sandbox *choristerv1a
 	return obj.UID != uid, err
 }
 
-// editedGeneration is the generation of a component without what its deletion adds.
+// editedGeneration is the generation of obj after its last edit: a deletion adds one. Whatever
+// compares with the generation on record has to use it, because a deletion can come while chorister
+// works on an object that it read before.
 func editedGeneration(obj client.Object) int64 {
 	if !obj.GetDeletionTimestamp().IsZero() {
 		return obj.GetGeneration() - 1

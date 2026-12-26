@@ -155,7 +155,7 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 		return err
 	}
 	known := pathsOnRecord(network) // all of them, as no event waits
-	next := choristerv1alpha1.AuditedState{Generation: network.Generation, Edits: edits.Last(edits.Of(network))}
+	next := choristerv1alpha1.AuditedState{Generation: editedGeneration(network), Edits: edits.Last(edits.Of(network))}
 	events, err := specEvents(network, network.Spec, &next)
 	if err != nil {
 		return err

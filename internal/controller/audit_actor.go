@@ -93,7 +93,7 @@ func editEvents(obj client.Object, list []edits.Edit) []audit.Event {
 		details["generation"] = strconv.FormatInt(e.Generation, 10)
 		if audited != nil && audited.Generation == recordRefused {
 			details["note"] = "the record of the controller could not be relied on, so this may be in the log already"
-		} else if e.What != edits.Spec || e.Generation != obj.GetGeneration() {
+		} else if e.What != edits.Spec || e.Generation != editedGeneration(obj) {
 			details["note"] = "the controller did not see the object as this person left it"
 		}
 		byOwnAccount(obj, e.User, details)
@@ -110,11 +110,11 @@ func editor(obj client.Object, details map[string]string) (actor string, others 
 	if audited := *auditSubjectOf(obj).audited; audited != nil {
 		known = audited.Generation
 	}
-	if known == obj.GetGeneration() {
+	if known == editedGeneration(obj) {
 		return auditActorController, nil
 	}
 	list := slices.DeleteFunc(unrecordedEdits(obj), func(e edits.Edit) bool { return e.What != edits.Spec })
-	if len(list) == 0 || list[len(list)-1].Generation != obj.GetGeneration() {
+	if len(list) == 0 || list[len(list)-1].Generation != editedGeneration(obj) {
 		details[actorUnknownDetail] = actorUnknownReason
 		if known == recordRefused {
 			details[actorUnknownDetail] = actorOffRecordReason
@@ -127,14 +127,24 @@ func editor(obj client.Object, details map[string]string) (actor string, others 
 	if known == recordRefused { // Nobody knows how many edits the log doesn't have.
 		return last.User, editEvents(obj, list[:len(list)-1])
 	}
-	missing := obj.GetGeneration() - known
-	for _, e := range list {
-		missing -= int64(e.Count)
-	}
-	if missing > 0 {
+	if missing := unnamedEdits(obj, list); missing > 0 {
 		details["unknownEdits"] = fmt.Sprintf("%d earlier edits have no name: %s", missing, actorUnknownReason)
 	}
 	return last.User, editEvents(obj, list[:len(list)-1])
+}
+
+// unnamedEdits returns how many edits of the spec since the last event have no note in list.
+func unnamedEdits(obj client.Object, list []edits.Edit) int64 {
+	missing := editedGeneration(obj)
+	if audited := *auditSubjectOf(obj).audited; audited != nil {
+		missing -= audited.Generation
+	}
+	for _, e := range list {
+		if e.What == edits.Spec {
+			missing -= int64(e.Count)
+		}
+	}
+	return missing
 }
 
 // askedFact is who made the latest edit of a membership or a sandbox. The notes about it are
@@ -143,7 +153,7 @@ const askedFact = "askedBy="
 
 // asker returns who asked for what the spec of obj says, also if that edit is on record.
 func asker(obj client.Object) string {
-	if audited := *auditSubjectOf(obj).audited; audited != nil && audited.Generation == obj.GetGeneration() {
+	if audited := *auditSubjectOf(obj).audited; audited != nil && audited.Generation == editedGeneration(obj) {
 		for _, fact := range audited.Facts {
 			if who, ok := strings.CutPrefix(fact, askedFact); ok {
 				return who
@@ -151,7 +161,7 @@ func asker(obj client.Object) string {
 		}
 	}
 	for _, e := range slices.Backward(edits.Of(obj)) {
-		if e.What == edits.Spec && e.Generation == obj.GetGeneration() {
+		if e.What == edits.Spec && e.Generation == editedGeneration(obj) {
 			return e.User
 		}
 	}
@@ -166,7 +176,7 @@ func withoutAsker(obj client.Object) []string {
 // giver returns who gave what obj asks for, now that chorister can make it. That is who made
 // the last edit, also if chorister said no to that at first.
 func giver(obj client.Object, details map[string]string) (actor string, others []audit.Event) {
-	if audited := *auditSubjectOf(obj).audited; audited == nil || audited.Generation != obj.GetGeneration() {
+	if audited := *auditSubjectOf(obj).audited; audited == nil || audited.Generation != editedGeneration(obj) {
 		return editor(obj, details)
 	}
 	if actor = asker(obj); actor == auditActorUnknown {
@@ -251,21 +261,42 @@ func endedBy(ctx context.Context, c client.Client, obj client.Object, details ma
 const reasonOfApplication = "application deleted"
 
 // auditLastEdits writes what is left to say about edits of an object that is being
-// deleted.
+// deleted, also of its spec by somebody whom no webhook noted.
 func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
 	if err := deliverAudit(ctx, c, logger, obj); err != nil {
 		return err
 	}
 	list := unrecordedEdits(obj)
-	if len(list) == 0 {
-		return nil
-	}
 	var next choristerv1alpha1.AuditedState
-	if audited := *auditSubjectOf(obj).audited; audited != nil {
+	audited := *auditSubjectOf(obj).audited
+	if audited != nil {
 		next = *audited.DeepCopy()
 	}
+	var last []audit.Event
+	if hasSpecEvents(obj) && audited != nil && audited.Generation > 0 && unnamedEdits(obj, list) > 0 {
+		var err error
+		if last, err = specEvents(obj, specOf(obj).Interface(), &next); err != nil {
+			return err
+		}
+		list = slices.DeleteFunc(list, func(e edits.Edit) bool { return e.What == edits.Spec }) // specEvents has them.
+	}
+	if len(list) == 0 && len(last) == 0 {
+		return nil
+	}
 	next.Edits = edits.Last(edits.Of(obj))
-	return recordChange(ctx, c, logger, obj, next, editEvents(obj, list)...)
+	if next.Generation > 0 {
+		next.Generation = editedGeneration(obj)
+	}
+	return recordChange(ctx, c, logger, obj, next, append(editEvents(obj, list), last...)...)
+}
+
+// hasSpecEvents tells whether auditSpec records the changes of this kind.
+func hasSpecEvents(obj client.Object) bool {
+	switch obj.(type) {
+	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoNetwork:
+		return true
+	}
+	return false
 }
 
 // auditEnd records that an object goes. The finalizer has to stay until then.

@@ -413,7 +413,7 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 	if err := deliverAudit(ctx, c, logger, obj); err != nil {
 		return err
 	}
-	next := choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(*auditSubjectOf(obj).audited), Edits: edits.Last(edits.Of(obj))}
+	next := choristerv1alpha1.AuditedState{Generation: editedGeneration(obj), Facts: auditedFacts(*auditSubjectOf(obj).audited), Edits: edits.Last(edits.Of(obj))}
 	events, err := specEvents(obj, spec, &next)
 	if err != nil {
 		return err
@@ -439,7 +439,7 @@ const recordRefused int64 = -1
 func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedState) ([]audit.Event, error) {
 	s := auditSubjectOf(obj)
 	audited := *s.audited
-	if audited != nil && audited.Generation == obj.GetGeneration() {
+	if audited != nil && audited.Generation == editedGeneration(obj) {
 		return uneditedEvents(obj, next)
 	}
 	specJSON, err := json.Marshal(spec)
@@ -459,7 +459,7 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 	}
 	keepUnedited(obj, next, details)
 	action := strings.TrimPrefix(s.kind, "Cho") + "Created"
-	details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
+	details["generation"] = strconv.FormatInt(editedGeneration(obj), 10)
 	if !isNew {
 		action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
 		// More than one apart means that others edited it in between.
@@ -498,7 +498,7 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	if slices.Equal(facts, known) {
 		return nil
 	}
-	return recordChange(ctx, c, logger, app, choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: facts}, events...)
+	return recordChange(ctx, c, logger, app, choristerv1alpha1.AuditedState{Generation: editedGeneration(app), Facts: facts}, events...)
 }
 
 // isolatedDomains returns the domains that are isolated now, sorted.
@@ -635,10 +635,10 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	facts := append(membershipFacts(m), "state="+state)
 	// An edit that was undone before this looks is not in the facts.
 	same := audited != nil && slices.Equal(withoutAsker(m), facts)
-	next := choristerv1alpha1.AuditedState{Generation: m.Generation, Edits: edits.Last(edits.Of(m))}
+	next := choristerv1alpha1.AuditedState{Generation: editedGeneration(m), Edits: edits.Last(edits.Of(m))}
 	details := factDetails(withoutAsker(m), facts)
 	var changed []audit.Event // without an edit
-	if audited != nil && audited.Generation == m.Generation {
+	if audited != nil && audited.Generation == editedGeneration(m) {
 		var err error
 		if changed, err = uneditedEvents(m, &next); err != nil {
 			return err
@@ -647,7 +647,7 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 		next.SpecKind, next.SpecParts = kindOf(m).version, specHashes(m)
 		keepUnedited(m, &next, details)
 	}
-	if same && audited.Generation == m.Generation {
+	if same && audited.Generation == editedGeneration(m) {
 		if next.SpecParts == nil {
 			return nil
 		}
@@ -721,7 +721,7 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 	action, result := "SandboxChanged", auditResultStarted
 	same := audited != nil && slices.Equal(withoutAsker(sb), facts)
 	switch {
-	case same && audited.Generation == sb.Generation:
+	case same && audited.Generation == editedGeneration(sb):
 		return nil
 	case refused != nil:
 		action, result = "SandboxRefused", auditResultFailure
@@ -740,7 +740,7 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 		actor, others = giver(sb, details)
 	}
 	facts = append(facts, askedFact+asker(sb))
-	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: sb.Generation, Facts: facts, Edits: edits.Last(edits.Of(sb))},
+	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: editedGeneration(sb), Facts: facts, Edits: edits.Last(edits.Of(sb))},
 		append(others, newAuditEvent(sb, action, actor, result, details))...)
 }
 
