@@ -502,8 +502,36 @@ type InForce struct {
 	// +optional
 	Since *metav1.Time `json:"since,omitempty"`
 
+	// others are the applications that this one names as the other end of a way, as chorister saw them
+	// last. An approval is for one of these, and not for whatever has its name later.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Others []OtherApplication `json:"others,omitempty"`
+
 	// seal is chorister's own.
 	Seal string `json:"seal"`
+}
+
+// OtherApplication is the one that has a name now, or had it last.
+type OtherApplication struct {
+	// name of the ChoApplication, in the same namespace.
+	Name string `json:"name"`
+
+	// uid is the UID of the ChoApplication. Another one with its name has another.
+	UID string `json:"uid"`
+
+	// writtenBy are those who had written it when chorister saw it for the first time.
+	// +listType=atomic
+	// +optional
+	WrittenBy []string `json:"writtenBy,omitempty"`
+
+	// unknown says that somebody else had written it, too.
+	// +optional
+	Unknown bool `json:"unknown,omitempty"`
+
+	// since is when it was made.
+	Since metav1.Time `json:"since"`
 }
 
 // DatabaseState is which instance of a database takes writes, or since when none does.

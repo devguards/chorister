@@ -104,6 +104,8 @@ type stand struct {
 	authors []string
 	since   time.Time
 	unknown bool
+	// strangers have the name of an application that a way was approved for. The ways to them aren't in content.
+	strangers []Stranger
 }
 
 // standing returns where app stands. sealed is false if status.inForce isn't chorister's: then no
@@ -115,7 +117,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 		content, sealed = Content{}, false
 	}
 	if in != nil && sealed && in.Generation == generation(app) {
-		return stand{content: content}
+		return stand{content: content}.know(in)
 	}
 	t, good := trailOf(app, vouch.HasKey())
 	refused := in != nil && in.Refused >= generation(app)
@@ -133,7 +135,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 	if !sealed || !good || refused {
 		return none
 	}
-	return stand{content: t.Kept, authors: t.Authors, since: t.Since, unknown: t.Unknown}
+	return stand{content: t.Kept, authors: t.Authors, since: t.Since, unknown: t.Unknown}.know(in)
 }
 
 // StrictRules says what strictest is, for people.

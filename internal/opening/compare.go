@@ -44,6 +44,9 @@ func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Op
 		}
 	}
 	counts.Links = c.links(wanted.Links, approved.Links)
+	for name, uid := range approved.Others {
+		counts.approve(name, uid)
+	}
 	return counts, c.missing
 }
 

@@ -46,14 +46,15 @@ const (
 	actionApplicationChanged = "ApplicationChanged"
 	actionIsolated           = "DomainIsolated"
 	actionRestored           = "DomainRestored"
-	actionInForce            = "OpeningInForce" // Enough people approved what the application says.
-	actionInForceRefused     = "InForceRefused" // What was approved counts no more.
+	actionInForce            = "OpeningInForce"            // Enough people approved what the application says.
+	actionInForceRefused     = "InForceRefused"            // What was approved counts no more.
+	actionOtherReplaced      = "LinkedApplicationReplaced" // Links with it were approved for another one of its name.
 	actionLoginMade          = "DatabaseLoginMade"
 	actionLoginGone          = "DatabaseLoginGone"
 )
 
 // declaring are the events that say what an application declares, what of that is approved, and whether its domains are isolated.
-var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionInForce, actionInForceRefused, actionIsolated, actionRestored}
+var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionInForce, actionInForceRefused, actionOtherReplaced, actionIsolated, actionRestored}
 
 // place is a domain in production.
 type place struct{ app, domain string }
@@ -196,6 +197,10 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 				rules = counts
 			}
 			d.approved = rules
+		}
+	case actionOtherReplaced:
+		if d != nil {
+			d.approved = d.approved.Without(e.Details["otherApplication"])
 		}
 	case actionIsolated, actionRestored:
 		if d != nil {
@@ -540,7 +545,7 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 				specs = append(specs, e.Seq)
 			case actionInForce:
 				specs, whole = append(specs[min(whole, len(specs)):], e.Seq), 0
-			case actionInForceRefused:
+			case actionInForceRefused, actionOtherReplaced:
 				specs = append(specs, e.Seq)
 			case actionIsolated:
 				isolated[e.Domain] = e.Seq
@@ -638,6 +643,9 @@ func takenBack(l *link) string {
 		return by(l.ended) + ", with the application " + text(l.ended.Application)
 	case l.ended.Action == actionInForceRefused:
 		return fmt.Sprintf("no, but chorister closed it at %s (event %d): nothing trustworthy said any more what was approved in application %s", at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Application))
+	case l.ended.Action == actionOtherReplaced:
+		return fmt.Sprintf("no, but chorister closed it at %s (event %d): the application %s was made again, by %s, and it was approved for the one before",
+			at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Details["otherApplication"]), text(l.ended.Details["writtenBy"]))
 	case l.ended.Action == actionInForce:
 		return fmt.Sprintf("no, but request %s changed it to another line here at %s (event %d)", text(l.ended.Details[ofRequest]), at(l.ended.Timestamp), l.ended.Seq)
 	case l.replaced:

@@ -57,6 +57,7 @@ const (
 	actionOpeningReplaced = "OpeningReplaced"
 	actionOpeningDeleted  = "OpeningRequestDeleted"
 	actionInForceRefused  = "InForceRefused"
+	actionOtherReplaced   = "LinkedApplicationReplaced"
 )
 
 // settleOpenings brings what is in force up to date, and asks for what is missing. Nothing here
@@ -68,12 +69,12 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 			return err
 		}
 	}
+	if err := r.lookAtOthers(ctx, app); err != nil {
+		return err
+	}
 	var err error
 	counts, missing := opening.Counts(app)
 	in := app.Status.InForce.DeepCopy()
-	if in == nil {
-		in = &choristerv1alpha1.InForce{Spec: counts.Text()} // The rules that it begins with.
-	}
 	if len(missing) == 0 {
 		if counts.Left, err = r.stillThere(ctx, app, counts.Left); err != nil {
 			return err
@@ -92,7 +93,7 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 
 	wanted := opening.Request(app)
 	name := fmt.Sprintf("%s-opens-%.10s", app.Name, vouch.Seal("request",
-		string(app.UID), wanted.Checksum, openingTexts(missing), in.Spec, in.Request, strconv.FormatInt(in.Generation, 10)))
+		string(app.UID), wanted.Checksum, uids(in.Others), openingTexts(missing), in.Spec, in.Request, strconv.FormatInt(in.Generation, 10)))
 	list := &choristerv1alpha1.ChoOpeningRequestList{}
 	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
 		return err
@@ -142,6 +143,54 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 		}
 	}
 	return r.decideOpening(ctx, app, current)
+}
+
+// lookAtOthers notes which applications are at the other end of what app declares. If one has the name of
+// another, for which something was approved, that is closed again, and the audit log has it.
+func (r *ChoApplicationReconciler) lookAtOthers(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return err
+	}
+	in := app.Status.InForce.DeepCopy()
+	if in == nil {
+		counts, _ := opening.Counts(app)
+		in = &choristerv1alpha1.InForce{Spec: counts.Text()} // The rules that it begins with.
+	}
+	before := opening.Replaced(app)
+	in.Others = opening.Others(app, list.Items)
+	if app.Status.InForce != nil && equality.Semantic.DeepEqual(app.Status.InForce.Others, in.Others) {
+		return nil
+	}
+	if err := opening.Seal(app, in); err != nil {
+		return err
+	}
+	app.Status.InForce = in
+	var events []audit.Event
+	for _, other := range opening.Replaced(app) {
+		if slices.ContainsFunc(before, func(b opening.Stranger) bool { return b.UID == other.UID }) {
+			continue
+		}
+		events = append(events, newAuditEvent(app, actionOtherReplaced, edits.Controller, auditResultSuccess, map[string]string{
+			"otherApplication": other.Name,
+			"uid":              other.UID,
+			"writtenBy":        other.Writers(),
+			"reason":           other.Reason(),
+			"effect":           "all links with it are closed until somebody approves them for this one",
+		}, other.UID))
+	}
+	if len(events) > 0 {
+		return r.recordOpening(ctx, app, events...)
+	}
+	return r.Status().Update(ctx, app)
+}
+
+func uids(others []choristerv1alpha1.OtherApplication) string {
+	all := make([]string, 0, len(others))
+	for _, other := range others {
+		all = append(all, other.Name+"="+other.UID)
+	}
+	return strings.Join(all, ",")
 }
 
 // stillThere returns those of the domains that somebody took out of app whose namespaces are there.
@@ -207,10 +256,10 @@ func (r *ChoApplicationReconciler) forgottenDomains(ctx context.Context, app *ch
 	return forgotten, nil
 }
 
-// recordOpening saves the status of app together with an event about what is in it.
-func (r *ChoApplicationReconciler) recordOpening(ctx context.Context, app *choristerv1alpha1.ChoApplication, e audit.Event) error {
+// recordOpening saves the status of app together with the events about what is in it.
+func (r *ChoApplicationReconciler) recordOpening(ctx context.Context, app *choristerv1alpha1.ChoApplication, events ...audit.Event) error {
 	return recordChange(ctx, r.Client, r.AuditLogger, app, choristerv1alpha1.AuditedState{
-		Generation: app.Status.Audited.Generation, Facts: auditedFacts(app.Status.Audited)}, e)
+		Generation: app.Status.Audited.Generation, Facts: auditedFacts(app.Status.Audited)}, events...)
 }
 
 func openingTexts(opens []choristerv1alpha1.Opening) string {
@@ -363,7 +412,8 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	req.Status.Remarks = strings.TrimSpace(opening.Remarks(app) + " " + strings.Join(state.Remarks, " "))
 	if state.WaitsFor == "" {
 		rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
-		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy())}
+		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy()),
+			Others: app.Status.InForce.Others}
 		if err := opening.Seal(app, in); err != nil {
 			return err
 		}

@@ -82,6 +82,8 @@ supplies: {services: [api], port: 8080, consumers: [{application: shop, domain: 
 
 There are two requests: `chorister requests --app shop` and `chorister requests --app bank`. The link opens when both are approved. It closes as soon as one side takes it back.
 
+An approval is for the application that is there, and not for its name. If `bank` is deleted and somebody makes another `bank`, the link stays closed, and the request in `shop` says who made the new one and when. Whoever made it counts as somebody who changed `shop`, so they can't approve it there. If you approved the link before there was a `bank` at all, chorister asks once more when there is one. So make both applications first, and then approve.
+
 ## Who may approve
 
 Somebody with an active membership in the domain, in one of the roles in `policy.promotion.allowedRoles`. `requiredApprovers` says how many. If the change is about these rules, the ones from before decide. Asking for more people counts at once and takes nobody's approval, so somebody could write 1000. To go back, as many are enough as had to approve the last time, or 1 if nobody ever approved anything. Promotions wait for 1000 until that is approved. These can't approve:

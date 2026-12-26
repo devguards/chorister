@@ -689,7 +689,8 @@ func (r *ChoApplicationReconciler) neighbours(ctx context.Context, app *choriste
 	return neighboursOf(ctx, r.Client, app)
 }
 
-// neighboursOf returns the other applications in the namespace of app, each with what counts of it.
+// neighboursOf returns the other applications in the namespace of app, each with what counts of it. One
+// that has the name of another, for which a link was approved, isn't there until its own is approved.
 func neighboursOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (map[string]*choristerv1alpha1.ChoApplication, error) {
 	list := &choristerv1alpha1.ChoApplicationList{}
 	if err := c.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
@@ -697,7 +698,7 @@ func neighboursOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.C
 	}
 	others := make(map[string]*choristerv1alpha1.ChoApplication, len(list.Items))
 	for i := range list.Items {
-		if list.Items[i].Name != app.Name {
+		if list.Items[i].Name != app.Name && opening.Agreed(app, &list.Items[i]) {
 			others[list.Items[i].Name] = opening.InForce(&list.Items[i])
 		}
 	}
@@ -713,17 +714,14 @@ func (r *ChoApplicationReconciler) linkedApplications(ctx context.Context, objec
 	if !ok {
 		return nil
 	}
-	others, err := r.neighbours(ctx, app)
-	if err != nil {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
 		logf.FromContext(ctx).Error(err, "Failed to list applications for links")
 		return nil
 	}
-	targets := func(from *choristerv1alpha1.ChoApplication, to string) bool {
-		return slices.ContainsFunc(from.Spec.Links, func(l choristerv1alpha1.LinkSpec) bool { return l.Target == to })
-	}
 	var requests []reconcile.Request
-	for name, other := range others {
-		if targets(app, name) || targets(other, app.Name) {
+	for i := range list.Items { // Also those where the link still waits: whether there is an application of this name matters to them.
+		if other := &list.Items[i]; other.Name != app.Name && (opening.Names(app, other.Name) || opening.Names(other, app.Name)) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(other)})
 		}
 	}

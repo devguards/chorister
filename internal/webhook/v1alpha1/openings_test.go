@@ -631,6 +631,64 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(approves(ben, shop)).NotTo(Succeed(), "the memberships went with the application")
 	})
 
+	It("approves a link with an application, and not with whatever has its name later", func() {
+		opened()
+		By("deleting the other application")
+		remove(bank)
+		reconcileOnce(apps, shop)
+		Expect(chorister.Get(ctx, client.ObjectKeyFromObject(shop), shop)).To(Succeed())
+		Expect(opening.Missing(shop)).To(BeEmpty(), "that alone asks for nothing")
+
+		By("making another one with its name, that lets shop in")
+		const mallory = "mallory@x"
+		bank = application(bank.Name, 1, "api")
+		Expect(writes(mallory).Create(ctx, bank)).To(Succeed())
+		edit(mallory, bank, letIn)
+		reconcileOnce(apps, bank)
+		reconcileOnce(apps, bank)
+		member(bob, "org-admin", bank)
+		Expect(approves(bob, bank)).To(Succeed())
+		reconcileOnce(apps, bank)
+		Expect(ends()).To(BeEmpty(), "chorister hasn't looked at shop yet")
+		settle()
+		Expect(ends()).To(BeEmpty())
+		Expect(waiting(shop).Spec.Opens).To(HaveExactElements(HaveField("Text", ContainSubstring("may reach "+bank.Name+"/api"))))
+		Expect(waiting(shop).Status.Remarks).To(And(ContainSubstring("isn't the one that a link was approved for"), ContainSubstring("by "+mallory)))
+		Expect(actions("LinkedApplicationReplaced")).To(HaveExactElements(HaveField("Details", HaveKeyWithValue("writtenBy", mallory))))
+
+		By("approving it as the one who made the other application, and as somebody else")
+		member(mallory, "domain-admin", shop)
+		Expect(approves(mallory, shop)).To(MatchError(ContainSubstring("somebody else has to approve")))
+		Expect(approves(ben, shop)).To(Succeed())
+		settle()
+		Expect(ends()).To(ConsistOf("in", "out"))
+		Expect(opening.Missing(shop)).To(BeEmpty())
+	})
+
+	It("asks again for a link that was approved before the other application was there", func() {
+		later := application(shop.Name+"-later", 1, "api")
+		look := func() {
+			for range 2 {
+				reconcileOnce(apps, shop)
+			}
+			Expect(chorister.Get(ctx, client.ObjectKeyFromObject(shop), shop)).To(Succeed())
+		}
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { link(s); s.Links[0].Target = later.Name })
+		look()
+		Expect(waiting(shop).Status.Remarks).To(ContainSubstring("There is no application " + later.Name + " yet"))
+		Expect(approves(ben, shop)).To(Succeed())
+		look()
+		Expect(opening.Missing(shop)).To(BeEmpty())
+
+		Expect(writes("dora@x").Create(ctx, later)).To(Succeed())
+		DeferCleanup(remove, later)
+		look()
+		Expect(waiting(shop).Status.Remarks).To(And(ContainSubstring("there was no application of that name"), ContainSubstring("by dora@x")))
+		Expect(approves(ben, shop)).To(Succeed())
+		look()
+		Expect(opening.Missing(shop)).To(BeEmpty())
+	})
+
 	It("stays closed after a rejection, until the request is deleted or something else is wanted", func() {
 		edit(ann, shop, link)
 		settle()

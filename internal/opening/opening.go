@@ -45,6 +45,8 @@ type Content struct {
 	// Approvers is how many people had to approve when somebody approved the last time, or 0 if nobody ever
 	// did. The policy can ask for more since then: that takes nobody's approval.
 	Approvers int `json:"approvers,omitempty"`
+	// Others has the UID of each other application that a way leads to or comes from. The ways are approved for these.
+	Others map[string]string `json:"others,omitempty"`
 }
 
 // Approved returns what is in force once somebody approved all that app wants.
@@ -52,6 +54,11 @@ func Approved(app *choristerv1alpha1.ChoApplication) Content {
 	counts, _ := Counts(app)
 	content := AllOf(app)
 	content.Left = counts.Left
+	if in := app.Status.InForce; in != nil {
+		for _, other := range in.Others {
+			content.approve(other.Name, other.UID)
+		}
+	}
 	return content
 }
 
@@ -122,7 +129,8 @@ func parts(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce)
 		since = strconv.FormatInt(in.Since.Unix(), 10)
 	}
 	approvers, _ := json.Marshal(in.ApprovedBy)
-	return []string{"in force", strconv.FormatInt(in.Refused, 10), string(app.UID), app.Namespace, app.Name, in.Spec, strconv.FormatInt(in.Generation, 10), in.Request, string(approvers), since}
+	others, _ := json.Marshal(in.Others)
+	return []string{"in force", strconv.FormatInt(in.Refused, 10), string(app.UID), app.Namespace, app.Name, in.Spec, strconv.FormatInt(in.Generation, 10), in.Request, string(approvers), since, string(others)}
 }
 
 // Seal puts the seal on in, which app is about to get.
@@ -231,6 +239,14 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 	}
 	if needed, holds := Approvers(app), InForce(app).Spec.Policy.Promotion.RequiredApprovers; needed < holds {
 		remarks = append(remarks, fmt.Sprintf("%s asks for %d approvals since somebody raised that, which took nobody's approval. To lower it, %d of them are enough, as before.", app.Name, holds, needed))
+	}
+	for _, other := range Replaced(app) {
+		remarks = append(remarks, other.Reason())
+	}
+	for _, name := range Wanted(app).names() {
+		if in := app.Status.InForce; in == nil || !slices.ContainsFunc(in.Others, func(o choristerv1alpha1.OtherApplication) bool { return o.Name == name }) {
+			remarks = append(remarks, fmt.Sprintf("There is no application %s yet. As soon as there is one, chorister asks again: an approval is for an application that is there, and not for its name.", name))
+		}
 	}
 	wanted, rules := app.Spec.Policy.Promotion.AllowedRoles, InForce(app).Spec.Policy.Promotion.AllowedRoles
 	if len(rules) > 0 && !slices.ContainsFunc(wanted, func(role string) bool { return slices.Contains(rules, role) }) {

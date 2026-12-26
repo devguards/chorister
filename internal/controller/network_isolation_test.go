@@ -685,11 +685,11 @@ var _ = Describe("Application isolation", func() {
 
 	It("cuts off an isolated domain at once and opens it again only on record", func() {
 		supplies := &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "isobank", Domain: "till"}}}
+		bank := newApp("isobank", choristerv1alpha1.DomainSpec{Name: "till"})
 		app := newApp("isoshop",
 			choristerv1alpha1.DomainSpec{Name: "pay", Supplies: supplies},
 			choristerv1alpha1.DomainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"api"}, Port: 8080}}},
 		)
-		bank := newApp("isobank", choristerv1alpha1.DomainSpec{Name: "till"})
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		approved(app)

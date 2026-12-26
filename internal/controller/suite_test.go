@@ -213,7 +213,15 @@ func approved(app *choristerv1alpha1.ChoApplication) { approvedIn(k8sClient, app
 
 func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 	GinkgoHelper()
-	in := &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Text(), Generation: app.Generation}
+	others := &choristerv1alpha1.ChoApplicationList{}
+	Expect(c.List(ctx, others, client.InNamespace(app.Namespace))).To(Succeed())
+	in := &choristerv1alpha1.InForce{Generation: app.Generation, Others: opening.Others(app, others.Items)}
+	content := opening.AllOf(app)
+	content.Others = map[string]string{}
+	for _, other := range in.Others {
+		content.Others[other.Name] = other.UID
+	}
+	in.Spec = content.Text()
 	Expect(opening.Seal(app, in)).To(Succeed())
 	live := &choristerv1alpha1.ChoApplication{}
 	Expect(c.Get(ctx, client.ObjectKeyFromObject(app), live)).To(Succeed())
@@ -222,6 +230,17 @@ func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 	live.Status.InForce = in
 	Expect(c.Status().Patch(ctx, live, client.MergeFrom(before))).To(Succeed()) // The controllers may run and write too.
 	app.Status.InForce, app.ResourceVersion = in, live.ResourceVersion
+
+	// Whoever approved a link with app before app was there does it again now, as chorister asks them to.
+	for i := range others.Items {
+		other := &others.Items[i]
+		if other.Name == app.Name || !opening.Names(other, app.Name) || other.Status.InForce == nil || other.Status.InForce.Generation != other.Generation {
+			continue
+		}
+		if content, err := opening.Parse(other.Status.InForce.Spec); err == nil && content.Others[app.Name] != string(app.UID) {
+			approvedIn(c, other)
+		}
+	}
 }
 
 // asWebhook does with each change of an application what chorister's webhook does, which these tests don't

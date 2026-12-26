@@ -884,6 +884,45 @@ spec:
                       who changed the application.
                     format: int64
                     type: integer
+                  others:
+                    description: |-
+                      others are the applications that this one names as the other end of a way, as chorister saw them
+                      last. An approval is for one of these, and not for whatever has its name later.
+                    items:
+                      description: OtherApplication is the one that has a name now,
+                        or had it last.
+                      properties:
+                        name:
+                          description: name of the ChoApplication, in the same namespace.
+                          type: string
+                        since:
+                          description: since is when it was made.
+                          format: date-time
+                          type: string
+                        uid:
+                          description: uid is the UID of the ChoApplication. Another
+                            one with its name has another.
+                          type: string
+                        unknown:
+                          description: unknown says that somebody else had written
+                            it, too.
+                          type: boolean
+                        writtenBy:
+                          description: writtenBy are those who had written it when
+                            chorister saw it for the first time.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - name
+                      - since
+                      - uid
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   refused:
                     description: |-
                       refused is the generation at which chorister found something here that it hadn't written. All

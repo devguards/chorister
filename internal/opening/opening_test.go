@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	v1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -435,4 +436,65 @@ func TestTooManyApprovers(t *testing.T) {
 		ask(app, "ann", 1)
 		check(app, 2, 1000)
 	})
+}
+
+// An approval is for one application. Another one that gets its name has other owners and approvers.
+func TestAnotherApplicationWithTheSameName(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	bank := func(uid string) v1.ChoApplication { // made with generateName, so the note about it can't have its name
+		app := v1.ChoApplication{ObjectMeta: metav1.ObjectMeta{GenerateName: "ba", Namespace: "default", Generation: 1}}
+		note := Note(nil, &app, "zoe")
+		app.Name, app.UID, app.Annotations = "bank", types.UID(uid), map[string]string{Annotation: note}
+		app.CreationTimestamp = metav1.Now().Rfc3339Copy()
+		return app
+	}
+	look := func(app *v1.ChoApplication, all ...v1.ChoApplication) {
+		t.Helper()
+		in := app.Status.InForce.DeepCopy()
+		in.Others = Others(app, all)
+		if err := Seal(app, in); err != nil {
+			t.Fatal(err)
+		}
+		app.Status.InForce = in
+	}
+	put := func(app *v1.ChoApplication) { // what waits in force
+		in := app.Status.InForce.DeepCopy()
+		in.Spec, in.Generation = Approved(app).Text(), app.Generation
+		if err := Seal(app, in); err != nil {
+			t.Fatal(err)
+		}
+		app.Status.InForce = in
+	}
+	app, first, second := shop(), bank("b1"), bank("b2")
+	approve(t, app)
+	look(app, first)
+	if missing := Missing(app); len(missing) != 2 { // The link, and that db lets bank in.
+		t.Errorf("approved before there was a bank, and this waits: %v", missing)
+	}
+	put(app)
+	if missing := Missing(app); len(missing) > 0 || !Agreed(app, &first) || Agreed(app, &second) {
+		t.Errorf("approved for the first bank: %v waits, open to the first %v, to the second %v", missing, Agreed(app, &first), Agreed(app, &second))
+	}
+	look(app)
+	if missing := Missing(app); len(missing) > 0 {
+		t.Errorf("bank is gone, and this waits: %v", missing)
+	}
+	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Owners = nil })
+	look(app, second)
+	authors, known := Authors(app)
+	if len(Missing(app)) != 2 || !known || !slices.Equal(authors, []string{"ann", "zoe"}) || !strings.Contains(Remarks(app), "isn't the one") {
+		t.Errorf("another bank: %v waits, written by %v (all of them: %v), %q", Missing(app), authors, known, Remarks(app))
+	}
+	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"b@example.com"} })
+	look(app, first) // An old seal, put back, or the first one restored: what was closed stays closed.
+	if len(Missing(app)) != 2 {
+		t.Errorf("open again without an approval: %+v", InForce(app).Spec.Links)
+	}
+	if put(app); len(Missing(app)) > 0 {
+		t.Errorf("approved, and this waits: %v", Missing(app))
+	}
+	app.Status.InForce.Others[0].UID = "b2"
+	if !Broken(app) {
+		t.Error("somebody changed which application it is, and the seal still fits")
+	}
 }

@@ -101,6 +101,8 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 		apps[e.Application] = app
 		if e.Action == actionApplicationCreated || e.Action == actionApplicationChanged {
 			authors[e.Application] = append(authors[e.Application], e.Actor)
+		} else if e.Action == actionOtherReplaced { // Who made it wrote what waits because of that.
+			authors[e.Application] = append(authors[e.Application], strings.Split(e.Details["writtenBy"], ", ")...)
 		}
 		if _, waits := app.inForce(); len(waits) == 0 {
 			delete(authors, e.Application)

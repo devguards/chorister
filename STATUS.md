@@ -159,6 +159,8 @@ means:
   `chorister requests`, `approve` and `reject` work with it. It takes `requiredApprovers` people with one of the `allowedRoles` for each domain
   that something opens for, by the rules that were in force before. To lower a number that somebody raised without an approval, as many
   are enough as had to approve the last time. Closing needs nobody. What was taken back has to be approved again.
+  A link is approved with the other application and not with its name: another one that is made with that name waits for a new approval
+  (`LinkedApplicationReplaced`), and so does one that wasn't there yet at the approval.
   A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status, or a change
   while the webhooks were off, closes all ways of the application (`InForceRefused` in the audit log). Then the strictest rules hold until
   2 people with the role org-admin approve easier ones; that part was tested against an API server only. The rest was tried on a cluster
