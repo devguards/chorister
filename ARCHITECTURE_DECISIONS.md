@@ -96,7 +96,7 @@ Why the controller deploys the observability stack (not the CLI):
 | **Sandbox** | Many per domain | Developer (owner) | `chorister apply` directly |
 | **Production** | One per domain | Controller only | **Only via approved ChoPromotionRequest** |
 
-**Core safety invariant:** the components in production can only be modified by the controller after an approved `ChoPromotionRequest`. What the ChoApplication itself says (`consumes`, `supplies`, `links`, policies) holds in production as soon as somebody who may edit it writes it. Nobody approves a link; that is on record, and whether it should need an approval is open (see `CHECKLIST.md`). No `chorister apply` to prod. chorister-managed RBAC does not grant human write access to production namespaces. Any break-glass cluster-admin access outside chorister is outside this contract.
+**Core safety invariant:** the components in production can only be modified by the controller after an approved `ChoPromotionRequest`. What the ChoApplication itself says (`consumes`, `supplies`, `links`, policies) closes ways as soon as somebody who may edit it writes it. What opens a way, or makes the protection or the approvals weaker, holds only after somebody else has approved it (`ChoOpeningRequest`). No `chorister apply` to prod. chorister-managed RBAC does not grant human write access to production namespaces. Any break-glass cluster-admin access outside chorister is outside this contract.
 
 ### CLI design: persona-based
 
@@ -519,7 +519,7 @@ Day 1 provider: `k8s`. Runs inside the controller. Adding a resource type = impl
 
 Application sets the approved external APIs. Domains select a subset by name; the port comes from the approval. If a domain references an unapproved API → compile error (even in sandbox). An application without an allowlist approves nothing.
 
-Adding a new external API requires **two independent flows**: (1) platform admin adds to application allowlist, (2) domain promotes with the new egress declaration. Separate CRDs, separate approvals.
+Adding a new external API requires **two independent flows**: (1) platform admin adds to application allowlist, and somebody else approves that, (2) domain promotes with the new egress declaration. Separate CRDs, separate approvals.
 
 ### Ingress: auth-required by default
 
@@ -1187,10 +1187,10 @@ Earlier, `ChoCluster.spec.sizingTemplates` was meant to let the platform team de
 | 5 | Resource types | 6: compute, database, queue, storage, cache, network. K8s manifests only. |
 | 6 | DSL format | Not finalized yet. CUE or YAML for initial implementation; examples are illustrative only. |
 | 7 | Blueprint | K8s manifests (direct reconciler output) + kro RGDs for cloud resources only. Exportable for GitOps. |
-| 8 | Network | 3-zone trust. Intra-domain=free. Cross-domain=consumes/supplies. Internet=JWT. Cross-app=link agreed by both sides. |
+| 8 | Network | 3-zone trust. Intra-domain=free. Cross-domain=consumes/supplies. Internet=JWT. Cross-app=link agreed by both sides. Each needs a second person's approval. |
 | 9 | Identity | OIDC + ChoDomainMembership → K8s RoleBindings. No user database. |
 | 10 | Audit | Controller writes to Loki (synchronous) + K8s audit log. Each event is chained to the one before, so a change or a gap shows. |
-| 11 | Approval | ChoPromotionRequest CRD. A promotion always requires approval, a link doesn't. |
+| 11 | Approval | ChoPromotionRequest CRD. A promotion always requires approval. So does a link, and everything else in a ChoApplication that opens a way: ChoOpeningRequest CRD, which the controller makes itself. |
 | 12 | Observability | Grafana LGTM (Alloy + Mimir + Loki + Tempo) on object storage. |
 | 13 | Networking | Cilium (CNI + Gateway API + NetworkPolicy + Hubble). |
 | 14 | Database | StackGres. Patroni HA, PgBouncer, automated backups. |

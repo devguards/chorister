@@ -11,9 +11,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Decided, being built
 
-- [ ] **A link in production opens only after somebody else has approved it.** Today it needs none: whoever may edit an application declares a
-      link alone, and it opens at once. It is on record, and the evidence says so. The same goes for everything else in an application that
-      opens or widens a way, and for fewer approvals than before. Taking a link back stays free, and closes it at once.
+- [ ] **A link in production opens only after somebody else has approved it: try it on a cluster.** It is built, and tested against an API
+      server. Nobody has seen yet with real packets that a link stays closed until the approval and opens after it.
 
 ## The owner decides
 

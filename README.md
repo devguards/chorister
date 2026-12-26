@@ -7,13 +7,13 @@ talk to each other. chorister runs them, closes every other way, and collects th
 
 | Promise | Look yourself |
 |---|---|
-| **Only declared links are reachable**, between the domains of an application (see below), between applications, and to and from the internet | `chorister admin access --app shop` compares what is open with what is declared. chorister does the same about once a minute and records each difference |
+| **Only links that are declared and approved are reachable**, between the domains of an application (see below), between applications, and to and from the internet | `chorister admin access --app shop` compares what is open with what may be. chorister does the same about once a minute and records each difference |
 | **Production changes only by a promotion** that somebody else approved. Nobody writes there by hand | `chorister requests --app shop` lists who asked and who approved |
 | **What happened is on record**, and a gap or a change in the record shows | `chorister admin audit verify` |
 | **The evidence is easy to hand over**: a page for an auditor and the files behind it, which can be checked without the cluster | `chorister admin evidence collect --app shop`, then `chorister admin evidence verify` with the digest it printed |
 
-**What these promises don't cover:** inside one domain, everything reaches everything. A machine of the cluster always reaches the pods on it, and so do pods on the network of that machine. A link needs
-no approval: whoever may edit the application can declare one, and that is on record. An administrator of the cluster can switch chorister's rules
+**What these promises don't cover:** inside one domain, everything reaches everything. A machine of the cluster always reaches the pods on it, and so do pods on the network of that machine. Whoever
+opens a link needs somebody else to approve it, but chorister can't see whether two accounts belong to one person. An administrator of the cluster can switch chorister's rules
 off; it notices, and the evidence says from when to when.
 
 **What it doesn't do yet:**
@@ -66,6 +66,8 @@ spec:
 
 A domain that uses the database of another one gets a login of its own, with these rights and no more. chorister puts it into a Secret and takes it away with the link. To
 use something of another **application**, declare it under `links`; it opens when the other side names you in `supplies.consumers`.
+
+In production all of this opens only after **somebody else has approved it**, and between two applications somebody on each side: [docs/approve-a-link.md](docs/approve-a-link.md).
 
 Those who develop write the **components**: `ChoCompute` (programs and jobs), `ChoDatabase` (PostgreSQL, run by StackGres),
 `ChoQueue` (NATS), `ChoCache` (Dragonfly), `ChoStorage` and `ChoNetwork` (ways out to the hosts above, and in from the internet). For the domain `payments`:

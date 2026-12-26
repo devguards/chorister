@@ -9,7 +9,7 @@
 | `OPEN-BUT-NOT-DECLARED` | Nobody declared it, and a policy allows it or none closes it |
 | `unknown` | A policy says something this command can't interpret, or nothing shows that the policies are enforced |
 
-What is closed and not declared gets no line. The command fails on `OPEN-BUT-NOT-DECLARED` and on `unknown`, so you can use it in a pipeline. It doesn't fail on `declared-but-closed`.
+In production, a link that still waits for [approval](approve-a-link.md) counts as not declared: closed it gets no line, open it is a difference. What is closed and not declared gets no line. The command fails on `OPEN-BUT-NOT-DECLARED` and on `unknown`, so you can use it in a pipeline. It doesn't fail on `declared-but-closed`.
 
 It also looks at paths nobody uses yet. A policy that lets in namespaces with the label `team=x` is reported even if there is no such namespace.
 

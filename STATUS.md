@@ -118,7 +118,7 @@ means:
   A domain that has no ChoCompute at all, in neither of them, is new: there any name is accepted, with a warning, so a whole application can
   come from Git with its names. Until the ChoCompute is in production its way is closed, and `Valid` or `LinksReady` lists every name that waits. A promotion that would remove a compute that is named fails (`ArchivedDependency`).
   Who approves a promotion sees every way of the domain and for whom it is (`status.content.ways`), and has to be asked again if one
-  opens after the request (`WaysChanged`), as soon as the application changes, so nobody approves it in vain. Taking a name out closes at once, also while the audit log is down. Adding one waits for the log.
+  opens after the request (`WaysChanged`), as soon as it is approved, so nobody approves the promotion in vain. Taking a name out closes at once, also while the audit log is down. Adding one waits for somebody's approval and for the log.
   An open connection of the program ended within a second after the edit (measured eight times on a cluster on 2026-12-25, with the machine half
   busy). It takes longer when the machine is overloaded, or when chorister is still at work on the edit before.
   Taking out the last one with `computes` itself opens the way to the whole domain, so an empty list is refused.
@@ -152,13 +152,21 @@ means:
   add a search domain of their own (AWS does) make pods ask for names that are refused. A
   program with glibc goes on to the next name (tried); if one with musl (Alpine) gives up, set
   `dnsProxy.dnsRejectResponseCode=nameError` in Cilium (not tried).
+- **A second person approves what opens in production** → a link, a host or a login in `policy.network`, a lower sensitivity or compliance, and fewer or
+  easier approvals count only after somebody approved them who didn't change the application since the last approval. Until then what was in force
+  stays (`status.inForce`), `OpeningsApproved` is False, and a ChoOpeningRequest says what waits and for whom. chorister makes it, and
+  `chorister requests`, `approve` and `reject` work with it. It takes `requiredApprovers` people with one of the `allowedRoles` for each domain
+  that something opens for, by the rules that were in force before. Closing needs nobody. What was taken back has to be approved again.
+  A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status closes all ways
+  of the application (`InForceRefused` in the audit log). Tested with the real webhooks and controllers against an API server, **not yet on a
+  cluster with real traffic**. How to use it, and what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md).
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both. That and
   every other closing doesn't wait for the audit log, nor for somebody who keeps writing the
   same object (chorister saves its status also when the rest changed meanwhile); a deleted ChoNetwork itself stays until
   the log has it. A path that its spec or its application adds opens when the log has that change;
-  until then `Ready` is False (`WaitingForAuditLog`) and names it. `ingress.from`
+  until then `Ready` is False (`WaitingForAuditLog`) and names it. What the application adds has to be approved first. `ingress.from`
   can only be `internet`. That opens one port on
   the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
   else. chorister makes that gateway, `chorister-internet-gateway`, one for each production
@@ -176,7 +184,7 @@ means:
   Without it the webhook and `chorister apply` refuse them. The issuer of the JWT has to be in
   `allowedIdPs` there: an empty list allows none, so the ingress stays closed. Setting
   `allowAnonymousRoutes` to false later closes those that are open at once. Setting it to true
-  opens them once the audit log has that change.
+  opens them once somebody else has approved it and the audit log has that.
   Egress opens the approved hosts on the ports the application's allowlist gives them, TCP
   only, for pods with the labels of the domain, as every ChoCompute has. A host nobody
   approved stays closed and sets `Ready` to False; the approved ones next to it stay open.
@@ -748,7 +756,8 @@ means:
   which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
   the log can't tell. If chorister found a link closed, or something open after it was taken back, the line of that link says from when to when: the one
   whose program and port the event names, not another link between the same domains. Seen in a bundle of a real cluster.
-  Nobody has to approve a link: whoever may change the ChoApplication declares it alone. Parts 2 and 3 say so.
+  It says of each link who approved it, and which still wait. One that is in force without an approval in the log, or that somebody
+  approved who had changed the application, is wrong (part 1).
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table
   is a list of its own. Looked at on a wide and a narrow screen and as a PDF, in Chromium. The page is made from the
   Markdown, both are among the checksums, and `verify` makes both again. Its last part says how to check the bundle.
