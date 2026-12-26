@@ -274,7 +274,7 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(req.Spec.Opens).To(HaveExactElements(HaveField("Text", ContainSubstring("everything in "+shop.Name+"/web may reach "+bank.Name+"/api on port 8080"))))
 		Expect(meta.FindStatusCondition(shop.Status.Conditions, opening.Condition)).To(HaveField("Message",
 			And(ContainSubstring("What is missing: 1 more person with the role org-admin or domain-admin in domain web"),
-				HaveSuffix("chorister approve "+req.Name+" --namespace "+req.Namespace))))
+				HavePrefix("Closed until somebody else approves: chorister approve "+req.Name+" --namespace "+req.Namespace+". "))))
 		Expect(waiting(bank).Status.Remarks).To(ContainSubstring("service account " + account))
 
 		By("approving it as the author, and as somebody of another application")

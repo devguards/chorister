@@ -88,7 +88,7 @@
           "observedGeneration": 4,
           "lastTransitionTime": "2026-12-26T05:52:13Z",
           "reason": "WaitsForApproval",
-          "message": "Closed until somebody else approves: web in bank/reports may reach api in bank/payments on port 8080. What is missing: 1 more person with the role org-admin in domain reports. To approve: chorister approve bank-opens-ba0d81e8bb"
+          "message": "Closed until somebody else approves: chorister approve bank-opens-ba0d81e8bb. What is missing: 1 more person with the role org-admin in domain reports. What it opens: web in bank/reports may reach api in bank/payments on port 8080"
         },
         {
           "type": "AuditReady",

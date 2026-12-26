@@ -437,7 +437,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	waiting := metav1.Condition{Type: opening.Condition, Status: metav1.ConditionFalse, Reason: "WaitsForApproval", ObservedGeneration: app.Generation}
 	if req.Status.Phase == choristerv1alpha1.OpeningRejected {
 		waiting.Reason = rejectedText
-		waiting.Message = shortened(fmt.Sprintf("Closed: %s. Request %s: %s", openingTexts(req.Spec.Opens), req.Name, req.Status.WaitsFor))
+		waiting.Message = shortened(fmt.Sprintf("Request %s: %s. Closed: %s", req.Name, req.Status.WaitsFor, openingTexts(req.Spec.Opens)))
 		setCondition(&app.Status.Conditions, waiting)
 		return nil
 	}
@@ -473,14 +473,15 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningInForce, ""
 	} else {
 		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningPending, state.WaitsFor
-		message := fmt.Sprintf("Closed until somebody else approves: %s. What is missing: %s", openingTexts(req.Spec.Opens), state.WaitsFor)
+		message := "Closed until somebody else approves"
 		if known { // Otherwise nobody can.
-			message += ". To approve: chorister approve " + req.Name
+			message += ": chorister approve " + req.Name
 			if req.Namespace != Namespace() { // where the command looks for it
 				message += " --namespace " + req.Namespace
 			}
 		}
-		waiting.Message = shortened(message)
+		// What it opens can be longer than a condition holds, and stands in the request too. So it comes last.
+		waiting.Message = shortened(fmt.Sprintf("%s. What is missing: %s. What it opens: %s", message, state.WaitsFor, openingTexts(req.Spec.Opens)))
 		setCondition(&app.Status.Conditions, waiting)
 	}
 	if equality.Semantic.DeepEqual(before.Status, req.Status) {

@@ -341,6 +341,44 @@ func TestRejectionByHandDoesntCount(t *testing.T) {
 	o.wantOpen(false)
 }
 
+// A condition holds less than what an application can open at once. What people have to do about it stands before that.
+func TestALongRequestSaysFirstWhatToDo(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.edit("ann", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+		for i := range 200 {
+			link := spec.Links[0]
+			link.Name = fmt.Sprintf("pay-%d", i)
+			link.Port = 8081 + i
+			spec.Links = append(spec.Links, link)
+		}
+	})
+	o.settle()
+	req := o.waiting()
+	says := func(first string, wants ...string) {
+		t.Helper()
+		app := o.app()
+		o.must(o.r.settleOpenings(o.Context(), app))
+		message := meta.FindStatusCondition(app.Status.Conditions, opening.Condition).Message
+		if len(message) < 8<<10 || !strings.HasPrefix(message, first) {
+			t.Errorf("no %q in front of %d bytes: %.200s", first, len(message), message)
+		}
+		for _, want := range wants {
+			if !strings.Contains(message, want) {
+				t.Errorf("no %q in: %.400s", want, message)
+			}
+		}
+	}
+	says("Closed until somebody else approves: chorister approve "+req.Name+" --namespace default. ",
+		"What is missing: 1 more person with the role domain-admin in domain web. ", "What it opens: ")
+
+	req.Status.Phase = choristerv1alpha1.OpeningRejected
+	req.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Now()}
+	approval.SealOpeningRejection(req)
+	o.must(o.Status().Update(o.Context(), req))
+	o.settle()
+	says("Request "+req.Name+": Rejected by ben. ", "delete this request. ", "Closed: ")
+}
+
 // The request that was approved stays as it is, for whoever looks later, and doesn't count a second time.
 func TestLinkThatComesBackGetsARequestOfItsOwn(t *testing.T) {
 	o := newOpeningsTest(t)

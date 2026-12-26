@@ -25,8 +25,8 @@
     },
     {
       "name": "application.json",
-      "sha256": "f9851e8ebde33765fde802dffb7629604dbaf809187fcd885440522b5a1df1ad",
-      "size": 17010,
+      "sha256": "ec3189e5169d5ecba9b52f184d3ede0ce7ef1e7ab3abf470c94939e37d4f2a59",
+      "size": 17013,
       "about": "What the application declares, with its sandboxes and its openings to the internet"
     },
     {

@@ -161,7 +161,7 @@ means:
   `dnsProxy.dnsRejectResponseCode=nameError` in Cilium (not tried).
 - **A second person approves what opens in production** → a link, a host or a login in `policy.network`, a lower sensitivity or compliance, and fewer or
   easier approvals count only after somebody approved them who didn't change the application since the last approval. Until then what was in force
-  stays (`status.inForce`), `OpeningsApproved` is False, and a ChoOpeningRequest says what waits and for whom. chorister makes it, and
+  stays (`status.inForce`), `OpeningsApproved` is False, and a ChoOpeningRequest says what waits and for whom. The condition begins with the command to approve it. chorister makes it, and
   `chorister requests`, `approve` and `reject` work with it. It takes `requiredApprovers` people with one of the `allowedRoles` for each domain
   that something opens for, by the rules that were in force before. To lower a number that somebody raised without an approval, as many
   are enough as had to approve the last time. Closing needs nobody. What was taken back has to be approved again.
