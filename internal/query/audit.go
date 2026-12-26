@@ -26,11 +26,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -66,6 +67,67 @@ const (
 // that a Loki takes by default (256 KB). The last is for a Loki that takes longer ones: somebody else can add those.
 // It isn't 1, because a full page counts as cut (see fetch).
 var lokiPages = []int{1000, 50, 15, 2}
+
+const (
+	// lokiSilent is the last of lokiPages that silence alone leads to. An answer of so few lines goes out in one piece, so if
+	// that is too long, Loki says so. One that says nothing is only slow.
+	lokiSilent = 2
+	// lokiMessage is how long an answer of a Loki with default settings can be, see lokiPages.
+	lokiMessage = 4 << 20
+	// lokiPatience is how many full pages have to come before this asks for more lines again. If Loki can't answer after that, it takes
+	// twice as many, up to lokiMostPatience: a try that fails costs lokiTimeout, and one that doesn't is worth it in a long log.
+	lokiPatience, lokiMostPatience = 2, 64
+)
+
+// pageSize is how many lines one question asks for. A Loki that can't answer is asked for fewer, and for more again once it answers:
+// it may have been slow for a moment only, and a long log with few lines at a time is thousands of questions.
+type pageSize struct {
+	mu    sync.Mutex
+	index int // in lokiPages
+	// Since the last time that Loki couldn't answer: full pages, and how many lines and bytes those had.
+	full, lines, bytes int
+	needs              int  // how many full pages it takes to go up
+	rose               bool // it went up since then
+}
+
+// size is how many lines to ask for.
+func (p *pageSize) size() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return lokiPages[p.index]
+}
+
+// failed says that Loki couldn't answer: it was silent, or the answer was too long.
+func (p *pageSize) failed(silent bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if last := len(lokiPages) - 1; p.index < last && (!silent || p.index < lokiSilent) {
+		p.index++
+	}
+	p.needs = max(p.needs, lokiPatience)
+	if p.rose {
+		p.needs = min(2*p.needs, lokiMostPatience)
+	}
+	p.full, p.lines, p.bytes, p.rose = 0, 0, 0, false
+}
+
+// answered says that Loki sent these lines when it was asked for so many.
+func (p *pageSize) answered(lines []auditLine, limit int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Only a full page says that more would be better, and how long those are.
+	if p.index == 0 || len(lines) < limit || limit < lokiPages[p.index] {
+		return
+	}
+	p.lines += len(lines)
+	for _, line := range lines {
+		p.bytes += len(line.text)
+	}
+	if p.full++; p.full >= p.needs && p.bytes/p.lines*lokiPages[p.index-1] < lokiMessage {
+		p.index--
+		p.full, p.rose = 0, true
+	}
+}
 
 // Variables for the tests.
 var (
@@ -284,7 +346,8 @@ func (q *Querier) readBefore(ctx context.Context, lokiURL string, log *audit.Exc
 		is    func(text string) bool
 	}{
 		{fmt.Sprintf("{job=%q} |~ `\"seq\":(%s),\"`", audit.LokiJob, strings.Join(numbers, "|")), follows.Is},
-		{fmt.Sprintf("{job=%q}", audit.LokiJob), follows.Older}, // the newest one that is left
+		// The newest one that is left. Other clusters can write into the same Loki.
+		{fmt.Sprintf("{job=%q} |~ `\"chain\":%s,\"`", audit.LokiJob, regexp.QuoteMeta(strconv.Quote(log.Head.Chain))), follows.Older},
 	} {
 		err := q.eachAuditLine(ctx, lokiURL, look.logql, log.Head.Began.Add(-time.Hour), log.From, func(line auditLine) bool {
 			if look.is(line.text) {
@@ -326,15 +389,19 @@ func (q *Querier) fetchAuditLines(ctx context.Context, lokiURL, logql string, st
 //
 // It asks day by day. Loki takes time for every hour of a period, also for an
 // empty one, so one question about a month can take longer than Loki may answer.
+//
+// A question that picks out lines goes on with two days, four and so on, as long as Loki is quick and finds few. The way back
+// to the beginning of the log is a few dozen questions then, also for a log of years.
 func (q *Querier) eachAuditLine(ctx context.Context, lokiURL, logql string, start, end time.Time, take func(auditLine) bool) error {
 	loki, err := newLokiClient(lokiURL)
 	if err != nil {
 		return err
 	}
-	loki.tell, loki.told, loki.start, loki.smaller = q.Progress, time.Now(), start, &q.smaller
+	loki.tell, loki.told, loki.start, loki.pages = q.Progress, time.Now(), start, &q.pages
 	if loki.tell == nil {
 		loki.tell = func(string) {}
 	}
+	search, days := strings.Contains(logql, " |~ "), 1
 	for start.Before(end) {
 		window := later(start, end.Add(-lokiMaxRange))
 		// The period up to now nearly always has events. For the others it is much
@@ -345,10 +412,18 @@ func (q *Querier) eachAuditLine(ctx context.Context, lokiURL, logql string, star
 		}
 		for window.Before(end) {
 			// Days of UTC, because Loki files by those.
-			from := later(window, end.Add(-1).UTC().Truncate(lokiSpan))
+			from := later(window, end.Add(-1).UTC().Truncate(lokiSpan).Add(-time.Duration(days-1)*lokiSpan))
+			asked := time.Now()
 			found, err := loki.fetch(ctx, logql, from.UnixNano(), end.UnixNano())
 			if err != nil {
 				return err
+			}
+			switch {
+			case !search:
+			case time.Since(asked) > lokiTimeout/8 || len(found) > lokiPages[1]:
+				days = 1
+			case time.Duration(days)*lokiSpan < lokiMaxRange:
+				days *= 2 // It takes about twice as long, so far less than Loki may take.
 			}
 			for _, line := range found {
 				if !take(line) {
@@ -379,12 +454,7 @@ type lokiClient struct {
 	start time.Time    // how far back it will go
 	lines int          // how many it has read
 
-	smaller *atomic.Int32 // see Querier.smaller
-}
-
-// page is how many lines to ask for.
-func (l *lokiClient) page() int {
-	return lokiPages[min(int(l.smaller.Load()), len(lokiPages)-1)]
+	pages *pageSize // see Querier.pages
 }
 
 // progress says how far back the log is read, if that wasn't said just now.
@@ -516,13 +586,16 @@ func (l *lokiClient) isEmpty(ctx context.Context, from, to int64) bool {
 func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (lines []auditLine, err error) {
 	type period struct {
 		from, to int64
-		limit    int // how many lines to ask for, if not page()
+		limit    int // how many lines to ask for, if not pages.size()
 	}
 	failed, silent := 0, false
 	for left := []period{{from: from, to: to}}; len(left) > 0; {
 		p := left[len(left)-1]
-		limit := cmp.Or(p.limit, l.page())
+		limit := cmp.Or(p.limit, l.pages.size())
 		page, err := l.fetchPage(ctx, logql, p.from, p.to, limit)
+		if err == nil {
+			l.pages.answered(page, limit)
+		}
 		if err == nil && len(page) < limit {
 			failed = 0
 			lines = append(lines, page...)
@@ -535,7 +608,7 @@ func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (l
 		if tooMuch := (*lokiStatusError)(nil); errors.As(err, &tooMuch) && strings.Contains(tooMuch.body, "larger than max") {
 			// See lokiPages. It has waited long enough before it said so.
 			if middle > p.from {
-				l.smaller.Add(1)
+				l.pages.failed(false)
 				left = append(left[:len(left)-1], period{from: p.from, to: middle}, period{from: middle, to: p.to})
 				continue
 			}
@@ -548,8 +621,8 @@ func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (l
 			fewer := ""
 			if none := (*silence)(nil); errors.As(err, &none) {
 				silent = true
-				l.smaller.Add(1)
-				fewer = fmt.Sprintf(", for %d lines at a time", l.page())
+				l.pages.failed(true)
+				fewer = fmt.Sprintf(", for %d lines at a time", l.pages.size())
 			}
 			if failed == lokiTries {
 				err = fmt.Errorf("asked %d times for the audit log around %s: %w", failed, stamp(p.from), err)

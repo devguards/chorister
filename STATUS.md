@@ -964,6 +964,9 @@ means:
   with 4 cores. Before, a log of more than 1000 events could lose some while it was read, and count as tampered with.
   With Loki's default message size (4 MiB) and long events the check ends too: 300 events of 20 KB took 65 s, of which 60 s
   are one question that Loki never answers (it ended in an error before), and 30 events of 256 KB 22 s. Tried on 2026-12-26 with the same Loki.
+  A Loki that is only slow for a moment is asked for fewer lines at a time, and for more again once it answers: 1500 events are 47 questions if
+  it is silent 4 times first, not 3037. If the event before a period is missing in a log of 5 years, the check finds that out with 139 questions, not
+  1953. Both with a stand-in for Loki, no real one.
   Loki asks for 100m CPU and 256 MiB, so that it goes on while other pods use up the node. Grafana, Mimir and Alloy ask for nothing.
   A write that is repeated within the next 256 events is stored once.
   A later repeat, after chorister was stopped, has the same ID: the evidence and `admin audit verify`
