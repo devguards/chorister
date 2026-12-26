@@ -48,10 +48,16 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		plan   *backupPlan
 		begins string
 		ends   *corev1.Endpoints //nolint:staticcheck // Patroni writes its notes there.
+		config *corev1.Endpoints //nolint:staticcheck // and there where each timeline ended.
+		signs  int               // of the primary instance
+		dead   string            // its last sign, when it gives none any more
+		since  string            // when it became that
 	)
+	// known is how old what chorister knows is: as old as the look before, and the position a bit more.
+	const known = time.Minute + patroniLoop
 	ago := func(d time.Duration) metav1.Time { return metav1.NewTime(time.Now().Add(-d).Truncate(time.Second)) }
 	BeforeEach(func() {
-		names, away, begins = nil, false, "000000010000000000000002"
+		names, away, begins, signs, since, dead = nil, false, "000000010000000000000002", 0, "one", ""
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 			if away {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -71,15 +77,22 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"}}
 		plan = &backupPlan{app: app, bucket: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: server.URL},
 			key: map[string][]byte{backupAccessKey: []byte("id"), backupSecretKey: []byte("secret")}}
-		ends = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}} //nolint:staticcheck // see above
+		ends = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}}          //nolint:staticcheck // see above
+		config = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-config"}} //nolint:staticcheck // see above
 		writes := 0
 		log = &switchLogger{}
-		r = &ChoDatabaseReconciler{Client: withStackGres(&writes, db, app, ends), Scheme: scheme.Scheme, AuditLogger: log}
+		r = &ChoDatabaseReconciler{Client: withStackGres(&writes, db, app, ends, config), Scheme: scheme.Scheme, AuditLogger: log}
 	})
-	// look is one look at a database that wrote so far into the file with this number, so long ago.
-	look := func(file, bytes int64, noted time.Duration) *metav1.Condition {
+	// glance is one look, a minute after the one before, at a database that wrote so far into the file with this number, and look is
+	// the same after a first one. behind is how far the clock of its machine is.
+	glance := func(file, bytes int64, behind time.Duration) *metav1.Condition {
 		GinkgoHelper()
-		ends.Annotations = map[string]string{"optime": strconv.FormatInt(file*segmentSize+bytes, 10), "renewTime": ago(noted).Format(time.RFC3339)}
+		signs++
+		ends.Annotations = map[string]string{"optime": strconv.FormatInt(file*segmentSize+bytes, 10), "acquireTime": since,
+			"renewTime": ago(behind).Add(time.Duration(signs) * time.Microsecond).Format(time.RFC3339Nano)}
+		if dead != "" {
+			ends.Annotations["renewTime"] = dead
+		}
 		Expect(r.Update(ctx, ends)).To(Succeed())
 		if db.Status.Changes != nil {
 			db.Status.Changes.CheckedAt = ago(time.Minute)
@@ -89,6 +102,20 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		}
 		Expect(r.saveChanges(ctx, db, plan, begins)).To(Succeed())
 		return meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved)
+	}
+	look := func(file, bytes int64, behind time.Duration) *metav1.Condition {
+		GinkgoHelper()
+		if db.Status.Changes == nil && db.Status.LastBackup != nil {
+			Expect(glance(file, bytes, behind).Status).To(Equal(metav1.ConditionTrue))
+			Expect(db.Status.Changes.Until.Time).To(BeTemporally("==", db.Status.LastBackup.StartedAt.Time), "nobody knows how old the note is")
+		}
+		return glance(file, bytes, behind)
+	}
+	// takesOver has an instance take over, with a timeline that begins in this file.
+	takesOver := func(timeline, file int64) {
+		since += " and another"
+		config.Annotations = map[string]string{"history": fmt.Sprintf(`[[%d,%d,"no recovery target specified","2026-12-26T00:14:56+00:00","pay-main-1"]]`, timeline-1, file*segmentSize+600)}
+		Expect(r.Update(ctx, config)).To(Succeed())
 	}
 	// passes lets time pass since chorister noted what it waits for.
 	passes := func(d time.Duration) {
@@ -109,21 +136,111 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		passes(2 * time.Minute)
 		names = append(names, "000000010000000000000003.lz4")
 		Expect(look(4, 300_000, 0).Message).To(HavePrefix("All changes up to "))
-		Expect(until()).To(Equal(2*time.Minute + patroniLoop))
+		Expect(until()).To(Equal(2*time.Minute + known))
 		Expect(db.Status.Changes.File).To(Equal(folder + "/wal_005/000000010000000000000003"))
 
 		By("another instance that goes on with a new timeline, after file 255")
-		db.Status.Changes.File, db.Status.Changes.Waits.Segment = folder+"/wal_005/0000000100000000000000FE", 256
-		names = append(names, "0000000100000000000000FF.partial.lz4", "00000002.history.lz4", "0000000200000000000000FF.lz4", "000000020000000100000000.lz4")
+		begins = "0000000100000000000000FE"
+		names = append(names, "0000000100000000000000FE.lz4", "0000000100000000000000FF.partial.lz4")
+		look(255, 300_000, 0)
+		takesOver(2, 255)
+		Expect(look(255, 400_000, 0).Status).To(Equal(metav1.ConditionTrue))
+		names = append(names, "00000002.history.lz4", "0000000200000000000000FF.lz4", "000000020000000100000000.lz4")
 		look(257, 300_000, 0)
-		Expect(until()).To(Equal(patroniLoop))
+		Expect(until()).To(Equal(known))
 		Expect(events()).To(BeEmpty())
+	})
+
+	It("aren't there while the new timeline isn't, although the old instance had sent its file with this number", func() {
+		names = []string{"000000010000000000000002.lz4", "000000010000000000000003.lz4", "000000010000000000000004.lz4", "000000010000000000000005.lz4"}
+		look(6, 300_000, 0)
+		passes(time.Minute)
+		names = slices.Concat(names, []string{"000000010000000000000006.lz4"})
+		look(7, 300_000, 0)
+		Expect(until()).To(Equal(time.Minute + known))
+		takesOver(2, 4)
+		look(5, 300_000, 0)
+		Expect(db.Status.Changes.File).To(HaveSuffix("/000000010000000000000003"))
+		Expect(until()).To(Equal(time.Minute+known), "what was there is there")
+		Expect(db.Status.Changes.MissingSince).To(BeNil(), "none is missing, so it needs no backup")
+
+		By("nor when the bucket lacks the history of the new timeline, without which nobody gets there")
+		names = slices.Concat(names, []string{"000000020000000000000004.lz4", "000000020000000000000005.lz4"})
+		passes(6 * time.Minute)
+		Expect(look(6, 300_000, 0)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("File 4 hasn't arrived"))))
+		names = slices.Concat(names, []string{"00000002.history.lz4"})
+		Expect(look(6, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("are only what was there before an instance took over, until Patroni notes where it began", func() {
+		names = []string{"000000010000000000000002.lz4", "000000010000000000000003.lz4"}
+		look(4, 600, 0)
+		before := db.Status.Changes.Until
+		since = "of another"
+		names = slices.Concat(names, []string{"000000010000000000000004.lz4"}) // of the instance before
+		Expect(look(5, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+		Expect(db.Status.Changes.Until).To(Equal(before))
+		look(5, 600, 0)
+		Expect(until()).To(Equal(archiveTimeout + known))
+	})
+
+	It("aren't there any more when somebody took files out of the bucket, and need a backup", func() {
+		all := []string{"000000010000000000000002.lz4", "000000010000000000000003.lz4", "000000010000000000000004.lz4", "000000010000000000000005.lz4"}
+		for _, left := range [][]string{{all[0], all[3]}, {all[0]}} { // later ones are there, or none
+			db.Status.Changes, db.Status.Conditions, names, plan.gap = nil, nil, all, false
+			look(6, 600, 0)
+			Expect(until()).To(Equal(archiveTimeout + known))
+			names = left
+			look(6, 600, 0)
+			Expect(until()).To(Equal(time.Hour))
+			said := look(6, 600, 0)
+			Expect(said).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "FileMissing")))
+			Expect(plan.gap).To(BeTrue())
+			look(6, 600, 0)
+			Expect(plan.gap).To(BeTrue(), "until there is one")
+		}
+	})
+
+	It("don't go by the clock of the database's machine", func() {
+		names = []string{"000000010000000000000002.lz4"}
+		for _, behind := range []time.Duration{-time.Hour, time.Hour} {
+			db.Status.Changes, db.Status.Conditions = nil, nil
+			Expect(look(3, 600, behind).Status).To(Equal(metav1.ConditionTrue))
+			Expect(until()).To(Equal(archiveTimeout + known))
+			passes(6 * time.Minute)
+			Expect(look(3, 300_000, behind).Status).To(Equal(metav1.ConditionFalse))
+		}
+	})
+
+	It("don't go by the clock of the backup's machine either", func() {
+		db.Status.LastBackup.Name, db.Status.LastBackup.StartedAt = "pay-1", ago(-time.Hour)
+		asked := ofStackGres(db, sgBackupGVK, map[string]any{})
+		asked.SetName("pay-1")
+		asked.SetCreationTimestamp(ago(30 * time.Minute))
+		Expect(r.Create(ctx, asked)).To(Succeed())
+		glance(3, 300_000, 0)
+		Expect(until()).To(Equal(30 * time.Minute))
+	})
+
+	It("can wait for an hour in a file that isn't full, just after the bucket was away for long", func() {
+		names = []string{"000000010000000000000002.lz4"}
+		look(3, 300_000, 0)
+		db.Status.LastBackup.StartedAt, db.Status.Changes.Until = ago(3*time.Hour), ago(3*time.Hour)
+		passes(2 * time.Hour)
+		Expect(archiveTimeoutOf(db)).To(Equal(archiveTimeoutAway))
+		names = slices.Concat(names, []string{"000000010000000000000003.lz4"})
+		look(4, 600, 0)
+		look(4, 600, 0)
+		Expect(until()).To(Equal(time.Hour + known))
+		db.Status.Changes.Slow.Time = db.Status.Changes.Slow.Add(-slowFor)
+		look(4, 600, 0)
+		Expect(until()).To(Equal(archiveTimeout + known))
 	})
 
 	It("are all there while nobody changes anything", func() {
 		names = []string{"000000010000000000000002.lz4"}
 		Expect(look(3, 600, 0).Status).To(Equal(metav1.ConditionTrue))
-		Expect(until()).To(Equal(archiveTimeout + patroniLoop))
+		Expect(until()).To(Equal(archiveTimeout + known))
 	})
 
 	It("are missing when the bucket is away, which goes on record once", func() {
@@ -160,7 +277,7 @@ var _ = Describe("The changes of a database since its last backup", func() {
 
 	It("end before a file that is missing for good, which goes on record and needs a backup", func() {
 		names = []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4", "000000010000000000000005.lz4"}
-		Expect(look(6, 600, 0).Status).To(Equal(metav1.ConditionTrue), "several are sent at once, so it can still come")
+		Expect(glance(6, 600, 0).Status).To(Equal(metav1.ConditionTrue), "several are sent at once, so it can still come")
 		Expect(plan.gap).To(BeFalse())
 		said := look(6, 600, 0)
 		Expect(said).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "FileMissing"),
@@ -184,7 +301,7 @@ var _ = Describe("The changes of a database since its last backup", func() {
 
 	It("don't need a backup when the file comes a minute later", func() {
 		names = []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4"}
-		look(6, 600, 0)
+		glance(6, 600, 0)
 		names = []string{"000000010000000000000002.lz4", "000000010000000000000003.lz4", "000000010000000000000004.lz4", "000000010000000000000006.lz4"}
 		look(7, 600, 0)
 		Expect(plan.gap).To(BeFalse(), "another one is on its way now")
@@ -195,8 +312,15 @@ var _ = Describe("The changes of a database since its last backup", func() {
 
 	It("don't go on while no instance takes writes", func() {
 		names = []string{"000000010000000000000002.lz4"}
-		look(3, 300_000, 20*time.Minute)
-		Expect(look(3, 300_000, 20*time.Minute).Status).To(Equal(metav1.ConditionTrue))
+		look(3, 300_000, 0)
+		passes(changesPatience - time.Minute)
+		dead = ends.Annotations["renewTime"]
+		db.Status.Changes.AsOf.Time = db.Status.Changes.AsOf.Add(-time.Minute)
+		known := db.Status.Changes.AsOf.DeepCopy()
+		for range 3 {
+			Expect(glance(3, 300_000, 0).Status).To(Equal(metav1.ConditionTrue))
+			Expect(db.Status.Changes.AsOf).To(Equal(known))
+		}
 		Expect(events()).To(BeEmpty())
 	})
 
@@ -209,6 +333,15 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(r.saveChanges(ctx, db, plan, begins)).To(Succeed())
 		look(3, 300_000, 0)
 		Expect(until()).To(Equal(time.Hour))
+
+		passes(6 * time.Minute)
+		ends.Annotations, db.Status.Changes.CheckedAt = nil, ago(time.Minute)
+		Expect(r.Update(ctx, ends)).To(Succeed())
+		db.Status.Changes.Sign = " " // as at the look before
+		db.Status.Changes.AsOf.Time = db.Status.Changes.Waits.Since.Time
+		Expect(r.saveChanges(ctx, db, plan, begins)).To(Succeed())
+		Expect(meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved)).To(And(HaveField("Status", metav1.ConditionFalse),
+			HaveField("Message", ContainSubstring("Patroni doesn't note how much"))))
 	})
 
 	It("count from the beginning in another folder", func() {

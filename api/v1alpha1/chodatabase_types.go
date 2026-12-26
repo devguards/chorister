@@ -83,10 +83,23 @@ type SavedChanges struct {
 	// checkedAt is when chorister last looked, or tried to.
 	CheckedAt metav1.Time `json:"checkedAt"`
 
+	// sign is what the primary instance noted last when chorister looked: since when it is the primary one, and the time of
+	// its last sign. The clock of its machine can be wrong, so only a change of it counts.
+	// +optional
+	Sign string `json:"sign,omitempty"`
+
+	// asOf is until when chorister knows how much the database had written. It stands still while no instance takes writes.
+	// +optional
+	AsOf *metav1.Time `json:"asOf,omitempty"`
+
+	// slow is when PostgreSQL last had an hour for a file that isn't full, because the bucket was away.
+	// +optional
+	Slow *metav1.Time `json:"slow,omitempty"`
+
 	// file is the last one up to which none is missing, without the end that says how it is compressed.
 	File string `json:"file"`
 
-	// missingSince is when chorister found that the one after it isn't there although later ones are.
+	// missingSince is when chorister found that the one after it isn't there although later ones are or were.
 	// If that is still so when it looks again, chorister starts a backup.
 	// +optional
 	MissingSince *metav1.Time `json:"missingSince,omitempty"`

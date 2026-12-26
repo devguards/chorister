@@ -41,7 +41,7 @@ type Bucket struct {
 // client goes to no other address than the one in the ChoCluster.
 var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-// maxPages is how many times 1000 names List reads.
+// maxPages is how many times 1000 names List reads. With more it fails, because half a list says that the rest is missing.
 const maxPages = 50
 
 // List returns the names of what is under prefix and comes after the name after, in their order.
@@ -66,7 +66,7 @@ func (b Bucket) List(ctx context.Context, prefix, after string) (names []string,
 		}
 		after = names[len(names)-1]
 	}
-	return names, nil // The next call goes on from there.
+	return nil, fmt.Errorf("there are more than %d files", maxPages*1000)
 }
 
 type page struct {

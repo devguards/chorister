@@ -3279,6 +3279,14 @@ func (in *SavedChanges) DeepCopyInto(out *SavedChanges) {
 	*out = *in
 	in.Until.DeepCopyInto(&out.Until)
 	in.CheckedAt.DeepCopyInto(&out.CheckedAt)
+	if in.AsOf != nil {
+		in, out := &in.AsOf, &out.AsOf
+		*out = (*in).DeepCopy()
+	}
+	if in.Slow != nil {
+		in, out := &in.Slow, &out.Slow
+		*out = (*in).DeepCopy()
+	}
 	if in.MissingSince != nil {
 		in, out := &in.MissingSince, &out.MissingSince
 		*out = (*in).DeepCopy()

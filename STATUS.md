@@ -470,7 +470,10 @@ means:
     evidence says from when to when. The check `databases-backed-up` fails without a recent backup or when a later one failed. Whoever asks for a promotion
     or approves it reads which database gets no backups, or has a problem with them.
     `ChangesSaved` and `status.changes.until` say up to when all changes are in the bucket. chorister lists the files there once a minute, with the key of
-    the backups, and compares them with how far the database is. So the bucket has to be open for chorister too. When what was written five minutes
+    the backups, and compares them with how far the database is. Each time it counts all of them since the last backup, so it notices when somebody deletes one
+    (tried). After another instance took over, a file of the old timeline doesn't count for the new one (tried). It goes only by its own clock, not by
+    those of the database's machines. That makes `until` a minute or two older than what is really there. With more than 50000 files since the last backup it says that
+    it can't look. It doesn't look whether the backup itself is still in the bucket. So the bucket has to be open for chorister too. When what was written five minutes
     ago isn't there, or a file is missing in between, or chorister can't look, the condition is `False` and says why, the audit log has
     `DatabaseChangesNotSaved` (`DatabaseChangesSavedAgain` when it's over), part 1 of the evidence has the time, and `databases-backed-up` fails.
     A file that is missing in between usually never comes: when the primary's machine is lost while the bucket is away, the other instance goes on

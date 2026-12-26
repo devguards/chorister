@@ -18,7 +18,9 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"strconv"
@@ -28,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -69,6 +72,10 @@ const (
 	changesTimeout = 10 * time.Second
 	// patroniLoop is how old the position in what Patroni notes can be.
 	patroniLoop = 10 * time.Second
+
+	// slowFor is how long after an hour's archive_timeout a file can still wait that long: StackGres and Patroni have to
+	// pass the new one on.
+	slowFor = 3 * time.Minute
 
 	segmentSize = 16 << 20
 	// quietSegment is how much of a file can be written with nobody changing anything: PostgreSQL's own
@@ -119,15 +126,72 @@ func before(name string) string {
 	return fmt.Sprintf("%s%08X%08X", name[:8], n>>8, n&0xff)
 }
 
-// inARow returns the last of names, which are sorted, up to which none is missing after the file last.
-func inARow(last string, names []string) string {
-	for _, name := range names {
-		// On a new timeline it begins again with a number that was there.
-		if segmentOf(name) == segmentOf(last)+1 {
-			last = strings.TrimSuffix(name, path.Ext(name))
+// timelines returns for each timeline the number of the file in which it began, as Patroni noted it.
+func timelines(history string) map[int64]int64 {
+	var all [][]any // of each one that ended: its number, where it ended, and why
+	begins := map[int64]int64{}
+	if json.Unmarshal([]byte(history), &all) != nil {
+		return begins
+	}
+	for _, one := range all {
+		if len(one) < 2 {
+			continue
+		}
+		timeline, ok := one[0].(float64)
+		if end, isNumber := one[1].(float64); ok && isNumber {
+			begins[int64(timeline)+1] = int64(end) / segmentSize
 		}
 	}
-	return last
+	return begins
+}
+
+// inARow returns the last file after base up to which none is missing in names, and the number of the last one that is there
+// at all. When an instance takes over, it begins a new timeline within the file that it writes then. What the one before sent
+// from there on isn't part of the database any more, so a file counts only on the timeline that begins last before its end,
+// up to newest. A restored database gets to a timeline only by its history, which is a file of its own.
+func inARow(base string, names []string, begins map[int64]int64, newest int64) (last string, latest int64) {
+	have := map[string]bool{}
+	for _, name := range names {
+		name = path.Base(name)
+		have[strings.TrimSuffix(name, path.Ext(name))] = true
+		latest = max(latest, segmentOf(name))
+	}
+	first := timelineOf(base)
+	there := func(n int64) string {
+		at := first
+		for timeline, begin := range begins {
+			if timeline > at && timeline <= newest && begin <= n {
+				at = timeline
+			}
+		}
+		for timeline := first + 1; timeline <= at; timeline++ {
+			if !have[fmt.Sprintf("%08X.history", timeline)] {
+				return ""
+			}
+		}
+		if name := fmt.Sprintf("%08X%08X%08X", at, n>>8, n&0xff); have[name] {
+			return name
+		}
+		return ""
+	}
+	last = base
+	for name := there(segmentOf(last) + 1); name != ""; name = there(segmentOf(last) + 1) {
+		last = path.Dir(base) + "/" + name
+	}
+	for latest > segmentOf(last) && there(latest) == "" {
+		latest--
+	}
+	return last, max(latest, segmentOf(last))
+}
+
+// timelineOf returns the timeline of a file, or 0 if it is something else.
+func timelineOf(name string) int64 {
+	part := segmentFile.FindStringSubmatch(path.Base(name))
+	if part == nil {
+		return 0
+	}
+	timeline, _ := strconv.ParseInt(part[1], 16, 64)
+	return timeline
 }
 
 // saveChanges finds out which changes of db are in the bucket, and says so in its status. start is the
@@ -161,14 +225,19 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 	if is.File != "" && time.Since(is.CheckedAt.Time) < changesCheck {
 		return nil
 	}
-	if is.Until.Before(&last.StartedAt) {
-		is.Until = last.StartedAt
+	// The machine of the backup says when it started. That was after chorister asked for it, by the clock of the API server.
+	from, asked := last.StartedAt, &unstructured.Unstructured{}
+	asked.SetGroupVersionKind(sgBackupGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: last.Name}, asked); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("read when backup %s was asked for: %w", last.Name, err)
+	} else if made := asked.GetCreationTimestamp(); err == nil && made.Before(&from) {
+		from = made
 	}
-	if is.File == "" || segmentOf(is.File) < segmentOf(start)-1 { // What was missing before the last backup isn't needed any more.
-		is.File = folder + before(start)
+	if is.Until.Before(&from) {
+		is.Until = from
 	}
 
-	now, problem, unread, err := r.lookForChanges(ctx, db, plan, is, folder)
+	now, problem, unread, err := r.lookForChanges(ctx, db, plan, is, folder+before(start), from)
 	if err != nil {
 		return err
 	}
@@ -181,52 +250,86 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		plan.gap = !unread
 		return say(metav1.ConditionFalse, reasonFileMissing, fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
 	}
-	if problem != "" && (isBehind || now.Sub(is.Waits.Since.Time) > changesPatience) {
+	if problem != "" && (isBehind || is.Waits != nil && now.Sub(is.Waits.Since.Time) > changesPatience) {
 		return say(metav1.ConditionFalse, "NotSaved", fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s. PostgreSQL keeps those on its volume until they are sent. A full one stops the database", until, problem))
 	}
 	return say(metav1.ConditionTrue, "Saved", fmt.Sprintf("All changes up to %s are in the bucket", until))
 }
 
-// lookForChanges brings is up to date with what is in the folder of the bucket. It returns until when db took
-// writes, as Patroni noted it, why something isn't there yet, and whether the bucket couldn't be read.
+// lookForChanges brings is up to date with what is in the folder of the bucket after the file base. All of it is counted each time,
+// because somebody can delete files, and an instance that takes over sends some again. from is when the last backup started. It
+// returns until when chorister knows how much db had written, why something isn't there yet, and whether the bucket couldn't be read.
 func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan,
-	is *choristerv1alpha1.SavedChanges, folder string) (now time.Time, problem string, unread bool, err error) {
-	noted, err := primaryNote(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
+	is *choristerv1alpha1.SavedChanges, base string, from metav1.Time) (now time.Time, problem string, unread bool, err error) {
+	checked := metav1.NewTime(time.Now().Truncate(time.Second)) // As it is saved, to compare it with MissingSince.
+	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
+	noted, err := primaryNote(ctx, r.Client, key)
 	if err != nil {
 		return now, "", false, err
 	}
-	// While no instance takes writes, this time stands still, and so do the changes.
-	now, err = time.Parse(time.RFC3339, noted["renewTime"])
+	key.Name += "-config"
+	history, err := primaryNote(ctx, r.Client, key)
 	if err != nil {
-		now = time.Now()
+		return now, "", false, err
 	}
-	now = now.Add(-patroniLoop)
+	if is.File == "" {
+		is.File = base
+	}
+	begins := timelines(history["history"])
+	if archiveTimeoutOf(db) == archiveTimeoutAway {
+		is.Slow = checked.DeepCopy()
+	}
+
+	// The clock of the database's machine can be wrong. So only this counts: if the primary instance gave a sign since the last
+	// look, then what it noted with that is at least as new as that look. While none takes writes, there is no sign, and no change.
+	first, acquired := is.AsOf == nil, noted["acquireTime"]
+	sign := acquired + " " + noted["renewTime"]
+	tookOver := first || !strings.HasPrefix(is.Sign, acquired+" ")
+	switch {
+	case first:
+		is.AsOf = from.DeepCopy()
+	case noted["renewTime"] == "" || sign != is.Sign:
+		if at := is.CheckedAt.Add(-patroniLoop); at.After(is.AsOf.Time) {
+			is.AsOf = &metav1.Time{Time: at}
+		}
+	}
+	now, is.Sign, is.CheckedAt = is.AsOf.Time, sign, checked
+
 	position, err := strconv.ParseInt(noted["optime"], 10, 64)
 	writes := position / segmentSize
 	if err != nil {
 		problem, writes = "Patroni doesn't note how much the database has written", -1
 	}
-	if is.Waits == nil || is.Waits.Segment < 0 && writes >= 0 {
+	if !first && (is.Waits == nil || is.Waits.Segment < 0 && writes >= 0) {
 		is.Waits = &choristerv1alpha1.AwaitedChanges{Segment: writes, Since: metav1.NewTime(now)}
 	}
 
-	names, err := r.listBucket(ctx, plan, folder, is.File)
-	is.CheckedAt = metav1.NewTime(time.Now().Truncate(time.Second)) // As it is saved, to compare it with MissingSince.
+	names, err := r.listBucket(ctx, plan, path.Dir(base)+"/", base)
 	if err != nil {
 		return now, "chorister can't look into it: " + redact.Text(err.Error()), true, nil
 	}
-	if last := inARow(is.File, names); last != is.File {
-		is.File, is.MissingSince = last, nil
-	}
-	there := segmentOf(is.File)
-	latest := int64(-1)
-	for _, name := range names {
-		latest = max(latest, segmentOf(name))
-	}
-	if latest <= there+1 {
+	was := is.File
+	file, latest := inARow(base, names, begins, math.MaxInt64)
+	there := segmentOf(file)
+	// Those that were there have to be there still, but for a new timeline that has some of them again.
+	still, _ := inARow(base, names, begins, timelineOf(was))
+	switch {
+	case segmentOf(still) < segmentOf(was):
+		is.Until, is.MissingSince = from, checked.DeepCopy()
+	case there > segmentOf(was):
 		is.MissingSince = nil
-	} else if is.MissingSince == nil {
-		is.MissingSince = is.CheckedAt.DeepCopy()
+	}
+	is.File = file
+	if latest > there+1 && is.MissingSince == nil {
+		is.MissingSince = checked.DeepCopy()
+	}
+	if problem == "" && tookOver {
+		if first {
+			return now, "", false, nil
+		}
+		// Patroni notes a moment later where the new timeline began. The changes since then have as much time as others.
+		is.Waits = &choristerv1alpha1.AwaitedChanges{Segment: writes, Since: metav1.NewTime(now)}
+		return now, "Another instance has just taken over, or the same one began anew. chorister looks again in a minute", false, nil
 	}
 	if problem == "" {
 		until := time.Time{}
@@ -237,9 +340,13 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 				problem = fmt.Sprintf("Files %d to %d are still on their way", there+1, writes-1)
 			}
 		case there == writes-1 && position%segmentSize <= quietSegment:
-			until = now.Add(-archiveTimeout) // PostgreSQL would have finished the file for anything older.
+			// PostgreSQL would have finished the file for anything older.
+			until = now.Add(-archiveTimeout)
+			if is.Slow != nil && checked.Sub(is.Slow.Time) < slowFor {
+				until = now.Add(-time.Hour)
+			}
 		case is.MissingSince != nil:
-			problem = fmt.Sprintf("File %d isn't there, although later ones are, and a restored database ends before it. chorister starts a backup because of that, at most one an hour. With that one, nobody needs the file", there+1)
+			problem = fmt.Sprintf("File %d isn't there, although later ones are or were, and a restored database ends before it. chorister starts a backup because of that, at most one an hour. With that one, nobody needs the file", there+1)
 		default:
 			problem = fmt.Sprintf("File %d hasn't arrived. The log of the container patroni says why", there+1)
 		}

@@ -340,6 +340,11 @@ spec:
                   changes says up to when the changes since the last backup are in the bucket too. What came later is
                   lost with the volume. The condition ChangesSaved says whether that is as it should be.
                 properties:
+                  asOf:
+                    description: asOf is until when chorister knows how much the database
+                      had written. It stands still while no instance takes writes.
+                    format: date-time
+                    type: string
                   checkedAt:
                     description: checkedAt is when chorister last looked, or tried
                       to.
@@ -351,8 +356,18 @@ spec:
                     type: string
                   missingSince:
                     description: |-
-                      missingSince is when chorister found that the one after it isn't there although later ones are.
+                      missingSince is when chorister found that the one after it isn't there although later ones are or were.
                       If that is still so when it looks again, chorister starts a backup.
+                    format: date-time
+                    type: string
+                  sign:
+                    description: |-
+                      sign is what the primary instance noted last when chorister looked: since when it is the primary one, and the time of
+                      its last sign. The clock of its machine can be wrong, so only a change of it counts.
+                    type: string
+                  slow:
+                    description: slow is when PostgreSQL last had an hour for a file
+                      that isn't full, because the bucket was away.
                     format: date-time
                     type: string
                   until:

@@ -72,3 +72,15 @@ func TestList(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestListIsWhole(t *testing.T) {
+	n := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n++
+		_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>a/%03d</Key></Contents></ListBucketResult>`, n)
+	}))
+	defer server.Close()
+	if got, err := (Bucket{Endpoint: server.URL, Name: "safe"}).List(t.Context(), "a/", ""); err == nil || got != nil {
+		t.Errorf("got %d names, %v: whoever counts them takes the rest for missing", len(got), err)
+	}
+}
