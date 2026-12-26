@@ -163,8 +163,9 @@ func TestQueryAuditLog_SkipsEmptyPeriods(t *testing.T) {
 		if err != nil || len(entries) != 2 {
 			t.Errorf("%s: want both events, got %+v, %v", tc.name, entries, err)
 		}
-		if queries.Load() != tc.queries {
-			t.Errorf("%s: want %d queries, got %d", tc.name, tc.queries, queries.Load())
+		// The period ends some minutes from now. Shortly before midnight that is a day more.
+		if got := queries.Load(); got != tc.queries && got != tc.queries+1 {
+			t.Errorf("%s: want %d queries, got %d", tc.name, tc.queries, got)
 		}
 	}
 }
