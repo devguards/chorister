@@ -243,6 +243,12 @@ func TestFindings(t *testing.T) {
 			c.compliance.Checks = []report.ComplianceCheck{{Status: status, Evidence: "the evidence"}}
 		}
 	}
+	logged := func(generation int64, ready metav1.Condition) func(*content) {
+		return func(c *content) {
+			c.declared = &declared{Application: choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Generation: generation},
+				Status: choristerv1alpha1.ChoApplicationStatus{Audited: &choristerv1alpha1.AuditedState{Generation: 1}, Conditions: []metav1.Condition{ready}}}}
+		}
+	}
 	for name, c := range map[string]struct {
 		change        func(*content)
 		heading, want string
@@ -257,6 +263,12 @@ func TestFindings(t *testing.T) {
 		"critical vulnerability": {scan(choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "FindingsPresent", CriticalCount: 2}), wrong, "2 critical vulnerabilities"},
 		"scan that failed":       {scan(choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "Incomplete"}), unknown, "Not every image could be scanned"},
 		"failed check":           {check(report.CheckFail), wrong, "the evidence"},
+		// The profile "essential" has no check of the audit log, so nothing else would say this.
+		"full audit log": {logged(1, metav1.Condition{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: "Unavailable",
+			Message: "Audit events can't be stored, so changes wait: Loki has less than 512 MiB left"}), wrong,
+			"**The audit log takes no events**: Audit events can't be stored, so changes wait: Loki has less than 512 MiB left (see application.json)"},
+		"change that waits for the audit log": {logged(2, metav1.Condition{Type: "AuditReady", Status: metav1.ConditionTrue, Reason: "Loki"}), unknown,
+			"**What the latest change of the application was**: the audit log doesn't have it yet, so no event here says who made it (see application.json)"},
 		"what to do about a failed check": {func(c *content) {
 			c.compliance.Checks = []report.ComplianceCheck{{ControlID: "audit-log-stored", Status: report.CheckFail, Evidence: "auditRetention is not set in the application policy"}}
 		}, wrong, "auditRetention is not set in the application policy. Say in the application how long events have to stay (policy.auditRetention, such as 2y) (see part 6, audit-log-stored)"},

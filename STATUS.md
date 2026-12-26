@@ -1029,7 +1029,8 @@ means:
   and it stays after `chorister uninstall`. The program of the pinned image, run with these settings as the same user on a root that can't be
   written: a value was there after `kill -9`, also from a block it had written. In a cluster the metrics from before were there after its pod was deleted.
 - **A volume of Loki or Mimir that fills up** makes the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster False from 80 percent on, `Ready` names it, and
-  for the audit log `audit-log-stored` in the evidence fails. The evidence says nothing about the metrics. A container next to Loki and Mimir answers with `df`, so chorister needs no rights
+  for the audit log `audit-log-stored` in the evidence fails. An `essential` application doesn't have that check: part 1 of its evidence says "The audit log takes no events" once it is full or away.
+  Part 1 also says, for every application, when its latest change isn't in the log yet (tests, not on a cluster). The evidence says nothing about the metrics. A container next to Loki and Mimir answers with `df`, so chorister needs no rights
   at the kubelet; if it gives no answer, the condition is Unknown. Files are counted by size only, not by number. A full Mimir ends.
 - **A full Loki loses no event.** With less than 512 MiB left, chorister treats Loki as down: what opens or changes waits, events are kept and written later. It asks at most ten seconds before each event.
   If the disk is full nevertheless, Loki 3.5.5 answers that it took an event and keeps it in memory only, but counts that. chorister reads the count before and after each event, and lets nothing pass

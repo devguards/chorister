@@ -93,8 +93,6 @@ Here is only what somebody would notice, the most important first. Finished line
       have been running", though there are notes that name somebody. A deletion says it right, with the name as `claimed`.
 - [ ] **A membership whose end came while the audit log was full still shows `Active`** in `kubectl get` (seen 16 seconds after its end), although the access is gone.
 - [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.
-- [ ] **For an application with the compliance `essential`, part 1 of the evidence doesn't say that the audit log is full** or that a change isn't in it
-      yet. The others have the check `audit-log-stored` for that. Seen on a cluster.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
 
 ## Never tried on a cluster

@@ -238,6 +238,7 @@ func (s *summary) find() *findings {
 	s.findScans(f)
 	s.findFailures(f)
 	s.findChecks(f)
+	s.findLogging(f)
 	s.findNodeNetwork(f)
 	if s.c.log != nil {
 		for _, r := range s.unrecorded() {
@@ -2238,7 +2239,7 @@ var remedies = []struct{ control, reason, does string }{
 	{report.OwnProtectionControl, "it may not", "An administrator gives the rights back with \"chorister setup\""},
 	{report.OwnProtectionControl, "EndpointSlice", "Whoever made this EndpointSlice has to say what it is for. Delete it"},
 	{report.BackupsControl, "", "Look at the condition of the ChoDatabase that is named. Where backups go is in spec.databaseBackups of the ChoCluster"},
-	{"audit-log-stored", "auditRetention", "Say in the application how long events have to stay (policy.auditRetention, such as 2y)"},
+	{report.AuditStoredControl, "auditRetention", "Say in the application how long events have to stay (policy.auditRetention, such as 2y)"},
 	{"audit-log-access", "lets somebody in", "Whoever made this policy has to say what it is for. Delete it if nobody needs it"},
 	{"restricted-access-expires", "expiry", "Give each of these memberships an end within a year (spec.expiresAt)"},
 	{"restricted-access-expires", "more than a year", "Give each of these memberships an end within a year (spec.expiresAt)"},
@@ -2272,6 +2273,28 @@ func (s *summary) findChecks(f *findings) {
 			}
 			doubt("Check without a result: "+c.Description, cut(c.Reason()), look)
 		}
+	}
+}
+
+// findLogging says that the log takes no events, unless a check does, or that it doesn't have the latest change of the
+// application. The profile "essential" has no such check.
+func (s *summary) findLogging(f *findings) {
+	if s.c.declared == nil {
+		return
+	}
+	app := &s.c.declared.Application
+	if s.c.compliance == nil || !slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool { return c.ControlID == report.AuditStoredControl }) {
+		if ready := meta.FindStatusCondition(app.Status.Conditions, "AuditReady"); ready != nil && ready.Status == metav1.ConditionFalse {
+			f.add(finding{rank: checkFailed, title: "The audit log takes no events", detail: ready.Message, look: []string{applicationFile}})
+		}
+	}
+	generation := app.Generation
+	if app.DeletionTimestamp != nil {
+		generation-- // The deletion counts as one, and has an event of its own.
+	}
+	// Without a record, chorister hasn't looked at the application at all. findUnsure says that.
+	if app.Status.Audited != nil && !app.Status.Audited.Covers(generation) {
+		f.doubt("What the latest change of the application was", "the audit log doesn't have it yet, so no event here says who made it", applicationFile)
 	}
 }
 

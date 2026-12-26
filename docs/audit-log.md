@@ -62,7 +62,7 @@ With a bucket (`cho-observability-<cluster>-metrics`) they go there every two ho
 
 ## When a volume fills up
 
-A small container in the pods of Loki and Mimir says how full their volume is, and the controller asks it at least every five minutes. From 80 percent on, the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster is False, and `Ready` says it too: `kubectl get chocluster -o yaml`. For the audit log, `audit-log-stored` in the evidence and the compliance report fails then. An application with the compliance `essential` doesn't have that check, and its evidence says nothing about the volume.
+A small container in the pods of Loki and Mimir says how full their volume is, and the controller asks it at least every five minutes. From 80 percent on, the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster is False, and `Ready` says it too: `kubectl get chocluster -o yaml`. For the audit log, `audit-log-stored` in the evidence and the compliance report fails then. An application with the compliance `essential` doesn't have that check: part 1 of its evidence says it only once the log takes no events any more, with less than 512 MiB left. For every application part 1 says when its latest change isn't in the log yet.
 
 Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patch pvc loki-data -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`. The StorageClass has to allow it (`allowVolumeExpansion`). A full Mimir ends, and starts once it has room.
 

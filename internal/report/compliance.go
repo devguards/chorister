@@ -337,6 +337,9 @@ func runningImages(ctx context.Context, c client.Client, app *choristerv1alpha1.
 // one every minute.
 const maxAuditCheckAge = 5 * time.Minute
 
+// AuditStoredControl is the check that the audit log takes events. The profile "essential" doesn't have it.
+const AuditStoredControl = "audit-log-stored"
+
 // checkAuditLogging reads where the controller says the audit events go, and when
 // it last found that out: the condition stays True if the controller is gone. A
 // retention in the policy says nothing about that.
@@ -344,7 +347,7 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 	cluster *choristerv1alpha1.ChoCluster, clusterErr error,
 ) ComplianceCheck {
 	check := ComplianceCheck{
-		ControlID:   "audit-log-stored",
+		ControlID:   AuditStoredControl,
 		Description: "Audit events stored in Loki, with a retention set",
 	}
 	var f findings
