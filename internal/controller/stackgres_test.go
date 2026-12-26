@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -42,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -1590,6 +1592,27 @@ var _ = Describe("A database with StackGres", func() {
 			}, "status", "managedSql", "scripts")).To(Succeed())
 		}
 		done := func(id, version int64) any { return map[string]any{"id": id, "version": version} }
+		// second has a second instance with the rule that no two run on one machine, and a pod from before that. change changes
+		// what the first pod has and what both shall have.
+		second := func(change func(w *world, before, after map[string]any)) func(w *world) {
+			return func(w *world) {
+				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"type": "PendingRestart", "status": "True", "reason": "PodRequiresRestart"}}, "status", "conditions")).To(Succeed())
+				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"name": "pay-main-0", "pendingRestart": false}}, "status", "podStatuses")).To(Succeed())
+				before := map[string]any{"affinity": map[string]any{"podAntiAffinity": map[string]any{}}, "containers": []any{map[string]any{"name": "patroni", "image": "one"}}}
+				after := runtime.DeepCopyJSON(before)
+				after["affinity"] = map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{"topologyKey": "kubernetes.io/hostname"}}}}
+				if change != nil {
+					change(w, before, after)
+				}
+				w.db.Spec.HA, w.set.Spec.Replicas, w.set.Status.ReadyReplicas, w.set.Status.UpdateRevision = true, ptr.To(int32(2)), 2, "pay-main-new"
+				for i, name := range []string{"pay-main-old", "pay-main-new"} {
+					data, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"spec": []map[string]any{before, after}[i]}}})
+					Expect(err).NotTo(HaveOccurred())
+					w.pod = append(w.pod, &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: name}, Data: runtime.RawExtension{Raw: data}},
+						&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: fmt.Sprintf("pay-main-%d", i), Labels: map[string]string{"controller-revision-hash": name}}})
+				}
+			}
+		}
 		// patroni has the pod of the primary instance say that about PostgreSQL. All pods stay ready.
 		patroni := func(says string) func(w *world) {
 			return func(w *world) {
@@ -2319,6 +2342,19 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("another change that waits for a restart", func(w *world) {
 				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"type": "PendingRestart", "status": "True"}}, "status", "conditions")).To(Succeed())
 			}, "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
+			Entry("ha for one that runs already: only its first pod lacks the rule of one instance on each machine", second(nil), "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
+			Entry("ha, and another change beside it", second(func(w *world, before, _ map[string]any) {
+				before["containers"] = []any{map[string]any{"name": "patroni", "image": "older"}}
+			}), "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
+			Entry("ha, and another rule of the scheduler beside it", second(func(w *world, before, _ map[string]any) {
+				setFields(before, map[string]any{"affinity": map[string]any{"nodeAffinity": map[string]any{"a": "b"}}})
+			}), "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
+			Entry("ha, and a setting of PostgreSQL beside it", second(func(w *world, _, _ map[string]any) {
+				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"name": "pay-main-0", "pendingRestart": true}}, "status", "podStatuses")).To(Succeed())
+			}), "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
+			Entry("no ha any more", second(func(w *world, before, after map[string]any) {
+				before["affinity"], after["affinity"] = after["affinity"], before["affinity"]
+			}), "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
 			Entry("no pod", func(w *world) {
 				w.set.Status.ReadyReplicas = 0
 				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Reason: "ClusterConfigFailed", Message: "no such thing",

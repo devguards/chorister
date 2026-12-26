@@ -767,7 +767,7 @@ func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.O
 		return nil
 	}
 	name := cluster.GetName()
-	if owner := metav1.GetControllerOf(cluster); owner != nil && (owner.Kind == sgClusterGVK.Kind || owner.Kind == "StatefulSet") {
+	if owner := metav1.GetControllerOf(cluster); owner != nil && (owner.Kind == sgClusterGVK.Kind || owner.Kind == kindStatefulSet) {
 		name = owner.Name
 	}
 	for i := range list.Items {

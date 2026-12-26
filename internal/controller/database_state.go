@@ -21,12 +21,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -63,8 +65,10 @@ type sgClusterState struct {
 		Conditions []struct {
 			Type   string `json:"type"`
 			Status string `json:"status"`
+			Reason string `json:"reason"`
 		} `json:"conditions"`
-		ManagedSQL struct {
+		PodStatuses []sgPodState `json:"podStatuses"`
+		ManagedSQL  struct {
 			Scripts []struct {
 				ID      int64 `json:"id"`
 				Scripts []struct {
@@ -75,6 +79,11 @@ type sgClusterState struct {
 			} `json:"scripts"`
 		} `json:"managedSql"`
 	} `json:"status"`
+}
+
+// sgPodState says whether a setting of PostgreSQL waits in a pod of an SGCluster.
+type sgPodState struct {
+	PendingRestart bool `json:"pendingRestart"`
 }
 
 // databaseProblem says why nobody can use a database of which StackGres took all objects. It is
@@ -90,9 +99,63 @@ func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1
 		return "", "", false, err
 	}
 	for _, condition := range cluster.Status.Conditions {
-		restart = restart || condition.Type == "PendingRestart" && condition.Status == "True"
+		if condition.Type != "PendingRestart" || condition.Status != "True" {
+			continue
+		}
+		restart = true
+		if condition.Reason == "PodRequiresRestart" && !slices.Contains(cluster.Status.PodStatuses, sgPodState{PendingRestart: true}) {
+			lacksRule, err := lackOnlyTheRuleOfTwo(ctx, c, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
+			if err != nil {
+				return "", "", false, err
+			}
+			restart = !lacksRule
+		}
 	}
 	return loginProblem(sgClusterName(db), cluster, script, false), lacks, restart, nil
+}
+
+// lackOnlyTheRuleOfTwo tells that the pods of a database are as its StatefulSet wants them, but for the rule that no two
+// instances run on one machine. A pod from before ha was added lacks that until it starts again. Nothing waits for it: the
+// second instance has the rule, and Kubernetes keeps to it for both.
+func lackOnlyTheRuleOfTwo(ctx context.Context, c client.Client, key client.ObjectKey) (bool, error) {
+	workload := &appsv1.StatefulSet{}
+	if err := c.Get(ctx, key, workload); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	list := &unstructured.UnstructuredList{} // From the API server, like all that is rarely read.
+	list.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("ControllerRevisionList"))
+	if err := c.List(ctx, list, client.InNamespace(key.Namespace)); err != nil {
+		return false, err
+	}
+	revisions := map[string]map[string]any{}
+	for i := range list.Items {
+		revisions[list.Items[i].GetName()], _, _ = unstructured.NestedMap(list.Items[i].Object, "data")
+	}
+	rule := []string{"spec", "template", "spec", "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"}
+	lacks := false
+	for i := range ptr.Deref(workload.Spec.Replicas, 1) {
+		pod := &corev1.Pod{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: fmt.Sprintf("%s-%d", key.Name, i)}, pod); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if pod.Labels[revisionLabel] == workload.Status.UpdateRevision {
+			continue
+		}
+		runs, wants := revisions[pod.Labels[revisionLabel]], runtime.DeepCopyJSON(revisions[workload.Status.UpdateRevision])
+		terms, _, _ := unstructured.NestedSlice(wants, rule...)
+		if _, has, _ := unstructured.NestedFieldNoCopy(runs, rule...); runs == nil || has || len(terms) != 1 {
+			return false, nil
+		}
+		if term, _ := terms[0].(map[string]any); term["topologyKey"] != corev1.LabelHostname {
+			return false, nil
+		}
+		unstructured.RemoveNestedField(wants, rule...)
+		if !equality.Semantic.DeepEqual(runs, wants) {
+			return false, nil
+		}
+		lacks = true
+	}
+	return lacks, nil
 }
 
 // awayProblem is the part of databaseProblem that isn't about the login: no instance runs that takes writes.

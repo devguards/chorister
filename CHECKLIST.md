@@ -79,7 +79,6 @@ Here is only what somebody would notice, the most important first. Finished line
       with a limit of four minutes and not of an hour. A database that writes much still fills its volume.
 - [ ] **After somebody deleted the last backup in the bucket**, that chorister starts another one (an hour after the deleted one began, or at once if that is
       longer ago), and that a restore works with the backup before it. That it notices was tried.
-- [ ] **After `ha` is added**, `Ready` keeps saying that the latest change waits for the next start of the pods, although both instances run (seen once).
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the
       access report have to go. An application "cho" with a domain "monitoring" that is there before the ChoCluster. The dashboard in a browser.
 - [ ] **The scenarios 08 and 13, and all in one go.** 08 lacks what Tetragon writes down: that needs a kernel with kprobes
