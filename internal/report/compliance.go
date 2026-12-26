@@ -363,6 +363,9 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 				head.Checked.UTC().Format(time.RFC3339), maxAuditCheckAge))
 		default:
 			f.passed = append(f.passed, "Loki took a line at "+head.Checked.UTC().Format(time.RFC3339))
+			if head.Disk.Unsaid && clusterErr == nil && audit.MonitoringNamespace(cluster) != "" {
+				f.unknown = append(f.unknown, "whether it is on the disk: "+audit.ErrUnsaid.Error())
+			}
 		}
 	case ready.Status == metav1.ConditionFalse:
 		f.failed = append(f.failed, fmt.Sprintf("events are not stored: %s (%s)", ready.Reason, ready.Message))

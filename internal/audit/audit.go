@@ -78,7 +78,7 @@ const (
 )
 
 // Check returns where an event would end up now, and why if that is not Loki.
-// The answer is at most maxAge old. A logger that can't tell is taken to be
+// With StateLoki it can be ErrUnsaid. The answer is at most maxAge old. A logger that can't tell is taken to be
 // disabled: nothing may claim more than is known.
 func Check(ctx context.Context, l Logger, maxAge time.Duration) (State, error) {
 	if c, ok := l.(interface {
@@ -90,16 +90,20 @@ func Check(ctx context.Context, l Logger, maxAge time.Duration) (State, error) {
 }
 
 // NewLogger creates the logger for the --audit-sink flag. The client must not
-// read from a cache.
-func NewLogger(sink, lokiURL string, c client.Client) (Logger, error) {
+// read from a cache. room is an error if the Loki at an address has too little of it, and may be nil.
+func NewLogger(sink, lokiURL string, c client.Client, room func(ctx context.Context, lokiURL string) error) (Logger, error) {
 	switch sink {
 	case "auto":
-		return NewAutoLogger(c, lokiURL, os.Stdout), nil
+		l := NewAutoLogger(c, lokiURL, os.Stdout)
+		l.room = room
+		return l, nil
 	case "loki":
 		if lokiURL == "" {
 			return nil, errors.New("--loki-url is required when --audit-sink=loki")
 		}
-		return NewChainLogger(c, NewLokiLogger(lokiURL)), nil
+		l := NewChainLogger(c, NewLokiLogger(lokiURL))
+		l.room = room
+		return l, nil
 	case "none", "noop":
 		return &ChainLogger{client: c, none: true}, nil
 	default:

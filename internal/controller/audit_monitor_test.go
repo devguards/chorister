@@ -35,6 +35,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
 
 // Loki cuts every connection. The error then names a local port, another one on
@@ -101,7 +102,7 @@ func TestAuditMonitor_WakesWhatWaitsWhenNoLogIsAllowed(t *testing.T) {
 	cluster.Status.AuditLogSince = &metav1.Time{Time: time.Now()}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(sandbox, cluster).WithObjects(sandbox, cluster,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
-	logger, err := audit.NewLogger("none", "", c)
+	logger, err := audit.NewLogger("none", "", c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,5 +118,31 @@ func TestAuditMonitor_WakesWhatWaitsWhenNoLogIsAllowed(t *testing.T) {
 		if waiting := len(sandbox.Status.Conditions) > 0; waiting == allowed {
 			t.Errorf("allowed %v: got %+v", allowed, sandbox.Status.Conditions)
 		}
+	}
+}
+
+// A Loki that doesn't say whether it could write is no reason to stop, but people read it, also
+// when that changes while Loki takes events.
+func TestAuditMonitorSaysWhatLokiDoesNotSay(t *testing.T) {
+	ctx, loki := context.Background(), lokitest.New(t)
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(app).WithObjects(app,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	m := &AuditMonitor{Client: c, APIReader: c, AuditLogger: audit.NewChainLogger(c, audit.NewLokiLogger(loki.URL))}
+	setCondition(&app.Status.Conditions, auditCondition(ctx, m.AuditLogger, 0))
+	if err := c.Status().Update(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	loki.HideMetrics()
+	m.check(ctx)
+	if err := c.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(app.Status.Conditions, conditionAuditReady)
+	if cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "doesn't say whether it could write") {
+		t.Errorf("got %s %q", cond.Status, cond.Message)
 	}
 }

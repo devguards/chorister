@@ -34,7 +34,7 @@ The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every m
 | `True` | `Loki` | Loki takes events |
 | `False` | `StdoutOnly` | No Loki has taken an event yet |
 | `False` | `Disabled` | `--audit-sink=none`, and there was no log before or the ChoCluster allows it |
-| `False` | `Unavailable` | Loki took events before and doesn't now, or chorister was started without the log it had. The next change will wait |
+| `False` | `Unavailable` | Loki took events before and doesn't now, its volume is full (see [below](#when-a-volume-fills-up)), or chorister was started without the log it had. The next change will wait |
 | `False` | `AuditWriteFailed` | An event could not be written, a change is waiting |
 
 If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and the check `audit-log-stored` in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
@@ -64,7 +64,21 @@ With a bucket (`cho-observability-<cluster>-metrics`) they go there every two ho
 
 A small container in the pods of Loki and Mimir says how full their volume is, and the controller asks it at least every five minutes. From 80 percent on, the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster is False, and `Ready` says it too: `kubectl get chocluster -o yaml`. For the audit log, `audit-log-stored` in the evidence and the compliance report fails then.
 
-Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patch pvc loki-data -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`. The StorageClass has to allow it (`allowVolumeExpansion`). A full Loki still says that it took an event, and chorister goes on, but those events are gone when Loki starts again. So make room before anybody restarts it. A full Mimir ends, and starts once it has room.
+Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patch pvc loki-data -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`. The StorageClass has to allow it (`allowVolumeExpansion`). A full Mimir ends, and starts once it has room.
+
+**The audit log stops before it loses anything.** A full Loki still says that it took an event, but has it in memory only and loses it at its next start. So with less than 512 MiB left, however large the volume is, `AuditLogHasRoom` has the reason `Full`, and chorister acts as if Loki were down: what opens or changes something waits, what closes a way doesn't, and events are kept in the cluster and written later. From 1 GiB on it warns, also below 80 percent. `AuditReady` says why (`Unavailable` or `AuditWriteFailed`). What to do:
+
+1. Enlarge the claim. If the StorageClass keeps volumes on the disk of the node, as in kind, make room there: then everything else on the node can fill it, too. For production take one whose volumes have a size of their own.
+2. A shorter retention helps only with old events: lower `chorister.dev/audit-retention` on ConfigMap `loki-config` (see above), if you may delete them. Loki deletes them two to three hours later. `observability.retention.logs` doesn't help, because there are only audit events in this Loki.
+3. Nothing else. Within a minute of having room, chorister writes what it kept, and changes go on.
+
+If the disk fills up faster than that, Loki counts what it couldn't write, and chorister reads that number before and after each event. An event counts as written only if it didn't rise. After that it takes up to four minutes from when there is room until changes go on: what Loki writes next to the damaged end of its own log would be lost too, so chorister waits until Loki has written that log anew. Don't delete Loki's volume or its files for this, as that would lose the log.
+
+If nobody can tell how full the volume is, because the container that says it doesn't answer, `AuditLogHasRoom` is Unknown and the evidence says so. chorister goes on, because Loki still counts. A Loki elsewhere (`--loki-url`) counts too if chorister gets to its `/metrics`; if not, the message of `AuditReady` says that nobody knows whether events reach its disk.
+
+Who can fill it: only chorister writes to this Loki. The output of applications doesn't go there, and a request that is refused leaves no event. An edit that is allowed does, with at most 64 KB, so somebody with the right to edit an application could fill the volume with very many edits, and is stopped by nothing but Loki's limit of 4 MB a second for all events together. The warning comes first, and closing goes on.
+
+If an event is missing nevertheless, `admin audit verify` and the evidence fail, and name the times of the events before and after the gap.
 
 ## What can't change
 

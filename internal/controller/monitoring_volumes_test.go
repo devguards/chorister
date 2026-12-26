@@ -67,6 +67,10 @@ func TestVolumesSayHowFullTheyAre(t *testing.T) {
 			"True Room: Volume loki-data: 10% of 19.6 GiB", "True Room: Volume mimir-data: 10% of 19.6 GiB"},
 		"the one of Loki fills up": {map[string]string{loki: dfHeader + "/dev/sdb 10255672 8204537 2034751 80% /loki\n", mimir: room}, true,
 			"False AlmostFull: Volume loki-data: 80% of 9.8 GiB", "True Room"},
+		"the one of Loki is as good as full": {map[string]string{loki: dfHeader + "/dev/sdb 104806400 104282624 523776 100% /loki\n", mimir: room}, true,
+			"False Full: Volume loki-data: 100% of 100.0 GiB are in use. What opens or changes something waits", "True Room"},
+		"a small one of Loki has little left": {map[string]string{loki: dfHeader + "/dev/sdb 2097152 1258291 838861 60% /loki\n", mimir: room}, true,
+			"False AlmostFull: Volume loki-data: 60% of 2.0 GiB", "True Room"},
 		"the one of Mimir is full": {map[string]string{loki: room, mimir: dfHeader + "/dev/sdb 10255672 10255672 0 100% /data\n"}, true,
 			"True Room", "False AlmostFull: Volume mimir-data: 100% of 9.8 GiB"},
 		"one gives no answer": {map[string]string{mimir: room}, true,
@@ -108,7 +112,7 @@ func TestVolumesSayHowFullTheyAre(t *testing.T) {
 			}
 		}
 		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionRequirements, Status: metav1.ConditionTrue})
-		if filling := strings.Contains(tt.log+tt.metrics, "AlmostFull"); strings.Contains(clusterReady(cluster).Message, "are in use") != filling {
+		if filling := strings.Contains(tt.log+tt.metrics, "Full"); strings.Contains(clusterReady(cluster).Message, "are in use") != filling {
 			t.Errorf("%s: Ready says %q", name, clusterReady(cluster).Message)
 		}
 
@@ -119,6 +123,39 @@ func TestVolumesSayHowFullTheyAre(t *testing.T) {
 		}
 		if c := meta.FindStatusCondition(cluster.Status.Conditions, "AuditLogHasRoom"); c != nil {
 			t.Errorf("%s: a stack that is switched off has %v", name, c)
+		}
+	}
+}
+
+// The audit log stops before the volume of its Loki is full. What nobody knows doesn't stop it.
+func TestAuditLogAsksForRoom(t *testing.T) {
+	const loki = "10.0.0.1:3101"
+	free := func(kb string) map[string]string {
+		return map[string]string{loki: dfHeader + "/dev/sdb 10255672 9731384 " + kb + " 95% /loki\n"}
+	}
+	for name, tt := range map[string]struct {
+		says  map[string]string
+		url   string
+		stops bool
+	}{
+		"room":                 {free("524288"), "http://loki.cho-monitoring.svc:3100", false},
+		"too little":           {free("524287"), "http://loki.cho-monitoring.svc:3100", true},
+		"nobody can tell":      {nil, "http://loki.cho-monitoring.svc:3100", false},
+		"the log is elsewhere": {free("0"), "https://loki.example.com", false},
+	} {
+		r := newLokiReconciler(t, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}},
+			&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "loki-0", Namespace: monitoringNS, Labels: map[string]string{"app": "loki"}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"}})
+		asked := 0
+		answer := podsAnswering(tt.says)
+		ask := AuditRoom(r.Client, func(ctx context.Context, address string) (net.Conn, error) { asked++; return answer(ctx, address) })
+		for range 3 { // Many events at once must not ask each time.
+			if err := ask(t.Context(), tt.url); (err != nil) != tt.stops || tt.stops && !strings.Contains(err.Error(), "Enlarge PersistentVolumeClaim loki-data in cho-monitoring") {
+				t.Errorf("%s: got %v, want an error: %t", name, err, tt.stops)
+			}
+		}
+		if asked > 1 {
+			t.Errorf("%s: asked %d times within a moment", name, asked)
 		}
 	}
 }

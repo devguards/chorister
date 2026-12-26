@@ -248,7 +248,7 @@ func main() {
 		setupLog.Error(err, "Failed to set up the watch on the key that approvals are sealed with")
 		os.Exit(1)
 	}
-	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient)
+	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient, controller.AuditRoom(directClient, nil))
 	if err != nil {
 		setupLog.Error(err, "Failed to set up the audit log")
 		os.Exit(1)

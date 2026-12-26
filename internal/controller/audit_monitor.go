@@ -87,7 +87,7 @@ func (m *AuditMonitor) check(ctx context.Context) {
 		switch {
 		case have == nil: // the first reconciliation sets it
 			continue
-		case have.Reason == want.Reason:
+		case have.Reason == want.Reason && (have.Status != metav1.ConditionTrue || have.Message == want.Message):
 			continue
 		case have.Reason == reasonAuditWriteFailed && want.Reason == string(audit.StateUnavailable):
 			continue // says more: a change is waiting
@@ -114,6 +114,9 @@ func auditCondition(ctx context.Context, logger audit.Logger, maxAge time.Durati
 	case audit.StateLoki:
 		c.Status = metav1.ConditionTrue
 		c.Message = fmt.Sprintf("Loki takes audit events. This is checked every %s while the controller runs", auditCheckInterval)
+		if err != nil {
+			c.Message += ". But " + err.Error()
+		}
 	case audit.StateStdout:
 		c.Message = "Audit events only go to the controller's output: no Loki has taken one yet"
 	case audit.StateUnavailable:

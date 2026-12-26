@@ -99,6 +99,8 @@ type Head struct {
 	StdoutOnly uint64 `json:"stdoutOnly,omitempty"`
 	// Loki is where the last event was delivered, without a login that the address may have.
 	Loki string `json:"loki,omitempty"`
+	// Disk is what is known about the disk of Loki.
+	Disk Disk `json:"disk,omitzero"`
 	// Without is since when events are discarded, see discard. It is zero while they aren't.
 	Without time.Time `json:"without,omitzero"`
 	// Applications are those that have no end in the log yet, see CheckApplications. Seal
@@ -124,6 +126,8 @@ type ChainLogger struct {
 	stdout io.Writer
 	// none discards the events, where that is allowed.
 	none bool
+	// room is an error if the Loki at this address has too little of it. Without it nobody looks.
+	room func(ctx context.Context, lokiURL string) error
 
 	mu      sync.Mutex
 	nextTry time.Time
@@ -260,7 +264,7 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 		}
 	}
 	if !mayWait && len(head.Pending) > 0 {
-		if err := l.send(ctx, LokiJob, head.Pending); err != nil {
+		if err := l.deliver(ctx, cm, head, LokiJob, head.Pending); err != nil {
 			return err
 		}
 		head.Pending = nil
@@ -295,9 +299,9 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 		return nil
 	}
 	if len(head.Pending) > 0 {
-		err = l.send(ctx, LokiJob, head.Pending)
+		err = l.deliver(ctx, cm, head, LokiJob, head.Pending)
 	} else {
-		err = l.send(ctx, lokiCheckJob, []string{"chorister checks whether Loki takes lines"})
+		err = l.deliver(ctx, cm, head, lokiCheckJob, []string{"chorister checks whether Loki takes lines"})
 	}
 	if err != nil && mayWait {
 		l.nextTry = time.Now().Add(retryPause)
@@ -313,7 +317,7 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 	if cm.ResourceVersion == "" {
 		// Only an event may start a chain. An empty one in place of a chain whose
 		// end was deleted would hide that.
-		l.setState(StateLoki, nil)
+		l.setState(StateLoki, head.Disk.unsaid())
 		return nil
 	}
 	head.Pending, head.Delivered, head.Checked = nil, true, time.Now().UTC()
@@ -328,16 +332,8 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 		// Loki has the event. The next one will send it again, which is harmless.
 		logf.FromContext(ctx).Info("Could not mark audit event as delivered", "error", err.Error())
 	}
-	l.setState(StateLoki, nil)
+	l.setState(StateLoki, head.Disk.unsaid())
 	return nil
-}
-
-func (l *ChainLogger) send(ctx context.Context, job string, lines []string) error {
-	url, err := l.locate(ctx)
-	if err != nil {
-		return err
-	}
-	return NewLokiLogger(url).send(ctx, job, lines)
 }
 
 // trim drops the oldest pending lines if they take up too much room.

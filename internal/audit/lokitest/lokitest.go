@@ -20,6 +20,7 @@ package lokitest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -52,6 +53,20 @@ type Server struct {
 	lines  []Line
 	status int
 	lose   bool
+	disk   disk
+}
+
+// disk is how a Loki 3.5.5 treats its own log on the disk, tried with the real one. While the disk
+// is full, it takes lines and keeps them in memory only. Its log is torn then: also what it writes
+// later is lost with a kill, even that of the next start, until a checkpoint has replaced it.
+type disk struct {
+	full, torn    bool
+	kept          int // lines that a kill doesn't take away
+	starts        int
+	failures      int
+	checkpoints   int // counts one when it begins
+	checkpointing bool
+	hidden        bool
 }
 
 // New starts a fake Loki that stops with the test.
@@ -61,6 +76,7 @@ func New(t testing.TB) *Server {
 	mux.HandleFunc("POST /loki/api/v1/push", s.push)
 	mux.HandleFunc("GET /loki/api/v1/query_range", s.query)
 	mux.HandleFunc("GET /loki/api/v1/series", s.series)
+	mux.HandleFunc("GET /metrics", s.metrics)
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "//") { // Loki redirects these, and the redirected push ends in 405
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -113,6 +129,63 @@ func (s *Server) LoseAnswers(lose bool) {
 	s.lose = lose
 }
 
+// Fill makes the disk full, or gives it room again.
+func (s *Server) Fill(full bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.disk.full = full
+}
+
+// Checkpoint ends the checkpoint that is being written, if there is one, and begins the next.
+func (s *Server) Checkpoint() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := &s.disk
+	if d.full {
+		d.checkpointing = false
+		return
+	}
+	if d.checkpointing {
+		d.torn, d.kept = false, len(s.lines)
+	}
+	d.checkpointing = true
+	d.checkpoints++
+}
+
+// Kill stops Loki without a warning and starts it again.
+func (s *Server) Kill() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := &s.disk
+	if d.torn {
+		s.lines = s.lines[:d.kept]
+	}
+	*d = disk{full: d.full, torn: d.torn, kept: d.kept, starts: d.starts + 1}
+}
+
+// HideMetrics makes this a Loki that doesn't say how it is.
+func (s *Server) HideMetrics() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.disk.hidden = true
+}
+
+func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.disk.hidden {
+		http.Error(w, "404 page not found", http.StatusNotFound)
+		return
+	}
+	_, _ = fmt.Fprintf(w, `# HELP loki_ingester_wal_disk_full_failures_total Total number of wal write failures due to full disk.
+# TYPE loki_ingester_wal_disk_full_failures_total counter
+loki_ingester_wal_disk_full_failures_total %d
+loki_ingester_checkpoint_creations_failed_total 0
+loki_ingester_checkpoint_creations_total %d
+process_start_time_seconds 1.7982740394%de+09
+`, s.disk.failures, s.disk.checkpoints, s.disk.starts)
+}
+
 func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,6 +219,13 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 			}
 			s.lines = append(s.lines, Line{Time: ts, Labels: stream.Stream, Text: v[1]})
 		}
+	}
+	if s.disk.full {
+		s.disk.torn = true
+		s.disk.failures++
+	}
+	if !s.disk.torn {
+		s.disk.kept = len(s.lines)
 	}
 	if s.lose {
 		panic(http.ErrAbortHandler)

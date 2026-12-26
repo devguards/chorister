@@ -321,7 +321,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, head) }()
 
 			look := func(sink string) error {
-				logger, err := audit.NewLogger(sink, fakeLoki.URL, k8sClient)
+				logger, err := audit.NewLogger(sink, fakeLoki.URL, k8sClient, nil)
 				Expect(err).NotTo(HaveOccurred())
 				reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: logger}
 				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})

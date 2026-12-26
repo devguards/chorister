@@ -133,6 +133,9 @@ func lokiConfig(storage objectStorage, logs, auditEvents time.Duration) (string,
 			"schema":       "v13",
 			"index":        map[string]any{"prefix": "index_", "period": "24h"},
 		}}},
+		// Every minute, instead of every five, Loki writes its own log anew. After its disk was full that is
+		// what chorister waits for.
+		"ingester": map[string]any{"wal": map[string]any{"checkpoint_duration": "1m"}},
 		"compactor": map[string]any{
 			// Without this, the retention periods below are ignored.
 			"retention_enabled":    true,

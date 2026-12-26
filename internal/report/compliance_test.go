@@ -702,17 +702,19 @@ func TestComplianceReport_AuditLogHasRoom(t *testing.T) {
 	for name, tt := range map[string]struct {
 		cluster          *choristerv1alpha1.ChoCluster
 		status, evidence string
+		unsaid           bool
 	}{
-		"room":              {withRoom(metav1.ConditionTrue, "10% in use"), CheckPass, "10% in use"},
-		"almost full":       {withRoom(metav1.ConditionFalse, "81% in use"), CheckFail, "81% in use"},
-		"nobody knows":      {withRoom(metav1.ConditionUnknown, "no pod of it runs"), CheckUnknown, "no pod of it runs"},
-		"nobody has looked": {withRoom("", ""), CheckUnknown, "hasn't said how full"},
-		"a Loki elsewhere":  {off, CheckPass, "how full the disk of a Loki elsewhere is"},
+		"room":              {withRoom(metav1.ConditionTrue, "10% in use"), CheckPass, "10% in use", false},
+		"almost full":       {withRoom(metav1.ConditionFalse, "81% in use"), CheckFail, "81% in use", false},
+		"nobody knows":      {withRoom(metav1.ConditionUnknown, "no pod of it runs"), CheckUnknown, "no pod of it runs", false},
+		"nobody has looked": {withRoom("", ""), CheckUnknown, "hasn't said how full", false},
+		"a Loki elsewhere":  {off, CheckPass, "how full the disk of a Loki elsewhere is", true},
+		"it says nothing":   {withRoom(metav1.ConditionTrue, "10% in use"), CheckUnknown, "doesn't say whether it could write", true},
 	} {
 		app := testReportApp("myproduct", "standard", nil)
 		app.Spec.Policy.AuditRetention = "2y"
 		app.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: metav1.ConditionTrue, Reason: "Loki"}}
-		data, err := json.Marshal(audit.Head{Chain: "c", Seq: 1, Hash: "h", Began: time.Now(), Checked: time.Now()})
+		data, err := json.Marshal(audit.Head{Chain: "c", Seq: 1, Hash: "h", Began: time.Now(), Checked: time.Now(), Disk: audit.Disk{Unsaid: tt.unsaid}})
 		if err != nil {
 			t.Fatal(err)
 		}

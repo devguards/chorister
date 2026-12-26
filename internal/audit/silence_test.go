@@ -41,7 +41,7 @@ func init() { vouch.Use([]byte("the key of the tests")) }
 // started is a chorister that was just started with the given --audit-sink.
 func started(t *testing.T, sink string, c client.Client, loki *lokitest.Server) audit.Logger {
 	t.Helper()
-	l, err := audit.NewLogger(sink, loki.URL, c)
+	l, err := audit.NewLogger(sink, loki.URL, c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

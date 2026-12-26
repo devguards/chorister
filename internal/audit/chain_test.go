@@ -771,7 +771,7 @@ func TestAutoLogger_GivesUpNothingAfterFirstDelivery(t *testing.T) {
 func TestNewLogger_TrailingSlash(t *testing.T) {
 	loki := lokitest.New(t)
 	for _, sink := range []string{"loki", "auto"} {
-		logger, err := audit.NewLogger(sink, loki.URL+"/", newCluster("prod"))
+		logger, err := audit.NewLogger(sink, loki.URL+"/", newCluster("prod"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -783,7 +783,7 @@ func TestNewLogger_TrailingSlash(t *testing.T) {
 
 func TestNewLogger(t *testing.T) {
 	for sink, ok := range map[string]bool{"auto": true, "none": true, "noop": true, "loki": false, "lokii": false, "": false} {
-		if _, err := audit.NewLogger(sink, "", newCluster("prod")); (err == nil) != ok {
+		if _, err := audit.NewLogger(sink, "", newCluster("prod"), nil); (err == nil) != ok {
 			t.Errorf("--audit-sink=%q without a URL: got error %v", sink, err)
 		}
 	}

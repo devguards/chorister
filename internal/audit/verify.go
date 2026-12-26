@@ -337,7 +337,9 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 		}
 		before := seqs[i-1]
 		if seq != before+1 {
-			r.missing(before+1, seq-1, changed)
+			// Nobody else knows what happened between these two.
+			r.missing(before+1, seq-1, changed, fmt.Sprintf(". The one before is from %s, the one after from %s",
+				stamp(events[before][0].Timestamp), stamp(events[seq][0].Timestamp)))
 			continue
 		}
 		for _, e := range events[seq] {
@@ -379,7 +381,7 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 			eventRange(first, end-1, "is not", "are not"), oldest(seqs[0]))
 		first = end
 	}
-	r.missing(first, seqs[0]-1, changed)
+	r.missing(first, seqs[0]-1, changed, fmt.Sprintf(". The log began at %s, the one after is from %s", stamp(head.Began), stamp(events[seqs[0]][0].Timestamp)))
 }
 
 // checkEnd checks that the last event the cluster knows of is there.
@@ -393,7 +395,8 @@ func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool
 	case len(seqs) > 0:
 		// Also if the last event is older than the period: then those before it
 		// have no place in the period either.
-		r.missing(seqs[len(seqs)-1]+1, head.Seq, changed)
+		last := seqs[len(seqs)-1]
+		r.missing(last+1, head.Seq, changed, fmt.Sprintf(". The one before is from %s, and the last of them from %s", stamp(events[last][0].Timestamp), stamp(head.Time)))
 	case head.Time.Before(from):
 		r.note("nothing to check since %s: the last event the cluster wrote, event %d, is from %s", stamp(from), head.Seq, stamp(head.Time))
 	default:
@@ -401,19 +404,20 @@ func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool
 	}
 }
 
-// missing reports events first to last, unless a changed event stands in their place.
-func (r *ChainReport) missing(first, last uint64, changed map[uint64]bool) {
+// missing reports events first to last, unless a changed event stands in their place. when says from
+// what time they are.
+func (r *ChainReport) missing(first, last uint64, changed map[uint64]bool, when string) {
 	for _, seq := range sortedKeys(changed) {
 		if seq < first || seq > last {
 			continue
 		}
 		if seq > first {
-			r.problem("missing", "%s in the log", eventRange(first, seq-1, "is not", "are not"))
+			r.problem("missing", "%s in the log%s", eventRange(first, seq-1, "is not", "are not"), when)
 		}
 		first = seq + 1
 	}
 	if first <= last {
-		r.problem("missing", "%s in the log", eventRange(first, last, "is not", "are not"))
+		r.problem("missing", "%s in the log%s", eventRange(first, last, "is not", "are not"), when)
 	}
 }
 

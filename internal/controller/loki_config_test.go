@@ -69,6 +69,11 @@ func appKeeping(name, auditRetention string) *choristerv1alpha1.ChoApplication {
 }
 
 type lokiSettings struct {
+	Ingester struct {
+		WAL struct {
+			CheckpointDuration string `json:"checkpoint_duration"`
+		} `json:"wal"`
+	} `json:"ingester"`
 	Schema struct {
 		Configs []struct {
 			ObjectStore string `json:"object_store"`
@@ -132,6 +137,9 @@ func TestLokiKeepsAuditEventsAsLongAsAnyApplicationAsks(t *testing.T) {
 	got, hash := reconcileLoki(t, r, cluster)
 	if !got.Compactor.RetentionEnabled || got.Limits.RetentionPeriod != "3d" {
 		t.Errorf("logs: got %+v, want retention switched on and 3d", got)
+	}
+	if got.Ingester.WAL.CheckpointDuration != "1m" {
+		t.Errorf("after its disk was full, chorister waits for two checkpoints of Loki, and they are %q apart", got.Ingester.WAL.CheckpointDuration)
 	}
 	if got.Limits.SplitQueries != "24h" {
 		t.Errorf("Loki reads periods of %q, want days: by the hour, a quarter of audit log takes ten times as long", got.Limits.SplitQueries)

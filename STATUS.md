@@ -955,8 +955,14 @@ means:
   written: a value was there after `kill -9`, also from a block it had written. Not tried in a cluster.
 - **A volume of Loki or Mimir that fills up** makes the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster False from 80 percent on, `Ready` names it, and
   for the audit log `audit-log-stored` in the evidence fails. The evidence says nothing about the metrics. A container next to Loki and Mimir answers with `df`, so chorister needs no rights
-  at the kubelet; if it gives no answer, the condition is Unknown. Tried with the real programs on a small disk: a full Loki answers that it took
-  an event and has lost it after `kill -9` and a new start, a full Mimir ends. The container was tried without a cluster, the rest in unit tests with made-up answers. Files are counted by size only, not by number.
+  at the kubelet; if it gives no answer, the condition is Unknown. Files are counted by size only, not by number. A full Mimir ends.
+- **A full Loki loses no event.** With less than 512 MiB left, chorister treats Loki as down: what opens or changes waits, events are kept and written later. It asks at most ten seconds before each event.
+  If the disk is full nevertheless, Loki 3.5.5 answers that it took an event and keeps it in memory only, but counts that. chorister reads the count before and after each event, and lets nothing pass
+  for written until Loki has made a checkpoint, once a minute: what comes behind the damaged end of its write-ahead log is lost with a kill, also with room again and after a new start.
+  chorister and the real Loki 3.5.5 together, without a cluster, on a disk of 40 MB: filled, killed while full and with room again, the log had every event at the end, in one chain.
+  The container with `df` wasn't part of that, and nothing of it was tried in a cluster. Not covered: a node that goes down without a warning can take away the last seconds before that, because Loki
+  doesn't wait for the disk itself. Nor that the disk fills up within ten seconds, Loki dies between taking an event and saying that it couldn't write it, and is killed once more before its next
+  checkpoint: the new one doesn't know of the damage. A Loki elsewhere is asked for its count only, and `AuditReady` says so if it doesn't tell.
 - **Mimir, Alloy, Grafana**: start and answer, in fixed versions tested the same way.
 - **No program that chorister starts asks or tells its maker anything by itself**: reports of use, looks for new versions, news and pictures
   from the internet are off in Loki, Mimir, Alloy, Grafana and Dragonfly. NATS and kube-bench have nothing of the kind, by their source code.
