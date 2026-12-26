@@ -313,9 +313,13 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 		if !twice && names(d.Verdict, d.Cause, m.foreign[app.UID]) {
 			seen, twice = now, true
 		}
+		earlier := ""
 		for _, between := range cause.Between {
+			// That was another cause, such as a policy that is gone, so it says nothing of since when there is this one.
 			if at, ok := before[betweenKey(cause, between)]; ok && !twice {
-				seen, twice = at, true
+				seen, twice = now, true
+				earlier = fmt.Sprintf("chorister found this between the same places at %s too, for another cause. So it did not wait until it saw this one twice",
+					at.UTC().Format(time.RFC3339))
 			}
 			waiting[betweenKey(cause, between)] = now
 		}
@@ -328,7 +332,11 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 			d.Since = since
 		} else if twice {
 			d.Since = seen
-			events = append(events, accessEvent(app, actionAccessDiffers, d))
+			event := accessEvent(app, actionAccessDiffers, d)
+			if earlier != "" {
+				event.Details["earlier"] = earlier
+			}
+			events = append(events, event)
 			waiting[key] = seen // until it is saved
 		} else {
 			waiting[key] = now

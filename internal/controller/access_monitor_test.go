@@ -37,6 +37,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 var _ = Describe("Access monitor", func() {
@@ -304,9 +305,16 @@ var _ = Describe("Access monitor", func() {
 			"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "443", "protocol": "TCP"}}}}})
 		seen := now
 		round()
+		var event audit.Event
+		for _, e := range log.GetEvents() {
+			if e.Action == actionAccessDiffers {
+				event = e
+			}
+		}
 		Expect(said()).To(Equal([]string{actionAccessDiffers + " " + difference}))
 		Expect(condition()).To(HaveField("Reason", "OpenButNotDeclared"))
-		Expect(app.Status.Access.Differences[0].Since.Time).To(BeTemporally("==", seen))
+		Expect(app.Status.Access.Differences[0].Since.Time).To(BeTemporally("==", now), "the second policy wasn't there before")
+		Expect(event.Details).To(And(HaveKeyWithValue("since", now.UTC().Format(time.RFC3339)), HaveKeyWithValue("earlier", ContainSubstring("at "+seen.UTC().Format(time.RFC3339)))))
 
 		By("telling one more only for another cause")
 		round()
