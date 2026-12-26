@@ -599,6 +599,7 @@ means:
   So does one that archives what another domain uses: one whose `consumes` names it, one of another application
   with a link to it that this one agreed to, or one of those whose compute in production names its address.
   A `consumes` or a link counts only on the port of its kind (5432, 6379 or 4222): on another one, or in a restricted domain, nobody gets to it.
+  It also counts only while it is open: not while it waits for approval, nor when the other application is a new one with the name of the one that was approved.
   The other way round too: a compute that newly names the address of something that such a domain has archived.
   A promotion is `Completed` when the copied resources run in production. Until
   then it stays `Executing`, and the condition `RolledOut` says what it waits for. If a later request puts its own content into the domain in the meantime,

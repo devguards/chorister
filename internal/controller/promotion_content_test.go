@@ -50,6 +50,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
@@ -968,6 +969,49 @@ var _ = Describe("What was approved is what runs", func() {
 		Entry("a domain that consumes what is archived already", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
 			app.Spec.Domains[1].Consumes[0].Services = []string{"jobs"}
 		}, true, ""))
+
+	DescribeTable("doesn't count a link that isn't open", func(prepare func(other *choristerv1alpha1.ChoApplication), supplies bool, want string) {
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: app.Name + "-api"},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}}
+		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-other", Namespace: ns}, Spec: *app.Spec.DeepCopy()}
+		supplier, consumer, consumes := app, other, "till"
+		app.Spec.Domains, other.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "api"}}, []choristerv1alpha1.DomainSpec{{Name: "till"}}
+		if !supplies { // The other way round: a program of the promotion uses what the other application has archived.
+			supplier, consumer, consumes = other, app, "api"
+			queue.Namespace, queue.Spec.Application, queue.Spec.Domain = other.Name+"-till", other.Name, "till"
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: queue.Namespace, Annotations: madeByChorister(queue.Namespace)}})).To(Succeed())
+			compute.Spec.Args = []string{"--queue=nats://jobs." + queue.Namespace + ":4222"}
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		}
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		if !supplies {
+			now, until := metav1.Now(), metav1.NewTime(time.Now().Add(time.Hour))
+			queue.Status.Lifecycle, queue.Status.ArchivedAt, queue.Status.DeletableAfter = lifecycleArchived, &now, &until
+			Expect(k8sClient.Status().Update(ctx, queue)).To(Succeed())
+		}
+		supplier.Spec.Domains[0].Supplies = &choristerv1alpha1.SupplySpec{Services: []string{"jobs"}, Port: 4222,
+			Consumers: []choristerv1alpha1.SupplyConsumer{{Application: consumer.Name, Domain: consumes}}}
+		consumer.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: supplier.Name, TargetDomain: supplier.Spec.Domains[0].Name, Port: 4222, Consumers: []string{consumes}}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, other))).To(Succeed()) })
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		prepare(other)
+		putOnRecord(app)
+		settle()
+		if want == "" {
+			Expect(pr.Status.Conditions).NotTo(ContainElement(HaveField("Reason", "ArchivedDependency")))
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+			return
+		}
+		Expect(failure()).To(ContainSubstring(want))
+	},
+		Entry("as open, it stops archiving", approved, true, "uses ChoQueue jobs by its link orders"),
+		Entry("as open, it stops a program that needs what is archived", approved, false, "ChoCompute web uses ChoQueue jobs of domain till of application"),
+		Entry("nobody approved the other end", func(*choristerv1alpha1.ChoApplication) {}, true, ""),
+		Entry("nobody approved the other end, and that has it archived", func(*choristerv1alpha1.ChoApplication) {}, false, ""),
+		Entry("the other application is a new one with the name of the one that was approved", madeAgain, true, ""),
+		Entry("the new one has it archived", madeAgain, false, ""))
 
 	It("shows which programs may reach other domains, and removes none that is named", func() {
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{
@@ -2224,3 +2268,22 @@ var _ = Describe("What a compute refers to", func() {
 		Entry("the same name in another domain", env("DB_HOST", "ledger.shop-auth.svc"), database, ""),
 	)
 })
+
+// madeAgain deletes app, which somebody approved a link with, and makes one of the same name with its spec.
+// That one is approved, but what others approved was for the first.
+func madeAgain(app *choristerv1alpha1.ChoApplication) {
+	GinkgoHelper()
+	approved(app)
+	Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+	Eventually(func() bool {
+		return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), &choristerv1alpha1.ChoApplication{}))
+	}).Should(BeTrue())
+	again := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}, Spec: app.Spec}
+	Expect(k8sClient.Create(ctx, again)).To(Succeed())
+	in := app.Status.InForce.DeepCopy()
+	in.Generation = again.Generation
+	Expect(opening.Seal(again, in)).To(Succeed())
+	again.Status.InForce = in
+	Expect(k8sClient.Status().Update(ctx, again)).To(Succeed())
+	*app = *again
+}

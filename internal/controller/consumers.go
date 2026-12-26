@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,19 +55,15 @@ func (c *consumer) uses(r promotedResource) []string {
 }
 
 // consumers returns the domains of this and of other applications that may use the domain
-// of the promotion. A link that this application hasn't agreed to doesn't count: otherwise
-// anybody could stop its promotions with one. An isolated consumer does, it comes back. A store is
+// of the promotion, by what is in force. A link that nobody approved, or that was approved for another
+// application of that name, doesn't count: otherwise anybody could stop its promotions with one. An isolated consumer does, it comes back. A store is
 // used only by who comes on the port of its kind, and in a restricted domain by no other domain.
 func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client) ([]consumer, error) {
-	list := &choristerv1alpha1.ChoApplicationList{}
-	if err := r.List(ctx, list, client.InNamespace(pr.Namespace)); err != nil {
+	app, neighbours, err := r.applicationOf(ctx, pr)
+	if app == nil || err != nil {
 		return nil, err
 	}
-	at := slices.IndexFunc(list.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == pr.Spec.Application })
-	if at < 0 {
-		return nil, nil // The promotion fails for that later on.
-	}
-	app := &list.Items[at]
+	app = opening.InForce(app)
 	var consumers []consumer
 	add := func(application, domain string, c consumer) error {
 		production, err := productionOf(ctx, target, pr.Namespace, application, domain)
@@ -86,13 +83,13 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 			return nil, err
 		}
 	}
-	at = slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == pr.Spec.Domain })
+	at := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == pr.Spec.Domain })
 	if at < 0 || app.Spec.Domains[at].Supplies == nil {
 		return consumers, nil
 	}
-	for i := range list.Items {
-		other := &list.Items[i]
-		if other.Name == app.Name || !other.DeletionTimestamp.IsZero() {
+	for _, name := range slices.Sorted(maps.Keys(neighbours)) {
+		other := neighbours[name]
+		if !other.DeletionTimestamp.IsZero() {
 			continue
 		}
 		for _, link := range other.Spec.Links {
@@ -169,19 +166,26 @@ func (w way) shownIn(ways []string) bool {
 	return slices.Contains(ways, w.String()) || slices.Contains(ways, whole.String())
 }
 
+// applicationOf returns the application of a promotion as somebody wrote it, and the others in its namespace
+// with what counts of them, by name. It returns nothing if it isn't there: the promotion fails for that later on.
+func (r *ChoPromotionRequestReconciler) applicationOf(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (*choristerv1alpha1.ChoApplication, map[string]*choristerv1alpha1.ChoApplication, error) {
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
+		return nil, nil, client.IgnoreNotFound(err)
+	}
+	neighbours, err := neighboursOf(ctx, r.Client, app)
+	return app, neighbours, err
+}
+
 // ways returns what the programs of the domain of a promotion may reach in other domains, as
 // far as both sides declare it. A link names no services, so what each one in production is decides
 // on which port it can be reached.
 func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) ([]way, error) {
-	app := &choristerv1alpha1.ChoApplication{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
-		return nil, client.IgnoreNotFound(err) // The promotion fails for that later on.
-	}
-	app = opening.InForce(app)
-	neighbours, err := neighboursOf(ctx, r.Client, app)
-	if err != nil {
+	app, neighbours, err := r.applicationOf(ctx, pr)
+	if app == nil || err != nil {
 		return nil, err
 	}
+	app = opening.InForce(app)
 	databases, err := compiler.ReadDatabases(ctx, r.Client)
 	if err != nil {
 		return nil, err
@@ -212,24 +216,17 @@ func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv
 }
 
 // startsToUse says which of the computes in content use something archived in another domain
-// that both sides declare a path to. Those in there, which is production now, that use it
+// that has an open path to it. Those in there, which is production now, that use it
 // already don't count: that would stop every later promotion of this domain. It also has what
 // removedNames says.
 func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client, content, there promotionContent) ([]string, error) {
-	list := &choristerv1alpha1.ChoApplicationList{}
-	if err := r.List(ctx, list, client.InNamespace(pr.Namespace)); err != nil {
+	app, neighbours, err := r.applicationOf(ctx, pr)
+	if app == nil || err != nil {
 		return nil, err
 	}
-	find := func(name string) *choristerv1alpha1.ChoApplication {
-		if at := slices.IndexFunc(list.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == name }); at >= 0 {
-			return &list.Items[at]
-		}
-		return nil
-	}
-	app := find(pr.Spec.Application)
-	if app == nil {
-		return nil, nil // The promotion fails for that later on.
-	}
+	// A name that waits for approval stays in the spec too, so all that is declared counts for this.
+	uses := removedNames(app, pr)
+	app = opening.InForce(app)
 	type place struct{ application, domain, words string }
 	var suppliers []place
 	paths, _ := compiler.ResolvePaths(app, compiler.Undiscovered)
@@ -239,11 +236,10 @@ func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *cho
 		}
 	}
 	for _, link := range app.Spec.Links {
-		if other := find(link.Target); other != nil && slices.Contains(link.Consumers, pr.Spec.Domain) && agreed(other, link.TargetDomain, app.Name, pr.Spec.Domain) {
+		if other := neighbours[link.Target]; other != nil && slices.Contains(link.Consumers, pr.Spec.Domain) && agreed(other, link.TargetDomain, app.Name, pr.Spec.Domain) {
 			suppliers = append(suppliers, place{other.Name, link.TargetDomain, fmt.Sprintf("domain %s of application %s", link.TargetDomain, other.Name)})
 		}
 	}
-	uses := removedNames(app, pr)
 	for _, supplier := range suppliers {
 		production, err := productionOf(ctx, target, pr.Namespace, supplier.application, supplier.domain)
 		if err != nil {
