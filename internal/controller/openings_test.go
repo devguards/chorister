@@ -804,6 +804,42 @@ func TestOlderVersionInBetween(t *testing.T) {
 	}
 }
 
+// A link with one of its two approvals doesn't open when the later version is back, and has lost that one. So the
+// older version must not say that all of it counts again.
+func TestHalfApprovedBeforeAnOlderVersion(t *testing.T) {
+	t.Cleanup(func() { vouch.AsLater(0) })
+	vouch.AsLater(1)
+	o := newOpeningsTest(t)
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 2 })
+	o.settle()
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) {
+		s.Links = append(s.Links, s.Links[0])
+		s.Links[1].Port = 9
+	})
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	if got := o.waiting().Status.Approvals; len(got) != 1 {
+		t.Fatalf("it should wait with one approval: %+v", got)
+	}
+	vouch.AsLater(0)
+	o.settle()
+	if said := o.waiting().Status.WaitsFor; strings.Contains(said, "all that was approved") ||
+		!strings.Contains(said, "what was open then counts again without an approval") || !strings.Contains(said, "What still waited then has lost the approvals that it had") {
+		t.Errorf("the request says %q", said)
+	}
+	vouch.AsLater(1)
+	o.settle()
+	o.wantOpen(true)
+	o.wantLogged(actionInForceAgain, 1)
+	if got := o.waiting().Status.Approvals; len(got) != 0 {
+		t.Errorf("the approvals count again after all: %+v", got)
+	}
+}
+
 // In an update, the new webhook seals what somebody decides, and the old controller can't check it yet.
 func TestADecisionOfALaterVersionWaits(t *testing.T) {
 	const later = "the seal there names version 2 of its rule"

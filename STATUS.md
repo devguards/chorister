@@ -185,9 +185,9 @@ means:
   on a cluster: a program asked over an approved link once a second and got every answer, and the log blamed nobody. An older version can't
   check what a later one sealed: seconds after it was installed the link was closed, and the strictest rules held. It keeps what it refused
   (`status.inForceOfLater`), and the audit log and the request say that a later version may have made it and that installing that one again helps. When
-  it is back, all that was approved counts again without an approval (`InForceAgain`), if nobody changed the application or approved something in between.
+  it is back, what was open counts again without an approval (`InForceAgain`), if nobody changed the application or approved something in between.
   That was tried on a cluster on 2026-12-26 with a build that has one version more of each seal and nothing else new: closed about ten seconds after the older one was
-  installed, open again about fifteen seconds after the later one was; with an edit in between it stayed closed. A link that waited lost its approval. An approval or a rejection in a request that still waits stays there if its seal names a later
+  installed, open again about fifteen seconds after the later one was; with an edit in between it stayed closed. A link that waited lost the approvals that it had, and the text of the request says so. An approval or a rejection in a request that still waits stays there if its seal names a later
   version, also for a promotion. It doesn't count and the request says why, so during an update nobody has to decide twice. While such a rejection of a link is there, nothing of that request opens. The rest was tried on a cluster too
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was

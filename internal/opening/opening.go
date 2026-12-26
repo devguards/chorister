@@ -374,7 +374,7 @@ func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
 		"To approve it takes %s with the role %s who didn't change %s", app.Name, app.Name, stricter, Condition, who, strings.Join(rules.AllowedRoles, " or "), app.Name)
 	if app.Status.InForceOfLater != nil {
 		text = fmt.Sprintf("A later version of chorister may have sealed what was approved, and this one can't check that. If an older version was installed before this, "+
-			"install the later one again and change nothing in %s until then: all that was approved counts again. Otherwise: ", app.Name) + text
+			"install the later one again and change nothing in %s until then: what was open then counts again without an approval. What still waited then has lost the approvals that it had, and needs all of them again. Otherwise: ", app.Name) + text
 	}
 	if expires {
 		text += ". Their ChoDomainMemberships need an expiresAt, as a restricted domain or a regulated application asks for one"
