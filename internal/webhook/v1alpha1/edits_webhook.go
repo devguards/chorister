@@ -59,6 +59,10 @@ const (
 	validateDeletionPath = "/validate-chorister-dev-v1alpha1-deletion"
 
 	isolationPrefix = "chorister.dev/isolate-"
+
+	// maxChanges is what one request may change, each with a note of its own. Every note is compared with all
+	// others, so ten thousand annotations would take longer than the API server waits.
+	maxChanges = 500
 )
 
 // SetupEditsWebhookWithManager registers the webhooks that note who changes or
@@ -70,7 +74,10 @@ func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	server := mgr.GetWebhookServer()
+	server, ok := mgr.GetWebhookServer().(*server)
+	if !ok {
+		return errors.New("the webhooks need the server of NewServer: any other lets a single request keep them busy without an end")
+	}
 	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self, client: mgr.GetClient(), reader: mgr.GetAPIReader()}})
 	server.Register(validateDeletionPath, &webhook.Admission{Handler: &deletionRecorder{
 		controllerUser: self, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}})
@@ -202,6 +209,9 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	}
 	generation := before.Metadata.Generation
 	changes := changedBetween(&before, &after)
+	if len(changes) > maxChanges {
+		return admission.Denied(fmt.Sprintf("this changes %d things at once, such as isolated domains, and chorister notes at most %d of them for one request", len(changes), maxChanges))
+	}
 	if slices.Contains(changes, edits.Spec) {
 		generation++ // The API server does this after admission.
 	}
@@ -364,12 +374,8 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1, Webhooks: others}
 		if req.Operation == admissionv1.Update {
 			edit.What = edits.Spec
-			changes, err := diff.Fields(before.content["spec"], after.content["spec"])
-			if err != nil {
+			if edit.Fields, err = diff.Paths(before.content["spec"], after.content["spec"]); err != nil {
 				return admission.Errored(http.StatusBadRequest, err)
-			}
-			for _, change := range changes {
-				edit.Fields = append(edit.Fields, change.Path)
 			}
 		}
 		if notes, err = edits.AddSingly(notes, recorded, edit); err != nil {

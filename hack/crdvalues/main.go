@@ -46,11 +46,13 @@ const timePattern = `^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z` +
 
 // anyQuantity is what controller-gen writes for a resource.Quantity. It takes "1e1.5", which Go
 // refuses, and "1e2147483648", with which Go would be busy for hours. quantityPattern has at most two
-// digits after the e: more than 1e18 of anything doesn't fit into a quantity anyway.
+// digits after the e: more than 1e18 of anything doesn't fit into a quantity anyway. The length is that of
+// internal/quantities: Go needs seconds for a million digits.
 const (
 	anyQuantity = `^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))` +
 		`(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	quantityPattern = `^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$`
+	quantityLength  = 64
 )
 
 func main() {
@@ -101,7 +103,7 @@ func narrow(node any) {
 			setDefault(node, "minimum", math.MinInt32)
 			setDefault(node, "maximum", math.MaxInt32)
 		case node["pattern"] == anyQuantity:
-			node["pattern"] = quantityPattern
+			node["pattern"], node["maxLength"] = quantityPattern, quantityLength
 		}
 		for _, below := range node {
 			narrow(below)

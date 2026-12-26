@@ -32,6 +32,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/quantities"
 )
 
 // ValidateConsumesSupplies checks that every consumes reference has a matching supplies declaration.
@@ -475,7 +476,7 @@ func ParseStackRetention(text string) (time.Duration, error) {
 
 // ParseVolumeSize reads the size of a volume, or of what goes on it, that somebody wrote as text.
 func ParseVolumeSize(text string) (resource.Quantity, error) {
-	size, err := resource.ParseQuantity(text)
+	size, err := quantities.Parse(text)
 	if err != nil {
 		return size, fmt.Errorf("%q can't be read, write it like \"5Gi\"", text)
 	}

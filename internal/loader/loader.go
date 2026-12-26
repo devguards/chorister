@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/quantities"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	kjson "sigs.k8s.io/json"
@@ -138,6 +139,9 @@ func parseDocument(res *Resources, doc []byte, index int) error {
 
 // unmarshalInto refuses fields that obj doesn't have. A program can only send what obj has, so the server would never hear of them.
 func unmarshalInto(jsonData []byte, obj client.Object) error {
+	if _, found := quantities.Tame(jsonData, obj); len(found) > 0 {
+		return fmt.Errorf("%s: %w", found[0].Path, quantities.Error(found[0].Text))
+	}
 	unknown, err := kjson.UnmarshalStrict(jsonData, obj)
 	if err != nil || len(unknown) == 0 {
 		return err

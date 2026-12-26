@@ -35,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,6 +48,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/quantities"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
@@ -252,8 +252,8 @@ func compareValues(path string, want, got any, report func(field string)) {
 	}
 	if w, ok := want.(string); ok && strings.Contains(path, ".resources.") {
 		if g, ok := got.(string); ok {
-			a, errA := resource.ParseQuantity(w)
-			b, errB := resource.ParseQuantity(g)
+			a, errA := quantities.Parse(w)
+			b, errB := quantities.Parse(g)
 			if errA == nil && errB == nil && a.Cmp(b) == 0 {
 				return
 			}

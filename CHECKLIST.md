@@ -71,8 +71,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **For an application with the compliance `essential`, part 1 of the evidence doesn't say that the audit log is full** or that a change isn't in it
       yet. The others have the check `audit-log-stored` for that. Seen on a cluster.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
-- [ ] **A ChoApplication with a quota of `1e2147483648` keeps the webhook busy for hours.** The schema refuses it, but the API server asks the webhooks
-      that can change an object first, and they read it with Go. Read in the code. Kubernetes has the same with a pod.
 
 ## Never tried on a cluster
 

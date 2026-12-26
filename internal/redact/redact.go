@@ -173,28 +173,42 @@ func Text(text string) string {
 	return text
 }
 
+// cleanAddress goes over a list of addresses without spaces only once. Somebody could make a webhook clean one with a
+// hundred thousand of them.
 func cleanAddress(url string) string {
-	start := scheme.FindStringIndex(url)[1]
-	prefix, rest := url[:start], url[start:]
-	host := rest
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		host = rest[:end]
+	var clean strings.Builder
+	var query string
+	last := strings.LastIndex(url, "@")
+	for first := true; ; first = false {
+		start := scheme.FindStringIndex(url)[1]
+		clean.WriteString(url[:start])
+		url, last = url[start:], last-start
+		host := url
+		if end := strings.IndexAny(url, "/?#"); end >= 0 {
+			host = url[:end]
+		}
+		login := strings.LastIndex(host, "@")
+		if login < 0 && !port.MatchString(host) {
+			login = last // a / in the password, which isn't a valid address
+		}
+		if login >= 0 {
+			clean.WriteString(Hidden)
+			url, last = url[login:], last-login
+		}
+		if first {
+			if i := strings.IndexAny(url, "?#"); i >= 0 {
+				url, query = url[:i], cleanQuery(url[i:])
+				last = strings.LastIndex(url, "@")
+			}
+		}
+		next := scheme.FindStringIndex(url)
+		if next == nil {
+			clean.WriteString(url + query)
+			return clean.String()
+		}
+		clean.WriteString(url[:next[0]]) // a list without spaces
+		url, last = url[next[0]:], last-next[0]
 	}
-	login := strings.LastIndex(host, "@")
-	if login < 0 && !port.MatchString(host) {
-		login = strings.LastIndex(rest, "@") // a / in the password, which isn't a valid address
-	}
-	if login >= 0 {
-		prefix, rest = prefix+Hidden, rest[login:]
-	}
-	path, query := rest, ""
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		path, query = rest[:i], cleanQuery(rest[i:])
-	}
-	if next := scheme.FindStringIndex(path); next != nil { // a list without spaces
-		path = path[:next[0]] + cleanAddress(path[next[0]:])
-	}
-	return prefix + path + query
 }
 
 // cleanQuery hides the values. What follows a # stays if it isn't a parameter: Kubernetes

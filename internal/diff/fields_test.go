@@ -19,8 +19,11 @@ package diff
 import (
 	"encoding/json"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -93,6 +96,39 @@ func TestFields(t *testing.T) {
 			if strings.Join(got, "\n") != strings.Join(c.want, "\n") {
 				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
 			}
+			paths, err := Paths(json.RawMessage(c.before), json.RawMessage(c.after))
+			if err != nil || !slices.EqualFunc(paths, changes, func(path string, change choristerv1alpha1.FieldChange) bool { return path == change.Path }) {
+				t.Errorf("the paths are %q, %v", paths, err)
+			}
 		})
+	}
+}
+
+// A webhook compares what somebody sends before the schema limits it, and has ten seconds.
+func TestPathsInTime(t *testing.T) {
+	list := func(from int) any {
+		items := make([]any, 80_000)
+		for i := range items {
+			items[i] = map[string]any{"name": strconv.Itoa(from + i)}
+		}
+		return map[string]any{"claims": items}
+	}
+	for what, c := range map[string]struct {
+		before, after any
+		changes       int
+	}{
+		"a list that is the same": {list(0), list(0), 0},
+		"a list that moved":       {list(0), list(1), 2},
+		"a list that is new":      {list(0), list(100_000), 160_000},
+		"long texts":              {map[string]any{"a": strings.Repeat("a://b:c@", 150_000)}, map[string]any{"a": strings.Repeat("a://b:c", 150_000)}, 1},
+	} {
+		start := time.Now()
+		paths, err := Paths(c.before, c.after)
+		if err != nil || len(paths) != c.changes {
+			t.Errorf("%s: %d changes, %v", what, len(paths), err)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%s took %s", what, took)
+		}
 	}
 }

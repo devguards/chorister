@@ -44,17 +44,36 @@ const (
 // as JSON and without secrets. before is nil if there was nothing: then it returns all fields.
 // It knows no field by name, so none can be forgotten.
 func Fields(before, after any) ([]choristerv1alpha1.FieldChange, error) {
-	was, err := flatten(before)
+	return compare(before, after, false)
+}
+
+// Paths returns only which fields differ, in the order of Fields. It doesn't look for secrets in the values, because
+// that takes seconds for a megabyte, and a webhook has ten.
+func Paths(before, after any) ([]string, error) {
+	changes, err := compare(before, after, true)
+	paths := make([]string, 0, len(changes))
+	for _, change := range changes {
+		paths = append(paths, change.Path)
+	}
+	return paths, err
+}
+
+func compare(before, after any, onlyPaths bool) ([]choristerv1alpha1.FieldChange, error) {
+	was, err := flatten(before, onlyPaths)
 	if err != nil {
 		return nil, err
 	}
-	is, err := flatten(after)
+	is, err := flatten(after, onlyPaths)
 	if err != nil {
 		return nil, err
 	}
 	var changes []choristerv1alpha1.FieldChange
 	add := func(path string, a, b field) {
 		if a == b {
+			return
+		}
+		if onlyPaths {
+			changes = append(changes, choristerv1alpha1.FieldChange{Path: path})
 			return
 		}
 		from, to := brief(a.shown, b.shown)
@@ -95,7 +114,7 @@ type fields struct {
 	orders map[string][]string // the names in each list of things with names
 }
 
-func flatten(object any) (fields, error) {
+func flatten(object any, onlyPaths bool) (fields, error) {
 	f := fields{map[string]field{}, map[string][]string{}}
 	if object == nil {
 		return f, nil
@@ -110,7 +129,11 @@ func flatten(object any) (fields, error) {
 	if err := decoder.Decode(&tree); err != nil {
 		return f, fmt.Errorf("compare: %w", err)
 	}
-	f.walk("", tree, redact.Secrets(tree), redact.Fields(tree))
+	shown, logged := tree, tree
+	if !onlyPaths {
+		shown, logged = redact.Secrets(tree), redact.Fields(tree)
+	}
+	f.walk("", tree, shown, logged)
 	return f, nil
 }
 
@@ -180,24 +203,31 @@ func quoted(name string) string {
 	return strconv.Quote(name)
 }
 
-// namesOf returns the names of the items of a list, or nil if not each has one of its own.
+// namesOf returns the names of the items of a list, or nil if not each has one of its own. A webhook
+// compares lists before the schema limits how long they are, so nothing here goes over a list for each item.
 func namesOf(list []any) []string {
 	var names []string
+	seen := make(map[string]bool, len(list))
 	for _, item := range list {
 		fields, _ := item.(map[string]any)
 		name, _ := fields["name"].(string)
-		if name == "" || slices.Contains(names, name) {
+		if name == "" || seen[name] {
 			return nil
 		}
+		seen[name] = true
 		names = append(names, name)
 	}
 	return names
 }
 
 func common(names, others []string) string {
+	isOther := make(map[string]bool, len(others))
+	for _, name := range others {
+		isOther[name] = true
+	}
 	var both []string
 	for _, name := range names {
-		if slices.Contains(others, name) {
+		if isOther[name] {
 			both = append(both, quoted(name))
 		}
 	}

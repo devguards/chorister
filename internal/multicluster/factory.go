@@ -27,6 +27,7 @@ import (
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/quantities"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -237,6 +238,7 @@ func defaultClientBuilder(kubeconfigData []byte, s *runtime.Scheme) (client.Clie
 		return nil, fmt.Errorf("parsing kubeconfig: %w", err)
 	}
 	restConfig.Timeout = remoteTimeout
+	quantities.Transport(restConfig)
 	c, err := client.New(restConfig, client.Options{Scheme: s})
 	if err != nil {
 		return nil, fmt.Errorf("creating client: %w", err)

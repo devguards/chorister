@@ -1101,6 +1101,18 @@ where a time belongs; a number of replicas over 2147483647; a quantity like `1e1
 the status, too. The last step of `make manifests` (`hack/crdvalues`) narrows what controller-gen writes, and `config/values_test.go` tries values on
 every field of every CRD. A time may have an offset up to 14 hours. From the year 9000 on it has to be in UTC.
 
+**No value keeps the webhooks busy.** The API server asks the webhooks that can change an object before it looks at the schema. A single request with a
+quota of `1e2147483648`, even a dry run by somebody who may edit one application, took a CPU of chorister for good: Go works out such a number digit by digit, and
+goes on when the API server has given up after ten seconds. 40 of them took a process with the webhooks to 2 GiB in a minute, the limit of a pod. By reading: when both
+pods are killed for that, nobody can change any of chorister's kinds, because their webhooks refuse when nobody answers. Now (`internal/quantities`):
+- No webhook gets such a quantity (more than two digits after the e, or more than 64 characters). The request is refused at once and names the field. All webhooks have it from
+  their server (`NewServer`), and don't start with another one. The sizes of caches and queues, which are texts for the schema, are checked in the same way.
+- What is stored already, from before the schema, stops nobody: chorister, the command line and the page read the nearest value that is fit for use, `9P` or `1n`, and
+  the object can still be corrected and deleted.
+- Other requests took longer than the ten seconds that the API server waits, because each item was compared with all others: a hundred thousand addresses without a space in a
+  component, or as many claims or roles, or annotations that isolate a domain. The first two need a second or two now. All lists in a spec may have
+  5000 entries together, and one request may change 500 such annotations.
+
 Every field of every kind, followed to what acts on it. "Partly" and "not built" are the
 early parts of chorister. `application` and `domain` of a component work in all kinds. A field that is set and marked with * is named in the condition
 `SpecEnforced` (False, reason `NotEnforced`) of its object, and the check `spec-enforced` of

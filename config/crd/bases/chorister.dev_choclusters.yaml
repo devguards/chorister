@@ -221,6 +221,7 @@ spec:
                         - type: integer
                         - type: string
                         description: cpuPerHour is the cost per CPU core per hour.
+                        maxLength: 64
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       memoryPerGBHour:
@@ -229,6 +230,7 @@ spec:
                         - type: string
                         description: memoryPerGBHour is the cost per GB memory per
                           hour.
+                        maxLength: 64
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       postgresLarge:
@@ -238,6 +240,7 @@ spec:
                         description: |-
                           postgresLarge is the flat monthly rate for a large PostgreSQL instance.
                           Not enforced yet: a database costs what its cpu, memory and storage cost.
+                        maxLength: 64
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       postgresMedium:
@@ -247,6 +250,7 @@ spec:
                         description: |-
                           postgresMedium is the flat monthly rate for a medium PostgreSQL instance.
                           Not enforced yet: a database costs what its cpu, memory and storage cost.
+                        maxLength: 64
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       postgresSmall:
@@ -256,6 +260,7 @@ spec:
                         description: |-
                           postgresSmall is the flat monthly rate for a small PostgreSQL instance.
                           Not enforced yet: a database costs what its cpu, memory and storage cost.
+                        maxLength: 64
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       storagePerGBMonth:
@@ -264,6 +269,7 @@ spec:
                         - type: string
                         description: storagePerGBMonth is the cost per GB storage
                           per month.
+                        maxLength: 64
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                     type: object

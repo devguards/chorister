@@ -18,7 +18,9 @@ package redact
 
 import (
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestText(t *testing.T) {
@@ -59,6 +61,20 @@ func TestText(t *testing.T) {
 	} {
 		if got := Text(text); got != text {
 			t.Errorf("%s became %s", text, got)
+		}
+	}
+}
+
+// A webhook reads what somebody sends before the schema limits how long it is.
+func TestTextInTime(t *testing.T) {
+	for _, part := range []string{"a://b:c@", "a://b:c", "a://", "https://user:pw@host/path?a=b&", "a", "@", "--token ", "password=", "-----BEGIN PRIVATE KEY-----", "a:b@c/"} {
+		start := time.Now()
+		text := strings.Repeat(part, 1_000_000/len(part))
+		if got := Text(text); strings.Contains(got, "b:c@") {
+			t.Errorf("%s stayed: %.200s", part, got)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%s took %s", part, took)
 		}
 	}
 }

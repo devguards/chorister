@@ -49,6 +49,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/controller"
 	"github.com/chorister-dev/chorister/internal/kubeversion"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/quantities"
 	"github.com/chorister-dev/chorister/internal/vouch"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
@@ -149,7 +150,7 @@ func main() {
 		webhookServerOptions.KeyName = webhookCertKey
 	}
 
-	webhookServer := webhook.NewServer(webhookServerOptions)
+	webhookServer := webhookv1alpha1.NewServer(webhookServerOptions, scheme)
 
 	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
 	// More info:
@@ -181,6 +182,7 @@ func main() {
 	}
 
 	config := ctrl.GetConfigOrDie()
+	quantities.Transport(config)
 	cluster, err := discovery.NewDiscoveryClientForConfig(config)
 	if err == nil {
 		err = kubeversion.Check(cluster)

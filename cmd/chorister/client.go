@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/quantities"
 	"github.com/spf13/cobra"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -97,6 +98,7 @@ func loadConfig(cmd *cobra.Command) (*rest.Config, error) {
 	// The API server itself says when it is too much. The client's own limit would only make
 	// setup wait.
 	restConfig.QPS = -1
+	quantities.Transport(restConfig)
 	return restConfig, nil
 }
 
