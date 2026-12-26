@@ -433,7 +433,9 @@ means:
     There is none when chorister takes the database away together with its application or its domain.
   - **PostgreSQL that doesn't run** although its pod is ready: Patroni writes that into its pod, and chorister reads it as soon as it changes. `Ready` is `False` then, and it
     counts as away. If PostgreSQL can't start, the message names a full volume as the usual cause, says that chorister can't see that, and gives the
-    command that shows it and what helps.
+    command that shows it and what helps. Tried with a volume of 2 GB while the bucket was away: PostgreSQL stopped at 03:32:32, chorister saw it 14 seconds later, and the log has one
+    event for the beginning and one for the end. With more room alone it was still down five minutes later: before it starts, Patroni tries to send each file that
+    waits, and gives each two minutes. 20 seconds after the bucket was back too it ran, with all 307 confirmed rows. Without a primary instance or with a pod that isn't ready, `Ready` says that first.
     There is one event each, also if the log is away meanwhile. Part 1 of the evidence has one line for each database. While it is away, `DataLinks` is `False` (`DatabaseAway`)
     in each application that has a way to it. A database that never ran, or in a sandbox, has no such events.
   - **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for 15 to 40 seconds,

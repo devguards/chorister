@@ -161,18 +161,24 @@ func lackOnlyTheRuleOfTwo(ctx context.Context, c client.Client, key client.Objec
 // awayProblem is the part of databaseProblem that isn't about the login: no instance runs that takes writes.
 func awayProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem, lacks string, err error) {
 	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
-	workload := &appsv1.StatefulSet{}
+	workload, fails := &appsv1.StatefulSet{}, ""
 	if err := c.Get(ctx, key, workload); errors.IsNotFound(err) {
 		problem = "StackGres hasn't made its pods yet"
 	} else if err != nil {
+		return "", "", err
+	} else if fails, err = failedStart(ctx, c, workload); err != nil {
 		return "", "", err
 	} else if ready, want := workload.Status.ReadyReplicas, max(ptr.Deref(workload.Spec.Replicas, 1), db.Status.Instances); ready < want {
 		if problem, err = podProblem(ctx, c, key.Namespace, workload.Spec.Template.Labels, ready, want); err != nil {
 			return "", "", err
 		}
+		problem += fails
 		if ready > 0 {
 			lacks, problem = fmt.Sprintf("Only %d of %d instances runs, and while that is so, the database stops when this one does: %s", ready, want, problem), ""
 		}
+	}
+	if problem != "" && fails != "" {
+		return problem, "", nil // StackGres only says that it can't connect.
 	}
 	if problem != "" {
 		reported, err := reportOfStackGres(ctx, c, key)
@@ -181,7 +187,9 @@ func awayProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.Cho
 		}
 		return problem, "", err
 	}
-	if problem, err = primaryProblem(ctx, c, key); problem == "" && err == nil {
+	if problem, err = primaryProblem(ctx, c, key); problem != "" {
+		problem += fails
+	} else if err == nil {
 		problem, err = postgresProblem(ctx, c, key)
 	}
 	if problem != "" || err != nil {
@@ -205,16 +213,36 @@ func postgresProblem(ctx context.Context, c client.Client, key client.ObjectKey)
 	if err := c.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: noted["leader"]}, pod); err != nil {
 		return "", client.IgnoreNotFound(err)
 	}
-	switch state := postgresState(pod); {
-	case state == "" || state == "running":
-		return "", nil
-	case strings.HasSuffix(state, startFailed):
-		return fmt.Sprintf("PostgreSQL in pod %s doesn't start. Patroni, which starts it, says: %s. The usual cause is a full volume, which chorister can't see"+
-			howToLook+"kubectl logs -n %s %s -c patroni | grep \"No space left\". If that finds something, give it more room: "+
-			"a bigger spec.size if its StorageClass lets volumes grow, or else a bigger volume from an administrator", pod.Name, state, pod.Namespace, pod.Name), nil
-	default:
-		return fmt.Sprintf("PostgreSQL in pod %s doesn't run. Patroni, which starts it, says: %s", pod.Name, state), nil
+	if state := postgresState(pod); state != "" && state != "running" {
+		return saysOfPostgres(pod, state), nil
 	}
+	return "", nil
+}
+
+// failedStart goes behind a problem of a database: in which of its instances PostgreSQL can't start. Patroni may have
+// given up by then that this is the primary one, and its pod may not be ready any more.
+func failedStart(ctx context.Context, c client.Client, workload *appsv1.StatefulSet) (string, error) {
+	for i := range ptr.Deref(workload.Spec.Replicas, 1) {
+		pod := &corev1.Pod{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: workload.Namespace, Name: fmt.Sprintf("%s-%d", workload.Name, i)}, pod); client.IgnoreNotFound(err) != nil {
+			return "", err
+		}
+		if state := postgresState(pod); strings.HasSuffix(state, startFailed) {
+			return ". " + saysOfPostgres(pod, state), nil
+		}
+	}
+	return "", nil
+}
+
+// saysOfPostgres says that PostgreSQL in pod is in a state in which nobody can use it, and what helps if it can't start.
+func saysOfPostgres(pod *corev1.Pod, state string) string {
+	if !strings.HasSuffix(state, startFailed) {
+		return fmt.Sprintf("PostgreSQL in pod %s doesn't run. Patroni, which starts it, says: %s", pod.Name, state)
+	}
+	return fmt.Sprintf("PostgreSQL in pod %s doesn't start. Patroni, which starts it, says: %s. The usual cause is a full volume, which chorister can't see"+
+		howToLook+"kubectl logs -n %s %s -c patroni | grep \"No space left\". If that finds something, give it more room: "+
+		"a bigger spec.size if its StorageClass lets volumes grow, or else a bigger volume from an administrator. "+
+		"If the bucket of the backups is away, it has to be back too", pod.Name, state, pod.Namespace, pod.Name)
 }
 
 // startFailed ends what Patroni says when PostgreSQL didn't start, or not again.

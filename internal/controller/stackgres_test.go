@@ -1613,6 +1613,10 @@ var _ = Describe("A database with StackGres", func() {
 				}
 			}
 		}
+		const doesNotStart = "PostgreSQL in pod pay-main-0 doesn't start. Patroni, which starts it, says: start failed. " +
+			"The usual cause is a full volume, which chorister can't see. To look: kubectl logs -n bank-pay pay-main-0 -c patroni | grep \"No space left\". " +
+			"If that finds something, give it more room: a bigger spec.size if its StorageClass lets volumes grow, or else a bigger volume from an administrator. " +
+			"If the bucket of the backups is away, it has to be back too"
 		// patroni has the pod of the primary instance say that about PostgreSQL. All pods stay ready.
 		patroni := func(says string) func(w *world) {
 			return func(w *world) {
@@ -2382,9 +2386,15 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("PostgreSQL that runs", patroni(`{"state":"running","role":"primary","xlog_location":1560281416}`), "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
 			Entry("PostgreSQL that hasn't said anything yet", patroni(""), "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
 			Entry("PostgreSQL that is starting", patroni(`{"state":"starting","role":"primary"}`), "Can't be used: PostgreSQL in pod pay-main-0 doesn't run. Patroni, which starts it, says: starting"),
-			Entry("PostgreSQL that can't start", patroni(`{"state":"start failed","role":"primary"}`), "Can't be used: PostgreSQL in pod pay-main-0 doesn't start. Patroni, which starts it, says: start failed. "+
-				"The usual cause is a full volume, which chorister can't see. To look: kubectl logs -n bank-pay pay-main-0 -c patroni | grep \"No space left\". "+
-				"If that finds something, give it more room: a bigger spec.size if its StorageClass lets volumes grow, or else a bigger volume from an administrator"),
+			Entry("PostgreSQL that can't start", patroni(`{"state":"start failed","role":"primary"}`), "Can't be used: "+doesNotStart),
+			Entry("PostgreSQL that can't start, in an instance that gave up being the primary one", func(w *world) {
+				patroni(`{"state":"start failed"}`)(w)
+				delete(w.lease.Annotations, "leader")
+			}, "Can't be used: no instance is the primary one yet. "+doesNotStart),
+			Entry("PostgreSQL that can't start, in a pod that isn't ready any more", func(w *world) {
+				patroni(`{"state":"start failed"}`)(w)
+				w.set.Status.ReadyReplicas = 0
+			}, "Can't be used: 0 of 1 pods of this version are ready. "+doesNotStart),
 			Entry("no script yet", func(w *world) { ran(w) }, "StackGres hasn't set up the user yet"),
 			Entry("no database yet", func(w *world) { ran(w, done(0, 0)) }, "StackGres hasn't set up the database yet"),
 			Entry("the password of before", func(w *world) { ran(w, done(0, 7), done(1, 0)) }, "StackGres hasn't set up the user yet"),

@@ -35,7 +35,7 @@ If the condition `BackedUp` has the reason `BackupMissing`, somebody (or a rule 
 
 If the database itself is gone, an older backup may still be in the bucket behind one that has lost its data. A restore takes the latest `base_..._backup_stop_sentinel.json` in `basebackups_005`, whether or not the folder `base_...` beside it still has files in `tar_partitions`, and without those the database doesn't start (tried). Delete that file, and it begins by itself with the backup before, and all changes since (tried: all 8116 confirmed rows were there).
 
-While the bucket is away, PostgreSQL keeps its changes on its volume. When that is full, the database stops, and it doesn't start again when the bucket is back, only with more room (tried). Nothing that it confirmed is lost. Give it a bigger `size` if its StorageClass lets volumes grow, or let an administrator make the volume bigger. Never delete files in `pg_wal` by hand.
+While the bucket is away, PostgreSQL keeps its changes on its volume. When that is full, the database stops, and it doesn't start again when the bucket is back, only with more room (tried). The other way round, more room isn't enough while the bucket is away: PostgreSQL first tries to send each file that waits, for two minutes each (tried). Nothing that it confirmed is lost. `Ready` is `False` then, and has the command that shows whether the volume is full: chorister can't see that itself. Give it a bigger `size` if its StorageClass lets volumes grow, or let an administrator make the volume bigger. Never delete files in `pg_wal` by hand.
 
 ## When a machine is lost for good
 
