@@ -82,7 +82,7 @@ func NotEnforced(obj client.Object) []string {
 		}
 		size(o.Spec.Size, o.Spec.Resources != nil)
 		if js := o.Spec.JetStream; js != nil {
-			add(js.MaxBytes != "", "spec.jetStream.maxBytes", "it limits only streams in memory, not those on disk")
+			add(js.MaxBytes != "", "spec.jetStream.maxBytes", "it limits only streams in memory, not those on disk, and no higher than 60% of the memory limit")
 			add(js.Retention != "" && js.Retention != "limits", "spec.jetStream.retention", "whoever creates a stream decides")
 			add(js.MaxAge != "", "spec.jetStream.maxAge", "whoever creates a stream decides")
 		}

@@ -67,8 +67,9 @@ spec:
                       Not enforced yet: whoever creates a stream decides.
                     type: string
                   maxBytes:
-                    description: maxBytes limits the streams in memory (e.g. "512Mi",
-                      "1Gi"), not yet those on disk.
+                    description: |-
+                      maxBytes limits the streams in memory (e.g. "512Mi", "1Gi"), not yet those on disk.
+                      It can only be lower than what they get without it, 60% of the memory limit.
                     type: string
                   retention:
                     default: limits

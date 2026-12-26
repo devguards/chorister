@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -162,6 +163,61 @@ var _ = Describe("ChoCache Controller", func() {
 				_ = k8sClient.Delete(ctx, cache)
 			}
 		})
+
+		// Dragonfly refuses to start with less than 256 MiB for each thread, and it doesn't load a snapshot of
+		// more than its maximum. So it starts with the whole limit, and gets the real maximum when it has loaded.
+		DescribeTable("tells Dragonfly how much memory and CPU its pod has", func(size, resources, start, maximum, threads string, persists bool) {
+			home := homeOf("myapp", "auth")
+			cache := &choristerv1alpha1.ChoCache{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "limited-", Namespace: home},
+				Spec:       choristerv1alpha1.ChoCacheSpec{Application: "myapp", Domain: "auth", Size: size},
+			}
+			if resources != "" {
+				cache.Spec.Resources = &corev1.ResourceRequirements{}
+				Expect(json.Unmarshal([]byte(resources), cache.Spec.Resources)).To(Succeed())
+			}
+			if persists {
+				cache.Spec.Persistence = &choristerv1alpha1.CachePersistenceSpec{Enabled: true}
+			}
+			Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, cache) })
+			reconciler := &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+			Expect(err).NotTo(HaveOccurred())
+
+			var pod corev1.PodSpec
+			if persists {
+				sts := &appsv1.StatefulSet{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cache), sts)).To(Succeed())
+				pod = sts.Spec.Template.Spec
+			} else {
+				deploy := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cache), deploy)).To(Succeed())
+				pod = deploy.Spec.Template.Spec
+			}
+			container := pod.Containers[0]
+			if start == "" {
+				Expect(container.Args).NotTo(ContainElement(ContainSubstring("memory")))
+				Expect(container.Lifecycle).To(BeNil())
+				return
+			}
+			Expect(container.Args).To(ContainElements("--maxmemory="+start+"B", "--rss_oom_deny_ratio=1.125", "--proactor_threads="+threads))
+			Expect(container.Lifecycle).NotTo(BeNil())
+			Expect(container.Lifecycle.PostStart.Exec.Command).To(HaveExactElements("sh", "-c",
+				ContainSubstring("redis-cli config set maxmemory "+maximum+"B")))
+		},
+			Entry("small", "small", "", "268435456", "214748364", "1", false),
+			Entry("small, on a disk", "small", "", "268435456", "214748364", "1", true),
+			Entry("medium", "medium", "", "1073741824", "858993456", "1", false),
+			Entry("large, on a disk", "large", "", "2147483648", "1717986916", "1", true),
+			Entry("resources", "small", `{"limits": {"cpu": "3500m", "memory": "24Gi"}}`, "25769803776", "20615843020", "4", false),
+			Entry("too little memory for so many threads", "", `{"limits": {"cpu": "8", "memory": "1Gi"}}`, "1073741824", "858993456", "4", false),
+			Entry("less memory than Dragonfly starts with", "", `{"limits": {"cpu": "2", "memory": "100Mi"}}`, "268435456", "83886080", "1", false),
+			Entry("no limit of CPU, so what it asked for", "", `{"requests": {"cpu": "1500m"}, "limits": {"memory": "2Gi"}}`, "2147483648", "1717986916", "2", false),
+			Entry("no CPU at all", "", `{"limits": {"memory": "2Gi"}}`, "2147483648", "1717986916", "1", false),
+			Entry("no limit of memory, so nothing to say", "", `{"requests": {"memory": "2Gi"}}`, "", "", "", false),
+			Entry("a limit of nothing is none", "", `{"limits": {"memory": "0"}}`, "", "", "", false),
+		)
 
 		It("should create credential Secret for Redis connection", func() {
 			home := homeOf("myapp", "auth")

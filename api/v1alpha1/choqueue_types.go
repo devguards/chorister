@@ -55,6 +55,7 @@ type ChoQueueSpec struct {
 // JetStreamConfig defines NATS JetStream stream configuration.
 type JetStreamConfig struct {
 	// maxBytes limits the streams in memory (e.g. "512Mi", "1Gi"), not yet those on disk.
+	// It can only be lower than what they get without it, 60% of the memory limit.
 	// +optional
 	MaxBytes string `json:"maxBytes,omitempty"`
 

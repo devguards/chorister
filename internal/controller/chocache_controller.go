@@ -245,6 +245,36 @@ func (r *ChoCacheReconciler) dropWorkload(ctx context.Context, cache *choristerv
 // dragonflyQuiet keeps Dragonfly from telling its maker once a day that it runs, and in which version.
 const dragonflyQuiet = "--version_check=false"
 
+// dragonflyThreadMemory is what Dragonfly wants for each of its threads. With less it doesn't start.
+const dragonflyThreadMemory = int64(256 << 20)
+
+// limitDragonfly tells Dragonfly how much memory its pod has and how many threads to run. On its own it takes
+// 80% of the memory it finds and a thread for each CPU. For a small cache that is less than it wants for one
+// thread, so it doesn't start, and where it can't read the limits of its pod it goes by those of the machine.
+//
+// Its data gets 80% of the limit. The rest is for itself, its connections and a snapshot, and for memory that is
+// free but in pieces: at 90%, all of that counted, it refuses to write too.
+//
+// It loads a snapshot only if that held no more than its maximum, and a cache that was full held a little more.
+// So it starts with all of the limit, and gets its maximum when it has loaded. Until then the pod isn't ready.
+func limitDragonfly(c *corev1.Container) {
+	limit := c.Resources.Limits.Memory().Value()
+	if limit <= 0 {
+		return // It has what the machine has, and finds that by itself.
+	}
+	cpu := c.Resources.Limits.Cpu()
+	if cpu.Sign() <= 0 {
+		cpu = c.Resources.Requests.Cpu()
+	}
+	threads := max(1, min(cpu.Value(), limit/dragonflyThreadMemory)) // Value rounds up.
+	c.Args = append(c.Args,
+		fmt.Sprintf("--maxmemory=%dB", max(limit, dragonflyThreadMemory)),
+		"--rss_oom_deny_ratio=1.125", // of the maximum below, so 90% of the limit
+		fmt.Sprintf("--proactor_threads=%d", threads))
+	c.Lifecycle = &corev1.Lifecycle{PostStart: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"sh", "-c",
+		fmt.Sprintf("until redis-cli config set maxmemory %dB | grep -q OK; do sleep 1; done", limit/5*4)}}}}
+}
+
 func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache) error {
 	labels := cacheLabels(cache)
 	resources := cacheResources(cache)
@@ -266,6 +296,7 @@ func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, made *make
 		container.VolumeMounts = volumeMounts
 		container.Args = append(container.Args, "--dir", "/data", "--dbfilename", "dump")
 	}
+	limitDragonfly(&container)
 
 	desired := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -477,6 +508,7 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 	if cache.Spec.HA && replicas > 1 {
 		container.Args = append(container.Args, "--cluster_mode", "emulated")
 	}
+	limitDragonfly(&container)
 
 	desired := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{

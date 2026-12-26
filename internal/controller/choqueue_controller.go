@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -155,7 +156,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		setCondition(&queue.Status.Conditions, invalidSize(queue, "storageSize", err))
 		return ctrl.Result{}, r.Status().Update(ctx, queue)
 	}
-	jsConfig, err := buildJetStreamConfig(queue.Spec.JetStream)
+	jsConfig, err := buildJetStreamConfig(queue)
 	if err != nil {
 		queue.Status.Ready = false
 		setCondition(&queue.Status.Conditions, invalidSize(queue, "jetStream.maxBytes", err))
@@ -302,6 +303,13 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 		})
 	}
 
+	// Go cleans up in time to stay below this. NATS also takes three quarters of it as the most that streams in
+	// memory may hold together. Without it, that is three quarters of the memory of the machine.
+	var env []corev1.EnvVar
+	if memory := natsMemory(queue); memory > 0 {
+		env = []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(memory, 10)}}
+	}
+
 	desired := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      queue.Name,
@@ -322,6 +330,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 							Name:      "nats",
 							Image:     natsImage,
 							Args:      natsArgs,
+							Env:       env,
 							Resources: resources,
 							Ports: []corev1.ContainerPort{
 								{Name: "client", ContainerPort: 4222, Protocol: corev1.ProtocolTCP},
@@ -365,7 +374,8 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 
 // buildJetStreamConfig generates a NATS JetStream configuration snippet. NATS reads a line of
 // it as a setting, so no text of the user may get in.
-func buildJetStreamConfig(js *choristerv1alpha1.JetStreamConfig) (string, error) {
+func buildJetStreamConfig(queue *choristerv1alpha1.ChoQueue) (string, error) {
+	js := queue.Spec.JetStream
 	if js == nil {
 		return "", nil
 	}
@@ -375,7 +385,11 @@ func buildJetStreamConfig(js *choristerv1alpha1.JetStreamConfig) (string, error)
 		if err != nil {
 			return "", err
 		}
-		lines = append(lines, fmt.Sprintf("  max_mem_store: %d", limit.Value()))
+		most := limit.Value()
+		if memory := natsMemory(queue); memory > 0 {
+			most = min(most, memory/4*3) // what NATS takes when nobody says anything
+		}
+		lines = append(lines, fmt.Sprintf("  max_mem_store: %d", most))
 	}
 	lines = append(lines, "}")
 	return strings.Join(lines, "\n"), nil
@@ -509,6 +523,13 @@ func queueResources(queue *choristerv1alpha1.ChoQueue) corev1.ResourceRequiremen
 		return r
 	}
 	return queueSizeMap["small"]
+}
+
+// natsMemory is the memory that NATS is told to stay in, 80% of the limit of its pod, as its own Helm chart
+// advises. It is 0 if the pod has no limit.
+func natsMemory(queue *choristerv1alpha1.ChoQueue) int64 {
+	resources := queueResources(queue)
+	return max(0, resources.Limits.Memory().Value()/5*4)
 }
 
 // SetupWithManager sets up the controller with the Manager.

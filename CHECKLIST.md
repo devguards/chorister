@@ -68,8 +68,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **`BackedUp` doesn't say why a backup failed** (seen): it has only the last line of the log, "unable to complete uploads". The reason, such as what the bucket answered, stands
       some lines before, in `status.process.failure` of the SGBackup.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
-- [ ] **A cache doesn't know how much memory it has** (seen). chorister gives Dragonfly no `--maxmemory`, so it goes by the memory of the machine: 8.88 GiB with a limit of 256 MiB.
-      Kubernetes would then stop it before it refuses a value. Nobody has filled one up yet.
+- [ ] **A queue on a disk that is only a directory of the machine can fill that up.** NATS takes three quarters of the free space it finds, which is right
+      for a volume of its own. With the storage of Kind, which is a directory, it finds the disk of the machine (by reading).
 - [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
       no sandbox can be made or deleted: the rules let only a pod of that cluster do it, and the chorister at home isn't one. Without them, nothing protects

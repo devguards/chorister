@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -250,6 +251,49 @@ var _ = Describe("ChoQueue Controller", func() {
 				func() reconcile.Reconciler { return &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }),
 		)
 
+		// By itself, NATS lets streams in memory grow to three quarters of what the machine has. It takes that of
+		// GOMEMLIMIT instead, if there is one.
+		DescribeTable("tells NATS how much memory its pod has", func(size, resources, maxBytes, goLimit, maxStore string) {
+			home := homeOf("myapp", "payments")
+			queue := &choristerv1alpha1.ChoQueue{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "limited-", Namespace: home},
+				Spec:       choristerv1alpha1.ChoQueueSpec{Application: "myapp", Domain: "payments", Type: "nats", Size: size},
+			}
+			if resources != "" {
+				queue.Spec.Resources = &corev1.ResourceRequirements{}
+				Expect(json.Unmarshal([]byte(resources), queue.Spec.Resources)).To(Succeed())
+			}
+			if maxBytes != "" {
+				queue.Spec.JetStream = &choristerv1alpha1.JetStreamConfig{MaxBytes: maxBytes}
+			}
+			Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, queue) })
+			_, err := (&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx,
+				reconcile.Request{NamespacedName: client.ObjectKeyFromObject(queue)})
+			Expect(err).NotTo(HaveOccurred())
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), sts)).To(Succeed())
+			env := sts.Spec.Template.Spec.Containers[0].Env
+			if goLimit == "" {
+				Expect(env).To(BeEmpty())
+			} else {
+				Expect(env).To(HaveExactElements(corev1.EnvVar{Name: "GOMEMLIMIT", Value: goLimit}))
+			}
+			if maxBytes != "" {
+				cm := &corev1.ConfigMap{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: home, Name: queue.Name + "-js-config"}, cm)).To(Succeed())
+				Expect(cm.Data["jetstream.conf"]).To(ContainSubstring("max_mem_store: " + maxStore + "\n"))
+			}
+		},
+			Entry("small", "small", "", "", "214748364", ""),
+			Entry("large", "large", "", "", "1717986916", ""),
+			Entry("resources", "small", `{"limits": {"memory": "10Gi"}}`, "", "8589934592", ""),
+			Entry("streams that fit", "medium", "", "256Mi", "858993456", "268435456"),
+			Entry("streams that don't", "small", "", "512Mi", "214748364", "161061273"),
+			Entry("no limit", "", `{"requests": {"memory": "1Gi"}}`, "", "", ""),
+			Entry("no limit, with a maximum for streams", "", `{"requests": {"memory": "1Gi"}}`, "512Mi", "", "536870912"),
+		)
+
 		It("should create ConfigMap when JetStream config is specified", func() {
 			home := homeOf("myapp", "payments")
 			queue := &choristerv1alpha1.ChoQueue{
@@ -258,6 +302,7 @@ var _ = Describe("ChoQueue Controller", func() {
 					Application: "myapp",
 					Domain:      "payments",
 					Type:        "nats",
+					Size:        "medium",
 					JetStream: &choristerv1alpha1.JetStreamConfig{
 						MaxBytes:  "512Mi",
 						Retention: "interest",
@@ -265,7 +310,7 @@ var _ = Describe("ChoQueue Controller", func() {
 				},
 			}
 			// Somebody put a ConfigMap with the right content there first.
-			content, err := buildJetStreamConfig(queue.Spec.JetStream)
+			content, err := buildJetStreamConfig(queue)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "events-js-config-js-config", Namespace: home},
 				Data: map[string]string{"jetstream.conf": content}})).To(Succeed())

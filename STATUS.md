@@ -633,6 +633,13 @@ means:
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
   means that its pods run, and otherwise says why not. For a cron job it only
   means that it is scheduled.
+  chorister tells a cache and a queue how much memory their pod has. Dragonfly takes 80% of the limit for data, then it refuses to write
+  and goes on answering, and at 90%, everything counted, it refuses as well. It gets no more threads than the limit has CPUs, and one for
+  each 256 MiB at most. The pod is ready when it has loaded what was saved. NATS stays within 80% if it can, and streams in memory
+  hold 60% together, then it refuses more of them. Streams on the disk get three quarters of what NATS finds free there. Tried on
+  2026-12-26 with both images in Docker, not yet in a cluster: a small cache was filled up, saved, started again and filled with
+  values of other sizes. What isn't counted can still end them: many large values on their way at once, such as 400 of 1 MB in a
+  small cache, or streams in memory full of messages of less than about 200 bytes. Without a limit in `resources` both go by the machine.
   A job runs again when its image, command, arguments, environment, resources or user
   are edited, also by a promotion. The version before is stopped first if it still runs,
   so an edit can interrupt a migration.
@@ -1181,7 +1188,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | its status | `Ready`, `credentialsSecretRef`, `lastBackup`, `lostBackup`, `changes`, `lifecycle`, `archivedAt`, `deletableAfter`, conditions `DiskEncrypted`, `BackedUp`, `ChangesSaved` | `instances`: how many were asked for | |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `metrics` (`port`, `path`), `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
-| **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |
+| **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory, and no higher than 60% of the memory limit | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |
 | **ChoStorage** | `variant` block, `size`, `accessMode`, `storageClass`. Status `lifecycle`, `archivedAt`, `deletableAfter` | `variant` file: the same volume as block. An edit of an existing volume does nothing. `Ready`: Kubernetes was asked for the volume | `variant` object* with `objectBackend` (`Ready` is False). Status `endpoint`, `bucketName`, `credentialsSecretRef`: always empty |
 | **ChoNetwork** | `egress.allowlist`, `ingress.from`, `ingress.port`, `ingress.routes[]` with `auth: none`. Status `ready`, `audited`, `rules` | Condition `JWTEnforced`: says that logins aren't checked; `Ready` is False then | `ingress.auth.jwt`*, `ingress.routes[].claims`*, `ingress.routes[].hmac`*: such paths stay closed. Not in `SpecEnforced`, because `JWTEnforced` says it |
 | **ChoSandbox** | All of the spec. Status `phase`, `namespace`, `cluster`, `lastApplyTime`, `audited`, `components`, `deletions`, `rules`, conditions | `estimatedMonthlyCost`: what the components ask for, by `resources` or `size`, with volumes. 0.00 without rates, empty if it can't be calculated. A compute without `resources` counts as nothing | |

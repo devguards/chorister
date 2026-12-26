@@ -812,7 +812,7 @@ var _ = Describe("What promotions put into production", func() {
 		pod("jobs-2", "altered", corev1.ConditionTrue)
 		pod("jobs-3", "right", corev1.ConditionFalse)
 		look()
-		Expect(set().Spec.Template.Spec.Containers[0].Env).To(BeEmpty())
+		Expect(set().Spec.Template.Spec.Containers[0].Env).NotTo(ContainElement(HaveField("Name", "AGENT")))
 		Expect(pods()).To(HaveLen(4), "Nobody knows yet which revision is the right one")
 		later()
 		Expect(alterations()).To(Equal([]string{"AlteredObjectFound"}))
