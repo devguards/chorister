@@ -42,8 +42,31 @@ type remark struct{ title, detail string }
 // decisions is what the comparison of the requests with the log found.
 type decisions struct {
 	wrong, unknown []remark
-	// events are the numbers of the events, by decisionKey.
-	events map[string]uint64
+	// events are those about the decisions, by decisionKey.
+	events map[string]*audit.Record
+	// unproven are the requests that are as the log says only by events from before a gap.
+	unproven []claim
+}
+
+// claim is something that nothing speaks against, because of an event from before a gap in the log. chorister can have written that, or
+// whoever could take a line out. In a log that lost a line it is true, so it is no accusation. But somebody has to look, so the summary names it.
+type claim struct {
+	what string
+	seq  uint64 // the last event that says so
+}
+
+// claims joins them, what stands right before the gap first: what somebody wrote has to be there.
+func claims(all []claim) string {
+	const most = 10
+	slices.SortStableFunc(all, func(a, b claim) int { return cmp.Compare(b.seq, a.seq) })
+	said := make([]string, 0, most+1)
+	for _, c := range all[:min(len(all), most)] {
+		said = append(said, c.what)
+	}
+	if more := len(all) - most; more > 0 {
+		said = append(said, fmt.Sprintf("and %d more, which the table there has as %q", more, notProven))
+	}
+	return strings.Join(said, "; ") + ". Lines after these events are missing in the log or were changed. So chorister may have written them, or whoever could take a line out. Ask the people themselves"
 }
 
 func (r remark) String() string { return r.title + ": " + r.detail }
@@ -52,8 +75,8 @@ func (r remark) markdown() string { return "**" + r.title + "**: " + text(r.deta
 
 // event names the event about a decision, if there is one.
 func (d *decisions) event(p *choristerv1alpha1.ChoPromotionRequest, action, who string) string {
-	if nr := d.events[decisionKey(p, action, who)]; nr > 0 {
-		return fmt.Sprintf(" (event %d)", nr)
+	if e := d.events[decisionKey(p, action, who)]; e != nil {
+		return fmt.Sprintf(" (event %s)", numberOf(e))
 	}
 	return ""
 }
@@ -79,7 +102,7 @@ var phaseEvents = map[string]string{
 }
 
 func (s *summary) decisions() *decisions {
-	d := &decisions{events: map[string]uint64{}}
+	d := &decisions{events: map[string]*audit.Record{}}
 	if s.c.promotions == nil {
 		return d
 	}
@@ -115,6 +138,9 @@ func (s *summary) decisions() *decisions {
 		key := p.Namespace + "/" + p.Name
 		c := &comparison{decisions: d, log: s.c.log, p: p, events: events[key], from: from, collected: s.m.CollectedAt}
 		c.compare()
+		if len(c.leans) > 0 {
+			d.unproven = append(d.unproven, claim{fmt.Sprintf("request %s for domain %s: %s", p.Name, p.Spec.Domain, strings.Join(c.leans, ", ")), c.last})
+		}
 		if c.older {
 			older = append(older, p.Name)
 		}
@@ -126,6 +152,9 @@ func (s *summary) decisions() *decisions {
 			text += ". A bundle over a longer period may show it"
 		}
 		d.unknown = append(d.unknown, remark{"Requests from before the audit log of this bundle were not compared with it", text})
+	}
+	if len(d.unproven) > 0 {
+		d.unknown = append(d.unknown, remark{"Whether people decided about requests as the audit log says", claims(d.unproven)})
 	}
 	for _, key := range slices.Sorted(maps.Keys(events)) {
 		first, sure := events[key][0], true
@@ -193,6 +222,16 @@ type comparison struct {
 	events          []audit.Record
 	from, collected time.Time
 	older           bool // something about it is from before the log
+	// leans says what only events from before a gap show, and last is the last of those.
+	leans []string
+	last  uint64
+}
+
+// lean remembers what an event says if that is from before a gap.
+func (c *comparison) lean(e *audit.Record, format string, args ...any) {
+	if e.Unproven {
+		c.leans, c.last = append(c.leans, fmt.Sprintf(format, args...)+fmt.Sprintf(" (event %d)", e.Seq)), max(c.last, e.Seq)
+	}
 }
 
 // about names the request in front of what there is to say about it.
@@ -239,7 +278,7 @@ func (c *comparison) mayWait() bool {
 func (c *comparison) find(action, who string) *audit.Record {
 	for i, e := range slices.Backward(c.events) {
 		if e.Action == action && !e.Unsure && asLogged(e.Actor) == asLogged(who) {
-			c.decisions.events[decisionKey(c.p, action, who)] = e.Seq
+			c.decisions.events[decisionKey(c.p, action, who)] = &c.events[i]
 			return &c.events[i]
 		}
 	}
@@ -274,6 +313,7 @@ func (c *comparison) compare() {
 	if e == nil {
 		c.missing(p.CreationTimestamp.Time, "says that "+p.Spec.RequestedBy+" asked for it")
 	} else {
+		c.lean(e, "%s asked for it", e.Actor)
 		c.same(e, "the domain", p.Spec.Domain, e.Domain)
 		c.same(e, "the sandbox", p.Spec.Sandbox, e.Details["sandbox"])
 	}
@@ -286,6 +326,7 @@ func (c *comparison) compare() {
 		if e := c.find(approved, a.Approver); e == nil {
 			c.missing(a.ApprovedAt.Time, fmt.Sprintf("says that %s (%s) approved it at %s", a.Approver, a.Role, when(&a.ApprovedAt)))
 		} else {
+			c.lean(e, "%s approved it", e.Actor)
 			c.same(e, "the role of "+a.Approver, a.Role, e.Details["role"])
 			c.same(e, "the time of the approval", a.ApprovedAt.UTC().Format(time.RFC3339), e.Details["approvedAt"])
 		}
@@ -297,6 +338,7 @@ func (c *comparison) compare() {
 		if e := c.find(rejected, r.RejectedBy); e == nil {
 			c.missing(r.RejectedAt.Time, fmt.Sprintf("says that %s rejected it at %s", r.RejectedBy, when(&r.RejectedAt)))
 		} else {
+			c.lean(e, "%s rejected it", e.Actor)
 			c.same(e, "the role of "+r.RejectedBy, r.Role, e.Details["role"])
 		}
 	}
@@ -373,6 +415,8 @@ func (c *comparison) compareLog() {
 	switch {
 	case last != nil && phaseEvents[last.Action] != phase:
 		report(last, "it got to the state "+phaseEvents[last.Action])
+	case last != nil && last.Action != rejected: // see Rejection
+		c.lean(last, "it got to the state %s", phase)
 	case last == nil && phase != "" && phase != choristerv1alpha1.PromotionPending && phase != choristerv1alpha1.PromotionRejected: // see Rejection
 		c.missing(c.p.CreationTimestamp.Time, "has the state "+phase)
 	}

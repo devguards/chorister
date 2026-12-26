@@ -271,18 +271,8 @@ func (s *summary) approversAt(t time.Time) int {
 		case actionApplicationCreated: // Maybe after another one of the same name.
 			needed = 0
 		}
-		type policy struct {
-			Promotion struct {
-				RequiredApprovers int `json:"requiredApprovers"`
-			} `json:"promotion"`
-		}
-		var spec struct {
-			Policy policy `json:"policy"`
-		}
-		if json.Unmarshal([]byte(e.Details["spec"]), &spec) == nil {
-			wanted = spec.Policy.Promotion.RequiredApprovers
-		} else if part := (policy{}); json.Unmarshal([]byte(e.Details["spec.policy"]), &part) == nil {
-			wanted = part.Promotion.RequiredApprovers
+		if says, ok := approversIn(&e); ok {
+			wanted = says
 		}
 		needed = max(needed, wanted)
 	}
@@ -290,6 +280,76 @@ func (s *summary) approversAt(t time.Time) int {
 		return opening.InForceUnverified(&s.c.declared.Application).Spec.Policy.Promotion.RequiredApprovers // as nobody changed it since
 	}
 	return needed
+}
+
+// approversIn returns how many approvals an event says that the application wants, if it says that.
+func approversIn(e *audit.Record) (wanted int, ok bool) {
+	type policy struct {
+		Promotion struct {
+			RequiredApprovers int `json:"requiredApprovers"`
+		} `json:"promotion"`
+	}
+	var spec struct {
+		Policy policy `json:"policy"`
+	}
+	if json.Unmarshal([]byte(e.Details["spec"]), &spec) == nil {
+		return spec.Policy.Promotion.RequiredApprovers, true
+	}
+	var part policy
+	if json.Unmarshal([]byte(e.Details["spec.policy"]), &part) == nil {
+		return part.Promotion.RequiredApprovers, true
+	}
+	return 0, false
+}
+
+// unprovenRules returns how many approvals the application wanted by the events that stand before a gap, up to the last approval of the request.
+// One of them can have been written by whoever could take a line out: with fewer, somebody's own approval would be enough, and with more,
+// it would look as if the request had never got enough of them. So each of them is as good as the other.
+func (s *summary) unprovenRules(r *loggedRequest) (wanted []int) {
+	var last time.Time
+	for _, e := range r.events {
+		if e.Action == approved && !e.Unsure && e.Timestamp.After(last) {
+			last = e.Timestamp
+		}
+	}
+	for _, e := range s.history() {
+		if e.Unproven && !e.Unsure && e.Resource == "ChoApplication/"+s.m.Application && !e.Timestamp.After(last) {
+			if says, ok := approversIn(&e); ok && !slices.Contains(wanted, says) {
+				wanted = append(wanted, says)
+			}
+		}
+	}
+	return wanted
+}
+
+// worse returns another reading by which it is worse that somebody approved what they had changed, or nil. needed is how many
+// approvals the request needed by that.
+func (s *summary) worse(a *authorship, than ownVerdict) (worse *authorship, needed int) {
+	rules := s.unprovenRules(a.request)
+	for _, other := range append([]*authorship{a}, a.perhaps...) {
+		counts, _ := s.judge(other)
+		own, _ := other.ownApprovers()
+		others := map[string]bool{} // and whether that is proven: somebody can have written the approvals of any of the rest
+		for _, e := range a.request.events {
+			if e.Action == approved && !e.Unsure && !slices.ContainsFunc(other.authors, func(w author) bool { return w.name == e.Actor }) {
+				others[e.Actor] = others[e.Actor] || !e.Unproven
+			}
+		}
+		proven := 0
+		for _, sure := range others {
+			if sure {
+				proven++
+			}
+		}
+		for _, n := range append([]int{counts}, rules...) {
+			for some := proven; some <= len(others); some++ {
+				if verdict := verdictOf(len(own), some, n); verdict > than {
+					worse, needed, than = other, n, verdict
+				}
+			}
+		}
+	}
+	return worse, needed
 }
 
 // authorSection adds who changed what the requests copy.
@@ -375,12 +435,16 @@ func (s *summary) findOwnApprovals(f *findings) {
 				request, begin(arentWhole(a.broken))), "part 3", "part 7")
 		}
 		verdict := a.verdict(needed)
+		other, otherNeeded := s.worse(a, verdict)
 		switch {
 		case a.request.asked.Unsure: // Nothing shows that there was such a request.
 		case verdict == ownAllowed:
 			rule := "The application asked for 1 approval"
 			if needed == 0 {
 				rule = "The log doesn't say how many approvals the application asked for"
+			}
+			if other != nil && slices.Contains(s.unprovenRules(a.request), otherNeeded) && otherNeeded != needed {
+				rule += fmt.Sprintf(", but that is from before a gap in the log, where another event asks for %d", otherNeeded)
 			}
 			allowed = append(allowed, fmt.Sprintf("%s in request %s, which %s asked for. %s%s", some(own, 5), request, a.request.asked.Actor, rule, beside))
 			events = append(events, last.Seq)
@@ -390,13 +454,9 @@ func (s *summary) findOwnApprovals(f *findings) {
 					needed, request, number(len(others), "approval", "approvals"), strings.Join(own, ", "), beside),
 				from: last.Timestamp, look: []string{"part 3"}, events: []uint64{last.Seq}})
 		}
-		for _, other := range a.perhaps {
-			needed, _ := s.judge(other)
-			if worse := other.verdict(needed); worse > verdict {
-				own, _ := other.ownApprovers()
-				unproven = append(unproven, fmt.Sprintf("%s in request %s may have: that depends on events of which nothing shows that chorister wrote them", some(own, 5), request))
-				break
-			}
+		if other != nil {
+			own, _ := other.ownApprovers()
+			unproven = append(unproven, fmt.Sprintf("%s in request %s may have: that depends on events of which nothing shows that chorister wrote them", some(own, 5), request))
 		}
 	}
 	if len(unproven) > 0 {
@@ -421,10 +481,15 @@ const (
 
 func (a *authorship) verdict(needed int) ownVerdict {
 	own, others := a.ownApprovers()
+	return verdictOf(len(own), len(others), needed)
+}
+
+// verdictOf is the same by how many approved what they had changed, how many others approved, and how many approvals it needed.
+func verdictOf(own, others, needed int) ownVerdict {
 	switch {
-	case len(own) > 0 && len(others) == 0 && needed < 2:
+	case own > 0 && others == 0 && needed < 2:
 		return ownAllowed
-	case len(own) == 0 || needed < 2 || len(others) >= needed || len(own)+len(others) < needed:
+	case own == 0 || needed < 2 || others >= needed || own+others < needed:
 		return ownNothing
 	}
 	return ownWrong

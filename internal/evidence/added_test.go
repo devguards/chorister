@@ -242,3 +242,108 @@ func TestWhatIsBeforeAGapEndsNothing(t *testing.T) {
 		})
 	}
 }
+
+// Somebody takes lines out and writes before the gap what would have made something right: a grant, easier rules, an approval. It can be
+// true, because a log that lost a line looks the same. So nobody is accused, but the summary names whom it is about, and the event that says so,
+// under what nobody knows and beside what it is about.
+func TestWhatExcusesBeforeAGapIsNamed(t *testing.T) {
+	other := logged("chorister", "Other", appShop)
+	of := func(actor, action string, details ...string) audit.Event {
+		return logged(actor, action, "ChoPromotionRequest/shop-7", append(details, "domain", web, "sandbox", "try")...)
+	}
+	grant := logged(ada, "MembershipGranted", "ChoDomainMembership/mia", "application", shop, "domain", web, "identity", "mia@example.com", "role", "viewer", "state", membershipActive, factEnd, "")
+	otherEnd := grant
+	otherEnd.Action, otherEnd.Details = "MembershipChanged", maps.Clone(grant.Details)
+	otherEnd.Details[factEnd] = "2026-01-01T00:00:00Z"
+	const cleo = "cleo@example.com"
+	const own, requests, inLog = "Whether somebody approved their own change to production", "Whether people decided about requests as the audit log says", "Whether the audit log has this access"
+	for name, test := range map[string]struct {
+		wrote  audit.Event
+		before int // how many of the events come after it, at the end
+		title  string
+		detail string
+		beside string // in the text of the summary
+	}{
+		"access that the log doesn't know": {grant, 0, inLog, "mia@example.com as viewer in domain web (event 2)", "Granted, ada@example.com (event 2, not proven)"},
+		"access that was taken away":       {grant, 0, inLog, "mia@example.com as viewer in domain web (event 4)", "Granted, ada@example.com (event 4, not proven)"},
+		"access that ended late":           {otherEnd, 1, "Whether access went on after its end", "mia@example.com as viewer in domain web", ""},
+		"own change, 2 needed": {logged(ada, actionApplicationCreated, appShop, "spec", `{"policy":{"promotion":{"requiredApprovers":1}}}`), 5, own, "ben@example.com in request shop-7 for domain web may have",
+			"ben@example.com in request shop-7 for domain web may have"},
+		"own change, 1 needed": {logged(ada, actionApplicationCreated, appShop, "spec", `{"policy":{"promotion":{"requiredApprovers":7}}}`), 4, own, "ben@example.com in request shop-7 for domain web may have", ""},
+		"an approval that nobody gave": {of(cleo, approved, "role", "org-admin", "approvedAt", "2025-01-21T12:00:00Z"), 0, requests,
+			"request shop-7 for domain web: dana@example.com asked for it (event 2), cleo@example.com approved it (event 3)", "(event 3, not proven)"},
+		"a state that it never got to": {of("chorister", "PromotionExecuting"), 0, requests, "it got to the state Executing (event 3)", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			one := wrongs()[name]
+			events := slices.Insert(slices.Clone(one.events), len(one.events)-test.before, test.wrote)
+			n := len(events)
+			if strings.HasPrefix(name, "own change") { // The first event says 2. The added one has the time after it.
+				events[1].Timestamp = firstDay.Add(time.Hour)
+			}
+			log := chainOf(t, 200, append(events, other, other, other)...)
+			log.Lines = slices.Delete(log.Lines, n+1, n+2)
+			c := one.content()
+			c.log = log
+			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, c)
+			if !named(s.f.unknown, test.title, test.detail) {
+				t.Errorf("want %q with %q, got %+v\nwrong %+v", test.title, test.detail, s.f.unknown, s.f.holds)
+			}
+			s.findingsSection()
+			s.promotionSection()
+			s.membershipSection()
+			if whole := s.String(); !strings.Contains(whole, test.beside) {
+				t.Errorf("want %q in\n%s", test.beside, whole)
+			}
+			// With the whole log, it is as it says.
+			log = chainOf(t, 200, append(events, other, other, other)...)
+			if f := foundIn(log, one.content()); named(f.unknown, test.title, "") || named(slices.Concat(f.holds, f.ended), one.title, "") {
+				t.Errorf("nothing is missing, so want neither a doubt nor %q, got %+v and %+v", one.title, f.unknown, slices.Concat(f.holds, f.ended))
+			}
+		})
+	}
+}
+
+// The same with whatever somebody may write before the gap: what is wrong is still there, or the summary says under what nobody knows whom or what
+// it was about, and not only that there is a gap. Not so yet for a link that only the cluster has: somebody can write that the application was
+// deleted and made again with that link, and then only the gap shows.
+func TestWhatIsForgedBeforeAGapHidesNothing(t *testing.T) {
+	other := logged("chorister", "Other", appShop)
+	all := wrongs()
+	delete(all, "a link in the cluster only")
+	for name, test := range all {
+		t.Run(name, func(t *testing.T) {
+			r := rand.New(rand.NewSource(1))
+			log := func(forged ...audit.Event) *audit.Excerpt {
+				gap := uint64(len(test.events) + len(forged) + 2)
+				log := chainOf(t, 200, slices.Concat(test.events, forged, []audit.Event{other, other, other})...)
+				log.Lines = slices.DeleteFunc(log.Lines, func(line audit.Line) bool { return audit.NumberOf(line.Text) == gap })
+				return log
+			}
+			f := foundIn(log(), test.content())
+			at := slices.IndexFunc(slices.Concat(f.holds, f.ended, f.allowed), func(f finding) bool { return f.title == test.title })
+			if at < 0 {
+				t.Fatalf("%q isn't there without anything forged: %+v", test.title, f)
+			}
+			one := slices.Concat(f.holds, f.ended, f.allowed)[at]
+			about := test.person
+			for _, subject := range []string{"mia@example.com", "shop-7", "RoleBinding shop-web/helper", "web/miner", "web/api", "chorister-rights", "zoe", "shop-opens-1"} {
+				if about == "" && strings.Contains(one.detail+strings.Join(one.about, " "), subject) {
+					about = subject
+				}
+			}
+			for range 40 {
+				all := []audit.Event{inventions(r, test.events), inventions(r, test.events), inventions(r, test.events)}[:1+r.Intn(3)]
+				for i := range all {
+					if all[i].Timestamp.Before(firstDay) { // chainOf files them by that, and a line with a higher number isn't from before the period.
+						all[i].Timestamp = firstDay
+					}
+				}
+				f := foundIn(log(all...), test.content())
+				if now := slices.Concat(f.holds, f.ended, f.allowed); !named(now, one.title, about) && !slices.ContainsFunc(f.unknown, func(f finding) bool { return strings.Contains(f.detail, about) }) {
+					t.Fatalf("nothing says any more what was about %q because of %+v\nnow %+v\nnot checked %+v", about, all, now, f.unknown)
+				}
+			}
+		})
+	}
+}

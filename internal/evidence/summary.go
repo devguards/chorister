@@ -684,7 +684,7 @@ func (s *summary) membershipSection() {
 		if said := about[membershipKey(m)]; len(said) > 0 {
 			e := &said[len(said)-1]
 			own, shown = own || e.Details["account"] == edits.OwnAccount, append(shown, e.Seq)
-			last = text(fmt.Sprintf("%s, %s (event %d)", words(strings.TrimPrefix(e.Action, "Membership")), e.Actor, e.Seq))
+			last = text(fmt.Sprintf("%s, %s (event %s)", words(strings.TrimPrefix(e.Action, "Membership")), e.Actor, numberOf(e)))
 		}
 		rows = append(rows, []string{text(m.Spec.Identity), text(m.Spec.Domain), text(m.Spec.Role), text(m.Status.Phase),
 			at(m.CreationTimestamp.Time), when(m.Spec.ExpiresAt), last})

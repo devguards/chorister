@@ -254,9 +254,15 @@ func (r *Result) checkLog(m *Manifest, c *content, acceptExpired, allowPartial b
 	for _, remark := range s.d.unknown {
 		r.NotShown = append(r.NotShown, remark.String()+".")
 	}
-	if len(s.d.wrong) == 0 && len(s.d.events) > 0 {
+	proven := 0
+	for _, e := range s.d.events {
+		if !e.Unproven {
+			proven++
+		}
+	}
+	if len(s.d.wrong) == 0 && proven > 0 {
 		r.Shown = append(r.Shown, fmt.Sprintf("The audit log has an event for %s about production in %s, with the same people, roles, checksums and images.",
-			number(len(s.d.events), "decision", "decisions"), promotionsFile))
+			number(proven, "decision", "decisions"), promotionsFile))
 	}
 	// Differences between what was asked for and what is there.
 	for _, gap := range s.unrecorded() {

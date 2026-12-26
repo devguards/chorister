@@ -2921,7 +2921,8 @@ Without --since, the log has to be there from event 1 on. If the oldest events a
 removed them, or somebody did. The output says how old the oldest event left is: compare that with the retention
 period. The command fails, unless --accept-expired says that it was the retention. It accepts nothing else, and not if
 the log is younger than a day, which Loki always keeps. With --since, the log begins in the middle, and the last
-event from before that has to be there too, so that nobody can take out the first ones of the period. Events that were written while the command ran are named, but not checked.
+event from before that has to be there too, so that nobody can take out the first ones of the period.
+Events that were written while the command ran are named, but not checked.
 
 Someone who can change both Loki and that ConfigMap can write a new log that passes. To notice that, keep the last
 event's number and hash, which this command prints, in a place they can't reach, and compare.`,

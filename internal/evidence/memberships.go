@@ -135,6 +135,8 @@ func onlyLacks(e *audit.Record, facts map[string]string) bool {
 // doesn't have, or has otherwise. chorister writes the event before it gives access.
 func (s *summary) findMemberships(f *findings) {
 	about := aboutMemberships(s.history())
+	const doubt = "Whether the audit log has this access"
+	var unproven []claim
 	for i := range s.c.memberships {
 		m := &s.c.memberships[i]
 		if m.Status.Phase != membershipActive && m.Status.Phase != choristerv1alpha1.MembershipWaiting {
@@ -168,10 +170,22 @@ func (s *summary) findMemberships(f *findings) {
 			first++
 		}
 		now := facts(m)
-		if slices.ContainsFunc(said[first:], func(e audit.Record) bool { return notWhole(&e) == "" && unlike(&e, now) == "" }) {
+		// fits says whether an event is as the membership. If only one from before a gap is, the summary says so.
+		fits := func() bool {
+			var by *audit.Record
+			for i := range said[first:] {
+				if e := &said[first+i]; notWhole(e) == "" && unlike(e, now) == "" && (by == nil || by.Unproven) {
+					by = e
+				}
+			}
+			if by != nil && by.Unproven {
+				unproven = append(unproven, claim{fmt.Sprintf("%s (event %d)", who, by.Seq), by.Seq})
+			}
+			return by != nil
+		}
+		if fits() {
 			continue
 		}
-		const doubt = "Whether the audit log has this access"
 		var broken []*audit.Record
 		for i := first; i < len(said); i++ {
 			if notWhole(&said[i]) != "" {
@@ -185,7 +199,7 @@ func (s *summary) findMemberships(f *findings) {
 			for first = 0; first+1 < len(said) && said[first+1].Timestamp.Before(s.m.CollectedAt.Add(-readWithin)); {
 				first++
 			}
-			if n := len(said); n > 0 && (slices.ContainsFunc(said[first:], func(e audit.Record) bool { return notWhole(&e) == "" && unlike(&e, now) == "" }) || onlyLacks(&said[n-1], now)) {
+			if n := len(said); n > 0 && (fits() || onlyLacks(&said[n-1], now)) {
 				continue
 			}
 		}
@@ -210,20 +224,37 @@ func (s *summary) findMemberships(f *findings) {
 			f.doubt(doubt, who+". It is from "+at(m.CreationTimestamp.Time)+", and the log has nothing about it and may lack events from then", "part 4")
 		}
 	}
+	if len(unproven) > 0 {
+		f.doubt(doubt, claims(unproven), "part 4", "part 7")
+	}
+	s.findLateEnds(f, about)
+}
+
+// findLateEnds adds access that chorister took away later than it should have.
+func (s *summary) findLateEnds(f *findings, about map[string][]audit.Record) {
 	for _, key := range slices.Sorted(maps.Keys(about)) {
 		// One that anybody can have added in between changes nothing about the others.
 		said := slices.DeleteFunc(slices.Clone(about[key]), func(e audit.Record) bool { return e.Unsure })
 		for i := 1; i < len(said); i++ {
-			e, before := &said[i], &said[i-1]
+			e := &said[i]
 			end, err := time.Parse(time.RFC3339, e.Details[factEnd])
 			// An end that somebody moved into the past was not the end before.
-			if err != nil || e.Action != membershipExpired || e.Timestamp.Sub(end) <= endsWithin ||
-				before.Details[factState] != membershipActive || before.Details[factEnd] != e.Details[factEnd] {
+			if err != nil || e.Action != membershipExpired || e.Timestamp.Sub(end) <= endsWithin {
+				continue
+			}
+			who := fmt.Sprintf("%s as %s in domain %s", e.Details["identity"], e.Details["role"], e.Details["domain"])
+			had := func(before audit.Record) bool {
+				return before.Details[factState] == membershipActive && before.Details[factEnd] == e.Details[factEnd]
+			}
+			if before := &said[i-1]; !had(*before) {
+				if before.Unproven && slices.ContainsFunc(said[:i-1], had) {
+					f.doubt("Whether access went on after its end", fmt.Sprintf("%s. Its end was at %s, and event %d has that it was over only at %s. Event %d says that it was otherwise in between, "+
+						"but a line after that one is missing in the log or was changed, so nothing shows that chorister wrote it", who, at(end), e.Seq, at(e.Timestamp), before.Seq), "part 4", "part 7")
+				}
 				continue
 			}
 			f.add(finding{rank: otherRights, title: "Access may have gone on after its end", from: end, until: e.Timestamp, events: []uint64{e.Seq},
-				detail: fmt.Sprintf("%s as %s in domain %s. chorister recorded the end only then. Perhaps it or the audit log was not running",
-					e.Details["identity"], e.Details["role"], e.Details["domain"])})
+				detail: who + ". chorister recorded the end only then. Perhaps it or the audit log was not running"})
 		}
 	}
 }
