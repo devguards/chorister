@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -174,6 +175,9 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	_, folder, _ := compiler.RestoreFolder(db)
 	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": db.Namespace + "." + own.GetName(), "managedLifecycle": false})
 	backup.SetName(restoredName(db))
+	if request := db.Annotations[broughtByAnnotation]; request != "" {
+		backup.SetAnnotations(map[string]string{broughtByAnnotation: request})
+	}
 	backup.Object["status"] = map[string]any{
 		"internalName":      name,
 		"backupPath":        folder,
@@ -211,44 +215,50 @@ func (r *ChoDatabaseReconciler) tellOf(ctx context.Context, backup *unstructured
 	if err := r.Get(ctx, client.ObjectKeyFromObject(backup), there); err != nil {
 		return err
 	}
-	if equality.Semantic.DeepEqual(there.Object["status"], backup.Object["status"]) {
+	request := backup.GetAnnotations()[broughtByAnnotation]
+	if equality.Semantic.DeepEqual(there.Object["status"], backup.Object["status"]) && there.GetAnnotations()[broughtByAnnotation] == request {
 		return nil
 	}
 	there.Object["status"] = backup.Object["status"]
+	noted := map[string]string{}
+	maps.Copy(noted, there.GetAnnotations())
+	noted[broughtByAnnotation] = request
+	there.SetAnnotations(noted)
 	return r.Update(ctx, there)
 }
 
 // beganWith returns the backup that cluster, the SGCluster of db, was made to begin with, or nil if it began empty or nobody can say it any more. It goes by the
 // SGBackup, because a promotion can have changed the spec of db since. Its name in the bucket was fixed then, if db goes back to a certain time.
-func (r *ChoDatabaseReconciler) beganWith(ctx context.Context, db *choristerv1alpha1.ChoDatabase, cluster *unstructured.Unstructured) (*choristerv1alpha1.RestoredBackup, error) {
+// request is the promotion that brought it, if that was noted.
+func (r *ChoDatabaseReconciler) beganWith(ctx context.Context, db *choristerv1alpha1.ChoDatabase, cluster *unstructured.Unstructured) (began *choristerv1alpha1.RestoredBackup, request string, err error) {
 	name := beginningOf(cluster)
 	if name == "" {
-		return nil, nil
+		return nil, "", nil
 	}
-	began := &choristerv1alpha1.RestoredBackup{}
+	began = &choristerv1alpha1.RestoredBackup{}
 	if at, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "pointInTimeRecovery", "restoreToTimestamp"); at != "" {
 		to, err := time.Parse(time.RFC3339, at)
 		if err != nil {
-			return nil, fmt.Errorf("read to which time %s goes back: %w", cluster.GetName(), err)
+			return nil, "", fmt.Errorf("read to which time %s goes back: %w", cluster.GetName(), err)
 		}
 		began.Time = &metav1.Time{Time: to}
 	}
 	backup, err := sgBackupNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: name})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	switch in, _, folder := placeOf(backup); {
 	case folder != "" && in != "":
-		began.Path = "s3://" + in + "/" + folder
+		began.Path, request = "s3://"+in+"/"+folder, backup.GetAnnotations()[broughtByAnnotation]
 	case name == wantedBeginning(db):
-		began.Path, began.Time = db.Spec.RestoreFrom, db.Spec.RestoreTime.DeepCopy()
+		began.Path, began.Time, request = db.Spec.RestoreFrom, db.Spec.RestoreTime.DeepCopy(), db.Annotations[broughtByAnnotation]
 	default:
-		return nil, nil
+		return nil, "", nil
 	}
 	if began.Time != nil {
 		began.Backup, _, _ = unstructured.NestedString(backup.Object, "status", "internalName")
 	}
-	return began, nil
+	return began, request, nil
 }
 
 // sayRestored adds to ready, the condition of db, what became of the backup that db names, and notes in its status once it runs with the one that it
@@ -267,12 +277,12 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}, cluster); err != nil {
 			return err
 		}
-		began, err := r.beganWith(ctx, db, cluster)
+		began, request, err := r.beganWith(ctx, db, cluster)
 		if err != nil {
 			return err
 		}
 		if began != nil && db.Status.Restored == nil && ready.Status == metav1.ConditionTrue {
-			if err := r.recordRestored(ctx, plan.app, db, cluster, began); err != nil {
+			if err := r.recordRestored(ctx, plan.app, db, cluster, began, request); err != nil {
 				return err
 			}
 			began.At = metav1.Now()
@@ -323,15 +333,13 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 
 // recordRestored writes to the audit log that db runs with its backup, once for each SGCluster. Only this event has for certain which backup it
 // was: the bucket can be away when somebody asks for the promotion.
-func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, began *choristerv1alpha1.RestoredBackup) error {
+func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, began *choristerv1alpha1.RestoredBackup, request string) error {
 	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": began.Path}
 	if at := began.Time; at != nil {
 		details["asItWasAt"], details["tookBackup"] = at.UTC().Format(time.RFC3339), began.Backup
 	}
-	last := app.Status.Promoted[db.Spec.Domain].Resources
-	if i := slices.IndexFunc(last, func(c choristerv1alpha1.PromotedComponent) bool { return c.Kind == kindDatabase && c.Name == db.Name }); i >= 0 && last[i].Request != "" &&
-		began.Path == db.Spec.RestoreFrom && began.Time.Equal(db.Spec.RestoreTime) { // Else a promotion after the one that brought it.
-		details["request"] = last[i].Request
+	if request != "" {
+		details["request"] = request
 	}
 	event := newAuditEvent(app, "DatabaseRestored", auditActorController, auditResultSuccess, details, string(db.UID), string(cluster.GetUID()))
 	event.Domain = db.Spec.Domain

@@ -1196,6 +1196,7 @@ var _ = Describe("A database with StackGres", func() {
 		It("of which only the files in the bucket are left", func() {
 			c, db, err := begin(plan, func(db *choristerv1alpha1.ChoDatabase) {
 				db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Admitted: true}}
+				noteBroughtBy(&choristerv1alpha1.ChoDatabase{}, db, &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-1"}}, false)
 			})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
@@ -1217,7 +1218,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(log.GetEvents()).To(BeEmpty(), "it doesn't run yet")
 			asked := *plan
 			asked.app = &choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{Promoted: map[string]choristerv1alpha1.LastPromotion{
-				"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, Request: "pay-1"}}}}}}
+				"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, Request: "pay-2"}}}}}} // which wanted the same
 			for range 2 {
 				Expect(says(c, db, &asked).Message).To(Equal("Runs. It began with the backup " + of))
 			}
@@ -1703,7 +1704,7 @@ var _ = Describe("A database with StackGres", func() {
 						}
 						Expect(there.Annotations).To(HaveKeyWithValue(givesUpAnnotation, strings.Join(append(want, beginsMark+of), " ")))
 					} else {
-						Expect(there.Annotations).To(BeEmpty())
+						Expect(there.Annotations).NotTo(Or(HaveKey(givesUpAnnotation), HaveKey(begunForAnnotation)))
 					}
 				}
 			},

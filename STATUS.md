@@ -593,7 +593,7 @@ means:
     start, and never begins empty. Approvers see the path first, the events of the promotion and part 3 of the evidence name it, and `status.restored`
     says when it was done. That goes by what the database began with, also if another promotion took `spec.restoreFrom` out or changed it while the backup was still being read
     (tried on a cluster on 2026-12-26, twice, with 1500000 and with 20777 rows: the next request had no warning about it any more, and after its volume was lost,
-    the database began again with its own last backup and all 21278 rows). `DatabaseRestored` then names the backup and no request, because the latest promotion isn't the one that brought it. A sandbox begins empty.
+    the database began again with its own last backup and all 21278 rows). `DatabaseRestored` names the request that brought the backup, also if later ones wanted the same or something else in between (tested only: before, it named the latest or none). chorister notes it on the ChoDatabase when it copies, and on the SGBackup that the database begins with. A sandbox begins empty.
   - **As it was at a certain time:** with `spec.restoreTime` beside it, chorister takes the newest backup in that folder that was complete by then and still has its
     data, and StackGres has PostgreSQL stop at that time (`pointInTimeRecovery`). The request (`restorePoints`), the page, the CLI, the events and the evidence name
     the time and the backup, and `status.restored` keeps both. A time in the future, before the end of every backup, after the last file in the bucket, or behind a missing file is refused.

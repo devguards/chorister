@@ -56,6 +56,7 @@ var records = map[string]string{
 	"chorister.dev/pod-hash":              "none: a hash, compared with what is there",
 	"chorister.dev/begins-again-for":      "none: for which promotion a database was replaced. With a wrong one, a promotion isn't compared with what its approvers read. It deletes nothing more: gives-up decides that",
 	"chorister.dev/not-replaced":          "none: why a database wasn't replaced. Without it, or with a wrong one, a request ends otherwise, and the database is the same",
+	"chorister.dev/backup-brought-by":     "none: which promotion brought the backup that a database begins with. With a wrong one, DatabaseRestored names another request. It allows nothing",
 	"chorister.dev/gives-up":              "none: which data chorister lets go. The promotion that says so is approved",
 	"chorister.dev/expired":               "none: that a time is over, which is compared with the status",
 	"chorister.dev/unwatched-since":       "none: on a Lease in chorister's namespace, since when nobody looks",

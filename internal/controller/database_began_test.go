@@ -882,6 +882,40 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("backup", unbornFrom), Not(HaveKey("request"))))))
 	})
 
+	It("is noted as restored under the request that brought the backup, also if later ones want the same or something else before it runs", func() {
+		later := func(c client.Client, name string, content promotionContent) {
+			GinkgoHelper()
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: &choristerv1alpha1.PromotionContent{}}}
+			Expect(content.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })).To(Succeed())
+		}
+		c := starts()
+		saw, _, _ := asks(c, wants(unbornOther, nil))
+		approves(c, wants(unbornOther, nil), saw) // pay-2
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError(""))) // From now on a later one can't take the approval away.
+		later(c, "pay-3", wants(unbornOther, nil))
+		for range 4 {
+			_ = round(c)
+		}
+		_, with := begins(c)
+		Expect(with).To(Equal("pay-main-from-2026-12-24-04-24-21"))
+		later(c, "pay-4", wants(unbornOther, nil))
+		refresh(c)
+		Expect(w.db.Annotations).To(HaveKeyWithValue(broughtByAnnotation, "pay-2"))
+		later(c, "pay-5", wants("", nil))
+		refresh(c)
+		Expect(w.db.Annotations).NotTo(HaveKey(broughtByAnnotation))
+		log = audit.NewMemoryLogger()
+		notes(c, metav1.ConditionTrue)
+		Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseRestored"),
+			HaveField("Details", Equal(map[string]string{"database": "pay/main", "backup": unbornOther, "request": "pay-2"})))))
+
+		By("and one that wants another backup while it can't be made brings that")
+		later(c, "pay-6", wants(unbornFrom, nil))
+		later(c, "pay-7", wants(unbornFrom, &metav1.Time{Time: at("09:00:00").Time}))
+		refresh(c)
+		Expect(w.db.Annotations).To(HaveKeyWithValue(broughtByAnnotation, "pay-7"))
+	})
+
 	It("isn't noted as restored if nobody can say with what, and that is no error", func() {
 		runs()
 		w.noBackup = true

@@ -606,7 +606,9 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		}
 		obj.SetLabels(r.object.GetLabels())
 		// Only what the approvers saw. The rest stays, also if the machine went just now.
-		if one, ok := gives[r.object.GetName()]; ok && r.kind == kindDatabase && pr.Status.Content != nil && slices.Contains(pr.Status.Content.Warnings, one.says) {
+		one, begins := gives[r.object.GetName()]
+		begins = begins && r.kind == kindDatabase && pr.Status.Content != nil && slices.Contains(pr.Status.Content.Warnings, one.says)
+		if begins {
 			obj.SetAnnotations(map[string]string{givesUpAnnotation: pr.Name + " " + strings.Join(one.uids, " ") + " " + beginsMark + howBegins(db), begunForAnnotation: nameFor(pr)})
 		} else if r.kind == kindDatabase && !isReplaced(obj) && obj.GetAnnotations()[begunForAnnotation] != nameFor(pr) {
 			// An earlier approval was for the spec before. If chorister deletes already, it has to finish.
@@ -615,6 +617,9 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 			delete(noted, begunForAnnotation)
 			delete(noted, notReplacedAnnotation)
 			obj.SetAnnotations(noted)
+		}
+		if there, ok := obj.(*choristerv1alpha1.ChoDatabase); ok {
+			noteBroughtBy(before.(*choristerv1alpha1.ChoDatabase), there, pr, begins)
 		}
 		if apierrors.IsNotFound(err) {
 			obj.SetNamespace(namespace)

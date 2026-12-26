@@ -48,7 +48,7 @@ chorister promote --app shop --domain pay --sandbox dana
 
 chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. If the bucket doesn't answer when somebody asks for the promotion, the approvers see the time and a warning, but not which backup it will be. chorister then waits for the bucket after the approval. Which one it was, the event `DatabaseRestored` says as soon as the database runs, and part 3 of the evidence.
 
-If another promotion takes `spec.restoreFrom` out or changes it while the backup is still being read, the database goes on with the backup it began with. `status.restored` and `DatabaseRestored` name that one. The event then has no request, so part 3 of the evidence doesn't show it under one.
+If another promotion takes `spec.restoreFrom` out or changes it while the backup is still being read, the database goes on with the backup it began with. `status.restored` and `DatabaseRestored` name that one. The event has the request that brought it, and part 3 of the evidence shows it there.
 
 Tried on 2026-12-26 with StackGres 1.19.8, one instance, and a bucket in the test cluster: one row from before the backup and one from after it, both deleted later, then another backup, and the application deleted. Both rows were there again, and what was written after the time wasn't. It wasn't tried with `ha`, or after a machine was lost.
 

@@ -85,6 +85,23 @@ const (
 // promotion, when it has to copy once more, doesn't look for what it has replaced already.
 const begunForAnnotation = "chorister.dev/begins-again-for"
 
+// broughtByAnnotation names the promotion that brought spec.restoreFrom and spec.restoreTime of a database as they are, and on its SGBackup the one that
+// brought what this SGBackup stands for. A later promotion can want the same, or something else, while a big backup is still being read.
+const broughtByAnnotation = "chorister.dev/backup-brought-by"
+
+// noteBroughtBy writes broughtByAnnotation on db as pr copies it over was. begins is whether pr has it begin again.
+func noteBroughtBy(was, db *choristerv1alpha1.ChoDatabase, pr *choristerv1alpha1.ChoPromotionRequest, begins bool) {
+	switch same := was.Spec.RestoreFrom == db.Spec.RestoreFrom && was.Spec.RestoreTime.Equal(db.Spec.RestoreTime); {
+	case db.Spec.RestoreFrom == "":
+		delete(db.Annotations, broughtByAnnotation)
+	case begins || !same:
+		if db.Annotations == nil {
+			db.Annotations = map[string]string{}
+		}
+		db.Annotations[broughtByAnnotation] = pr.Name
+	}
+}
+
 // notReplacedAnnotation says why a database stays that its approvers read begins again: the promotion as in begunForAnnotation, and the reason. Something
 // came up between copying and deleting that chorister must not delete.
 const notReplacedAnnotation = "chorister.dev/not-replaced"
