@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,6 +53,18 @@ const (
 func (r *ChoDatabaseReconciler) recordAway(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, restarts bool) error {
 	if app == nil || app.Status.Audited == nil {
 		return nil
+	}
+	// chorister takes a database away together with its application or its domain, and has that on record.
+	if !app.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == db.Namespace }) {
+		namespace := &corev1.Namespace{}
+		if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, namespace); err != nil {
+			return client.IgnoreNotFound(err)
+		} else if !namespace.DeletionTimestamp.IsZero() {
+			return nil
+		}
 	}
 	problem, _, err := awayProblem(ctx, r.Client, db)
 	if err != nil {

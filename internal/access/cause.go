@@ -39,6 +39,8 @@ type Cause struct {
 	// Between says where the paths are, whatever opens them: the domains or sandboxes, and
 	// "elsewhere" for all that isn't the application's own.
 	Between []string
+	// Waits says that chorister itself keeps the paths closed until a database knows a login.
+	Waits bool
 }
 
 // Compare compares one application. It returns the number of paths that are open as
@@ -57,12 +59,13 @@ func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, caus
 		return end
 	}
 	written := c.written()
-	add := func(verdict Verdict, reason string, paths ...string) *Cause {
+	add := func(verdict Verdict, waits bool, reason string, paths ...string) *Cause {
 		i := slices.IndexFunc(causes, func(c Cause) bool { return c.Verdict == verdict && c.Reason == reason })
 		if i < 0 {
 			i = len(causes)
-			causes = append(causes, Cause{Verdict: verdict, Reason: reason})
+			causes = append(causes, Cause{Verdict: verdict, Reason: reason, Waits: waits})
 		}
+		causes[i].Waits = causes[i].Waits && waits
 		causes[i].Paths = append(causes[i].Paths, paths...)
 		return &causes[i]
 	}
@@ -76,7 +79,7 @@ func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, caus
 			if r.Verdict == Closed {
 				path += ": " + r.Why
 			}
-			cause := add(r.Verdict, r.Cause(func(policy string) bool { return written[policy] }), path)
+			cause := add(r.Verdict, r.waits, r.Cause(func(policy string) bool { return written[policy] }), path)
 			if between := place(r.From) + " -> " + place(r.To); !slices.Contains(cause.Between, between) {
 				cause.Between = append(cause.Between, between)
 			}
@@ -85,14 +88,14 @@ func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, caus
 	for _, reason := range m.Unchecked {
 		// Nodes and pods come and go, and the reason stays the same.
 		if nodes, ok := strings.CutPrefix(reason, uncheckedNodes); ok {
-			add(Unknown, "Not checked: whether every node enforces the network policies, because an agent of Cilium isn't ready", strings.Split(nodes, ", ")...)
+			add(Unknown, false, "Not checked: whether every node enforces the network policies, because an agent of Cilium isn't ready", strings.Split(nodes, ", ")...)
 		} else if pod, ok := strings.CutSuffix(reason, uncheckedPod); ok {
-			add(Unknown, "Not checked: pods that Cilium doesn't know. They may have started before Cilium: start them again", strings.TrimPrefix(pod, "pod "))
+			add(Unknown, false, "Not checked: pods that Cilium doesn't know. They may have started before Cilium: start them again", strings.TrimPrefix(pod, "pod "))
 		} else if rest, ok := strings.CutPrefix(reason, uncheckedSettings); ok {
 			i := strings.LastIndex(rest, ": ")
-			add(Unknown, "Not checked: "+uncheckedSettings+rest[:i], strings.Split(rest[i+2:], ", ")...)
+			add(Unknown, false, "Not checked: "+uncheckedSettings+rest[:i], strings.Split(rest[i+2:], ", ")...)
 		} else {
-			add(Unknown, "Not checked: "+reason)
+			add(Unknown, false, "Not checked: "+reason)
 		}
 	}
 	return open, causes

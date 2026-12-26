@@ -1426,6 +1426,24 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(look(0, "", "", "", false)).To(BeEmpty(), "it never ran")
 			Expect(look(1, "pay-main-0", at(1), now, false)).To(BeEmpty())
 
+			By("saying nothing while chorister itself takes the application or the domain away")
+			set.Status.ReadyReplicas = 0
+			Expect(c.Status().Update(ctx, set)).To(Succeed())
+			deleted, without := app.DeepCopy(), app.DeepCopy()
+			deleted.DeletionTimestamp, without.Spec.Domains = &metav1.Time{Time: time.Now()}, nil
+			Expect(databases.recordAway(ctx, deleted, db, false)).To(Succeed())
+			Expect(deleted.Status.Audited.Pending).To(HaveLen(told))
+			terminating := &ChoDatabaseReconciler{Client: interceptor.NewClient(c, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+					err := c.Get(ctx, key, o, opts...)
+					if _, ok := o.(*corev1.Namespace); ok {
+						o.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+					}
+					return err
+				}})}
+			Expect(terminating.recordAway(ctx, without, db, false)).To(Succeed())
+			Expect(without.Status.Audited.Pending).To(HaveLen(told))
+
 			By("its machine is lost, and another instance takes over")
 			Expect(look(1, "pay-main-0", at(1), at(10), false)).To(Equal([]string{"DatabaseAway unknown " + at(10) + "   pay-main-0"}))
 			Expect(app.Status.Databases["pay/main"].Problem).To(ContainSubstring("no instance takes writes"))

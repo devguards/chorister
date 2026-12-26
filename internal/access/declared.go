@@ -38,6 +38,8 @@ type declaration struct {
 	by       string
 	// suspended says why the path has to be closed all the same.
 	suspended string
+	// waits says that chorister keeps the path closed until the database knows the login of the consumer.
+	waits bool
 }
 
 func (d *declaration) matches(from, to *party) bool {
@@ -147,6 +149,23 @@ func offered(app *choristerv1alpha1.ChoApplication, p compiler.Path) (to peer, n
 	return to, port("TCP", compiler.DatabasePodPort), fmt.Sprintf("%s, port %d of its Service", what, p.Port)
 }
 
+// turn is a path, or the part of it that waits: chorister keeps that closed until the databases know the login.
+type turn struct {
+	compiler.Path
+	waits bool
+}
+
+func inTurn(in *Input, p compiler.Path, supplier *choristerv1alpha1.ChoApplication, consumer compiler.Login) (turns []turn) {
+	open, waits := in.Databases.Admitted(p, supplier, consumer)
+	if len(waits) == 0 || len(open.Services) > 0 {
+		turns = append(turns, turn{Path: open})
+	}
+	if p.Services = waits; len(waits) > 0 {
+		turns = append(turns, turn{p, true})
+	}
+	return turns
+}
+
 // computesOf returns the one compute that a path is for, or none if it is for its whole domain.
 func computesOf(p compiler.Path) []string {
 	if p.Compute == "" {
@@ -189,13 +208,18 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 	paths, problems := compiler.ResolvePaths(app, in.Databases)
 	notAgreed = append(notAgreed, problems...)
 	for _, p := range paths {
-		if production(p.Consumer) && production(p.Supplier) {
+		if !production(p.Consumer) || !production(p.Supplier) {
+			continue
+		}
+		login := compiler.Login{Application: app.Name, Domain: p.Consumer}
+		for _, t := range inTurn(in, p, app, login) {
+			p := t.Path
 			to, number, what := offered(app, p)
-			declared = append(declared, declaration{
+			declared = append(declared, declaration{waits: t.waits,
 				from: pods(app.Name+"-"+p.Consumer, computesOf(p)...), to: to,
 				ports: []portRange{number}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
 				by: fmt.Sprintf("consumes of %s, supplies of domain %s%s%s", p.Who(p.Consumer), p.Supplier, what,
-					logins(in, app.Name+"-"+p.Supplier, p, compiler.Login{Application: app.Name, Domain: p.Consumer})),
+					logins(in, app.Name+"-"+p.Supplier, p, login)),
 			})
 		}
 	}
@@ -331,14 +355,18 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 			for _, problem := range closed {
 				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
 			}
+			login := compiler.Login{Application: app.Name, Domain: consumer}
 			for _, p := range paths {
-				to, number, what := offered(target, p)
-				declared = append(declared, declaration{
-					from: pods(app.Name+"-"+consumer, computesOf(p)...), to: to,
-					ports: []portRange{number}, only: requests(target, link.TargetDomain), suspended: suspended,
-					by: fmt.Sprintf("link %s of application %s for %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, p.Who(consumer), link.TargetDomain, target.Name, what,
-						logins(in, target.Name+"-"+link.TargetDomain, p, compiler.Login{Application: app.Name, Domain: consumer})),
-				})
+				for _, t := range inTurn(in, p, target, login) {
+					p := t.Path
+					to, number, what := offered(target, p)
+					declared = append(declared, declaration{waits: t.waits,
+						from: pods(app.Name+"-"+consumer, computesOf(p)...), to: to,
+						ports: []portRange{number}, only: requests(target, link.TargetDomain), suspended: suspended,
+						by: fmt.Sprintf("link %s of application %s for %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, p.Who(consumer), link.TargetDomain, target.Name, what,
+							logins(in, target.Name+"-"+link.TargetDomain, p, login)),
+					})
+				}
 			}
 		}
 	}

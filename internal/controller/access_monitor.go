@@ -42,6 +42,9 @@ const (
 	// accessSaveInterval is how old the time in a status may get while nothing changes.
 	// Saving it wakes the controller of the application.
 	accessSaveInterval = time.Hour
+	// loginTime is how long chorister may keep the way to a database closed until that knows the login of a
+	// consumer. A new database takes a few minutes. Longer is a difference like any other.
+	loginTime = 10 * time.Minute
 
 	// maxAccessDifferences, and the paths and messages below, keep a status readable and small.
 	maxAccessDifferences = 50
@@ -217,6 +220,18 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 	for _, cause := range atMost(causes, known) {
 		d := choristerv1alpha1.AccessDifference{Verdict: string(cause.Verdict), Cause: cause.Reason, Paths: firstPaths(cause.Paths), Since: now}
 		key := accessKey(d.Verdict, d.Cause)
+		_, isKnown := known[key]
+		if cause.Waits && !isKnown {
+			waits := accessKey("waits for a login", d.Cause)
+			since, ok := before[waits]
+			if !ok {
+				since = now
+			}
+			waiting[waits] = since
+			if now.Sub(since.Time) < loginTime {
+				continue
+			}
+		}
 		found[key], verdicts[d.Verdict] = true, true
 		seen, twice := before[key]
 		for _, between := range cause.Between {

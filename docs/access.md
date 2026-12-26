@@ -31,4 +31,5 @@ The controller makes the same comparison for every application about once a minu
 - A difference counts when two comparisons in a row find it, or two between the same places, so it takes one to two minutes. A policy that gets another name every minute counts too. chorister's own changes cause none that way. One that is over sooner isn't recorded as a difference; a network policy that somebody added is in the log as `ForeignNetworkPolicyFound` all the same.
 - The event is about the reason, for example a policy. When the same policy opens more paths later, `status.access` shows them and the log has the change of the policy, but there is no second `AccessDifferenceFound`.
 - Paths of an isolated domain are closed on purpose and are no difference.
+- chorister keeps the way to a database closed until the database knows the login of the consumer. That is no difference for the first ten minutes. After that it is one, and the event says what the way waits for.
 - `status.access.checkedAt` is saved when something changes, and once an hour otherwise.

@@ -233,6 +233,36 @@ var _ = Describe("Access monitor", func() {
 		Expect(said()).To(BeEmpty())
 	})
 
+	It("says nothing while a database learns a login, unless that takes too long", func() {
+		cause := access.Cause{Verdict: access.Closed, Reason: "declared from pay", Paths: []string{"pay -> auth/auth-main, TCP 6432: closed"}, Waits: true}
+		var before map[string]metav1.Time
+		saved := func(minutes int) []string {
+			for range minutes {
+				now = now.Add(time.Minute)
+				var err error
+				before, err = monitor.save(ctx, app, 1, []access.Cause{cause}, before, nil)
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+				reconcileApp()
+				ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			}
+			return said()
+		}
+		found := []string{actionAccessDiffers + " " + string(access.Closed) + " declared from pay"}
+		Expect(saved(9)).To(BeEmpty())
+
+		By("giving chorister a round to open it, and no more")
+		cause.Waits = false
+		Expect(saved(1)).To(BeEmpty())
+		Expect(saved(1)).To(Equal(found))
+
+		By("telling when the login doesn't come")
+		app.Status.Access, before, cause.Waits = nil, nil, true
+		Expect(c.Status().Update(ctx, app)).To(Succeed())
+		Expect(saved(10)).To(BeEmpty())
+		Expect(saved(2)).To(Equal(found))
+		Expect(saved(5)).To(BeEmpty())
+	})
+
 	// Whoever gives the policy another name and port each minute, has the way out all the time.
 	It("counts a path that is open twice, whatever opens it", func() {
 		first, _ := openPolicy("first", world)

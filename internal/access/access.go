@@ -143,6 +143,8 @@ type Row struct {
 	NoPods bool `json:"noPodsNow,omitempty"`
 	// isolated says that the path is closed because somebody isolated a domain.
 	isolated bool
+	// waits says that it is closed because the database doesn't know the login of the consumer yet.
+	waits bool
 }
 
 // anywhere is the other end of a pod that no policy applies to.
@@ -545,6 +547,8 @@ func judgeRow(out, in finding, to *party, declared []*declaration, protocol stri
 		}
 		if reason := expected[0].suspended; reason != "" {
 			row.Why, row.isolated = reason, true
+		} else if !slices.ContainsFunc(expected, func(d *declaration) bool { return !d.waits }) {
+			row.Why, row.waits = "chorister opens it when the database knows the login of the consumer", true
 		}
 		return row, true
 	}

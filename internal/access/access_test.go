@@ -627,6 +627,27 @@ func TestWayToTheDataOfAnotherDomain(t *testing.T) {
 	}
 	expect(t, "declared by", by, "consumes of all programs of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service, login shop.web to main (write)")
 
+	// Until PostgreSQL knows the login, chorister itself keeps the way closed.
+	for i := range in.Databases.List {
+		if db := &in.Databases.List[i]; db.Namespace == "shop-auth" && db.Name == "main" {
+			db.Status.Consumers[0].Admitted = false
+			write()
+			expect(t, "closed without the login", between(Closed), ways[0])
+			for _, row := range Compare(in).Rows {
+				if row.To == "shop-auth/auth-main" && row.Verdict == Closed && (!row.waits || row.Why != "chorister opens it when the database knows the login of the consumer") {
+					t.Errorf("doesn't say why: %+v", row)
+				}
+			}
+			db.Status.Consumers[0].Admitted = true
+			for _, row := range Compare(in).Rows {
+				if row.Verdict == Closed && row.waits {
+					t.Errorf("the database knows the login, so this is a difference: %+v", row)
+				}
+			}
+			write()
+		}
+	}
+
 	// For one program: the way of the whole domain is too wide now, on both sides.
 	app.Spec.Domains[2].Consumes[0].Computes = []string{"api"}
 	in.Databases.Computes = []choristerv1alpha1.ChoCompute{{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop-web"}}}
