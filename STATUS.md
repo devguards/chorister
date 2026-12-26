@@ -647,8 +647,10 @@ means:
   each 256 MiB at most. The pod is ready when it has loaded what was saved. NATS stays within 80% if it can, and streams in memory
   hold 60% together, then it refuses more of them. Streams on the disk get three quarters of what NATS finds free there. Tried on
   2026-12-26 with both images in Docker: a small cache was filled up, saved, started again and filled with
-  values of other sizes. On a cluster (cgroup v1) only the update that brought this: a small cache with a volume kept its 5000 keys and had 204.8 MiB for data, and a queue
-  its 100 messages, with 153.6 MiB for streams in memory. A cache without a volume begins empty, as after each start. What isn't counted can still end them: many large values on their way at once, such as 400 of 1 MB in a
+  values of other sizes. On a cluster (cgroup v1) the update that brought this: a small cache with a volume kept its 5000 keys and had 204.8 MiB for data, and a queue
+  its 100 messages, with 153.6 MiB for streams in memory. There too, two small caches filled up refused to write after 228000 keys of 1 kB and went on reading and
+  deleting, one of them came back with all 228342 keys six seconds after its pod was deleted, and a queue refused after 153 MiB in memory and still took messages for its
+  disk. Nothing restarted. A cache without a volume begins empty, as after each start. What isn't counted can still end them: many large values on their way at once, such as 400 of 1 MB in a
   small cache, or streams in memory full of messages of less than about 200 bytes. Without a limit in `resources` both go by the machine.
   A job runs again when its image, command, arguments, environment, resources or user
   are edited, also by a promotion. The version before is stopped first if it still runs,
