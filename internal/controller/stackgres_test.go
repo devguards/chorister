@@ -271,14 +271,14 @@ var _ = Describe("A database with StackGres", func() {
 		}
 		one := &unstructured.Unstructured{Object: map[string]any{}}
 		fields, by := lastEdit(one)
-		Expect(append(fields, by)).To(Equal([]string{"spec", nameless}))
+		Expect(append(namesOf(fields), by)).To(Equal([]string{"spec", nameless}))
 		one.SetManagedFields([]metav1.ManagedFieldsEntry{
 			entry("SGCluster", 0, `{"f:spec":{"f:x":{}}}`),
 			entry("kubectl-edit", time.Hour, `{"f:spec":{"f:replicateFrom":{".":{},"f:users":{}},"f:list":{"k:{\"id\":0}":{".":{},"f:script":{}}}}}`),
 			entry(filepath.Base(os.Args[0]), 2*time.Hour, `{"f:spec":{"f:y":{}}}`),
 			entry("operator", 3*time.Hour, `{"f:metadata":{}}`)})
 		fields, by = lastEdit(one)
-		Expect(append(fields, by)).To(Equal([]string{`spec.list[k:{"id":0}]`, "spec.replicateFrom.users", `who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z`}))
+		Expect(append(namesOf(fields), by)).To(Equal([]string{`spec.list[k:{"id":0}]`, "spec.replicateFrom.users", `who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z`}))
 	})
 
 	It("is copied, restarted and changed only by chorister and StackGres, and anything else is named", func() {

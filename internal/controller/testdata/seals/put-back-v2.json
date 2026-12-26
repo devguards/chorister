@@ -1,0 +1,32 @@
+{
+ "bare": {
+  "uid": "",
+  "key": "",
+  "note": {
+   "Record": "",
+   "Changes": null,
+   "Seal": "v2:11ad5e29da8e7735bcbf20fbd0b05fd549c892bf3c33cca5a34726df2a997c1b"
+  }
+ },
+ "filled": {
+  "uid": "UID",
+  "key": "Key",
+  "note": {
+   "Record": "Note.Record",
+   "Changes": [
+    {
+     "What": "Note.Changes.What",
+     "Then": "Note.Changes.Then",
+     "State": "Note.Changes.State",
+     "Spec": "Note.Changes.Spec",
+     "Fields": "Note.Changes.Fields",
+     "Values": "Note.Changes.Values",
+     "From": "Note.Changes.From",
+     "Client": "Note.Changes.Client",
+     "Look": "Note.Changes.Look"
+    }
+   ],
+   "Seal": "v2:b694e5d40b40b5c2df6edbec48b4c6188dd7f6916384836b05990da193593b88"
+  }
+ }
+}

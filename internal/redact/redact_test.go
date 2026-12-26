@@ -17,6 +17,7 @@ limitations under the License.
 package redact
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -136,5 +137,21 @@ func TestFields(t *testing.T) {
 	}
 	if in["command"].(l)[1] != "hunter2" || in["rules"].(m)["l7"].(l)[0].(m)["key"] != "hunter2" {
 		t.Error("the original was changed")
+	}
+}
+
+// What somebody made past chorister is shown with its commands, but not with secrets.
+func TestRunsAndSettings(t *testing.T) {
+	is := Runs(map[string]any{"command": []any{"mine", "--password", "x1"}, "args": []any{"ALTER ROLE a PASSWORD 'x1'; DROP TABLE b"},
+		"env": []any{map[string]any{"name": "A", "value": "x1"}}, "annotations": map[string]any{"note": "x1"}})
+	data, err := json.Marshal(is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"annotations":{"note":"***"},"args":["ALTER ROLE a PASSWORD '***'; DROP TABLE b"],"command":["mine","--password","***"],"env":[{"name":"A","value":"***"}]}`; string(data) != want {
+		t.Errorf("got %s", data)
+	}
+	if got, want := Settings("port: 1\n  password: x1 x2\nmy_token x1\nsecret=x1\nlisten: all"), "port: 1\n  password: ***\nmy_token ***\nsecret=***\nlisten: all"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

@@ -90,8 +90,8 @@ func TestAddedToPod(t *testing.T) {
 		pod, template := podOf()
 		change(&pod.Spec, &pod.Spec.Containers[0])
 		got, err := addedToPod(pod, kindStatefulSet, template)
-		if err != nil || strings.Join(got, ", ") != want {
-			t.Errorf("got %q, %v, want %q", strings.Join(got, ", "), err, want)
+		if err != nil || strings.Join(namesOf(got), ", ") != want {
+			t.Errorf("got %q, %v, want %q", strings.Join(namesOf(got), ", "), err, want)
 		}
 	}
 }

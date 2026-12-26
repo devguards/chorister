@@ -51,6 +51,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -111,8 +112,13 @@ type ruleKeeper struct {
 }
 
 type alteredRule struct {
-	found  *unstructured.Unstructured
-	fields string
+	found   *unstructured.Unstructured
+	changed []changedField
+}
+
+// fields is for a condition, see shorten.
+func (r alteredRule) fields() string {
+	return strings.Join(shorten(namesOf(r.changed), "in the audit log"), ", ")
 }
 
 // checkAltered compares a rule in the cluster with what it should say, if chorister wrote it
@@ -127,11 +133,11 @@ func (k *ruleKeeper) checkAltered(want, found *unstructured.Unstructured) error 
 	if written[key] != declaredHash(want)+"/"+ruleState(found) && (written[key] != "" || k.rules().Foreign[key] == "") {
 		return nil
 	}
-	fields, err := alteredFields(want, found)
+	fields, err := alteredValues(want, found)
 	if err != nil || len(fields) == 0 {
 		return err
 	}
-	k.altered[key], written[key] = alteredRule{found, strings.Join(fields, ", ")}, ""
+	k.altered[key], written[key] = alteredRule{found, fields}, ""
 	if declared, _, _ := strings.Cut(k.rules().Tried[key], "/"); declared != declaredHash(want) {
 		k.tried(want)
 	}
@@ -184,6 +190,9 @@ type ruleChange struct {
 	What, Then string
 	// State and Spec are of the rule as it was found, empty if it wasn't there.
 	State, Spec string `json:",omitempty"`
+	// Fields names what differed from what chorister declares, and Values is what that said and says, if
+	// chorister put the rule back.
+	Fields, Values string `json:",omitempty"`
 	// From is when somebody wrote it so, and Client with what. They are empty if the rule doesn't say.
 	From, Client string `json:",omitempty"`
 	// Look is the same for all rules that one look put back. They share an event.
@@ -193,7 +202,7 @@ type ruleChange struct {
 func newRuleChange(key, what, then string, found *unstructured.Unstructured) ruleChange {
 	change := ruleChange{key: key, What: what, Then: then}
 	if found != nil {
-		change.State, change.Spec = ruleState(found), foundSpec(found)
+		change.State, change.Spec = ruleState(found), cutTo(foundSpec(found), maxFound)
 		change.Client = writtenWith(found)
 		if last := lastWrite(found); last.Time != nil {
 			change.From = last.Time.UTC().Format(time.RFC3339)
@@ -385,6 +394,11 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		found = nil // An altered one may be among them.
 	}
 
+	specs := make([]*string, len(changes))
+	for i := range changes {
+		specs[i] = &changes[i].Spec
+	}
+	limitTexts(specs, roomForFound(k.obj))
 	events := k.changeEvents(changes)
 	if found != nil {
 		events = append(events, k.foreignEvents(rules, found, where)...)
@@ -489,6 +503,11 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 		written[key] = ""
 		if declaredSo {
 			change.Then, change.Look = "chorister put it back", look
+			if found != nil {
+				if changed, err := alteredValues(object, found); err == nil && len(changed) > 0 {
+					change.Fields, change.Values = strings.Join(namesOf(changed), ", "), valuesText(changed)
+				}
+			}
 			object = object.DeepCopy()
 			k.notePutBack(key, object, append(earlier, change))
 			switch err := ensureUnstructured(ctx, k.target, object); {
@@ -665,24 +684,71 @@ func (k *ruleKeeper) newEvent(action, namespace string, details map[string]strin
 	return event
 }
 
-// maxFound is how much of a policy goes into an event.
-const maxFound = 2000
+const (
+	// maxFound is how many bytes of one thing go into an event, and maxFoundOnce how many of all that one look
+	// finds. They wait in a status until the log has them, and one that is too big can't be saved.
+	maxFound     = 64 << 10
+	maxFoundOnce = 256 << 10
+	// leastFound is how much of each there is always.
+	leastFound = 2000
+)
 
-// foundSpec is what o says, for the audit log, without what may be a secret. That has to
-// go before the text is cut: half a login can't be recognised.
+// roomForFound returns how much of what one look found has room in the status of obj, for rules that
+// were put back and for foreign things each.
+func roomForFound(obj client.Object) int {
+	data, _ := json.Marshal(obj) // it came from JSON
+	return min(max((1300<<10-len(data))/3, 0), maxFoundOnce)
+}
+
+// limitTexts cuts the longest of the texts, so that all of them take no more than room. Whoever makes something
+// long takes nothing away from what is short.
+func limitTexts(texts []*string, room int) {
+	lengths := make([]int, len(texts))
+	for i, text := range texts {
+		lengths[i] = len(*text)
+	}
+	most := max(share(lengths, room), leastFound)
+	for _, text := range texts {
+		*text = cutTo(*text, min(most, maxFound))
+	}
+}
+
+// cutTo cuts a text to about most bytes, and says how many it left out.
+func cutTo(text string, most int) string {
+	if len(text) <= most+100 { // One that is cut already says so in its last bytes.
+		return text
+	}
+	return fmt.Sprintf("%s... (cut off, %d bytes more)", strings.ToValidUTF8(text[:most], ""), len(text)-most)
+}
+
+// foundSpec is what o says, for the audit log, without what may be a secret. Somebody made it past
+// chorister, so its commands stay, but not those of a component of chorister: there people write
+// them for themselves, and the log never has them. What may be a secret has to go before the text is cut: half
+// a login can't be recognised.
 func foundSpec(o *unstructured.Unstructured) string {
 	content := map[string]any{"spec": o.Object["spec"]}
 	if specs := o.Object["specs"]; specs != nil {
 		content["specs"] = specs
 	}
-	data, err := json.Marshal(redact.Fields(content))
+	clean := redact.Runs
+	if o.GroupVersionKind().Group == choristerv1alpha1.GroupVersion.Group {
+		clean = redact.Fields
+	}
+	data, err := json.Marshal(clean(content))
 	if err != nil {
 		return err.Error()
 	}
-	if text := []rune(string(data)); len(text) > maxFound {
-		return string(text[:maxFound]) + "... (cut off)"
-	}
 	return string(data)
+}
+
+// opensDetail says what a policy opens whose text had no room in the event.
+const opensDetail = "opens"
+
+func opensIfCut(o *unstructured.Unstructured, text string) string {
+	if json.Valid([]byte(text)) {
+		return ""
+	}
+	return access.Opens(o)
 }
 
 // ruleName is a key for people.
@@ -713,6 +779,9 @@ func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
 		details["changed"] += fmt.Sprintf("%s %s. %s", ruleName(change.key), change.What, change.Then)
 		if change.Spec != "" {
 			details["found."+kind+"."+name] = change.Spec
+		}
+		if change.Fields != "" {
+			details["altered."+kind+"."+name], details["values."+kind+"."+name] = change.Fields, change.Values
 		}
 		if change.From != "" && (details["from"] == "" || change.From < details["from"]) {
 			details["from"] = change.From
@@ -828,22 +897,36 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 // is gone since the last time, and remembers what is there now.
 func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found map[string]*unstructured.Unstructured, where map[string][]string) []audit.Event {
 	var events []audit.Event
+	var newOnes []string
 	now := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		now[key] = ruleState(found[key])
 		rule, isAltered := k.altered[key]
 		if isAltered { // chorister itself writes it again and again, and makes a new one if it is gone.
-			now[key] = strings.Join([]string{stateFormat, shortHash(rule.fields), shortHash(rule.found.Object["spec"])}, ".")
+			now[key] = strings.Join([]string{stateFormat, shortHash(strings.Join(slices.Sorted(slices.Values(namesOf(rule.changed))), ", ")), shortHash(rule.found.Object["spec"])}, ".")
 		}
-		if sameState(rules.Foreign[key], now[key]) {
-			continue
+		if !sameState(rules.Foreign[key], now[key]) {
+			newOnes = append(newOnes, key)
 		}
+	}
+	specs := make([]string, len(newOnes))
+	texts := make([]*string, len(newOnes))
+	for i, key := range newOnes {
+		specs[i] = foundSpec(found[key])
+		texts[i] = &specs[i]
+	}
+	limitTexts(texts, roomForFound(k.obj))
+	for i, key := range newOnes {
+		rule, isAltered := k.altered[key]
 		what := foreignOf(key)
-		details := map[string]string{what.detail: ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": foundSpec(found[key])}
+		details := map[string]string{what.detail: ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": specs[i]}
+		if opens := opensIfCut(found[key], specs[i]); opens != "" {
+			details[opensDetail] = opens
+		}
 		// What is new counts since it was made: it can have said the same all the time.
 		from := found[key].GetCreationTimestamp()
 		if isAltered {
-			details["altered"] = rule.fields
+			details["altered"], details["values"] = strings.Join(namesOf(rule.changed), ", "), valuesText(rule.changed)
 			from = metav1.Time{}
 		} else if with := writtenWith(found[key]); with != "" {
 			details["client"] = with
@@ -892,7 +975,7 @@ func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstruc
 		names := make([]string, 0, len(found))
 		for _, key := range slices.Sorted(maps.Keys(found)) {
 			if rule, ok := k.altered[key]; ok {
-				names = append(names, ruleName(key)+" (from chorister, but "+onTheWay(nil)+", changed "+rule.fields+")")
+				names = append(names, ruleName(key)+" (from chorister, but "+onTheWay(nil)+", changed "+rule.fields()+")")
 			} else {
 				names = append(names, ruleName(key))
 			}

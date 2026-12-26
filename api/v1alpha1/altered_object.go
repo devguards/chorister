@@ -24,8 +24,14 @@ type AlteredObject struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 
-	// fields are the names of what differs, without the values.
+	// fields are the names of all that differs, those first that decide what runs and what it may do.
+	// If they have no room here, the last entry says how many more there are, and of what.
 	Fields []string `json:"fields"`
+
+	// values are what these fields said and say now, in the same order. Those of variables, labels and
+	// annotations are left out.
+	// +optional
+	Values []AlteredValue `json:"values,omitempty"`
 
 	// by says who changed it, as far as chorister can tell.
 	By string `json:"by"`
@@ -47,4 +53,18 @@ type AlteredObject struct {
 	// left are the pods that still run what it said before it was right again.
 	// +optional
 	Left string `json:"left,omitempty"`
+}
+
+// AlteredValue is what one field said and says now. Both are JSON. What may be a secret is hidden, and
+// a long value says how much of it is missing.
+type AlteredValue struct {
+	Field string `json:"field"`
+
+	// was is what chorister wrote, or "not there" without quotation marks. It is missing if
+	// chorister doesn't know.
+	// +optional
+	Was string `json:"was,omitempty"`
+
+	// is is what somebody else made of it, or "not there" without quotation marks.
+	Is string `json:"is"`
 }

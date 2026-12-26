@@ -121,13 +121,20 @@ func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *chorist
 		if err != nil {
 			return nil // The condition says so, and Loki may need a repair.
 		}
+		texts := map[string]string{}
+		for key := range found {
+			texts[key] = cutTo(foundSpec(found[key]), min(max(roomForFound(cluster)/len(found), leastFound), maxFound))
+		}
 		for _, key := range slices.Sorted(maps.Keys(found)) {
 			state := ruleState(found[key])
 			facts = append(facts, guestFact+key+" "+state)
 			if sameState(known[key], state) {
 				continue
 			}
-			details := map[string]string{monitoringGuests.detail: ruleName(key), "appliesTo": namespace, "found": foundSpec(found[key]), actorUnknownDetail: actorNotSeenReason}
+			details := map[string]string{monitoringGuests.detail: ruleName(key), "appliesTo": namespace, "found": texts[key], actorUnknownDetail: actorNotSeenReason}
+			if opens := opensIfCut(found[key], texts[key]); opens != "" {
+				details[opensDetail] = opens
+			}
 			if known[key] != "" {
 				details["changed"] = strconv.FormatBool(true)
 			}

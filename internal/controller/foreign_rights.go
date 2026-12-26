@@ -83,13 +83,29 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 			}
 			if !explained {
 				// The audit log shows the spec of what was found. A RoleBinding has none.
-				items[i].Object["spec"] = map[string]any{"roleRef": items[i].Object["roleRef"], "subjects": items[i].Object["subjects"]}
+				items[i].Object["spec"] = map[string]any{"roleRef": items[i].Object["roleRef"], "subjects": items[i].Object["subjects"], "rules": k.rulesOf(ctx, binding)}
 				found = append(found, &items[i])
 			}
 		}
 	}
 	seenBindings.Store(k.obj.GetUID(), next)
 	return found, nil
+}
+
+// rulesOf returns what the role of a binding allows, for the audit log. Somebody can call a role what they
+// like, and change or delete it later.
+func (k *ruleKeeper) rulesOf(ctx context.Context, binding *rbacv1.RoleBinding) any {
+	if binding.RoleRef.Kind != "Role" {
+		return "those of a ClusterRole, which chorister can't read"
+	}
+	role := &unstructured.Unstructured{}
+	role.SetGroupVersionKind(rbacv1.SchemeGroupVersion.WithKind("Role"))
+	if err := k.target.Get(ctx, client.ObjectKey{Namespace: binding.Namespace, Name: binding.RoleRef.Name}, role); errors.IsNotFound(err) {
+		return "none, there is no such role"
+	} else if err != nil {
+		return "chorister could not read them: " + err.Error()
+	}
+	return role.Object["rules"]
 }
 
 // wasBehind looks again at a binding that nothing explains, before anybody is accused. The

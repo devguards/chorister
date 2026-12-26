@@ -33,46 +33,70 @@ const Hidden = "***"
 
 // Fields returns a copy of a decoded JSON value without the values of fields that often
 // hold a secret, and with Text applied to all others and to the names of all fields.
-func Fields(value any) any {
+func Fields(value any) any { return fields(value, func(any) any { return Hidden }) }
+
+// Runs is Fields for something that somebody changed or made past chorister. Its commands and arguments
+// stay, like in Secrets: they are what it did.
+func Runs(value any) any { return hideInSQL(fields(value, Secrets)) }
+
+// hideInSQL hides the password in statements such as ALTER ROLE a PASSWORD '...'.
+func hideInSQL(value any) any {
+	switch v := value.(type) {
+	case string:
+		return sqlPassword.ReplaceAllString(v, "${1}"+Hidden)
+	case []any:
+		for i := range v {
+			v[i] = hideInSQL(v[i])
+		}
+	case map[string]any:
+		for key := range v {
+			v[key] = hideInSQL(v[key])
+		}
+	}
+	return value
+}
+
+// fields is Fields. command returns what stands for a command or its arguments.
+func fields(value any, command func(any) any) any {
 	switch v := value.(type) {
 	case string:
 		return Text(v)
 	case []any:
 		all := make([]any, len(v))
 		for i := range v {
-			all[i] = Fields(v[i])
+			all[i] = fields(v[i], command)
 		}
 		return all
 	case map[string]any:
-		fields, names := make(map[string]any, len(v)), make(taken, len(v))
+		clean, names := make(map[string]any, len(v)), make(taken, len(v))
 		for _, key := range slices.Sorted(maps.Keys(v)) {
 			field, name := v[key], names.add(Text(key))
-			fields[name] = Fields(field)
+			clean[name] = fields(field, command)
 			switch key {
 			case "command", "args":
-				fields[name] = Hidden
+				clean[name] = command(field)
 			case "value": // {name: DB_PASSWORD, value: ...}, also in HTTP headers
 				if v["name"] != nil && field != "" {
-					fields[name] = Hidden
+					clean[name] = Hidden
 				}
 			case "from", "to": // in what a promotion changes
 				if v["private"] == true && field != "" {
-					fields[name] = Hidden
+					clean[name] = Hidden
 				}
 			case "headers": // "X-Token: ..." in a Cilium policy
-				fields[name] = headers(fields[name])
+				clean[name] = headers(clean[name])
 			case "l7": // for protocols that Cilium knows nothing about
-				fields[name] = hideAll(fields[name], func(string) bool { return true })
+				clean[name] = hideAll(clean[name], func(string) bool { return true })
 			case "annotations":
-				fields[name] = hideAll(fields[name], func(name string) bool { return !strings.HasPrefix(name, "chorister.dev/") })
+				clean[name] = hideAll(clean[name], func(name string) bool { return !strings.HasPrefix(name, "chorister.dev/") })
 			case "labels":
-				fields[name] = hideAll(fields[name], func(name string) bool {
+				clean[name] = hideAll(clean[name], func(name string) bool {
 					domain, _, _ := strings.Cut(name, "/")
 					return domain != "chorister.dev" && !strings.HasSuffix("."+domain, ".kubernetes.io")
 				})
 			}
 		}
-		return fields
+		return clean
 	}
 	return value
 }
@@ -115,6 +139,12 @@ func Secrets(value any) any {
 		return fields
 	}
 	return value
+}
+
+// Settings is Text for the settings of a program. In each line, what comes after a word like password goes:
+// every program has its own way to write one.
+func Settings(text string) string {
+	return secretSetting.ReplaceAllString(Text(text), "${1}"+Hidden)
 }
 
 // taken are the names of the fields in one object so far.
@@ -179,6 +209,11 @@ var (
 
 	// The name of a field in a JSON text whose value is hidden, if it is a string.
 	secretField = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization)$`)
+
+	sqlPassword = regexp.MustCompile(`(?i)(\bpassword\s+')[^'\n]+`)
+
+	// The rest of a line after the name of a secret.
+	secretSetting = regexp.MustCompile(`(?im)(` + secretWord + `[\w-]*["']?[ \t]*[:= \t][ \t]*)[^\s].*$`)
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []*regexp.Regexp{

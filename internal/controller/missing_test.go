@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -653,6 +654,9 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
 		Expect(condition().Reason).To(Equal(reasonAltered))
 		Expect(condition().Message).To(And(ContainSubstring("containers[nats].command"), Not(ContainSubstring("steal"))))
+		Expect(q.Status.Altered[0].Values).To(HaveExactElements(And(HaveField("Was", notThere), HaveField("Is", ContainSubstring("steal")))))
+		Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "AlteredObjectFound"), HaveField("Details", HaveKeyWithValue("found",
+			And(ContainSubstring(`"fields":"spec.template.spec.containers[nats].command"`), ContainSubstring("steal")))))), "what ran, in the log")
 		Expect(alterations()).To(Equal([]string{"AlteredObjectFound " + name}))
 		later()
 		look()
@@ -700,6 +704,44 @@ var _ = Describe("What promotions put into production", func() {
 		later()
 		look()
 		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+
+		for what, labels := range map[string]int{"20": 20, "20000": 20000} {
+			By("another image behind " + what + " labels")
+			later()
+			alterations()
+			set := workload()
+			right := set.Spec.Template.Spec.Containers[0].Image
+			set.Spec.Template.Spec.Containers[0].Image = "evil.example.com/miner:1"
+			set.Spec.Template.Spec.Containers[0].Env = append(set.Spec.Template.Spec.Containers[0].Env,
+				corev1.EnvVar{Name: "DB_PASSWORD", Value: "hunter2"}, corev1.EnvVar{Name: "PLAIN", Value: "hunter2"})
+			for i := range labels {
+				set.Spec.Template.Labels[fmt.Sprintf("a%05d", i)] = "x"
+			}
+			Expect(k8sClient.Update(ctx, set, client.FieldOwner("someone"))).To(Succeed())
+			look()
+			Expect(workload().Spec.Template.Spec.Containers[0].Image).To(Equal(right), "it is put right, however much it was")
+			Expect(condition().Message).To(And(ContainSubstring("containers[nats].image"), MatchRegexp(`, and (\d+ )?more, all in status.altered of ChoQueue jobs and in the audit log`)))
+			events := log.GetEvents()
+			at := slices.IndexFunc(events, func(e audit.Event) bool { return e.Action == "AlteredObjectFound" })
+			Expect(at).To(BeNumerically(">=", 0), "%v", events)
+			var found struct {
+				Spec struct {
+					Fields string
+					Values []choristerv1alpha1.AlteredValue
+				}
+			}
+			text := events[at].Details["found"]
+			Expect(json.Unmarshal([]byte(text), &found)).To(Succeed(), "%.300s", text)
+			Expect(found.Spec.Values).To(ContainElement(choristerv1alpha1.AlteredValue{Field: "spec.template.spec.containers[nats].image",
+				Was: strconv.Quote(right), Is: `"evil.example.com/miner:1"`}))
+			Expect(found.Spec.Fields).To(ContainSubstring("env[DB_PASSWORD]"))
+			Expect(text).NotTo(ContainSubstring("hunter2"))
+			if labels > 1000 {
+				Expect(found.Spec.Fields).To(MatchRegexp(`and \d+ more \(\d+ spec.template.metadata.labels\)$`))
+			} else {
+				Expect(found.Spec.Fields).To(ContainSubstring("labels[a00019]"))
+			}
+		}
 
 		By("but not without end when others are always faster")
 		edit()

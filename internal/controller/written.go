@@ -102,13 +102,6 @@ var serverDefaults = map[string][]any{
 // jobLabels are what Kubernetes puts on the pods of a Job.
 var jobLabels = []string{"batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name", "controller-uid", "job-name"}
 
-func shorten(fields []string) []string {
-	if more := len(fields) - maxFields; more > 0 {
-		return append(slices.Clone(fields[:maxFields]), fmt.Sprintf("and %d more", more))
-	}
-	return fields
-}
-
 // contentOf returns the parts of an object that say what it does.
 func contentOf(obj client.Object) (map[string]any, error) {
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
@@ -124,8 +117,14 @@ func contentOf(obj client.Object) (map[string]any, error) {
 	return content, nil
 }
 
-// alteredFields names what differs between what chorister declared and what is there.
+// alteredFields names what differs between what chorister declared and what is there, see alteredValues.
 func alteredFields(declared, there client.Object) ([]string, error) {
+	changed, err := alteredValues(declared, there)
+	return namesOf(changed), err
+}
+
+// alteredValues returns what differs between what chorister declared and what is there, inOrder.
+func alteredValues(declared, there client.Object) ([]changedField, error) {
 	want, err := contentOf(declared)
 	if err != nil {
 		return nil, err
@@ -160,20 +159,24 @@ func alteredFields(declared, there client.Object) ([]string, error) {
 	}
 	unstructured.RemoveNestedField(got, "spec", "template", "metadata", "annotations", restartedAnnotation)
 
-	var fields []string
+	var fields []changedField
 	for name, value := range declared.GetLabels() {
 		if there.GetLabels()[name] != value {
-			fields = append(fields, "metadata.labels["+name+"]")
+			fields = append(fields, changedField{path: "metadata.labels[" + name + "]"})
 		}
 	}
-	compareValues("", want, got, func(field string) { fields = append(fields, field) })
+	compareValues("", want, got, func(field string, was, is any) { fields = append(fields, changedField{path: field, was: was, is: is}) })
 	// For Cilium an empty list allows nobody, and one that isn't there everybody. The API server
 	// adds nothing to its policies.
 	if len(fields) == 0 && declared.GetObjectKind().GroupVersionKind().Group == clusterPolicyKind.Group && !equality.Semantic.DeepEqual(want, got) {
-		fields = append(fields, "spec")
+		fields = append(fields, changedField{path: "spec", was: want["spec"], is: got["spec"]})
 	}
-	slices.Sort(fields)
-	return slices.Compact(fields), nil
+	if _, isSecret := declared.(*corev1.Secret); isSecret {
+		for i := range fields {
+			fields[i].was, fields[i].is = "", ""
+		}
+	}
+	return inOrder(fields), nil
 }
 
 // isEmpty is for what means the same as a field that isn't there. That is not so for 0 and
@@ -202,7 +205,7 @@ func isServerDefault(name string, value any) bool {
 	return slices.ContainsFunc(serverDefaults[name], func(d any) bool { return d == nil || equality.Semantic.DeepEqual(d, value) })
 }
 
-func compareValues(path string, want, got any, report func(field string)) {
+func compareValues(path string, want, got any, report func(field string, want, got any)) {
 	switch w := want.(type) {
 	case map[string]any:
 		g, ok := got.(map[string]any)
@@ -214,14 +217,14 @@ func compareValues(path string, want, got any, report func(field string)) {
 		for name := range names {
 			child := strings.TrimPrefix(path+"."+name, ".")
 			if last := path[strings.LastIndex(path, ".")+1:]; last == "labels" || last == "annotations" || last == "matchLabels" || last == "nodeSelector" || last == "data" {
-				child = path + "[" + name + "]"
+				child = path + itemName(name)
 			}
 			wanted, there := w[name], g[name]
 			switch {
 			case isEmpty(wanted) && isEmpty(there):
 				// A selector without conditions selects everything. Empty ones of these say nothing.
 				if isObject(wanted) != isObject(there) && !slices.Contains([]string{"securityContext", "annotations", "labels"}, name) {
-					report(child)
+					report(child, wanted, there)
 				}
 			case isEmpty(wanted):
 				if isServerDefault(name, there) {
@@ -231,9 +234,9 @@ func compareValues(path string, want, got any, report func(field string)) {
 					compareLists(child, []any{}, list, report)
 					continue
 				}
-				report(child)
+				report(child, wanted, there)
 			case isEmpty(there):
-				report(child)
+				report(child, wanted, there)
 			default:
 				compareValues(child, wanted, there, report)
 			}
@@ -259,14 +262,14 @@ func compareValues(path string, want, got any, report func(field string)) {
 			}
 		}
 	}
-	report(path)
+	report(path, want, got)
 }
 
-func compareLists(path string, w, g []any, report func(field string)) {
+func compareLists(path string, w, g []any, report func(field string, want, got any)) {
 	wantNames, gotNames := itemNames(w), itemNames(g)
 	if wantNames == nil || gotNames == nil {
 		if len(w) != len(g) || len(w) > 0 && !isObject(w[0]) && !equality.Semantic.DeepEqual(w, g) { // Not which word of a command.
-			report(path)
+			report(path, w, g)
 			return
 		}
 		for i := range w {
@@ -276,14 +279,14 @@ func compareLists(path string, w, g []any, report func(field string)) {
 	}
 	for i, name := range gotNames {
 		if at := slices.Index(wantNames, name); at < 0 {
-			report(path + "[" + name + "]")
+			report(path+itemName(name), nil, g[i])
 		} else {
-			compareValues(path+"["+name+"]", w[at], g[i], report)
+			compareValues(path+itemName(name), w[at], g[i], report)
 		}
 	}
-	for _, name := range wantNames {
+	for i, name := range wantNames {
 		if !slices.Contains(gotNames, name) {
-			report(path + "[" + name + "]")
+			report(path+itemName(name), w[i], nil)
 		}
 	}
 	// Init containers run in their order, and a variable can use those before it.
@@ -291,8 +294,16 @@ func compareLists(path string, w, g []any, report func(field string)) {
 		return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !slices.Contains(others, name) })
 	}
 	if !slices.Equal(both(wantNames, gotNames), both(gotNames, wantNames)) {
-		report(path)
+		report(path, anyList(wantNames), anyList(gotNames))
 	}
+}
+
+func anyList(names []string) []any {
+	list := make([]any, len(names))
+	for i, name := range names {
+		list[i] = name
+	}
+	return list
 }
 
 func isObject(value any) bool {
@@ -427,7 +438,7 @@ func (m *maker) put(ctx context.Context, declared client.Object) error {
 	if err != nil {
 		return err
 	}
-	fields, err := alteredFields(declared, there)
+	fields, err := alteredValues(declared, there)
 	if err != nil {
 		return err
 	}
@@ -564,12 +575,12 @@ func (m *maker) podsOf(ctx context.Context, set *appsv1.StatefulSet) ([]corev1.P
 
 // compareWritten compares what the API server answered with what chorister sent.
 func (m *maker) compareWritten(ctx context.Context, declared, answer client.Object) (altered bool, err error) {
-	fields, err := alteredFields(declared, answer)
+	fields, err := alteredValues(declared, answer)
 	if err != nil {
 		return false, err
 	}
 	if answer.GetAnnotations()[writtenAnnotation] != declared.GetAnnotations()[writtenAnnotation] {
-		fields = append(fields, "metadata.annotations["+writtenAnnotation+"]")
+		fields = append(fields, changedField{path: "metadata.annotations[" + writtenAnnotation + "]"})
 	}
 	if len(fields) == 0 {
 		return false, nil
@@ -593,7 +604,7 @@ func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
 
 // note keeps that an object differs in these fields. there is as it was found, nil if chorister
 // has just written it itself.
-func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []string, there client.Object, written metav1.Time) error {
+func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []changedField, there client.Object, written metav1.Time) error {
 	by := ""
 	if there != nil {
 		by = lastWriter(there)
@@ -606,8 +617,7 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 		}
 		by = onTheWay(webhooks)
 	}
-	fields = shorten(fields)
-	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: fields, By: by, Since: metav1.Now(), Written: written}
+	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, Since: metav1.Now(), Written: written}
 	if last := m.last(kind.Kind, name); last != nil {
 		one.Since = last.Since
 	}
@@ -658,12 +668,13 @@ const (
 func describeAltered(all []choristerv1alpha1.AlteredObject) string {
 	texts := make([]string, 0, len(all))
 	for _, one := range all {
-		texts = append(texts, describeOne(one))
+		texts = append(texts, describeOne(one, "in status.altered"))
 	}
 	return joinMessages(texts)
 }
 
-func describeOne(one choristerv1alpha1.AlteredObject) string {
+// describeOne says it for a condition. where is where all fields are.
+func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	state := ""
 	switch {
 	case one.Kept && one.PutBack:
@@ -677,7 +688,7 @@ func describeOne(one choristerv1alpha1.AlteredObject) string {
 	case one.Kind == "Job" || one.Kind == "PersistentVolumeClaim":
 		state = ", nobody can change that afterwards. Delete it, and chorister makes it anew"
 	}
-	return fmt.Sprintf("%s %s (since %s, changed by %s: %s%s)", one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), one.By, strings.Join(one.Fields, ", "), state)
+	return fmt.Sprintf("%s %s (since %s, changed by %s: %s%s)", one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), one.By, strings.Join(shorten(one.Fields, where), ", "), state)
 }
 
 // lastWriter names who last wrote an object as Kubernetes has it, or nothing if that was chorister.
@@ -725,11 +736,17 @@ func findAltered(ctx context.Context, c client.Reader, namespaces []string) ([]*
 				continue
 			}
 			for _, one := range *alteredIn(r.object) {
+				says := map[string]any{"fields": strings.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)}
+				// It is another finding when other fields differ or say something else, and not when it is put right.
+				state := []any{one.Fields}
+				if len(one.Values) > 0 {
+					says["values"] = valuesForLog(one.Values)
+					state = append(state, one.Values)
+				}
 				o := &unstructured.Unstructured{Object: map[string]any{
-					"spec": map[string]any{"fields": strings.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)},
-					"text": describeOne(one),
-					// It is another finding when other fields differ, and not when it is put right.
-					programsField: shortHash(one.Fields),
+					"spec":        says,
+					"text":        describeOne(one, fmt.Sprintf("in status.altered of %s %s and in the audit log", r.kind, r.object.GetName())),
+					programsField: shortHash(state...),
 				}}
 				o.SetAPIVersion("v1")
 				o.SetKind(kindAltered + one.Kind)

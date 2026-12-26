@@ -76,7 +76,7 @@ func compare(before, after any, onlyPaths bool) ([]choristerv1alpha1.FieldChange
 			changes = append(changes, choristerv1alpha1.FieldChange{Path: path})
 			return
 		}
-		from, to := brief(a.shown, b.shown)
+		from, to := Brief(a.shown, b.shown, maxValue)
 		if from == to {
 			to += " (another value, but not shown)"
 		}
@@ -260,8 +260,8 @@ func printable(text string) string {
 	return b.String()
 }
 
-// brief shortens two long values to what differs, and says how much it left out.
-func brief(from, to string) (string, string) {
+// Brief shortens two long values to what differs, to most characters each, and says how much it left out.
+func Brief(from, to string, most int) (string, string) {
 	a, b := []rune(from), []rune(to)
 	start, end := 0, 0
 	if len(a) > longValue || len(b) > longValue {
@@ -278,8 +278,8 @@ func brief(from, to string) (string, string) {
 			return ""
 		}
 		middle, after := value[start:len(value)-end], ""
-		if len(middle) > maxValue {
-			middle, after = middle[:maxValue], fmt.Sprintf(" [%d more characters]", len(middle)-maxValue)
+		if len(middle) > most {
+			middle, after = middle[:most], fmt.Sprintf(" [%d more characters]", len(middle)-most)
 		}
 		short := string(middle) + after
 		if start > 0 {

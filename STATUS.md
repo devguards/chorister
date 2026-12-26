@@ -426,8 +426,11 @@ means:
   disruption budgets, the settings of a queue and the claims of a ChoStorage. chorister compares what the API server has with what it
   meant to write, right after writing and at each look, environment and added containers included. So a mutating webhook of somebody
   else that gives production another command shows, also after the webhook is gone. The component has `AsWritten=False` and
-  `status.altered` with the names of the fields (not their values), since when, and who wrote last as far as Kubernetes knows; in
-  production the audit log has `AlteredObjectFound` and `AlteredObjectGone`, and part 1 of the evidence names it. chorister puts it
+  `status.altered` with the names of all fields, what they said and say, since when, and who wrote last as far as Kubernetes knows; in
+  production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. What decides what runs
+  and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
+  16 KiB at most and the values 24 KiB: what has no room is counted by what it is (`5000 spec.template.metadata.labels`), and a long value is cut and says by how
+  much. Not there: the values of variables, labels, annotations and headers, and what looks like a password. A condition names 20 fields and says where all are. chorister puts it
   right at once, and then once a minute until it stays that way. In between, what others made of it runs. After that, `AlteredObjectGone` waits until
   no pod of a Deployment or StatefulSet runs what others made of it (`status.altered.left` names them). Kubernetes stops replacing the pods of a
   StatefulSet at one that isn't ready; if that one still runs the altered version, chorister deletes it, one at a time. One that is ready while another pod
@@ -436,13 +439,15 @@ means:
   of Kubernetes with another default would be reported until the list has it. Not compared: the size and class of claims, the Secrets with
   logins, the SGCluster of a database and what else chorister writes for one, fields that this version of chorister doesn't know, and annotations
   other than those of the pods. A network rule of chorister that something changes on its way in is written again once a minute and is `ForeignNetworkPolicyFound` with the
-  changed fields (`altered`), and `NetworkIsolated` is False. In between it stays there as altered: a rule for a declared path that is made too wide is open that wide.
+  changed fields (`altered`) and what they said and say (`values`), and `NetworkIsolated` is False. When chorister puts a rule back, `NetworkRulesChanged` has both too.
+  Events about network rules, roles, pods and objects of others have all that these say, up to 64 KiB each and 256 KiB for all that one look finds. Whoever makes
+  one longer takes nothing away from the others, and the event says how much is missing and what the policy opens (`opens`). A RoleBinding comes with the rules of its Role, not those of a ClusterRole. In between it stays there as altered: a rule for a declared path that is made too wide is open that wide.
   When others do the same to the same thing again and again (they change a network rule that chorister puts back, or something of theirs comes
   and goes), the audit log has the first ones as they come, about five, and then one every ten minutes with how often it was
   (`repeated`). What says something new never waits. While something comes and goes, the log says that it is there.
   The rules, webhooks and kinds of chorister itself (`AdmissionRulesMissing`, `WebhooksMissing`, `SchemasMissing`) have the same limit.
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
-  and why nothing explains them. A pod that isn't what its Deployment or the like says counts too, also for one more variable or volume (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
+  and why nothing explains them. The event also has what they run and may do (`runs`), without the values of variables. A pod that isn't what its Deployment or the like says counts too, also for one more variable or volume (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
   What is left of a deleted database for a moment, and its backup pods that have ended, don't count.
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares what its programs are, read and may
   do (containers, variables, volumes, rights, account, names for DNS), CPU and memory with what the owner says. It doesn't compare labels, annotations, ports, health
@@ -935,7 +940,9 @@ means:
   if the log in it has the deletion. Tried with tests, not on a real cluster yet.
 - **No secrets in the log or a bundle** (`internal/redact`): values of environment
   variables, commands, headers, annotations and logins in addresses are replaced by
-  `***` before an event is written, and in the files of a bundle. Names stay. In
+  `***` before an event is written, and in the files of a bundle. Names stay. The commands
+  and arguments of a Deployment, pod or the like that somebody changed or made past chorister are shown, because they are what ran, but not those of a
+  component (ChoCompute) that nobody promoted. In
   free texts only the usual ways to write a password or token are recognised.
   In JSON each string is looked at on its own, so nobody can write something into one that takes others away
   with it, and a spec that the evidence can't read is named in part 1 as not known.

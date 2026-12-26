@@ -140,6 +140,8 @@ const (
 	putBackAnnotation = "chorister.dev/put-back"
 	// maxPutBack is how many changes it has room for. A full one must not keep a rule open.
 	maxPutBack = 10
+	// maxPutBackLen is about how long their texts are together. Kubernetes takes 256 KiB of annotations.
+	maxPutBackLen = 64 << 10
 )
 
 // putBackNote is what others did to a rule since its state was last on record.
@@ -151,8 +153,8 @@ type putBackNote struct {
 
 func (k *ruleKeeper) putBackParts(key string, p putBackNote) vouch.Parts {
 	p.Seal = ""
-	data, _ := json.Marshal(p) // plain values can't fail
-	return vouch.Parts{{"put back", string(k.obj.GetUID()), key, string(data)}}
+	data, _ := json.Marshal(p)                                                      // plain values can't fail
+	return vouch.Parts{{"put back", string(k.obj.GetUID()), key, string(data)}, {}} // Changes have Fields and Values since the second version.
 }
 
 // putBackOn returns the changes in the annotation of a rule that the saved status doesn't have.
@@ -171,7 +173,12 @@ func (k *ruleKeeper) putBackOn(key string, found *unstructured.Unstructured) []r
 }
 
 func (k *ruleKeeper) notePutBack(key string, object *unstructured.Unstructured, changes []ruleChange) {
-	p := putBackNote{Record: k.saved[key], Changes: changes[max(0, len(changes)-maxPutBack):]}
+	p := putBackNote{Record: k.saved[key], Changes: slices.Clone(changes[max(0, len(changes)-maxPutBack):])}
+	texts := make([]*string, 0, 3*len(p.Changes))
+	for i := range p.Changes {
+		texts = append(texts, &p.Changes[i].Spec, &p.Changes[i].Fields, &p.Changes[i].Values)
+	}
+	limitTexts(texts, maxPutBackLen)
 	p.Seal = vouch.Seal(k.putBackParts(key, p))
 	data, _ := json.Marshal(p)
 	annotations := maps.Clone(object.GetAnnotations())

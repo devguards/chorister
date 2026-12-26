@@ -159,11 +159,11 @@ func podContent(spec *corev1.PodSpec) (map[string]any, error) {
 	return object, nil
 }
 
-// addedToPod names what in a pod isn't what the template of its owner says.
-func addedToPod(pod *corev1.Pod, owner string, template *corev1.PodSpec) ([]string, error) {
-	var fields []string
+// addedToPod returns what in a pod isn't what the template of its owner says, inOrder.
+func addedToPod(pod *corev1.Pod, owner string, template *corev1.PodSpec) ([]changedField, error) {
+	var fields []changedField
 	if accountOf(&pod.Spec) != accountOf(template) {
-		fields = append(fields, "serviceAccountName")
+		fields = append(fields, changedField{path: "serviceAccountName", was: accountOf(template), is: accountOf(&pod.Spec)})
 	}
 	spec := pod.Spec.DeepCopy()
 	// A StatefulSet gives each pod its own claims.
@@ -178,9 +178,8 @@ func addedToPod(pod *corev1.Pod, owner string, template *corev1.PodSpec) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	compareValues("", want, got, func(field string) { fields = append(fields, field) })
-	slices.Sort(fields)
-	return shorten(slices.Compact(fields)), nil
+	compareValues("", want, got, func(field string, was, is any) { fields = append(fields, changedField{path: field, was: was, is: is}) })
+	return inOrder(fields), nil
 }
 
 // resourcesOf returns the CPU, memory and so on of each container.
@@ -215,6 +214,8 @@ type podOrigins struct {
 	lists   map[string][]unstructured.Unstructured // what list returned, by kind
 	// before is what was found out about these pods earlier.
 	before map[types.UID]podOrigin
+	// differs is what of the pod that unexplained looked at last its owner doesn't say.
+	differs differentFields
 	// gone are the databases whose deletion is on record.
 	gone []choristerv1alpha1.GoneDatabase
 	// ending are the SGClusters of the databases whose time in the archive is over. A database can go
@@ -227,6 +228,14 @@ type podOrigin struct {
 	state string // see podState
 	why   string
 	from  *metav1.OwnerReference
+	// differs is what of the pod its owner doesn't say.
+	differs differentFields
+}
+
+// differentFields are fields that differ, as they are on record.
+type differentFields struct {
+	fields []string
+	values []choristerv1alpha1.AlteredValue
 }
 
 // all returns the objects of a kind in the namespace. It reads them once.
@@ -284,6 +293,7 @@ func (o *podOrigins) template(ctx context.Context, pod *corev1.Pod, owner *unstr
 // unexplained returns why no component explains a pod, or "" if one does, and the topmost
 // thing that it comes from, or nil if that is nothing but the pod.
 func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why string, from *metav1.OwnerReference, err error) {
+	o.differs = differentFields{}
 	earlier := o.before[pod.UID]
 	known := earlier.state == podState(pod)
 	var object client.Object = pod
@@ -362,7 +372,9 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 					return "", nil, fmt.Errorf("compare a pod with %s %s: %w", owner.Kind, owner.Name, err)
 				}
 				if len(others) > 0 {
-					return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts. These differ: " + strings.Join(others, ", "), nil, nil
+					o.differs = differentFields{namesOf(others), valuesOf(others)}
+					return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts. These differ: " +
+						strings.Join(shorten(o.differs.fields, "in the audit log"), ", "), nil, nil
 				}
 			}
 			if (!known || earlier.why != "") && resized(&pod.Spec, template) {
@@ -445,11 +457,11 @@ func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.R
 			if err != nil {
 				return nil, err
 			}
-			next[pod.UID] = podOrigin{podState(pod), why, from}
+			next[pod.UID] = podOrigin{podState(pod), why, from, origins.differs}
 			if why == "" {
 				continue
 			}
-			group := &strangerPods{kind: kindPods, name: pod.Name, uid: pod.UID, why: why}
+			group := &strangerPods{kind: kindPods, name: pod.Name, uid: pod.UID, why: why, differs: origins.differs}
 			if from != nil {
 				group = &strangerPods{kind: kindPodsOf + from.Kind, name: from.Name, uid: from.UID, why: why}
 			}
@@ -472,6 +484,7 @@ type strangerPods struct {
 	kind, name string
 	uid        types.UID
 	why        string
+	differs    differentFields
 	pods       []*corev1.Pod
 }
 
@@ -496,12 +509,24 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 	if more := len(s.pods) - len(names); more > 0 {
 		names = append(names, fmt.Sprintf("and %d more", more))
 	}
+	// What these pods are, each kind once: the names and the image don't say whether one may use the disk of its node.
+	contents, runs := map[string]bool{}, []any{}
+	for _, pod := range s.pods {
+		content, err := podContent(&pod.Spec)
+		if err != nil {
+			content = map[string]any{"unreadable": err.Error()}
+		}
+		if key := shortHash(content); !contents[key] {
+			contents[key], runs = true, append(runs, content)
+		}
+	}
 	joined := func(set map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(set)), ", ") }
-	o := &unstructured.Unstructured{Object: map[string]any{
-		"spec": map[string]any{"pods": strings.Join(names, ", "), "image": joined(images), "account": joined(accounts),
-			"since": since.UTC().Format(time.RFC3339), "why": s.why},
-		programsField: joined(programs),
-	}}
+	says := map[string]any{"pods": strings.Join(names, ", "), "image": joined(images), "account": joined(accounts),
+		"since": since.UTC().Format(time.RFC3339), "why": s.why, "runs": runs}
+	if len(s.differs.fields) > 0 {
+		says["fields"], says["values"] = strings.Join(s.differs.fields, ", "), valuesForLog(s.differs.values)
+	}
+	o := &unstructured.Unstructured{Object: map[string]any{"spec": says, programsField: joined(programs)}}
 	o.SetAPIVersion("v1")
 	o.SetKind(s.kind)
 	o.SetNamespace(namespace)

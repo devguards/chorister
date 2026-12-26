@@ -1160,16 +1160,16 @@ func (s *summary) findForeign(f *findings) {
 			case ofPolicy:
 				s.addPolicy(f, e)
 			case ofGuest:
-				opened, advice := opens(name, e.detail("found")), "It can let others reach them"
+				opened, advice := e.opens(), "It can let others reach them"
 				if opened == access.OpensNothing {
 					opened, advice = map[bool]string{false: "opens nothing now", true: "opened nothing"}[e.ended()], "Rules like this one can let others reach them, so look at who made it"
 				}
 				found := e.finding(pathOpen, "Something next to the audit log and the metrics that is not from chorister",
-					strings.TrimSuffix(name+" "+opened, " ")+rights(e.detail("found")))
+					strings.TrimSuffix(name+" "+opened, " ")+e.rights())
 				found.about, found.advice = []string{name}, advice+". The check audit-log-access says whether the network is open now"
 				f.add(found)
 			case "binding":
-				found := e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found")))
+				found := e.finding(otherRights, "Rights that no membership gives", name+where+e.rights())
 				found.about = []string{name}
 				f.add(found)
 			case "component":
@@ -1177,15 +1177,20 @@ func (s *summary) findForeign(f *findings) {
 				found.about = []string{name}
 				f.add(found)
 			case ofPods:
-				found := e.finding(notPromoted, "Something runs in production that no component explains", name+where+runs(e.detail("found")))
+				found := e.finding(notPromoted, "Something runs in production that no component explains", name+where+e.runs())
 				found.about = []string{name}
 				f.add(found)
 			case ofAltered:
-				var seen struct{ Spec struct{ Fields, By string } }
+				var seen struct {
+					Spec struct {
+						Fields, By string
+						Values     []alteredValue
+					}
+				}
 				_ = json.Unmarshal([]byte(e.detail("found")), &seen) // Without it, the name is all there is.
 				text := strings.TrimPrefix(name, "Altered ") + where
 				if seen.Spec.Fields != "" {
-					text += " differed from what was promoted in " + seen.Spec.Fields + ", changed by " + seen.Spec.By
+					text += " differed from what was promoted in " + e.start(seen.Spec.Fields, maxNamesShown) + ", changed by " + seen.Spec.By + e.became(seen.Spec.Values)
 				}
 				found := e.finding(notPromoted, "Somebody changed what chorister or StackGres made for a component in production", text)
 				found.about = []string{name}
@@ -1197,7 +1202,7 @@ func (s *summary) findForeign(f *findings) {
 			case ofStackGres:
 				text := name + where
 				if spec := e.detail("found"); spec != "" {
-					text += ". It says " + spec
+					text += ". It says " + e.start(spec, maxSaid)
 				}
 				found := e.finding(notPromoted, "Somebody used StackGres directly on a database in production", text)
 				found.about = []string{name}
@@ -1235,11 +1240,13 @@ func (s *summary) findForeign(f *findings) {
 // addPolicy adds a network policy that isn't from chorister. findPaths and findDifferences go on with it.
 func (s *summary) addPolicy(f *findings, e *episode) {
 	name := e.name
-	opened := opens(name, e.detail("found"))
+	opened := e.opens()
 	found := e.finding(pathOpen, "A network policy that is not from chorister", strings.TrimSuffix(name+" "+opened, " "))
 	if fields := e.detail("altered"); fields != "" {
 		found.title = "A network policy of chorister that something changed on its way into the cluster"
-		found.detail += ". Changed: " + fields
+		var values []alteredValue
+		_ = json.Unmarshal([]byte(e.detail("values")), &values) // Without them, the names are all there is.
+		found.detail += ". Changed: " + e.start(fields, maxNamesShown) + e.became(values)
 	}
 	found.about = []string{name}
 	if e.ofTheCluster() {
@@ -1941,36 +1948,103 @@ func opens(policy, found string) string {
 	return access.Opens(o)
 }
 
-// rights says in words whom the RoleBinding in an event gives which role.
-func rights(text string) string {
+// opens says what the policy in the event opened. The event says it itself if the policy had no room there.
+func (e *episode) opens() string {
+	return cmp.Or(opens(e.name, e.detail("found")), e.detail("opens"))
+}
+
+const (
+	// maxSaid, maxNamesShown and maxValueShown are how many characters of what an event says are in the summary.
+	maxSaid       = 1000
+	maxNamesShown = 2000
+	maxValueShown = 300
+	// maxShown is how many values are there. The first ones decide what runs.
+	maxShown = 10
+)
+
+// start returns the first characters of a text, and where the rest is.
+func (e *episode) start(text string, most int) string {
+	all := []rune(text)
+	if len(all) <= most {
+		return text
+	}
+	where := "the audit log"
+	if e.last != nil {
+		where = fmt.Sprintf("event %d", e.last.Seq)
+	}
+	return fmt.Sprintf("%s... (%d characters more in %s)", string(all[:most]), len(all)-most, where)
+}
+
+// alteredValue is what a field that somebody changed said and says, as JSON.
+type alteredValue struct{ Field, Was, Is string }
+
+// became says what the fields said and say.
+func (e *episode) became(values []alteredValue) string {
+	texts := make([]string, 0, maxShown)
+	for _, v := range values[:min(len(values), maxShown)] {
+		text := v.Field + " was " + e.start(v.Was, maxValueShown) + " and became " + e.start(v.Is, maxValueShown)
+		if v.Was == "" { // chorister doesn't know
+			text = v.Field + " is now " + e.start(v.Is, maxValueShown)
+		}
+		texts = append(texts, text)
+	}
+	if len(texts) == 0 {
+		return ""
+	}
+	text := ". " + strings.Join(texts, "; ")
+	if more := len(values) - maxShown; more > 0 {
+		text += fmt.Sprintf("; and %d more values in the audit log", more)
+		if e.last != nil {
+			text += fmt.Sprintf(" (event %d)", e.last.Seq)
+		}
+	}
+	return text
+}
+
+// rights says in words whom the RoleBinding in the event gives which role.
+func (e *episode) rights() string {
 	var found struct {
 		Spec struct {
 			RoleRef  struct{ Name string }
 			Subjects []struct{ Name string }
+			Rules    json.RawMessage
 		}
 	}
-	if json.Unmarshal([]byte(text), &found) != nil || len(found.Spec.Subjects) == 0 {
+	if json.Unmarshal([]byte(e.detail("found")), &found) != nil || len(found.Spec.Subjects) == 0 {
 		return ""
 	}
 	names := []string{}
 	for _, subject := range found.Spec.Subjects {
 		names = append(names, subject.Name)
 	}
-	return fmt.Sprintf(" gives %s the role %s", some(names, 3), found.Spec.RoleRef.Name)
+	text := fmt.Sprintf(" gives %s the role %s", some(names, 3), found.Spec.RoleRef.Name)
+	if rules := string(found.Spec.Rules); strings.HasPrefix(rules, "[") {
+		text += ", which allows " + e.start(rules, maxSaid)
+	}
+	return text
 }
 
 // runs says what the event about a pod knows of it.
-func runs(text string) string {
+func (e *episode) runs() string {
 	var found struct {
 		Spec struct {
 			Image, Account, Why string
 			Since               time.Time
+			Values              []alteredValue
+			Runs                json.RawMessage
 		}
 	}
-	if json.Unmarshal([]byte(text), &found) != nil || found.Spec.Image == "" {
+	if json.Unmarshal([]byte(e.detail("found")), &found) != nil || found.Spec.Image == "" {
 		return ""
 	}
-	return fmt.Sprintf(" runs %s as account %s since %s: %s", found.Spec.Image, found.Spec.Account, at(found.Spec.Since), found.Spec.Why)
+	text := fmt.Sprintf(" runs %s as account %s since %s: %s", found.Spec.Image, found.Spec.Account, at(found.Spec.Since), found.Spec.Why)
+	if len(found.Spec.Values) > 0 {
+		return text + e.became(found.Spec.Values)
+	}
+	if len(found.Spec.Runs) > 0 {
+		text += ". It says " + e.start(string(found.Spec.Runs), maxSaid)
+	}
+	return text
 }
 
 // pathGroup is all undeclared paths with one cause.

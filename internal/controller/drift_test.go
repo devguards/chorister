@@ -271,6 +271,8 @@ var _ = Describe("Changes by others", func() {
 			Expect(deny(namespace).Spec.Egress).To(BeEmpty())
 			Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-dns"), cilium("CiliumNetworkPolicy", "", ""))).To(Succeed())
 			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("found.NetworkPolicy.default-deny", ContainSubstring(`"egress":[{}]`)))
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("altered.NetworkPolicy.default-deny", "spec.egress"),
+				HaveKeyWithValue("values.NetworkPolicy.default-deny", `[{"field":"spec.egress","is":"[{}]","was":"not there"}]`)))
 			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", MatchRegexp(`^\S+ at 20\S+Z$`)), HaveKeyWithValue("from", MatchRegexp(`^20\S+Z$`))))
 			settle(obj)
 			Expect(said()).To(Equal([]string{fmt.Sprintf("pay: CiliumNetworkPolicy %[1]s/allow-dns was deleted. chorister put it back; "+
@@ -1102,7 +1104,7 @@ var _ = Describe("Changes by others", func() {
 		given.Spec.Volumes = []corev1.Volume{{Name: "agent", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 		put(given, replicas)
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsFound Pod api-1-e"}))
-		Expect(condition().Message).To(ContainSubstring("starts. These differ: containers[main].env[AGENT], volumes[agent])"))
+		Expect(condition().Message).To(ContainSubstring("starts. These differ: volumes[agent], containers[main].env[AGENT])"))
 		gone(given)
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod api-1-e"}))
 

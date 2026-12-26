@@ -569,6 +569,24 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"kubectl\"","fields":"spec.template.spec.containers[api].command"}}`),
 		}, holds: []string{"**Somebody changed what chorister or StackGres made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
 			`spec.template.spec.containers\[api\].command, changed by who calls itself "kubectl". Since 2026-01-01 01:00:00 (see event 1)`}},
+		"what somebody made of a Deployment, next to many labels": {events: []audit.Event{
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"kubectl","fields":"spec.image, `+strings.Repeat("spec.labels, ", 300)+
+				`","values":[{"field":"spec.image","was":"\"good:1\"","is":"\"evil:1\""}`+strings.Repeat(`,{"field":"spec.x","is":"1"}`, 11)+`]}}`),
+		}, holds: []string{"**Somebody changed what chorister or StackGres made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			("spec.image, " + strings.Repeat("spec.labels, ", 300))[:maxNamesShown] + `... (1912 characters more in event 1), changed by kubectl. spec.image was "good:1" and became "evil:1"` +
+			strings.Repeat("; spec.x is now 1", 9) + "; and 2 more values in the audit log (event 1). Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a pod that uses the disk of its node": {events: []audit.Event{
+			event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found", `{"spec":{"account":"default","image":"busybox:1","runs":[{"hostNetwork":true}],"since":"2026-01-01T00:59:00Z","why":"Pod miner has no owner"}}`),
+		}, holds: []string{"**Something runs in production that no component explains**: Pod shop-web/miner in domain web runs busybox:1 as account default since 2026-01-01 00:59:00: " +
+			`Pod miner has no owner. It says \[{"hostNetwork":true}\]. Since 2026-01-01 01:00:00 (see event 1)`}},
+		"a role with rules of its own": {events: []audit.Event{
+			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"mine"},"rules":[{"verbs":["get"]}],"subjects":[{"name":"eve"}]}}`),
+		}, holds: []string{`**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role mine, which allows \[{"verbs":\["get"\]}\]. Since 2026-01-01 01:00:00 (see event 1)`}},
+		"a policy of chorister that something widened, and that is too long": {events: []audit.Event{
+			event("ForeignNetworkPolicyFound", "policy", policy, "altered", "spec.ingress", "values", `[{"field":"spec.ingress","was":"[]","is":"[{}]"}]`,
+				"opens", "lets in everybody", "found", "{\"spec\":... (cut off, 9 bytes more)"),
+		}, holds: []string{"**A network policy of chorister that something changed on its way into the cluster**: " + policy +
+			` lets in everybody. Changed: spec.ingress. spec.ingress was \[\] and became \[{}\]. Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)`}},
 		"what a program does again and again": {events: []audit.Event{
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"argocd","fields":"spec.replicas"}}`, "repeated", "57 times since 2026-01-01T00:50:00Z"),
 			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/default-deny was changed. chorister put it back", "repeated", "90 times since 2026-01-01T00:50:00Z"),

@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,16 +155,20 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 		case before == nil && wrote != "" && kind != sgClusterGVK.Kind: // An SGCluster that is gone has an event of its own.
 			one.Fields, one.By = []string{"all of it, it was deleted"}, nameless
 		case before != nil && (wrote == hash || wrote == ""): // If chorister doesn't know what it wrote, only what has a writer counts.
-			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string) { one.Fields = append(one.Fields, field) })
-			slices.Sort(one.Fields)
-			if len(one.Fields) == 0 && !equality.Semantic.DeepEqual(after.Object["spec"], before.Object["spec"]) {
-				one.Fields = []string{"spec"}
+			var changed []changedField
+			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string, was, is any) {
+				changed = append(changed, changedField{path: field, was: was, is: is})
+			})
+			if len(changed) == 0 && !equality.Semantic.DeepEqual(after.Object["spec"], before.Object["spec"]) {
+				changed = []changedField{{path: "spec", was: after.Object["spec"], is: before.Object["spec"]}}
 			}
 			if !maps.Equal(before.GetLabels(), after.GetLabels()) {
-				one.Fields = append(one.Fields, "metadata.labels")
+				changed = append(changed, changedField{path: "metadata.labels"})
 			}
+			changed = inOrder(changed)
+			one.Fields, one.Values = namesOf(changed), valuesOf(changed)
 			if _, one.By = lastEdit(before); wrote == "" && one.By == nameless {
-				one.Fields = nil
+				one.Fields, one.Values = nil, nil
 			}
 		}
 		if len(one.Fields) == 0 {
@@ -185,13 +190,13 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 
 // noteAltered keeps in the status of db that somebody else changed something of StackGres.
 func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.AlteredObject) {
-	one.Since, one.Fields = metav1.Now(), shorten(slices.Compact(one.Fields))
+	one.Since = metav1.Now()
 	for i, last := range db.Status.Altered {
 		if last.Kind != one.Kind || last.Name != one.Name {
 			continue
 		}
 		one.Since = last.Since
-		if one.Kept && !last.PutBack && last.By == one.By && slices.Equal(last.Fields, one.Fields) {
+		if one.Kept && !last.PutBack && last.By == one.By && slices.Equal(last.Fields, one.Fields) && slices.Equal(last.Values, one.Values) {
 			return // Nothing new.
 		}
 		db.Status.Altered[i] = one
@@ -285,7 +290,8 @@ func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, o
 		return
 	}
 	altered := choristerv1alpha1.AlteredObject{Kind: one.GetKind(), Name: name, Kept: true, Written: metav1.Now()}
-	altered.Fields, altered.By = lastEdit(one)
+	changed, by := lastEdit(one)
+	altered.Fields, altered.Values, altered.By = namesOf(changed), valuesOf(changed), by
 	if version != wasVersion {
 		altered.By += ". It may have been StackGres, which has version " + version + " since and had " + wasVersion
 		setStackGres(db, key, hash+" "+version)
@@ -324,7 +330,7 @@ func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choris
 		}
 		says := key + ", made at " + one.GetCreationTimestamp().UTC().Format(time.RFC3339)
 		if fields, by := lastEdit(one); by != nameless {
-			says += ", " + strings.Join(shorten(fields), " ") + " last written by somebody " + by
+			says += ", " + strings.Join(namesOf(fields), " ") + " last written by somebody " + by
 		}
 		first, id = append(first, says), append(id, key, value)
 	}
@@ -349,8 +355,8 @@ func setStackGres(db *choristerv1alpha1.ChoDatabase, key, value string) {
 const nameless = "somebody who left no name"
 
 // lastEdit names the fields that somebody else than chorister wrote last into the spec of an object,
-// and who that says it was. A field that was taken away has no writer.
-func lastEdit(one *unstructured.Unstructured) (fields []string, by string) {
+// with what they say, and who that says it was. A field that was taken away has no writer.
+func lastEdit(one *unstructured.Unstructured) (fields []changedField, by string) {
 	var last metav1.ManagedFieldsEntry
 	for _, entry := range one.GetManagedFields() {
 		if entry.Subresource != "" || entry.Time == nil || entry.FieldsV1 == nil || entry.Manager == filepath.Base(os.Args[0]) ||
@@ -362,30 +368,65 @@ func lastEdit(one *unstructured.Unstructured) (fields []string, by string) {
 			continue
 		}
 		if spec, ok := content["f:spec"].(map[string]any); ok {
-			last, fields = entry, writtenFields("spec", spec)
+			last, fields = entry, writtenFields("spec", spec, one.Object["spec"])
 		}
 	}
 	if last.Time == nil {
-		return []string{"spec"}, nameless
+		return []changedField{{path: "spec", is: one.Object["spec"], wasUnknown: true}}, nameless
 	}
-	slices.Sort(fields)
-	return fields, fmt.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return inOrder(fields), fmt.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
 }
 
-// writtenFields lists the ends of a set of fields as Kubernetes keeps it.
-func writtenFields(path string, set map[string]any) (fields []string) {
+// writtenFields lists the ends of a set of fields as Kubernetes keeps it, with what they say in object.
+func writtenFields(path string, set map[string]any, object any) (fields []changedField) {
 	for name, value := range set {
 		inner, _ := value.(map[string]any)
 		child, isField := strings.CutPrefix(name, "f:")
-		switch {
-		case name == ".":
-		case !isField: // an entry of a list
-			fields = append(fields, path+"["+name+"]")
-		case len(inner) == 0 || len(inner) == 1 && inner["."] != nil:
-			fields = append(fields, path+"."+child)
-		default:
-			fields = append(fields, writtenFields(path+"."+child, inner)...)
+		if name == "." {
+			continue
 		}
+		under, says := path+"."+child, writtenIn(object, name)
+		if !isField { // an entry of a list
+			under = path + "[" + name + "]"
+		}
+		if !isField || len(inner) == 0 || len(inner) == 1 && inner["."] != nil {
+			fields = append(fields, changedField{path: under, is: says, wasUnknown: true})
+			continue
+		}
+		fields = append(fields, writtenFields(under, inner, says)...)
 	}
 	return fields
+}
+
+// writtenIn returns what a set of fields calls name in object: a field f:NAME, or the entry of a list
+// k:KEYS, v:VALUE or i:NUMBER. It is nil if there is no such thing.
+func writtenIn(object any, name string) any {
+	how, rest, _ := strings.Cut(name, ":")
+	list, _ := object.([]any)
+	switch how {
+	case "f":
+		fields, _ := object.(map[string]any)
+		return fields[rest]
+	case "i":
+		if at, err := strconv.Atoi(rest); err == nil && at >= 0 && at < len(list) {
+			return list[at]
+		}
+	case "k", "v":
+		var want any
+		if json.Unmarshal([]byte(rest), &want) != nil {
+			return nil
+		}
+		keys, _ := want.(map[string]any)
+		for _, item := range list {
+			fields, _ := item.(map[string]any)
+			same := how == "v" && fmt.Sprint(item) == fmt.Sprint(want) || how == "k" && len(keys) > 0
+			for key, value := range keys {
+				same = same && fmt.Sprint(fields[key]) == fmt.Sprint(value)
+			}
+			if same {
+				return item
+			}
+		}
+	}
+	return nil
 }
