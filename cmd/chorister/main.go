@@ -1659,7 +1659,8 @@ func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 	var out strings.Builder
 	section := func(title string, list client.ObjectList, lines []string) {
 		if err := hidden[list]; err != nil {
-			fmt.Fprintf(&out, "%s to be deleted: all of the application. You may not list them: %s\n", title, safeText(err.Error()))
+			fmt.Fprintf(&out, "%s to be deleted: all of the application. You may not list them: %s\n",
+				title, safeText(err.Error()))
 			return
 		}
 		fmt.Fprintf(&out, "%s to be deleted: %d\n", title, len(lines))
@@ -4093,7 +4094,8 @@ func sayLastBackup(cmd *cobra.Command, c client.Reader, app *choristerv1alpha1.C
 	domains ...string) error {
 	_, err := lastbackup.Of(cmd.Context(), c, app, domains...)
 	if apierrors.IsForbidden(err) { // The webhook looks too, with chorister's own rights.
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Databases in production: you may not see whether they have a last backup, so chorister looks when you delete: %s\n", safeText(err.Error()))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Databases in production: you may not see whether they have a last backup, "+
+			"so chorister looks when you delete: %s\n", safeText(err.Error()))
 		return nil
 	}
 	if lastbackup.Refusal(err) != nil {

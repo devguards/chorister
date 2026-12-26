@@ -74,7 +74,7 @@ var _ = Describe("The examples in config/samples", func() {
 		for _, file := range files {
 			content, err := os.ReadFile(file)
 			Expect(err).NotTo(HaveOccurred())
-			for _, doc := range strings.Split(string(content), "\n---\n") {
+			for doc := range strings.SplitSeq(string(content), "\n---\n") {
 				obj := &unstructured.Unstructured{}
 				Expect(yaml.UnmarshalStrict([]byte(doc), &obj.Object)).To(Succeed(), file)
 				objects = append(objects, obj)

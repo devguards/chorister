@@ -747,7 +747,8 @@ func (i *installer) waitForAuditLog(ctx context.Context) error {
 		case state.Status == metav1.ConditionTrue:
 			return "", nil
 		}
-		if running := meta.FindStatusCondition(cluster.Status.Conditions, "MonitoringRunning"); running != nil && running.Status == metav1.ConditionFalse {
+		running := meta.FindStatusCondition(cluster.Status.Conditions, "MonitoringRunning")
+		if running != nil && running.Status == metav1.ConditionFalse {
 			// The first time a pod can't start, and not that one is still starting.
 			if !strings.Contains(trouble, ": pod ") && strings.Contains(running.Message, ": pod ") {
 				i.say("  %s", running.Message)

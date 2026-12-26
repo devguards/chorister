@@ -795,7 +795,8 @@ Requests for links to be deleted: 1
 
 	// Who may delete applications, but not list what goes with them, nor read a namespace.
 	editor := interceptor.NewClient(all, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption) error {
 			if _, namespace := obj.(*corev1.Namespace); namespace {
 				return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, key.Name, errors.New("no access"))
 			}
@@ -808,11 +809,14 @@ Requests for links to be deleted: 1
 			return c.List(ctx, list, opts...)
 		}})
 	out, err = executeCmdWithClient(editor, "admin", "app", "delete", "shop", "--confirm")
-	if want = "Sandboxes to be deleted: all of the application. You may not list them: "; err != nil || !strings.Contains(out, want) ||
-		!strings.Contains(out, "Memberships to be deleted: 1\n") || !strings.Contains(out, "you may not see whether they have a last backup") {
+	want = "Sandboxes to be deleted: all of the application. You may not list them: "
+	if err != nil || !strings.Contains(out, want) || !strings.Contains(out, "Memberships to be deleted: 1\n") ||
+		!strings.Contains(out, "you may not see whether they have a last backup") {
 		t.Errorf("got %v:\n%s\nwant in it:\n%s", err, out, want)
 	}
-	if err := all.Get(t.Context(), client.ObjectKey{Namespace: "cho-system", Name: "shop"}, &choristerv1alpha1.ChoApplication{}); !apierrors.IsNotFound(err) {
+	key := client.ObjectKey{Namespace: "cho-system", Name: "shop"}
+	err = all.Get(t.Context(), key, &choristerv1alpha1.ChoApplication{})
+	if !apierrors.IsNotFound(err) {
 		t.Errorf("the application is still there: %v", err)
 	}
 }
@@ -1990,15 +1994,18 @@ func TestCLI_AnEmptyListSaysWhereItDidntLook(t *testing.T) {
 	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
 		&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay-1", Namespace: "team"},
 			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "shop", Domain: "pay"}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/team/shop"}}},
-	).Build(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay",
+			Annotations: map[string]string{ownership.Annotation: "ChoApplication/team/shop"}}},
+	).Build(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList,
+		opts ...client.ListOption) error {
 		if (&client.ListOptions{}).ApplyOptions(opts).Namespace == "" {
 			return apierrors.NewForbidden(schema.GroupResource{Resource: "all"}, "", errors.New("no access"))
 		}
 		return c.List(ctx, list, opts...)
 	}})
 	out, err := executeCmdWithClient(c, "requests", "--app", "shop")
-	if err != nil || !strings.Contains(out, "This looked only in the namespace cho-system") || strings.Contains(out, "shop-pay-1") {
+	if err != nil || !strings.Contains(out, "This looked only in the namespace cho-system") ||
+		strings.Contains(out, "shop-pay-1") {
 		t.Errorf("got %v, %s", err, out)
 	}
 	out, err = executeCmdWithClient(c, "requests", "--app", "shop", "--domain", "pay")

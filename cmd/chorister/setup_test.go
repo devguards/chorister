@@ -249,8 +249,10 @@ func TestSetup(t *testing.T) {
 	// A Loki that doesn't start is no error, because it may have no disk. Setup says why, with the pod.
 	noImage := "loki: pod loki-1: ImagePullBackOff: no such image"
 	pretendedCluster.Store(&[]metav1.Condition{
-		{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: string(audit.StateStdout), Message: "No Loki has taken one", LastTransitionTime: metav1.Now()},
-		{Type: "MonitoringRunning", Status: metav1.ConditionFalse, Reason: "NotRunning", Message: noImage, LastTransitionTime: metav1.Now()}})
+		{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: string(audit.StateStdout),
+			Message: "No Loki has taken one", LastTransitionTime: metav1.Now()},
+		{Type: "MonitoringRunning", Status: metav1.ConditionFalse, Reason: "NotRunning",
+			Message: noImage, LastTransitionTime: metav1.Now()}})
 	time.Sleep(200 * time.Millisecond) // until the pretended controller has written it
 	waitForAuditLog = time.Second
 	says(run("setup"), "Waiting for the audit log\n  "+noImage, "No Loki has taken one ("+noImage+"). To look again")
