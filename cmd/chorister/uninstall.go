@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -88,11 +89,11 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 					"of the checks and scans, first: chorister admin evidence collect --app %[1]s", object.GetName())
 			}
 		}
-		return errors.New("chorister is in use: deleting it would delete the above too, and what runs for it. " +
-			"Nothing was changed. What deletes them:\n" +
-			"chorister admin app delete <app> --confirm\n" +
-			"And what names no application that is there:\n" +
-			"kubectl delete chosandboxes,chodomainmemberships,chopromotionrequests --all -n cho-system")
+		refusal := "chorister is in use: deleting it would delete the above too, and what runs for it. Nothing was changed."
+		if commands := deletes(inUse); len(commands) > 0 {
+			refusal += " What deletes them:\n" + strings.Join(commands, "\n")
+		}
+		return errors.New(refusal)
 	}
 	cluster, err := i.cluster(ctx)
 	if err != nil {
@@ -257,6 +258,38 @@ func (i *installer) deleteCluster(ctx context.Context, cluster *choristerv1alpha
 	return nil
 }
 
+// deletes returns the commands that delete what declared found. An application takes along what names it. Of the rest,
+// each object is named: with --all, the same command would take away what belongs to applications that are there.
+func deletes(found []client.Object) []string {
+	const kindApplication, kindNamespace = "ChoApplication", "Namespace"
+	apps, ours := map[string]bool{}, map[string]bool{}
+	var commands []string
+	for _, o := range found {
+		switch o.GetObjectKind().GroupVersionKind().Kind {
+		case kindApplication:
+			apps[o.GetName()] = true
+			commands = append(commands, "chorister admin app delete "+o.GetName()+" --confirm")
+		case kindNamespace: // goes with the application or the sandbox, and all that is in it
+			ours[o.GetName()] = true
+		}
+	}
+	left := map[string][]string{}
+	for _, o := range found {
+		object, ok := o.(*unstructured.Unstructured)
+		if !ok || object.GetKind() == kindApplication || ours[object.GetNamespace()] {
+			continue
+		}
+		if app, _, _ := unstructured.NestedString(object.Object, "spec", "application"); !apps[app] {
+			left[object.GetNamespace()] = append(left[object.GetNamespace()],
+				strings.ToLower(object.GetKind())+"/"+object.GetName())
+		}
+	}
+	for _, namespace := range slices.Sorted(maps.Keys(left)) {
+		commands = append(commands, "kubectl delete -n "+namespace+" "+strings.Join(left[namespace], " "))
+	}
+	return commands
+}
+
 // declared returns every object of chorister's kinds but the ChoCluster, and the namespaces of
 // applications.
 func (i *installer) declared(ctx context.Context) ([]client.Object, error) {
@@ -291,7 +324,7 @@ func (i *installer) declared(ctx context.Context) ([]client.Object, error) {
 			continue
 		}
 		name, _ := versions[at].(map[string]any)["name"].(string)
-		list := &metav1.PartialObjectMetadataList{}
+		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: name, Kind: kind + "List"})
 		if err := i.List(ctx, list); err != nil {
 			return nil, fmt.Errorf("look for a %s: %w", kind, err)

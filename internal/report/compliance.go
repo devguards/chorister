@@ -1130,7 +1130,7 @@ var notInDomains = []string{
 	"validatingadmissionpolicies", "validatingadmissionpolicybindings", "mutatingadmissionpolicies", "mutatingadmissionpolicybindings",
 	"validatingwebhookconfigurations", "mutatingwebhookconfigurations",
 	"flowschemas", "prioritylevelconfigurations", "ciliumnodes", "ciliumidentities", "ciliumclusterwidenetworkpolicies",
-	"choclusters", "choapplications", "chodomainmemberships", "chopromotionrequests", "chosandboxes", "chovulnerabilityreports",
+	"choclusters", "choapplications", "chodomainmemberships", "choopeningrequests", "chopromotionrequests", "chosandboxes", "chovulnerabilityreports",
 }
 
 // clusterWideAccess returns the people with rights to what is in the domains through a

@@ -528,6 +528,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"everybody in the whole cluster", "restricted-access-expires", everywhere(rbacv1.GroupKind, "system:authenticated", reader), CheckFail, "everybody in system:authenticated through ClusterRoleBinding"},
 		{"everybody is administrator", "restricted-access-expires", everywhere(rbacv1.GroupKind, "system:authenticated", master), CheckFail, "everybody in system:authenticated through ClusterRoleBinding"},
 		{"a person who only sees nodes", "restricted-access-expires", everywhere(rbacv1.UserKind, "eve", can("nodes", "", "nodes/status", "get"), member(&nextYear)), CheckPass, "0 of 1"},
+		{"a person who only sees requests to open", "restricted-access-expires", everywhere(rbacv1.UserKind, "eve", can("requests", "chorister.dev", "choopeningrequests", "list"), member(&nextYear)), CheckPass, "0 of 1"},
 		{"an administrator", "restricted-access-expires", everywhere(rbacv1.UserKind, "root", master, everywhere(rbacv1.UserKind, "root", reader)...), CheckPass,
 			"Administrators, whose access has no end and doesn't count here: user root through ClusterRoleBinding all-master (master), user root through ClusterRoleBinding all-reader (reader)"},
 		{"a group in the whole cluster", "restricted-access-expires", everywhere(rbacv1.GroupKind, "sre", reader), CheckPass, "doesn't judge: group sre through ClusterRoleBinding all-reader (reader)"},

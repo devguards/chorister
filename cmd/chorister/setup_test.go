@@ -313,6 +313,25 @@ func TestSetup(t *testing.T) {
 	must(c.Create(ctx, app))
 	refused(c, "ChoApplication cho-system/shop", "uninstall", "--confirm")
 	refused(c, "first: chorister admin evidence collect --app shop", "uninstall", "--confirm")
+	// What is left of an application that is gone, next to one that is there. Nobody deletes the first with the
+	// second, and a command for it mustn't take away what belongs to the second.
+	must(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team"}}))
+	left := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: "gone-1", Namespace: "team"},
+		Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "gone", Opens: []choristerv1alpha1.Opening{{Text: "x"}}}}
+	member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "ada",
+		Namespace: controlPlaneNamespace}, Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "shop",
+		Domain: "pay", Identity: "ada@example.com", Role: "developer"}}
+	must(c.Create(ctx, left))
+	must(c.Create(ctx, member))
+	const deletes = "chorister admin app delete shop --confirm\n" +
+		"kubectl delete -n team choopeningrequest/gone-1"
+	refused(c, deletes, "uninstall", "--confirm")
+	_, err = executeCmdWithClientAndKube(c, kube, "uninstall", "--confirm")
+	if err == nil || !strings.HasSuffix(err.Error(), deletes) {
+		t.Errorf("uninstall says more than %q: %v", deletes, err)
+	}
+	must(c.Delete(ctx, left))
+	must(c.Delete(ctx, member))
 	must(c.Delete(ctx, app))
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay",
 		Labels: map[string]string{"chorister.dev/application": "shop"}}}
