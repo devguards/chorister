@@ -58,18 +58,39 @@ type openingRequest struct {
 	// authors are those who changed the application since nothing waited, going by the events about it.
 	authors []string
 	needed  int // approvals, by the rules in force when it ended
+	// broken are the events that this rests on, and that aren't in the log as chorister wrote them.
+	broken []*audit.Record
+}
+
+// notWhole says why nothing may rely on what an event says, or nothing.
+func notWhole(e *audit.Record) string { return e.Details[audit.DetailLinesMissing] }
+
+// arentWhole says it of several.
+func arentWhole(events []*audit.Record) string {
+	all := make([]string, 0, len(events))
+	for _, e := range events {
+		all = append(all, fmt.Sprintf("event %d (%s): %s", e.Seq, words(e.Action), notWhole(e)))
+	}
+	return some(all, 3)
 }
 
 // openingRequests plays events, the oldest first, and returns the requests in the order in which they began.
 func openingRequests(events []audit.Record) (all []*openingRequest) {
 	current := map[string]*openingRequest{}
 	apps, authors, where := map[string]*declaration{}, map[string][]string{}, homes{}
+	broken := map[string][]*audit.Record{} // of each application, since nothing waited
 	for i := range events {
 		e := &events[i]
 		if e.Seq == 0 || !where.about(e, e.Application) {
 			continue
 		}
 		app := apps[e.Application]
+		if notWhole(e) != "" && (e.Unsure || isEnd(e.Action) || e.Action == actionApplicationEdited || slices.Contains(slices.Concat(declaring, asking, ending), e.Action)) {
+			broken[e.Application] = append(broken[e.Application], e)
+			if e.Unsure && slices.Contains(ending, e.Action) && e.Action != actionInForce {
+				continue // It may wait still.
+			}
+		}
 		if name := e.Details[ofRequest]; slices.Contains(asking, e.Action) || slices.Contains(ending, e.Action) {
 			key := e.Application + "/" + name
 			r := current[key]
@@ -85,7 +106,7 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 			case actionOpeningRejected:
 				r.rejected = e
 			default:
-				r.ended, r.authors = e, slices.Clone(authors[e.Application])
+				r.ended, r.authors, r.broken = e, slices.Clone(authors[e.Application]), slices.Clone(broken[e.Application])
 				if app != nil {
 					r.needed = app.approved.Needed(app.ChoApplication)
 				}
@@ -101,6 +122,7 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 		if app, _ = app.play(e); app == nil {
 			delete(apps, e.Application)
 			delete(authors, e.Application)
+			delete(broken, e.Application)
 			continue
 		}
 		apps[e.Application] = app
@@ -109,8 +131,9 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 		} else if e.Action == actionOtherReplaced { // Who made it wrote what waits because of that.
 			authors[e.Application] = append(authors[e.Application], strings.Split(e.Details["writtenBy"], ", ")...)
 		}
-		if _, waits := app.inForce(); len(waits) == 0 {
+		if _, waits := app.inForce(); len(waits) == 0 && notWhole(e) == "" {
 			delete(authors, e.Application)
+			delete(broken, e.Application)
 		}
 	}
 	return all
@@ -160,10 +183,10 @@ func (s *summary) findOpenings(f *findings) {
 		}
 		unseen, count := ", "+by+", ", 0
 		for _, a := range r.approvals {
-			if !has(by, a.Actor) {
+			if !has(by, a.Actor) || a.Unsure {
 				continue
 			}
-			if at := strings.Index(unseen, ", "+a.Actor+", "); at >= 0 {
+			if at := strings.Index(unseen, ", "+a.Actor+", "); at >= 0 && notWhole(a) == "" {
 				unseen, count = unseen[:at]+unseen[at+len(", "+a.Actor):], count+1
 			}
 			if has(e.Details["writtenBy"], a.Actor) || slices.Contains(r.authors, a.Actor) {
@@ -173,7 +196,10 @@ func (s *summary) findOpenings(f *findings) {
 				add("No person approved a link", "the service account %s did", a.Actor)
 			}
 		}
-		if unseen = strings.Trim(unseen, ", "); unseen != "" || count < max(1, r.needed) {
+		if len(r.broken) > 0 {
+			f.doubt("Whether somebody else approved a link", fmt.Sprintf("request %s of application %s is in force, see event %d, but the log can't show who approved what. %s",
+				r.name, r.application, e.Seq, begin(arentWhole(r.broken))), "part 2", "part 7")
+		} else if unseen = strings.Trim(unseen, ", "); unseen != "" || count < max(1, r.needed) {
 			says := fmt.Sprintf("the log has %s of %d that it took", number(count, "approval", "approvals"), max(1, r.needed))
 			if unseen != "" {
 				says = "it says that " + unseen + " approved it, but there is no event about that"

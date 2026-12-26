@@ -220,6 +220,9 @@ func (c *comparison) find(action, who string) *audit.Record {
 // same reports a difference between the request and an event. Both sides are names and
 // values that people know from the summary.
 func (c *comparison) same(e *audit.Record, what, inRequest, inEvent string) {
+	if notWhole(e) != "" {
+		return // What it lacks can be in a line that is gone, see compareContent.
+	}
 	if inRequest = asLogged(inRequest); inRequest != asLogged(inEvent) {
 		c.wrong = append(c.wrong, remark{"A request says something else than the audit log",
 			c.about("has %s %q, and event %d has %q", what, inRequest, e.Seq, inEvent)})
@@ -322,7 +325,8 @@ func (c *comparison) compareLog() {
 		e := &c.events[i]
 		isAbout := func(a choristerv1alpha1.PromotionApproval) bool { return asLogged(a.Approver) == asLogged(e.Actor) }
 		endedLater := func(later audit.Record) bool {
-			return later.Action == ended && later.Details["named"] == asLogged(e.Actor) && later.Details["approvedAt"] == e.Details["approvedAt"]
+			return later.Action == ended && (later.Details["named"] == asLogged(e.Actor) && later.Details["approvedAt"] == e.Details["approvedAt"] ||
+				notWhole(&later) != "" || notWhole(e) != "") // which compareContent says
 		}
 		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, isAbout) && !slices.ContainsFunc(c.events[i:], endedLater) {
 			report(e, e.Actor+" approved it")

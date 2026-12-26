@@ -284,6 +284,14 @@ func IsRest(line string) bool {
 	return json.Unmarshal([]byte(line), &c) == nil && c.First > 0
 }
 
+// notWhole says what is wrong with an event of which lines are missing or were changed.
+func notWhole(missing, total int) string {
+	if total == 1 {
+		return "the log doesn't have it as chorister wrote it, so nobody knows what it said"
+	}
+	return fmt.Sprintf("the log has %d of its %d lines as chorister wrote them, so nobody knows all that it said", max(0, total-missing), total)
+}
+
 // together makes one event of its lines, which can be in any order. missing is how many are
 // missing, or don't belong together.
 func together(lines []link) (event Event, missing int) {
@@ -322,8 +330,7 @@ func together(lines []link) (event Event, missing int) {
 		if event.Details == nil {
 			event.Details = map[string]string{}
 		}
-		event.Details[DetailLinesMissing] = fmt.Sprintf("%d of its %d lines aren't in the log as chorister wrote them, so nobody knows all that it says",
-			min(missing, lines[0].Parts), lines[0].Parts)
+		event.Details[DetailLinesMissing] = notWhole(missing, max(1, lines[0].Parts))
 	}
 	return event, missing
 }

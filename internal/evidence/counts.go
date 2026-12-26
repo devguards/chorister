@@ -17,6 +17,7 @@ limitations under the License.
 package evidence
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -66,9 +67,19 @@ func (s *summary) remarkOn(e *audit.Record) string {
 // application stay in its own evidence, see remarkOn.
 func (s *summary) approversOf(e *audit.Record) (who, rest string) {
 	who, rest = ", "+e.Details["approvedBy"]+", ", e.Details["remarks"]
+	var broken []*audit.Record
+	if notWhole(e) != "" {
+		broken = append(broken, e)
+	}
 	for _, a := range append(s.c.log.EarlierRecords(), s.c.log.Records()...) {
 		remark := a.Details["remarks"]
-		if a.Seq == 0 || a.Seq > e.Seq || a.Action != actionOpeningApproved || a.Application != e.Application || a.Details[ofRequest] != e.Details[ofRequest] || remark == "" {
+		if a.Seq == 0 || a.Seq > e.Seq || a.Action != actionOpeningApproved || a.Application != e.Application || a.Details[ofRequest] != e.Details[ofRequest] {
+			continue
+		}
+		if notWhole(&a) != "" {
+			broken = append(broken, &a)
+		}
+		if remark == "" {
 			continue
 		}
 		who = strings.Replace(who, ", "+a.Actor+", ", ", "+a.Actor+" (remark: "+s.remarkOn(&a)+"), ", 1)
@@ -77,7 +88,11 @@ func (s *summary) approversOf(e *audit.Record) (who, rest string) {
 		}
 		rest = strings.Replace(rest, remark, "", 1)
 	}
-	return text(strings.TrimSuffix(strings.TrimPrefix(who, ", "), ", ")), text(strings.Join(strings.Fields(rest), " "))
+	who = strings.TrimSuffix(strings.TrimPrefix(who, ", "), ", ")
+	if len(broken) > 0 {
+		who = fmt.Sprintf("%s (nothing shows it: %s)", cmp.Or(who, "somebody"), arentWhole(broken))
+	}
+	return text(who), text(strings.Join(strings.Fields(rest), " "))
 }
 
 // lapse is about approvals that count no more since an event: those of links with an application that isn't the

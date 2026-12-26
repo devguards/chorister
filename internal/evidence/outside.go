@@ -148,6 +148,10 @@ func (s *summary) outside(first uint64) {
 		}
 		for _, a := range order {
 			what := text(strings.Join(approved[a], "; "))
+			if a != nil && notWhole(a) != "" {
+				said = append(said, fmt.Sprintf("Nothing shows who approved this in the application: %s. %s", what, text(begin(arentWhole([]*audit.Record{a})))))
+				continue
+			}
 			if a == nil {
 				said = append(said, fmt.Sprintf("The events here don't say who approved this in the application: %s", what))
 				continue

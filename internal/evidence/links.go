@@ -201,6 +201,9 @@ type declaration struct {
 // If they should, the log begins too late, and then everything counts as approved: so nothing passes for
 // closed that may have been open. lost is as in readSpec.
 func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
+	if e.Unsure {
+		return d, true
+	}
 	switch e.Action {
 	case actionApplicationCreated, actionApplicationChanged:
 		known := d != nil || e.Action == actionApplicationCreated
@@ -227,7 +230,7 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 			d.approved = opening.AllOf(d.ChoApplication)
 		}
 	case actionInForceRefused:
-		if d != nil {
+		if d != nil && notWhole(e) == "" { // Else it counts as approved still.
 			rules := d.approved.Rules()
 			if counts, err := opening.Parse(e.Details["inForce"]); err == nil { // The strictest ones can hold since then.
 				rules = counts
@@ -282,11 +285,15 @@ func (l *links) play(e *audit.Record) {
 	app := l.apps[e.Application]
 	known := app != nil || e.Action != actionApplicationChanged
 	app, lost := app.play(e)
+	broken := notWhole(e)
+	if broken != "" {
+		l.unclear = append(l.unclear, fmt.Sprintf("Event %d (%s) about application %s: %s. Its links may have opened, closed or been approved then without being here.", e.Seq, words(e.Action), e.Application, broken))
+	}
 	if app == nil {
 		delete(l.apps, e.Application)
 	} else {
 		l.apps[e.Application] = app
-		if lost {
+		if lost && broken == "" {
 			l.unclear = append(l.unclear, fmt.Sprintf("Event %d had no room for all that changed in application %s. Its links may have changed then without being here.", e.Seq, app.Name))
 		}
 		if _, err := opening.Parse(e.Details["inForce"]); err != nil && declares && stoodFor(e) > 1 {

@@ -18,6 +18,7 @@ package audit_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
@@ -111,7 +112,9 @@ func TestBigEventWithoutALine(t *testing.T) {
 				t.Errorf("got the problems %q", got)
 			}
 			records := recordsOf(t, cluster, loki)
-			if len(records) != 3 || !strings.HasPrefix(records[1].Details[audit.DetailLinesMissing], "1 of its ") || records[1].Actor != "mallory" {
+			var has, of int
+			_, _ = fmt.Sscanf(records[1].Details[audit.DetailLinesMissing], "the log has %d of its %d lines", &has, &of)
+			if len(records) != 3 || of < 2 || has != of-1 || records[1].Actor != "mallory" {
 				t.Errorf("the event has to say that a line is missing, got %d events, %q", len(records), records[1].Details[audit.DetailLinesMissing])
 			}
 		})

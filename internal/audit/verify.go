@@ -226,6 +226,8 @@ type Record struct {
 	Seq uint64
 	// Logged is when Loki took it, which can be long after Timestamp. It is zero if Loki doesn't have it yet.
 	Logged time.Time
+	// Unsure says that nothing shows even who did what: every line of it was changed, or somebody may have added it.
+	Unsure bool
 }
 
 // Records returns the events, oldest first, also those that Loki doesn't have yet. One with

@@ -295,3 +295,25 @@ func TestQueryAuditLog_Invented(t *testing.T) {
 		}
 	}
 }
+
+// "admin audit" must not show an event as whole of which a line was changed, whichever line that is.
+func TestQueryAuditLog_ChangedLine(t *testing.T) {
+	for _, line := range []int{0, 1, 2} {
+		ctx := context.Background()
+		loki := lokitest.New(t)
+		cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+		if err := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)).Log(ctx, audit.Event{Action: "Big", Actor: "mallory",
+			Details: map[string]string{"spec": strings.Repeat("evil.example.com ", 10000)}}); err != nil {
+			t.Fatal(err)
+		}
+		loki.Edit(func(l []lokitest.Line) []lokitest.Line {
+			l[line].Text = strings.Replace(l[line].Text, "evil.example.com ", "good.example.com ", 1)
+			return l
+		})
+		entries, _, err := NewQuerier(cluster).QueryAuditLog(ctx, loki.URL, AuditFilter{})
+		if err != nil || len(entries) != 1 || entries[0].Details[audit.DetailLinesMissing] == "" {
+			t.Errorf("line %d was changed, and the event looks whole: %d, %v, %d bytes", line+1, len(entries), err, len(entries[0].Details["spec"]))
+		}
+	}
+}

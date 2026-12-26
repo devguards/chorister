@@ -155,11 +155,19 @@ func (s *summary) findMemberships(f *findings) {
 			first++
 		}
 		now := facts(m)
-		if slices.ContainsFunc(said[first:], func(e audit.Record) bool { return unlike(&e, now) == "" }) {
+		if slices.ContainsFunc(said[first:], func(e audit.Record) bool { return notWhole(&e) == "" && unlike(&e, now) == "" }) {
 			continue
 		}
 		const doubt = "Whether the audit log has this access"
+		var broken []*audit.Record
+		for i := first; i < len(said); i++ {
+			if notWhole(&said[i]) != "" {
+				broken = append(broken, &said[i])
+			}
+		}
 		switch {
+		case len(broken) > 0:
+			f.doubt(doubt, who+". "+begin(arentWhole(broken)), "part 4", "part 7")
 		case waits:
 			f.doubt(doubt, who+". Its latest change is not on record yet", "part 4")
 		case len(said) > 0:
@@ -255,6 +263,9 @@ func (s *summary) comings() (all []string) {
 		o.closings = append(o.closings, closingsIn(&e)...)
 		if isEdit {
 			continue
+		}
+		if notWhole(&e) != "" {
+			continue // Nobody knows who had what after it.
 		}
 		next := accessBy(&e)
 		if next != "" && next != o.now && lateFor(i, next) {

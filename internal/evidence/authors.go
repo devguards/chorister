@@ -50,6 +50,8 @@ type authorship struct {
 	unsaid []string
 	// ended is set if the sandbox had been deleted by then, and there was no new one.
 	ended bool
+	// broken are the events it rests on that aren't whole.
+	broken []*audit.Record
 }
 
 var componentVerbs = map[string]string{
@@ -61,7 +63,7 @@ var componentVerbs = map[string]string{
 func (s *summary) authorships() (all []*authorship) {
 	requests := s.requests()
 	for _, r := range requests {
-		if r.asked != nil && r.asked.Details["sandbox"] != "" {
+		if r.asked != nil && (r.asked.Details["sandbox"] != "" || notWhole(r.asked) != "") {
 			all = append(all, s.authorsOf(r, requests))
 		}
 	}
@@ -119,6 +121,17 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 	a.ended = start != nil && isSandboxEnd(start)
 
 	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
+	for _, e := range s.history() {
+		if notWhole(&e) != "" && r.has(&e) && (e.Namespace == namespace || e.Resource == "ChoApplication/"+s.m.Application ||
+			e.Domain == domain && (e.Action == "SandboxCreated" || isSandboxEnd(&e))) {
+			a.broken = append(a.broken, &e)
+		}
+	}
+	for i := range r.events {
+		if notWhole(&r.events[i]) != "" {
+			a.broken = append(a.broken, &r.events[i])
+		}
+	}
 	made := map[string]bool{}
 	for _, e := range s.history() {
 		verb := componentVerbs[e.Action]
@@ -154,6 +167,9 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 
 // unknown says what the log doesn't have about who made the content, or nothing.
 func (a *authorship) unknown() string {
+	if len(a.broken) > 0 {
+		return arentWhole(a.broken)
+	}
 	if len(a.unsaid) > 0 {
 		return "the audit log of the period doesn't say who made " + strings.Join(a.unsaid, ", ")
 	} else if a.before {
@@ -303,6 +319,11 @@ func (s *summary) findOwnApprovals(f *findings) {
 			}
 		}
 		needed := s.approversAt(last.Timestamp)
+		if len(own) > 0 && len(a.broken) > 0 {
+			f.doubt("Whether somebody approved their own change to production", fmt.Sprintf("%s in request %s for domain %s. %s", strings.Join(own, ", "),
+				nameIn(a.request.asked), a.request.asked.Domain, begin(arentWhole(a.broken))), "part 3", "part 7")
+			continue
+		}
 		if len(own) > 0 && len(others) == 0 && needed < 2 {
 			rule := "The application asked for 1 approval"
 			if needed == 0 {

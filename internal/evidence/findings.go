@@ -221,6 +221,15 @@ func (s *summary) find() *findings {
 		for _, p := range s.c.log.Verify().Problems {
 			f.add(finding{rank: logBroken, title: "The audit log is not intact", detail: p.Detail, look: []string{"part 7"}})
 		}
+		var broken []*audit.Record
+		for _, e := range s.history() {
+			if notWhole(&e) != "" {
+				broken = append(broken, &e)
+			}
+		}
+		if len(broken) > 0 {
+			f.doubt("What follows from events that aren't whole", begin(arentWhole(broken))+". What this summary says by them can be wrong, wherever it names them", "part 7")
+		}
 	}
 	s.findForeign(f)
 	s.findMemberships(f)
@@ -856,6 +865,9 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
+		if e.Unsure && (e.Action == gone || isEnd(e.Action)) {
+			continue // What was wrong may be so still.
+		}
 		if isEnd(e.Action) && mine {
 			// Another application with its name begins anew.
 			for key, now := range open {
@@ -1507,7 +1519,7 @@ func (s *summary) clusterDeletedBefore(missing *audit.Record) *audit.Record {
 			last = &records[i]
 		}
 	}
-	if last == nil || last.Action != "ClusterDeleted" {
+	if last == nil || last.Action != "ClusterDeleted" || last.Unsure {
 		return nil
 	}
 	return last
@@ -1793,7 +1805,7 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 func isSetup(events []audit.Record, end *audit.Record) bool {
 	created := false
 	for i := range events {
-		created = created || events[i].Action == "ClusterCreated"
+		created = created || events[i].Action == "ClusterCreated" && !events[i].Unsure
 		if events[i].Seq == end.Seq {
 			return created
 		}

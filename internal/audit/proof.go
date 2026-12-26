@@ -19,7 +19,6 @@ package audit
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"time"
 )
@@ -191,6 +190,11 @@ func (v *version) isReal() bool {
 	return !slices.ContainsFunc(v.lines, func(l *entry) bool { return !l.real })
 }
 
+// isUnsure says that no line of it shows who did what: each was changed, or another one has its number.
+func (v *version) isUnsure() bool {
+	return v.unsure || !slices.ContainsFunc(v.lines, func(l *entry) bool { return l.intact })
+}
+
 // versions puts an event together. Nearly always there is one version of it. If there are lines
 // that can't all belong to it, each has those that lead to one last line. The first version is the
 // one that most speaks for.
@@ -277,7 +281,7 @@ func (t *trail) version(at place, lines []*entry) *version {
 	total := max(1, lines[0].Parts)
 	switch {
 	case v.missing > 0:
-		v.doubt("%d of its %d lines aren't in the log as chorister wrote them, so nobody knows all that it says", min(v.missing, total), total)
+		v.doubt(notWhole(v.missing, total))
 	case v.unsure:
 		v.doubt("the log has other lines with the same number, and nothing here shows which ones chorister wrote")
 	}
@@ -285,11 +289,11 @@ func (t *trail) version(at place, lines []*entry) *version {
 }
 
 // doubt adds to the event why nothing may rely on what it says.
-func (v *version) doubt(format string, args ...any) {
+func (v *version) doubt(why string) {
 	if v.event.Details == nil {
 		v.event.Details = map[string]string{}
 	}
-	v.event.Details[DetailLinesMissing] = fmt.Sprintf(format, args...)
+	v.event.Details[DetailLinesMissing] = why
 }
 
 // records returns the events, oldest first: those of the period, or those from before it. One that
@@ -307,7 +311,7 @@ func (t *trail) records(trusted, inside bool) []Record {
 			if inside != slices.ContainsFunc(v.lines, func(l *entry) bool { return l.inside }) {
 				continue
 			}
-			records = append(records, Record{Event: v.event, Seq: at.seq, Logged: v.logged()})
+			records = append(records, Record{Event: v.event, Seq: at.seq, Logged: v.logged(), Unsure: v.isUnsure()})
 		}
 	}
 	slices.SortStableFunc(records, func(a, b Record) int {

@@ -142,7 +142,7 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(olga, changed, appShop, "spec", `{"owners":[ [cut, was 9000 bytes]`, "spec.domains[web]", webAlone, "changed", "domains[web]"),
 			logged(dana, changed, appShop, "spec", `{"owners":[ [cut, was 9000 bytes]`, "spec.domains[data]", `{"name [cut, was 9000 bytes]`, audit.DetailLinesMissing, "1 of its 3 lines"),
-		}, []string{"| by olga@example.com at 2025-03-03 12:00:00 (event 3) |", "Event 4 had no room for all that changed in application shop"}, nil},
+		}, []string{"| by olga@example.com at 2025-03-03 12:00:00 (event 3) |", "Event 4 (Application changed) about application shop: 1 of its 3 lines. Its links may have opened, closed or been approved then without being here."}, []string{"had no room"}},
 		"nobody knows who": {200, []audit.Event{
 			logged("unknown", actionApplicationCreated, appShop, actorUnknown, "the webhook was off", "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 		}, []string{"| by somebody whom chorister didn't see at 2025-03-01 12:00:00 or shortly before (event 1) |", "the webhooks were off"}, nil},

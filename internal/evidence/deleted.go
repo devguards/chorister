@@ -130,7 +130,7 @@ func (h homes) about(e *audit.Record, application string) bool {
 	if e.Namespace != now.namespace {
 		return false
 	}
-	now.over = now.over || isEnd(e.Action)
+	now.over = now.over || isEnd(e.Action) && !e.Unsure
 	return true
 }
 
@@ -142,7 +142,7 @@ func lives(events []audit.Record, application string) (all []*life) {
 		if e.Seq == 0 || !where.about(e, application) { // Anybody can have written one without a number.
 			continue
 		}
-		if len(all) == 0 || e.Action == actionApplicationCreated || all[len(all)-1].first.Namespace != e.Namespace {
+		if len(all) == 0 || e.Action == actionApplicationCreated && !e.Unsure || all[len(all)-1].first.Namespace != e.Namespace {
 			all = append(all, &life{first: e})
 		}
 		now := all[len(all)-1]

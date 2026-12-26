@@ -72,7 +72,7 @@ func (r *loggedRequest) check(e *audit.Record) approverCheck {
 	}
 	switch {
 	case editors == "" || strings.Contains(editors, " [cut, was ") || e.Details[audit.DetailLinesMissing] != "" || among(e.Actor) || opening.IsServiceAccount(e.Actor),
-		r.asked != nil && (r.asked.Details[choristerv1alpha1.EditorsDetail] == "" || approval.SamePerson(r.asked.Actor, e.Actor)):
+		r.asked != nil && (r.asked.Details[choristerv1alpha1.EditorsDetail] == "" || notWhole(r.asked) != "" || approval.SamePerson(r.asked.Actor, e.Actor)):
 		return approverNotChecked
 	case among(choristerv1alpha1.UnknownEditor):
 		return editorUnknown
