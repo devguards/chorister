@@ -926,7 +926,7 @@ With a domain argument, shows production resource health and all active sandboxe
 				return err
 			}
 			if waits := meta.FindStatusCondition(app.Status.Conditions, opening.Condition); waits != nil && waits.Status == metav1.ConditionFalse {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", waits.Message)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", safeText(waits.Message))
 			}
 			return nil
 		},
@@ -1150,15 +1150,15 @@ func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user st
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Application %q wants to open in production:\n", req.Spec.Application)
+	safeLine(&b, "Application %q wants to open in production:", req.Spec.Application)
 	for _, o := range req.Spec.Opens {
-		fmt.Fprintf(&b, "  %s\n", o.Text)
+		safeLine(&b, "  %s", o.Text)
 	}
 	if len(req.Status.WrittenBy) > 0 {
-		fmt.Fprintf(&b, "Changed since the last approval by: %s\n", strings.Join(req.Status.WrittenBy, ", "))
+		safeLine(&b, "Changed since the last approval by: %s", strings.Join(req.Status.WrittenBy, ", "))
 	}
 	if req.Status.Remarks != "" {
-		fmt.Fprintf(&b, "Note: %s\n", req.Status.Remarks)
+		safeLine(&b, "Note: %s", req.Status.Remarks)
 	}
 	if _, err := io.WriteString(cmd.OutOrStdout(), b.String()); err != nil {
 		return err
@@ -1175,54 +1175,54 @@ func decideOpening(cmd *cobra.Command, c client.Client, namespace, name, user st
 	if approve {
 		done = fmt.Sprintf("Approval recorded by %s (role: %s). It opens as soon as nothing more is missing: chorister requests --app %s", user, role, req.Spec.Application)
 	}
-	_, err := fmt.Fprintln(cmd.OutOrStdout(), done)
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), safeText(done))
 	return err
 }
 
 // printPromotionContent shows what a promotion request covers.
 func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionRequest) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:\n",
+	safeLine(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:",
 		pr.Spec.Sandbox, pr.Spec.Application, pr.Spec.Domain, pr.Spec.RequestedBy)
 	// First what production loses, because that follows from what is missing, which nobody sees in the sandbox.
 	for _, r := range pr.Status.Content.Removes {
-		fmt.Fprintf(&b, "  removes from production: %s, which the sandbox doesn't have\n", r)
+		safeLine(&b, "  removes from production: %s, which the sandbox doesn't have", r)
 	}
 	for _, r := range pr.Status.Content.Archives {
-		fmt.Fprintf(&b, "  archives in production: %s. The sandbox doesn't have it\n", r)
+		safeLine(&b, "  archives in production: %s. The sandbox doesn't have it", r)
 	}
 	for _, warning := range pr.Status.Content.Warnings {
-		fmt.Fprintf(&b, "  note: %s\n", warning)
+		safeLine(&b, "  note: %s", warning)
 	}
 	for _, r := range pr.Status.Content.StartsWith {
-		fmt.Fprintf(&b, "  old data: %s\n", r)
+		safeLine(&b, "  old data: %s", r)
 	}
 	for _, r := range pr.Status.Content.Leaves {
-		fmt.Fprintf(&b, "  doesn't use any more in production: %s\n", r)
+		safeLine(&b, "  doesn't use any more in production: %s", r)
 	}
 	for _, way := range pr.Status.Content.Ways {
-		fmt.Fprintf(&b, "  %s\n", way)
+		safeLine(&b, "  %s", way)
 	}
 	for i := range pr.Status.Content.Changes {
 		change := &pr.Status.Content.Changes[i]
-		fmt.Fprintf(&b, "  %s\n", change.What())
+		safeLine(&b, "  %s", change.What())
 		for _, line := range change.Lines() {
-			fmt.Fprintf(&b, "    %s\n", line)
+			safeLine(&b, "    %s", line)
 		}
 		if change.NotShown > 0 {
-			fmt.Fprintf(&b, "    and %d more fields, for which the request has no room: compare the sandbox with production\n",
+			safeLine(&b, "    and %d more fields, for which the request has no room: compare the sandbox with production",
 				change.NotShown)
 		}
 	}
 	if len(pr.Status.Content.Resources) == 0 {
 		b.WriteString("  nothing: the sandbox is empty\n")
 	} else if same := pr.Status.Content.Unchanged(); same > 0 {
-		fmt.Fprintf(&b, "  components that stay as they are in production: %d\n", same)
+		safeLine(&b, "  components that stay as they are in production: %d", same)
 	}
 	for _, r := range pr.Status.Content.Archived {
-		fmt.Fprintf(&b, "  archived in production before: %s\n", r)
+		safeLine(&b, "  archived in production before: %s", r)
 	}
-	fmt.Fprintf(&b, "Content hash: %s\n", pr.Status.Content.Hash)
+	safeLine(&b, "Content hash: %s", pr.Status.Content.Hash)
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -2291,7 +2291,7 @@ never Pass.`,
 			td := report.ComplianceCheckTableReport(result)
 			format := getOutputFormat(cmd)
 			if format == "table" {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n", result.Note)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n", safeText(result.Note))
 			}
 			return renderOutput(cmd.OutOrStdout(), format, result, &td)
 		},
@@ -3924,7 +3924,7 @@ A sandbox and a promotion are found by their name. How a promotion is and why co
 			}
 			// Below the object, and not part of it for a program that reads the output.
 			if pr, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
-				_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Promotion %s: %s\n", name, query.PromotionState(pr))
+				_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Promotion %s: %s\n", name, safeText(query.PromotionState(pr)))
 			}
 			return err
 		},

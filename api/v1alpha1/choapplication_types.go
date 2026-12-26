@@ -45,6 +45,9 @@ type ChoApplicationSpec struct {
 	Links []LinkSpec `json:"links,omitempty"`
 }
 
+// The names in a spec have a pattern, because people approve what they read: a line break or a control
+// code of the terminal in one could hide the name beside it.
+
 // ApplicationPolicy defines compliance, HA, promotion, quota, and network policy.
 type ApplicationPolicy struct {
 	// compliance is the compliance profile for this application.
@@ -109,6 +112,7 @@ type PromotionPolicy struct {
 
 	// allowedRoles lists roles that can approve promotions.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][-_.:A-Za-z0-9]*$`
 	AllowedRoles []string `json:"allowedRoles"`
 
 	// requireSecurityScan gates promotion on image scan results.
@@ -193,7 +197,9 @@ type IngressPolicy struct {
 
 // IdPReference is a reference to an OIDC identity provider.
 type IdPReference struct {
-	Issuer  string `json:"issuer"`
+	// +kubebuilder:validation:Pattern=`^https?://[!-~]+$`
+	Issuer string `json:"issuer"`
+	// +kubebuilder:validation:Pattern=`^(https?://[!-~]+)?$`
 	JWKSUri string `json:"jwksUri"`
 }
 
@@ -263,13 +269,16 @@ type DomainSandboxPolicy struct {
 
 // ConsumeRef declares a dependency on another domain's service.
 type ConsumeRef struct {
-	Domain   string   `json:"domain"`
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
+	Domain string `json:"domain"`
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Services []string `json:"services"`
 	Port     int      `json:"port"`
 
 	// computes are the names of the ChoComputes of this domain that need it. The way is closed for
 	// everything else in the domain. Without names, everything in the domain gets in.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	// +listType=set
 	// +optional
 	Computes []string `json:"computes,omitempty"`
@@ -278,6 +287,7 @@ type ConsumeRef struct {
 // SupplySpec declares what a domain exposes.
 type SupplySpec struct {
 	// services are the names of what others may use: a ChoCompute, ChoDatabase, ChoCache or ChoQueue.
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Services []string `json:"services"`
 
 	// port is the port of the services that are a ChoCompute. The others always have their own,
@@ -307,7 +317,7 @@ const (
 // SuppliedDatabase says what the login of each consumer may do in a database. The supplier decides that.
 type SuppliedDatabase struct {
 	// name is that of the ChoDatabase. It has to be in services too.
-	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Name string `json:"name"`
 
 	// access is read, or write: then consumers can also add, change and delete rows, but
@@ -321,27 +331,32 @@ type SuppliedDatabase struct {
 // SupplyConsumer names a domain of another application.
 type SupplyConsumer struct {
 	// application is the name of a ChoApplication in the same namespace.
-	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Application string `json:"application"`
 
 	// domain is the domain of that application the traffic comes from.
-	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
 	Domain string `json:"domain"`
 }
 
 // LinkSpec asks for access to the services another application supplies. The
 // target is looked up in the namespace of this application.
 type LinkSpec struct {
-	Name         string `json:"name"`
-	Target       string `json:"target"`
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][-_.:A-Za-z0-9]*$`
+	Name string `json:"name"`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	Target string `json:"target"`
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
 	TargetDomain string `json:"targetDomain"`
 	Port         int    `json:"port"`
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Pattern=`^[a-z][a-z0-9-]*$`
 	Consumers []string `json:"consumers"`
 	// computes are the names of the ChoComputes of the consumer that need the link. It is closed for
 	// everything else in that domain. Without names, everything in the consumers gets in. A link
 	// with names has one consumer.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	// +listType=set
 	// +optional
 	Computes []string `json:"computes,omitempty"`

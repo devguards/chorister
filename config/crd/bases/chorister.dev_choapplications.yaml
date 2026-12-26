@@ -68,16 +68,19 @@ spec:
                               computes are the names of the ChoComputes of this domain that need it. The way is closed for
                               everything else in the domain. Without names, everything in the domain gets in.
                             items:
+                              pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                               type: string
                             minItems: 1
                             type: array
                             x-kubernetes-list-type: set
                           domain:
+                            pattern: ^[a-z][a-z0-9-]*$
                             type: string
                           port:
                             type: integer
                           services:
                             items:
+                              pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                               type: string
                             type: array
                         required:
@@ -140,12 +143,12 @@ spec:
                               application:
                                 description: application is the name of a ChoApplication
                                   in the same namespace.
-                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                                 type: string
                               domain:
                                 description: domain is the domain of that application
                                   the traffic comes from.
-                                minLength: 1
+                                pattern: ^[a-z][a-z0-9-]*$
                                 type: string
                             required:
                             - application
@@ -173,7 +176,7 @@ spec:
                               name:
                                 description: name is that of the ChoDatabase. It has
                                   to be in services too.
-                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                                 type: string
                             required:
                             - name
@@ -191,6 +194,7 @@ spec:
                           description: 'services are the names of what others may
                             use: a ChoCompute, ChoDatabase, ChoCache or ChoQueue.'
                           items:
+                            pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                             type: string
                           type: array
                       required:
@@ -235,16 +239,19 @@ spec:
                         everything else in that domain. Without names, everything in the consumers gets in. A link
                         with names has one consumer.
                       items:
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                         type: string
                       minItems: 1
                       type: array
                       x-kubernetes-list-type: set
                     consumers:
                       items:
+                        pattern: ^[a-z][a-z0-9-]*$
                         type: string
                       minItems: 1
                       type: array
                     name:
+                      pattern: ^[A-Za-z0-9][-_.:A-Za-z0-9]*$
                       type: string
                     port:
                       type: integer
@@ -258,8 +265,10 @@ spec:
                       - requestsPerMinute
                       type: object
                     target:
+                      pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                       type: string
                     targetDomain:
+                      pattern: ^[a-z][a-z0-9-]*$
                       type: string
                   required:
                   - consumers
@@ -384,8 +393,10 @@ spec:
                                 identity provider.
                               properties:
                                 issuer:
+                                  pattern: ^https?://[!-~]+$
                                   type: string
                                 jwksUri:
+                                  pattern: ^(https?://[!-~]+)?$
                                   type: string
                               required:
                               - issuer
@@ -400,6 +411,7 @@ spec:
                       allowedRoles:
                         description: allowedRoles lists roles that can approve promotions.
                         items:
+                          pattern: ^[A-Za-z0-9][-_.:A-Za-z0-9]*$
                           type: string
                         minItems: 1
                         type: array

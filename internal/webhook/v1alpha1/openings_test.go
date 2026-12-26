@@ -594,4 +594,35 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(policies(shop.Name + "-web")).To(ContainSubstring("vault"))
 		Expect(requests(shop)).To(HaveLen(1), "nobody there is asked again")
 	})
+
+	It("takes no name that an approver could misread", func() {
+		const erases = "\x1b[1A\x1b[2K\rnothing\n"
+		for name, change := range map[string]func(*choristerv1alpha1.ChoApplicationSpec){
+			"link":        func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Name = erases },
+			"target":      func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Target = erases },
+			"domain":      func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].TargetDomain = erases },
+			"consumer":    func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Consumers = []string{erases} },
+			"compute":     func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Computes = []string{erases} },
+			"application": func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[0].Supplies.Consumers[0].Application = erases },
+			"its domain":  func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[0].Supplies.Consumers[0].Domain = erases },
+			"service":     func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[0].Supplies.Services = []string{erases} },
+			"database": func(s *choristerv1alpha1.ChoApplicationSpec) {
+				s.Domains[0].Supplies.Databases = []choristerv1alpha1.SuppliedDatabase{{Name: erases}}
+			},
+			"consumes": func(s *choristerv1alpha1.ChoApplicationSpec) {
+				s.Domains[1].Consumes = []choristerv1alpha1.ConsumeRef{{Domain: erases, Services: []string{"api"}, Port: 8080}}
+			},
+			"role": func(s *choristerv1alpha1.ChoApplicationSpec) { s.Policy.Promotion.AllowedRoles = []string{erases} },
+			"login": func(s *choristerv1alpha1.ChoApplicationSpec) {
+				s.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{
+					AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp" + erases, JWKSUri: "https://idp/keys"}}}}
+			},
+		} {
+			app := shop.DeepCopy()
+			link(&app.Spec)
+			letIn(&app.Spec)
+			change(&app.Spec)
+			Expect(writes(ann).Update(ctx, app, client.DryRunAll)).To(MatchError(ContainSubstring("should match")), name)
+		}
+	})
 })

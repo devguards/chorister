@@ -156,6 +156,11 @@ func renderStatusSummary(w io.Writer, ss *report.StatusSummary) {
 // safeText is report.SafeText.
 func safeText(s string) string { return report.SafeText(s) }
 
+// safeLine writes one line, whatever others put into args.
+func safeLine(b *strings.Builder, format string, args ...any) {
+	b.WriteString(safeText(fmt.Sprintf(format, args...)) + "\n")
+}
+
 // progress returns a function that tells whoever waits how far a command has come. It writes
 // to stderr, so that the output can still be read by a program.
 func progress(cmd *cobra.Command) func(string) {

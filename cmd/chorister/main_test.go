@@ -1711,6 +1711,53 @@ func TestCLI_Approve_ShowsWhatIsApprovedFirst(t *testing.T) {
 	}
 }
 
+// What an approver reads comes from the author of the change, who could erase a line with the
+// control codes of the terminal, or add one.
+func TestApprover_ReadsEveryLine(t *testing.T) {
+	const erases = "\x1b[1A\x1b[2K\r  nothing\n  harmless"
+	scheme := testScheme()
+	app := &choristerv1alpha1.ChoApplication{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default"},
+		Spec:       choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}}},
+	}
+	app.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"domain-admin"}}
+	member := &choristerv1alpha1.ChoDomainMembership{
+		ObjectMeta: metav1.ObjectMeta{Name: "ben", Namespace: "default"},
+		Spec: choristerv1alpha1.ChoDomainMembershipSpec{
+			Application: "shop", Domain: "web", Identity: "ben", Role: "domain-admin"},
+		Status: choristerv1alpha1.ChoDomainMembershipStatus{
+			Phase: "Active", Audited: &choristerv1alpha1.AuditedState{Facts: []string{"state=Active"}}},
+	}
+	req := &choristerv1alpha1.ChoOpeningRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "default"},
+		Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "shop", Opens: []choristerv1alpha1.Opening{
+			{Domain: "web", Text: "web may reach bank/vault"}, {Domain: "web", Text: erases}}},
+		Status: choristerv1alpha1.ChoOpeningRequestStatus{WrittenBy: []string{erases}, Remarks: erases},
+	}
+	pr := &choristerv1alpha1.ChoPromotionRequest{Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: erases}}
+	pr.Status.Content = &choristerv1alpha1.PromotionContent{
+		Removes:  []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: erases}},
+		Warnings: []string{erases}, Ways: []string{erases}, Hash: erases,
+	}
+
+	cmd, opening, promotion := newApproveCmd(), &bytes.Buffer{}, &bytes.Buffer{}
+	cmd.SetOut(opening)
+	cmd.SetContext(t.Context())
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(req).WithObjects(app, member, req).Build()
+	err := decideOpening(cmd, c, "default", "r", "ben", true)
+	if err == nil || !strings.Contains(err.Error(), "--confirm") {
+		t.Fatal(err)
+	}
+	if err := printPromotionContent(promotion, pr); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[*bytes.Buffer]int{opening: 5, promotion: 6} { // Lines, one for each text.
+		if text := name.String(); strings.ContainsAny(text, "\x1b\r") || strings.Count(text, "\n") != want {
+			t.Errorf("want %d whole lines: %q", want, text)
+		}
+	}
+}
+
 func TestCLI_Approve_RejectsWithoutMembership(t *testing.T) {
 	s := testScheme()
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
