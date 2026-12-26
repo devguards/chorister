@@ -160,8 +160,12 @@ means:
   that something opens for, by the rules that were in force before. Closing needs nobody. What was taken back has to be approved again.
   A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status, or a change
   while the webhooks were off, closes all ways of the application (`InForceRefused` in the audit log). Then the strictest rules hold until
-  2 people with the role org-admin approve easier ones. Tested with the real webhooks and controllers against an API server, **not yet on a
-  cluster with real traffic**. How to use it, and what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md).
+  2 people with the role org-admin approve easier ones; that part was tested against an API server only. The rest was tried on a cluster
+  (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
+  seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
+  open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link
+  closed until somebody approved it. The author, a member, and an account made an approver after the change were refused. How to use it, and
+  what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md).
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both. That and

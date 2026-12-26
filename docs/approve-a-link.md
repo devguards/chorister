@@ -62,7 +62,7 @@ Error: nothing is approved yet. If this is what should open, run it again with -
 Approval recorded by olga@example.com (role: org-admin). It opens as soon as nothing more is missing: chorister requests --app shop
 ```
 
-Or Olga runs `chorister reject shop-opens-68c6550855`, and it stays closed. chorister asks again when somebody changes the application. To ask for the same once more, delete the request: `kubectl delete choopeningrequest shop-opens-68c6550855 -n cho-system`.
+Or Olga runs `chorister reject shop-opens-68c6550855`, and it stays closed. chorister asks again when somebody changes the application. To ask for the same once more, an administrator deletes the request (a membership gives no right to that): `kubectl delete choopeningrequest shop-opens-68c6550855 -n cho-system`.
 
 **5. See whether it is open.** `chorister admin access --app shop` has a line for each way that is approved, and says whether it is open.
 
