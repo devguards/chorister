@@ -26,8 +26,8 @@ import re, sys
 path, keep, image = sys.argv[1:]
 section = open(path).read().split("\n## Quick start\n")[1].split("\n## ")[0]
 blocks = re.findall(r"^```bash\n(.*?)^```$", section, re.S | re.M)[1:]
-if len(blocks) != 7:
-    sys.exit(f"README.md has {len(blocks)} blocks after the build, not 7: is this script still right?")
+if len(blocks) != 9:
+    sys.exit(f"README.md has {len(blocks)} blocks after the build, not 9: is this script still right?")
 if keep == "1":
     blocks.pop()
 print("\n".join(blocks).replace("chorister:dev", image))

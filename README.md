@@ -159,7 +159,7 @@ export PATH=$PWD/bin:$PATH
 chorister setup --image chorister:dev
 ```
 
-**Two people.** Whoever asks for a promotion can't approve it, so you need two. Usually they come from your identity provider; here each gets a certificate:
+**Two people.** Whoever asks for a promotion or opens a link can't approve it, so you need two. Usually they come from your identity provider; here each gets a certificate:
 
 ```bash
 for person in dana olga; do
@@ -181,10 +181,10 @@ EOF
 done
 ```
 
-**An application** with one domain and a sandbox for Dana, who develops. Olga approves:
+**An application** with two domains and a sandbox for Dana, who develops. Olga approves:
 
 ```bash
-chorister admin app create shop --owners platform@example.com --domains pay
+chorister admin app create shop --owners platform@example.com --domains pay,web
 chorister admin member add --app shop --domain pay --identity dana@example.com --role developer
 chorister admin member add --app shop --domain pay --identity olga@example.com --role org-admin
 chorister sandbox create --app shop --domain pay --name dana --owner dana@example.com
@@ -221,6 +221,26 @@ chorister --kubeconfig olga.kubeconfig wait --for Completed --type promotion --n
 kubectl get pods -n shop-pay
 ```
 
+**A link.** So far nothing else reaches `api`. You let the domain `web` use it. `kubectl` prints `waits for approval`, because this is production:
+
+```bash
+kubectl patch choapplication shop -n cho-system --type=merge -p '{"spec": {"domains": [
+  {"name": "pay", "sensitivity": "internal", "supplies": {"services": ["api"], "port": 8080}},
+  {"name": "web", "sensitivity": "internal", "consumes": [{"domain": "pay", "services": ["api"], "port": 8080}]}]}}'
+kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved=False --timeout=1m
+```
+
+**Olga** approves that too. The first `approve` only shows what opens and ends with an error, because nothing is approved yet. After the second one the link opens, and the last command has a line for it with `declared-and-open`. If it says `unknown`, Cilium started less than five minutes ago: try again. [docs/approve-a-link.md](docs/approve-a-link.md) has the details.
+
+```bash
+link=$(kubectl get choopeningrequests -n cho-system -o jsonpath='{.items[0].metadata.name}')
+chorister --kubeconfig olga.kubeconfig approve $link || true
+chorister --kubeconfig olga.kubeconfig approve $link --confirm
+kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved --timeout=1m
+sleep 10    # until the network rules are there
+chorister admin access --app shop
+```
+
 **The evidence**: that nobody changed the audit log, and what was checked in the cluster:
 
 ```bash
@@ -231,12 +251,12 @@ kill $!
 chorister admin compliance report --app shop
 ```
 
-**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. If it has a database in production, chorister first makes a last backup of that, which takes about half a minute for a small one. Without a bucket for backups an administrator has to give up the data first: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log. Evidence about the application can still be collected from it, see [An application that was deleted](docs/evidence.md#an-application-that-was-deleted):
+**Take it away again.** Deleting an application takes its sandboxes, memberships and requests along, also with `kubectl delete`. `--dry-run` lists them first. If it has a database in production, chorister first makes a last backup of that, which takes about half a minute for a small one. Without a bucket for backups an administrator has to give up the data first: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log. Evidence about the application can still be collected from it, see [An application that was deleted](docs/evidence.md#an-application-that-was-deleted):
 
 ```bash
 chorister admin app delete shop --confirm
 kubectl wait --for=delete choapplication/shop -n cho-system --timeout=2m
-kubectl wait --for=delete namespace/shop-pay namespace/shop-pay-sandbox-dana --timeout=2m
+kubectl wait --for=delete namespace/shop-pay namespace/shop-web namespace/shop-pay-sandbox-dana --timeout=2m
 chorister uninstall --confirm
 ```
 

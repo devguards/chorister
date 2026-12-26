@@ -1,3 +1,5 @@
+# An application with two domains, where web may reach the program api of pay. In production that opens only after
+# somebody other than the one who applies this has approved it: docs/approve-a-link.md
 apiVersion: chorister.dev/v1alpha1
 kind: ChoApplication
 metadata:
@@ -5,5 +7,17 @@ metadata:
     app.kubernetes.io/name: chorister
     app.kubernetes.io/managed-by: kustomize
   name: choapplication-sample
+  namespace: cho-system
 spec:
-  # TODO(user): Add fields here
+  owners: [platform@example.com]
+  policy:
+    compliance: essential
+    promotion:
+      requiredApprovers: 1
+      allowedRoles: [org-admin]
+  domains:
+  - name: pay
+    supplies: {services: [api], port: 8080}
+  - name: web
+    consumes:
+    - {domain: pay, services: [api], port: 8080}
