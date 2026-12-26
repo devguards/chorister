@@ -747,8 +747,9 @@ means:
   - `status.editors` has a seal, together with the record of what is in the sandbox. If somebody takes their name out while the webhooks are off, or
     puts an older status back, chorister adds `unknown`, so approvals get that remark until the next promotion is completed, and the log gets
     `SandboxEditorsRefused`, which part 1 of the evidence shows. A ChoNetwork whose finalizer somebody took away counts as that, too. One that was deleted just before a
-    request for a promotion doesn't any more (seen on a cluster: 3 of 120; mended and tested with an API server, not on a cluster yet). Nor does
-    a sandbox that somebody deletes and makes again under the same name at once: it waits until the earlier namespace is gone, and its condition Ready says so (tested the same way). It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
+    request for a promotion doesn't any more: before, 3 of 120 on a cluster, now none of 160 with a request every half second, while one whose finalizer an administrator took away still does.
+    Nor does a sandbox that somebody deletes and makes again under the same name at once: it waits until the earlier namespace is gone, and its condition Ready says so (tested with an
+    API server, not on a cluster yet). It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
     If somebody changes or deletes a component while the webhooks are off and writes that somebody else did, that is `unknown` too: such a note has no seal.
     Tried on a cluster on 2026-12-26 with an edit and a deletion: the log has `unknown` for both and the invented name as `claimed`, the approval got its remark, and part 1 of the
     evidence says that nobody can tell whether somebody approved their own change.
@@ -974,8 +975,8 @@ means:
   it goes. A dry run and a refused creation leave nothing. What is made while the webhooks are off, and deleted before the
   controller sees it, leaves nothing either. Tried on a cluster on 2026-12-26: 80 ChoNetworks and 20 each of memberships, requests and sandboxes, made and
   deleted at once, and the same during an update. Each creation and each deletion was in the log once and nothing was left over. Then the log named `unknown` for a membership or a
-  sandbox beside who really made it, if it couldn't take the first event or chorister ended right after that. That is mended, and tested for every kind with a log that
-  misses one event and another chorister that goes on, not on a cluster yet. The log takes such a burst one event after the other, two to four a second
+  sandbox beside who really made it, if it couldn't take the first event or chorister ended right after that. That is mended, and tried on the cluster the same way: 120 such objects while Loki
+  started again and 80 while the chorister at work was killed, each with its real name and with nobody else. The log takes such a burst one event after the other, two to four a second
   on a busy machine, and a request for a promotion made meanwhile waits for it: a minute and a half to almost three minutes.
 - **What people do in a sandbox**: making, editing or deleting a ChoDatabase, ChoCompute, ChoQueue,
   ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the

@@ -80,6 +80,10 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
+- [ ] **A sandbox that somebody deletes and makes again under the same name at once is taken for forged** (seen, 3 of 3). The new one begins in the namespace that is still
+      going, so the log has `SandboxEditorsRefused` by `unknown`, "this did not come from chorister", although nobody did anything wrong.
+- [ ] **While the audit log is away, many short-lived ChoNetworks make one `AccessDifferenceFound`** (seen once): declared but closed, which is true, but "since" is from
+      before those ChoNetworks were made. It takes up the time of earlier ones between the same places.
 - [ ] **After an update, a failed request says that somebody forged it** (seen). `RequesterUnknown` reads "this did not come from chorister", also if only the version before had no seal there yet.
 
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
