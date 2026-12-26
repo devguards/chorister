@@ -1108,6 +1108,31 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(about()).To(Equal([]string{"ProductionDatabaseLost was deleted, and another one has its name"}))
 
+		By("and that one isn't told of once more when chorister deletes what came in its place, as approved")
+		replaces := func(annotation string) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "main"}, inProduction)).To(Succeed())
+			inProduction.Annotations = map[string]string{givesUpAnnotation: annotation}
+			Expect(k8sClient.Update(ctx, inProduction)).To(Succeed())
+		}
+		replaces("pr c1 two-again " + lostMark + " " + deletesMark + sgClusterGVK.Kind + "/api-main,PersistentVolumeClaim/data-0")
+		delete(clusters, key)
+		reconcileApp()
+		Expect(about()).To(BeEmpty())
+		Expect(condition().Message).To(ContainSubstring("SGCluster " + production + "/api-main, with the data of ChoDatabase " + production + "/main, was deleted"))
+
+		By("but it is if somebody else deleted that one before chorister began")
+		clusters[key] = "two again"
+		reconcileApp()
+		Expect(about()).To(BeEmpty())
+		replaces("pr c1 two-again " + lostMark + " " + deletesMark + "PersistentVolumeClaim/data-0")
+		delete(clusters, key)
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionDatabaseLost was deleted"}))
+		clusters[key] = "two again"
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionDatabaseLost was deleted, and another one has its name"}))
+
 		By("the database too, past the rules, and its claim is still there")
 		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
 		DeferCleanup(func() { letGo(disk()) })

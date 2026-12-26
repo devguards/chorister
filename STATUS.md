@@ -416,7 +416,8 @@ means:
   doesn't answer, the claim goes all the same, and the event says "unknown". Who took away the volume behind a claim, an SGCluster or a whole
   namespace is never known. Tried on a cluster, with queues and caches.
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If a claim with the data is still
-  there when something is found missing, the event names it as `dataStillOn`.
+  there when something is found missing, the event names it as `dataStillOn`. If chorister then replaces the database as approved, what it deletes
+  itself makes no event of these. Deleted by somebody else, it does. chorister notes on the ChoDatabase what it found there when it began.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
   Not so for a database with `ha` that lost the claim of one of its instances: the other one has all the data (tried).
   Nor for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and

@@ -494,7 +494,14 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		return nil
 	}
 	if !isReplaced(db) {
-		if err := note(cmp.Or(begun, lostMark)); err != nil {
+		var deletes []string
+		if !begins {
+			deletes = append(deletes, sgClusterGVK.Kind+"/"+name.Name)
+		}
+		for i := range claims {
+			deletes = append(deletes, kindClaim+"/"+claims[i].Name)
+		}
+		if err := note(cmp.Or(begun, lostMark) + " " + deletesMark + strings.Join(deletes, ",")); err != nil {
 			return err
 		}
 	}

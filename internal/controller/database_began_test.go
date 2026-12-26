@@ -230,6 +230,12 @@ var _ = Describe("A database that never began with its backup", func() {
 		name, _, _ := unstructured.NestedString(cluster.(*unstructured.Unstructured).Object, "spec", "initialData", "restore", "fromBackup", "name")
 		return string(cluster.GetUID()), name
 	}
+	refresh := func(c client.Client) {
+		GinkgoHelper()
+		db := &choristerv1alpha1.ChoDatabase{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), db)).To(Succeed())
+		w.db = db
+	}
 	BeforeEach(func() { log = audit.NewMemoryLogger() })
 
 	DescribeTable("gives its place to an approved promotion", func(from string, says, name string, details map[string]string) {
@@ -251,6 +257,10 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(round(c)).To(MatchError(ContainSubstring("as soon as what is left of it is deleted")))
 		uid, _ := begins(c)
 		Expect(uid).To(BeEmpty())
+		refresh(c)
+		Expect(deletesItself(w.db, "SGCluster/bank-pay/pay-main")).To(BeTrue())
+		Expect(deletesItself(w.db, "PersistentVolumeClaim/bank-pay/data-0")).To(BeTrue())
+		Expect(deletesItself(w.db, "PersistentVolumeClaim/bank-pay/data-1")).To(BeFalse())
 		Expect(claims(c)).To(ConsistOf("data-0"), "its StatefulSet would make a new one")
 		Expect(c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}})).To(Succeed())
 		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
@@ -474,12 +484,6 @@ var _ = Describe("A database that never began with its backup", func() {
 	}
 	beWaiting := func(why string) types.GomegaMatcher {
 		return And(WithTransform(func(err error) bool { why := (*notAsRead)(nil); return errors.As(err, &why) && why.waits }, BeTrue()), MatchError(ContainSubstring(why)))
-	}
-	refresh := func(c client.Client) {
-		GinkgoHelper()
-		db := &choristerv1alpha1.ChoDatabase{}
-		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), db)).To(Succeed())
-		w.db = db
 	}
 	const replaced = "ChoDatabase main in production is being replaced: it was approved in request pay-1 that it begins again with the backup " + unbornFrom
 
@@ -1092,6 +1096,9 @@ var _ = Describe("A database that never began with its backup", func() {
 			return c.Delete(ctx, o, opts...)
 		}})
 		Expect(round(one)).To(MatchError(ContainSubstring("stopped here")))
+		refresh(c)
+		Expect(deletesItself(w.db, "SGCluster/bank-pay/pay-main")).To(BeFalse(), "somebody else did")
+		Expect(deletesItself(w.db, "PersistentVolumeClaim/bank-pay/data-0")).To(BeTrue())
 		stops = false
 		for range 3 {
 			_ = round(one)

@@ -144,7 +144,7 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 			if err != nil {
 				return err
 			}
-			_, reported := app.Status.Missing[key]
+			said, reported := app.Status.Missing[key]
 			if was.UID == "" || reported && component.Request != was.Request {
 				// Seen for the first time, or a promotion has put the component there again since.
 				if now != nil {
@@ -176,6 +176,9 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 					one.component.Request = was.Request
 				} else if !reported {
 					was.Request = component.Request
+				}
+				if one.state == volumeDeleted && said == missingReplaced && deletesItself(obj, key) {
+					one.state = said // What came in its place is what goes now. It is on record as lost already.
 				}
 				one.domain = domain
 				l.losses[key] = *one

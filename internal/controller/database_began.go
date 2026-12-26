@@ -65,6 +65,16 @@ const lostMark = "data-lost"
 // toldMark is there once the audit log has it that the database begins again. Nothing is deleted before.
 const toldMark = "told"
 
+// deletesMark begins what chorister found of the database when it began to delete, as "Kind/name" with commas in between. What isn't in there somebody
+// else had deleted before.
+const deletesMark = "deletes="
+
+// deletesItself tells whether chorister deletes the object with this key of status.volumes, or did, because it replaces obj as approved.
+func deletesItself(obj client.Object, key string) bool {
+	kind, name, _ := strings.Cut(key, "/")
+	return obj != nil && slices.Contains(strings.Split(markOf(obj, deletesMark), ","), kind+strings.TrimPrefix(name, obj.GetNamespace()))
+}
+
 // beginsMark begins what is in givesUpAnnotation of how the approvers read that the database begins again, as howBegins says it.
 const (
 	beginsMark  = "begins="
