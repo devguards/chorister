@@ -479,12 +479,14 @@ means:
     A file that is missing in between usually never comes: when the primary's machine is lost while the bucket is away, the other instance goes on
     with all rows, but counts the files of before as sent (tried). A restore then ends before the first of them without saying so: in a trial, where one file was taken out of the bucket by hand,
     1207 confirmed rows of three minutes were missing. So if a file is still missing a minute after chorister found that, `ChangesSaved` is `False` with the reason
-    `FileMissing`, and chorister starts a backup, at most one an hour (in tests only, not on a cluster yet).
+    `FileMissing`, and chorister starts a backup, at most one an hour. Tried with a machine that was lost while the bucket was away: about two minutes after it was back
+    chorister found the file missing, a minute later the backup began, and after another one `ChangesSaved` was `True` again.
   - **Room on the volume:** with the bucket there, PostgreSQL keeps up to 1.5 GB of files that are sent (`wal_keep_size`) and usually up to 2 GB for its next
     checkpoint (`max_wal_size`), which fits the smallest volume of 10 GiB (by the settings, not measured to the end). While the bucket is away it keeps all of
     them, and each takes 16 MB: at one a minute that volume would be full after about nine hours. Tried with a volume of 2 GB: PostgreSQL stopped, and did
     not start again when the bucket was back and all files but one were sent, only with more room. No confirmed row was lost. So once the files of a file a
-    minute would have taken a tenth of the volume (an hour with 10 GiB), chorister sets `archive_timeout` to an hour until files arrive again (in tests only).
+    minute would have taken a tenth of the volume (an hour with 10 GiB), chorister sets `archive_timeout` to an hour until files arrive again. Tried
+    with four minutes in place of that hour: PostgreSQL took it without starting again, and `AsWritten` stayed `True`.
     It does so too if only chorister can't read the bucket. A database that writes much fills its volume anyway. `ChangesSaved` says that a full one stops it.
   - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
     reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
