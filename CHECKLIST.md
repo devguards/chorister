@@ -11,10 +11,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Decided, being built
 
-- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet:
-      promotions where the requester or an author of the sandbox tries to approve, names that exist already in another namespace, the examples
-      in `config/samples` on a cluster, an update to a chorister whose seals have a second version, and the first block of the quick start,
-      which builds the image with the Dockerfile.
+- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet: the first block of the quick start,
+      which builds the image with the Dockerfile, and an update to a chorister whose seals have a new part, not only a second version.
 - [ ] **`test/e2e/network_test.go` can't pass.** Its tests start pods in production by hand and run commands in them, and chorister's admission
       policies refuse both. They have to do as `into_production` in `test/scenarios/lib/chorister.sh`. One of them also wants a ChoNetwork in a
       namespace before chorister has made it.
@@ -62,9 +60,11 @@ Here is only what somebody would notice, the most important first. Finished line
       - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
       - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
-- [ ] **Going back to an older version of chorister closes ways, and blames somebody** (seen in a test). A newer version checks what an older
-      one sealed, but not the other way round. So after a version that added something to a seal, an older one finds no good seal on
-      what the new one sealed. The same goes for an application that somebody saves in the seconds of an update in which the old controller
+- [ ] **Going back to an older version of chorister closes ways, and the log says that something didn't come from chorister** (seen on a cluster).
+      A newer version checks what an older one sealed, but not the other way round. So after a version that added something to a seal, an
+      older one finds no good seal on what the new one sealed. The link closed within seconds, the strictest rules held, and everybody whose
+      membership has no end lost their access. The log had `InForceRefused`, `ApplicationRecordRefused` and `CiliumSettingsRefused` by `unknown`, and
+      named no person. The same goes for an application that somebody saves in the seconds of an update in which the old controller
       still decides. Idea: a seal that names a later version closes, but isn't refused for good, and the log says that a later version may have made it.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.

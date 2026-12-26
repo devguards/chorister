@@ -178,8 +178,9 @@ means:
   2 people with the role org-admin approve easier ones. An approval or a rejection without a good seal is taken out of a
   request that waits, and the audit log names whose name was used (`OpeningApprovalIgnored`, `OpeningRejectionIgnored`), so that person can still decide. Each seal says by which version of its rule it was made, so an
   update of chorister that adds something to a seal closes nothing: what an older version sealed stays good, though not for
-  something that has a part which that version knew nothing of. Going back to an older version is not covered. This about updates
-  was tried in tests only, the rest on a cluster
+  something that has a part which that version knew nothing of. An update to a build whose seals had a second version, with the same parts, ran
+  on a cluster: a program asked over an approved link once a second and got every answer, and the log blamed nobody. Going back to an older version is
+  not covered: seconds later the link was closed, and the strictest rules held. The rest was tried on a cluster too
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link
@@ -191,7 +192,8 @@ means:
   declare exactly what they did before (the fourth wasn't compared). The login to a database of another domain ended 35 to 60 seconds after its way
   closed and worked again 20 to 65 seconds after the approval, while the login of the database's owner went on. An application made again under the
   name of a deleted one, and one that wasn't there yet at the approval, waited for a new approval, not by whoever made it. 1000 approvers were
-  asked for and taken back by one. A service account applied an application with its memberships, and a person approved it.
+  asked for and taken back by one. Of promotions, with certificates: whoever asked, whoever changed the sandbox while a friend asked, a service account, and somebody
+  whom the requester made an approver afterwards were refused, and a third person's approval counted. A service account applied an application with its memberships, and a person approved it.
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both. That and
