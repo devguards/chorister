@@ -30,6 +30,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"github.com/chorister-dev/chorister/internal/redact"
 )
@@ -99,7 +100,11 @@ func workloadProblem(ctx context.Context, c client.Client, key client.ObjectKey,
 	default:
 		return "", fmt.Errorf("can't tell whether %T runs", workload)
 	}
-	return podProblem(ctx, c, key.Namespace, labels, max(ready, 0), want)
+	problem, err := podProblem(ctx, c, key.Namespace, labels, max(ready, 0), want)
+	if kind, _ := apiutil.GVKForObject(workload, c.Scheme()); err == nil && !workload.GetDeletionTimestamp().IsZero() { // Nothing that the pods say explains that.
+		problem = beingDeleted(kind.Kind, key.Name) + ". " + problem
+	}
+	return problem, err
 }
 
 // podProblem gives the reason that the first pod in trouble has, or else a count.

@@ -23,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -48,8 +50,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 )
+
+func named(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name} }
+
+func newCompute(variant string, scaling *choristerv1alpha1.AutoscalingSpec) *choristerv1alpha1.ChoCompute {
+	compute := &choristerv1alpha1.ChoCompute{ObjectMeta: named("web"), Spec: choristerv1alpha1.ChoComputeSpec{Image: "example.com/web:1", Variant: variant, Autoscaling: scaling}}
+	if variant == "cronjob" {
+		compute.Spec.Schedule = "5 4 * * *"
+	} else {
+		compute.Spec.Port = ptr.To(int32(80))
+	}
+	return compute
+}
+
+func computeReconciler() reconcile.Reconciler {
+	return &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+}
 
 // Whoever changes something that chorister made can change chorister's note on it in the same step.
 var _ = Describe("What chorister wrote last", func() {
@@ -434,6 +453,109 @@ var _ = Describe("What chorister wrote last", func() {
 		}
 		autoscaler()
 	})
+
+	It("puts right at once what is changed in a Deployment that is being deleted, and says it once", func() {
+		start(asBefore)
+		edit(func(d *appsv1.Deployment) { d.Finalizers = []string{"example.com/keep"} })
+		d := &appsv1.Deployment{}
+		get(d)
+		Expect(k8sClient.Delete(ctx, d)).To(Succeed())
+		Expect(look()).To(ConsistOf(HaveField("Fields", ConsistOf(deletedPath))))
+		edit(func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Command = []string{"mine"} })
+		first := look()
+		Expect(first).To(ConsistOf(And(HaveField("Fields", ConsistOf(deletedPath, command)), HaveField("By", And(HavePrefix("somebody who deleted it, at "), ContainSubstring("mallory"))))))
+		get(d)
+		Expect(d.Spec.Template.Spec.Containers[0].Command).To(BeEmpty())
+		message := func(name string) string {
+			text := meta.FindStatusCondition(web.Status.Conditions, name).Message
+			return text[:min(200, len(text))]
+		}
+		Expect(message(conditionAsWritten)).To(ContainSubstring("Deployment web is being deleted, so Kubernetes rolls out no new version of it"))
+		Expect(message("Ready")).To(ContainSubstring("Deployment web is being deleted, so Kubernetes rolls out no new version of it"))
+
+		By("it comes back within the minute")
+		edit(func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Command = []string{"mine"} })
+		again := look()
+		version := web.ResourceVersion
+		for range 5 {
+			time.Sleep(1100 * time.Millisecond)
+			Expect(look()).To(Equal(again))
+		}
+		Expect(web.ResourceVersion).To(Equal(version))
+		Expect(strings.Count(again[0].By, "mallory")).To(Equal(1))
+	})
+
+	DescribeTable("doesn't write without end about what is being deleted and changed",
+		func(component client.Object, by func() reconcile.Reconciler, there client.Object, change func(client.Object)) {
+			component, there = component.DeepCopyObject().(client.Object), there.DeepCopyObject().(client.Object)
+			if namespaced, _ := k8sClient.IsObjectNamespaced(component); namespaced {
+				component.SetNamespace(web.Namespace)
+				spec := reflect.ValueOf(component).Elem().FieldByName("Spec")
+				spec.FieldByName("Application").SetString(app)
+				spec.FieldByName("Domain").SetString("api")
+				there.SetNamespace(web.Namespace)
+			}
+			if there.GetName() == "" {
+				there.SetName(cacheSecret(component.(*choristerv1alpha1.ChoCache)))
+			}
+			Expect(k8sClient.Create(ctx, component)).To(Succeed())
+			looks := func() {
+				GinkgoHelper()
+				_, err := by().Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(component)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(component), component)).To(Succeed())
+			}
+			write := func(change func(client.Object)) {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+				change(there)
+				Expect(k8sClient.Update(ctx, there, client.FieldOwner("mallory"))).To(Succeed())
+			}
+			for range 3 {
+				looks()
+			}
+			write(func(o client.Object) { o.SetFinalizers(append(o.GetFinalizers(), "example.com/keep")) })
+			defer func() {
+				if cluster, ok := component.(*choristerv1alpha1.ChoCluster); ok {
+					deleteCluster(cluster)
+				} else {
+					Expect(k8sClient.Delete(ctx, component)).To(Succeed())
+				}
+				write(func(o client.Object) { o.SetFinalizers(nil) })
+			}()
+			Expect(k8sClient.Delete(ctx, there)).To(Succeed())
+			looks()
+			write(change)
+			looks()
+			looks()
+			version, altered := component.GetResourceVersion(), slices.Clone(*alteredIn(component))
+			Expect(altered).To(ContainElement(And(HaveField("Name", there.GetName()), HaveField("Fields", ContainElement(deletedPath)), HaveField("By", ContainSubstring("mallory")))))
+			for range 5 {
+				time.Sleep(1100 * time.Millisecond)
+				looks()
+			}
+			Expect(*alteredIn(component)).To(Equal(altered))
+			Expect(component.GetResourceVersion()).To(Equal(version))
+		},
+		Entry("a Service", newCompute("long-running", nil), computeReconciler, &corev1.Service{ObjectMeta: named("web")}, func(o client.Object) { o.(*corev1.Service).Spec.Ports[0].Port = 81 }),
+		Entry("an autoscaler", newCompute("long-running", &choristerv1alpha1.AutoscalingSpec{MinReplicas: 1, MaxReplicas: 5}), computeReconciler, &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: named("web" + hpaSuffix)},
+			func(o client.Object) { o.(*autoscalingv2.HorizontalPodAutoscaler).Spec.MaxReplicas = 77 }),
+		Entry("a CronJob", newCompute("cronjob", nil), computeReconciler, &batchv1.CronJob{ObjectMeta: named("web")}, func(o client.Object) { o.(*batchv1.CronJob).Spec.Schedule = "1 1 1 1 1" }),
+		Entry("the Deployment of a cache", &choristerv1alpha1.ChoCache{ObjectMeta: named("web"), Spec: choristerv1alpha1.ChoCacheSpec{Size: "small"}},
+			func() reconcile.Reconciler { return &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }, &appsv1.Deployment{ObjectMeta: named("web")},
+			func(o client.Object) { o.(*appsv1.Deployment).Spec.Template.Spec.HostNetwork = true }),
+		Entry("the Secret of a cache", &choristerv1alpha1.ChoCache{ObjectMeta: named("web"), Spec: choristerv1alpha1.ChoCacheSpec{Size: "small"}},
+			func() reconcile.Reconciler { return &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }, &corev1.Secret{},
+			func(o client.Object) { o.(*corev1.Secret).Data["host"] = []byte("elsewhere.example.com") }),
+		Entry("the StatefulSet of a queue", &choristerv1alpha1.ChoQueue{ObjectMeta: named("web"), Spec: choristerv1alpha1.ChoQueueSpec{Type: "nats", Size: "small"}},
+			func() reconcile.Reconciler { return &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }, &appsv1.StatefulSet{ObjectMeta: named("web")},
+			func(o client.Object) {
+				o.(*appsv1.StatefulSet).Spec.Template.Spec.Containers[0].Command = []string{"mine"}
+			}),
+		Entry("the Deployment of Grafana", &choristerv1alpha1.ChoCluster{ObjectMeta: named("held-cluster")}, func() reconcile.Reconciler {
+			return &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+		}, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-monitoring", Name: "grafana"}}, func(o client.Object) { o.(*appsv1.Deployment).Spec.Template.Spec.HostNetwork = true }),
+	)
 
 	It("says that a Job doesn't run while a finalizer keeps the one before", func() {
 		start(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Variant, spec.Port = "job", nil })

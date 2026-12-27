@@ -19,6 +19,10 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -159,4 +163,21 @@ type reconcilerOf func() reconcile.Reconciler
 
 func (f reconcilerOf) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	return f().Reconcile(ctx, req)
+}
+
+// Somebody who writes one more entry each minute must not make the status too big to be saved.
+func TestSecretChangesHaveALimit(t *testing.T) {
+	var last *choristerv1alpha1.AlteredObject
+	for i := range 2000 {
+		one := &choristerv1alpha1.AlteredObject{Kind: kindSecret, Fields: []string{fmt.Sprintf("data[entry-%04d]", i)}, Values: []choristerv1alpha1.AlteredValue{{Field: strconv.Itoa(i)}}}
+		addSecretChange(one, last)
+		last = one
+	}
+	length := 0
+	for _, field := range last.Fields {
+		length += len(field)
+	}
+	if length > maxNames+len(moreBefore) || last.Fields[len(last.Fields)-1] != moreBefore || !slices.Contains(last.Fields, "data[entry-1999]") || len(last.Values) != maxSecretValues {
+		t.Errorf("%d fields with %d bytes and %d values, the last one is %s", len(last.Fields), length, len(last.Values), last.Fields[len(last.Fields)-1])
+	}
 }

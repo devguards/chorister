@@ -42,6 +42,8 @@ const (
 	// has ten objects, and all of them are in its status, which has to stay below 1.5 MiB.
 	maxNames  = 16 << 10
 	maxValues = 24 << 10
+	// maxBy is how many bytes there are at most about who changed one object. whoWrote takes about 13000.
+	maxBy = 16 << 10
 	// leastValue is how much of each value there is at least, as long as there is room.
 	leastValue = 200
 	// maxGroups is how many groups of names without room are told apart.

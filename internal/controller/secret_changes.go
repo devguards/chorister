@@ -44,6 +44,8 @@ const (
 	kindSecret = "Secret"
 	// maxSecretValues is how many changes of one Secret its component keeps, the last ones.
 	maxSecretValues = 20
+	// moreBefore stands for the names of entries that have no room.
+	moreBefore = andMore + "more before these"
 )
 
 // hasWritten says whether this note of the API server has what is called name in a part of an object, such as "data" or
@@ -235,12 +237,25 @@ func addSecretChange(one *choristerv1alpha1.AlteredObject, last *choristerv1alph
 	if last == nil || one.Kind != kindSecret {
 		return
 	}
+	// They come one after the other, and each time all of those before are taken over, so there is a limit.
+	room, more := maxNames, false
+	for _, field := range one.Fields {
+		room -= len(field)
+	}
 	for _, field := range last.Fields {
-		if !slices.Contains(one.Fields, field) {
-			one.Fields = append(one.Fields, field)
+		if slices.Contains(one.Fields, field) {
+			continue
 		}
+		if room -= len(field); room < 0 || field == moreBefore {
+			more = true
+			continue
+		}
+		one.Fields = append(one.Fields, field)
 	}
 	slices.Sort(one.Fields)
+	if more {
+		one.Fields = append(one.Fields, moreBefore)
+	}
 	values := slices.Clone(last.Values)
 	for _, value := range one.Values {
 		if !slices.Contains(values, value) {

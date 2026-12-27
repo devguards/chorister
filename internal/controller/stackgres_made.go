@@ -195,7 +195,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 
 // noteAltered keeps in the status of db that somebody else changed something of StackGres.
 func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.AlteredObject) {
-	one.Since = metav1.Now()
+	one.Since, one.By = metav1.Now(), cutTo(one.By, maxBy)
 	for i, last := range db.Status.Altered {
 		if last.Kind != one.Kind || last.Name != one.Name {
 			continue
