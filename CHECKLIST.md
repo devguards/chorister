@@ -55,7 +55,15 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A foreign owner on a StatefulSet, Service or ConfigMap of a queue or a cache stays while its disk is refused**, and on the volumes that a cache without persistence or a queue that became
       `streaming` left behind (by reading). Whoever wrote it can have Kubernetes delete them.
 - [ ] **A component that somebody deleted and that a finalizer of others keeps is called gone** (by reading). `PromotedComponentMissing` says "is gone" with
-      `deletionAskedAt` as soon as the deletion begins, and its pods run until the finalizer goes. For rights and network policies this is right already.
+      `deletionAskedAt` as soon as the deletion begins, and its pods run until the finalizer goes. The same for a database that waits for its last backup, and for a namespace. For rights and network policies this is right already.
+- [ ] **A second person who writes the same as the first one** is in no event, if the first change is on record and not put right yet (by reading). The log has the first name only.
+- [ ] **The evidence says that rules were away for longer than they were** (seen on a cluster): "9 minutes 48 seconds in all" for about 2.5 minutes. After several times within ten minutes chorister holds
+      back the next events, and the evidence counts from the first to the last with what was in between.
+- [ ] **An archived database whose SGCluster is gone still says that it runs** (seen on a cluster), that chorister makes the next one, and that it gets a last backup before it is deleted.
+- [ ] **A volume claim that is being deleted while a pod uses it** (seen on a cluster): "That owner is off again" while a foreign one is still on it, and "Its data is lost" while somebody could save it.
+      If the domain has become confidential meanwhile, `Ready` only speaks of the encryption.
+- [ ] **Two wrong details about a lost database** (seen on a cluster). `DatabaseLoginGone` has the time when the ChoDatabase was deleted, though its server was gone before. Whoever deletes a database without a
+      last backup is told of a complete one that isn't the latest.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
       means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither
@@ -116,30 +124,19 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
-- [ ] **The end of the audit log and the key of the seals, deleted while chorister runs.** The binding of `chorister-own-namespace` away, an owner that isn't there on each: is `MadeByChoristerChanged` there with
-      who wrote it, is the key the same as before (`SealKeyKept`), and does `chorister audit verify` find nothing? Then the same with two pods of chorister and without a ChoCluster.
-      Then scale chorister to 0, delete the Secret and scale it up: is `SealKeyKept` False with `AnotherKey` and the time of the new Secret, and does no sentence say that the key is the same?
-      Then replace the Secret by one with a key of 5 bytes, once while two pods of chorister run and once while it is scaled to 0: do the pods stay up and the key comes back, and does it start in the second case, with `AnotherKey`?
-      And while chorister runs, empty the ConfigMap, then change a number in it: is there one `AuditLogEndPutBack` for each within about a minute, with no gap in `chorister audit verify`?
-- [ ] **A database in a domain with a quota, with StackGres.** `quotas.defaultPerDomain: {cpu: "4", memory: 8Gi}` and a small ChoDatabase: does its pod start, does each of its containers have limits, and
-      does the domain use 2 CPU and 3Gi? Do the containers beside PostgreSQL stay within their memory for a day, with backups? Then `{cpu: "1"}`: does `Ready` say "exceeded quota"?
-      And a database from an older version: its StatefulSet gets the limits, and its pod only at its next start.
-- [ ] **The backup pods of a deleted production database, with StackGres.** Delete one that has a scheduled backup and one made with kubectl, in the foreground and in the background: no
-      `UnexplainedPodsFound` afterwards, for as long as the ended pods are there?
-- [ ] **The SGBackups that somebody deletes, with StackGres.** Delete the last one: `BackedUp` says `BackupMissing` and `lostBackup` has it, and a new one begins? Delete the ChoDatabase by hand
-      (rules off), then the application: what it says names the last complete backup?
-- [ ] **Who the SGCluster went for, with StackGres.** Delete a ChoDatabase in production before its time: `ProductionDatabaseLost` names who deleted it, with `choristerDeletedAt`, also
-      in the evidence? Then the same, and delete the SGCluster by hand while the last backup runs: the event says "unknown"?
+- [ ] **The end of the audit log and the key of the seals.** Emptied, changed and replaced by a short key while two pods of chorister run: tried, and all was put back within a minute. Still open: an owner that isn't there on each
+      with the binding of `chorister-own-namespace` away, and all of it without a ChoCluster. Then scale chorister to 0, delete the Secret and scale it up: is `SealKeyKept` False with `AnotherKey` and the time of the new Secret, and does no
+      sentence say that the key is the same? The same with a key of 5 bytes.
+- [ ] **The memory beside PostgreSQL over a whole day**, with backups. In 40 minutes no container came near its limit.
+- [ ] **The next backup after somebody deleted the last one, with StackGres.** `BackedUp` says `BackupMissing` within seconds. Does a new one begin within the hour, and does that end it?
+- [ ] **The end of an archive.** 30 days at least, so it was tried with imitations only: are the claims of the database gone with it, on record, and nobody accused?
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and
       a RoleBinding: does `AlteredObjectFound` or `MadeByChoristerChanged` name who wrote it, once? Then restore a database and let an old backup go: nobody may be accused.
-- [ ] **The owner of the volume of a ChoStorage, a queue and a cache, with the rules off.** Take it off the claim of a storage (the log has to say that nobody knows who, and name no webhook, as it did in a trial); write an owner that isn't there on each, once more while the StorageClass of the storage says nothing about
-      encryption in a sensitive domain. Set `whenDeleted: Delete` on the StatefulSet of a queue: Kubernetes writes that one on the claims, chorister puts the StatefulSet right, and the claims have to be without an owner in the end, without a fight. The same for
-      a queue in the archive.
-      Delete the SGCluster of an archived database with the rules off for that moment: the volume claim has to stay, without an owner, and has to go when the database is deleted after its time.
-      Restart the pod of an archived database just while its SGCluster is being deleted: if a new claim is left, the evidence has to name it after "left behind:" (`volumes-encrypted`), and Break-glass has to be enough to delete it.
-      Lose an SGCluster with a living foreign owner beside its StatefulSet on the claim, in the archive too: when chorister takes that one off, the claim has to stay.
-      Does `ProductionVolumeLost` name who wrote the owner when Kubernetes was faster? It named only the garbage collector for a queue and a cache in a trial, because chorister had taken the owner off by then. That is
-      repaired: `client`, `owners` and `went` have to be there now, also when the same owner was written twice within some seconds.
+- [ ] **The owner of a volume, with the rules off.** Tried: a foreign owner on the claims of a queue, a cache and a storage, also twice within seconds, and an SGCluster that somebody deletes in the archive. Still open:
+      set `whenDeleted: Delete` on the StatefulSet of a queue in the archive. Restart the pod of an archived database just while its SGCluster is being deleted: if a new claim is left, the evidence has to name it after
+      "left behind:" (`volumes-encrypted`), and Break-glass has to be enough to delete it. Lose an SGCluster with a living foreign owner beside its StatefulSet on the claim: when chorister takes that one off, the claim has to stay.
+      The claim of a storage that a pod uses, in a sensitive domain whose StorageClass says nothing about encryption.
+- [ ] **The address of a queue and a cache when they are deleted.** chorister deletes it itself now: is it gone, and does the deletion end, also with `--cascade=foreground` and `--cascade=orphan`, and for an application with a request to open something?
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
