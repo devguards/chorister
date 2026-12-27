@@ -256,7 +256,7 @@ means:
   ChoCompute ...". Tried on a cluster, see "Metrics" below. Databases, caches and queues can't declare metrics.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced.
   With a quota for CPU or memory, a component without limits gets a quarter of it for each pod. A database takes its size, and 1 CPU and 1Gi more for the four containers that StackGres puts beside
-  it: small 2 CPU and 3Gi, medium 3 and 5Gi, large 5 and 9Gi, twice that with `ha`, and 50m and 128Mi for each backup while it runs. When Kubernetes refuses a pod because of the quota or for another
+  it: small 2 CPU and 3Gi, medium 3 and 5Gi, large 5 and 9Gi, twice that with `ha`, and 250m and 128Mi for each backup while it runs. When Kubernetes refuses a pod because of the quota or for another
   reason, `Ready` of the component says it in its words, and so does a promotion that fails because of it. A promotion that doesn't
   fit says so before anybody approves it, with the numbers and what each component takes (a note in `chorister promote`, `approve` and on the page). It isn't refused: the quota can
   be raised until then. It counts limits, all components at once, jobs too, and what is archived, because that goes on running. An update and an autoscaler can take more for a while. Not for

@@ -739,9 +739,10 @@ func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db 
 	cpu, memory := dbProfileResources(db.Spec.Size)
 
 	// The pod that starts a backup only waits for the one of the database. StackGres would ask for
-	// a whole CPU for it, and the backup waits while no node has that.
-	limits := map[string]any{"backup.create-backup": map[string]any{"cpu": "50m", "memory": "128Mi"}}
-	requests := maps.Clone(limits)
+	// a whole CPU for it, and the backup waits while no node has that. It may take more than is kept free for it: what it does
+	// itself before and after takes seconds of CPU, and whoever deletes a database waits for its last backup.
+	limits := map[string]any{"backup.create-backup": map[string]any{"cpu": "250m", "memory": "128Mi"}}
+	requests := map[string]any{"backup.create-backup": map[string]any{"cpu": "50m", "memory": "128Mi"}}
 	for container, most := range besideDatabase {
 		limits[container], requests[container] = map[string]any{"cpu": most.cpu, "memory": most.memory}, map[string]any{"cpu": "10m", "memory": most.usual}
 	}
