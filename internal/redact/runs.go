@@ -119,7 +119,7 @@ func sqlText(text string, depth int) string {
 
 // closed is Item for a piece of SQL, behind which no blank has to come. The parameters of an address would go on there.
 func closed(piece string) string {
-	piece = Item(piece)
+	piece = item(piece, whatFollowsInCode)
 	if i := strings.LastIndex(piece, "://"); i >= 0 && strings.ContainsAny(piece[i:], "?#@") && !strings.ContainsAny(piece[i:], " \t\r\n\"") {
 		return piece + `"`
 	}

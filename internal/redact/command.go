@@ -33,7 +33,7 @@ const maxDepth = 8
 
 var (
 	// secretArgument is secretName for a command, where the rest stays readable if one word too many goes.
-	secretArgument = regexp.MustCompile(secretName.String() + `|pass\d*$|keys?\d*$|auth$|creds?$|jwt|(?:^|[_.-])ps?w$|otp$|psk$|community$`)
+	secretArgument = regexp.MustCompile(secretName.String() + `|pass\d*$|keys?\d*$|auth$|creds?$|jwt|(?:^|[_.-])ps?w$|otp$|psk$|community$|(?:^|[_.-])pin$|(?-i:[a-z]Pin$)`)
 	// nameOf is a name and what stands between it and its value.
 	nameOf = regexp.MustCompile(`([\w.-]+)["'\]\\)]*[ \t]*(?:[+?:]?=[=>]?|:)["' \t]*`)
 	// lastNamed is a name at the end of a word, whose value is the next one.
@@ -191,6 +191,7 @@ func listWords(all []string, depth int) []string {
 			clean[i] = r.plainWord(before, is)
 		}
 	}
+	hideInPlaces(all, clean)
 	return clean
 }
 
@@ -565,7 +566,7 @@ func script(text string, depth int, makesSecret bool) string {
 	for i := range pieces {
 		is := pieces[i].write(depth)
 		if pieces[i].kind == isWord {
-			ends := Item(is)
+			ends := item(is, whatFollowsInCode)
 			if hidden := i+2 < len(pieces) && pieces[i+1].raw == " " && pieces[i+2].clean == Hidden; !hidden || strings.TrimRight(ends, `"`) != is {
 				is = ends // Before what is hidden already, as in --password ***, nothing needs an end.
 			}

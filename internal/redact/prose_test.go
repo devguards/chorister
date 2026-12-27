@@ -1,0 +1,215 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package redact
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestSecretsInSentences(t *testing.T) {
+	for text, want := range map[string]string{
+		"password: @":                      "password: ***",
+		"Password: @, please":              "Password: ***, please",
+		"password:@":                       "password:***",
+		"password: '@' is wrong":           "password: '***' is wrong",
+		"Passwort: @":                      "Passwort: ***",
+		"password @":                       "password ***",
+		"log in with password @; then ask": "log in with password ***; then ask",
+		"password \"@\" is wrong":          "password \"***\" is wrong",
+		"the password is @":                "the password is ***",
+		"the password is now @ and the user is dana":     "the password is now *** and the user is dana",
+		"the password was \"@\".":                        "the password was \"***\".",
+		"env DB_PASSWORD: @":                             "env DB_PASSWORD: ***",
+		"db-password: @\nuser: a":                        "db-password: ***\nuser: a",
+		"x-api-key: @":                                   "x-api-key: ***",
+		"api key: @":                                     "api key: ***",
+		"got token @ from it":                            "got token *** from it",
+		"client secret: @":                               "client secret: ***",
+		"spec.password: Invalid value: \"@\": too short": "spec.password: Invalid value: \"***\": too short",
+		`{"note":"the password is @","by":"dana"}`:       `{"note":"the password is ***","by":"dana"}`,
+		`failed: \"password: @\"`:                        `failed: \"password: ***\"`,
+	} {
+		for _, secret := range []string{"Tr0ub4dorKx9", "hunter2", "S3cr!t/x+y=", "Hunter2x;Hunter2x"} {
+			text := strings.ReplaceAll(text, "@", secret)
+			if got := Text(text); got != want {
+				t.Errorf("%s\nbecame %s\nwant   %s", text, got, want)
+			}
+		}
+		if got := Text(want); got != want {
+			t.Errorf("a second time changes %s to %s", want, got)
+		}
+	}
+	// A word of a language is one only where nothing else can stand.
+	for text, want := range map[string]string{
+		"password: sunshine": "password: ***", "the password is sunshine": "the password is ***", "password: sunshine, user: dana": "password: ***, user: dana",
+		"password: sunshine user: dana": "password: *** user: dana", "password 'sunshine'": "password '***'", "the PIN has password 4711": "the PIN has password ***",
+	} {
+		if got := Text(text); got != want {
+			t.Errorf("%s\nbecame %s\nwant   %s", text, got, want)
+		}
+	}
+	if got := Text("token: " + strings.Repeat("a1", 5000) + ", then"); got != "token: ***, then" {
+		t.Errorf("%.100s", got)
+	}
+	const secret = "Tr0ub4dorKx9"
+	err := errors.New("env DB_PASSWORD: " + secret)
+	for _, got := range []string{
+		Errorf("write config: %s", "password: "+secret).Error(), Errorf("write config: %w", err).Error(), Sprintf("%s, %v", "db.password: "+secret, err),
+		fmt.Sprint(Details(map[string]string{"reason": "the password is " + secret})), Join([]string{"password " + secret, "x"}, ", "),
+		fmt.Sprint(Fields(map[string]any{"metadata": map[string]any{"annotations": map[string]any{"note": "password: " + secret}}})),
+	} {
+		if strings.Contains(got, secret) || !strings.Contains(got, Hidden) {
+			t.Error(got)
+		}
+	}
+	if !errors.Is(Errorf("write config: %w", err), err) {
+		t.Error("nobody finds the error in the one around it")
+	}
+}
+
+// All this has the word in it, and an auditor needs what is next to it.
+func TestSentencesAboutSecrets(t *testing.T) {
+	for _, text := range []string{
+		"the password was changed by dana@example.com at 2026-12-27T10:00:00Z", "password: not set", "password: none", "password: Required value", "password: rotated",
+		"the password is wrong", "the password was written by dana1", "password authentication failed for user \"dana1\"", "new password for db1", "password: open: no such file",
+		"Secret shop--database--main2-credentials was deleted by dana1", "secret: main-credentials", "secret: shop/db1-credentials", "Secret db-password: is there",
+		"token expired at 2026-12-27T10:00:00Z", "token: expired", "token 2026-12-27T10:00:00Z", "invalid token: unexpected end", "token kept 15m, then away",
+		"link \"token\" from shop/api to shop/token:8080", "password scram-sha-256", "password in /etc/app2/password", "run password $(evil2 x)", "password --file=evil2", "password: |",
+		"credentials: grafana-login", "tokens: 3", "secrets: get, list",
+	} {
+		if got := Text(text); got != text {
+			t.Errorf("%s\nbecame %s", text, got)
+		}
+	}
+	for _, path := range []string{"data[password]", "password", "spec.token", "env[token].value", "Secret", "main-credentials"} {
+		if got := Path(path); got != path {
+			t.Errorf("the path %s became %s", path, got)
+		}
+	}
+	// Whoever takes such a name hides nothing behind it.
+	for _, text := range []string{Sprintf("%s changed by %s", "password", "dana1"), Sprintf("%s %s", "token", "dana1"), Sprintf("%s: %s", "password", "dana1"), Join([]string{"my password", "dana1"}, " ")} {
+		if got := Text(text); !strings.HasSuffix(got, "dana1") {
+			t.Error(got)
+		}
+	}
+}
+
+var verb = regexp.MustCompile(`%(?:\[\d+\])?[+#]?[\d.]*[a-zA-Z]`)
+
+// Every text that chorister writes stays as it is, with names and times in it as they are in a cluster.
+func TestTextsOfChorister(t *testing.T) {
+	names, seen := []string{"main-credentials", "dana@example.com", "db1", "shop--database--main2-credentials", "2026-12-27T10:00:00Z", "wrong"}, 0
+	hasPassword := func(text string) bool { return strings.Contains(text, " PASSWORD ") } // what PostgreSQL gets from chorister
+	look := func(file string, literal *ast.BasicLit) {
+		text, err := strconv.Unquote(literal.Value)
+		if low := lower(text); err != nil || hasPassword(text) || !slices.ContainsFunc(words, func(word string) bool { return strings.Contains(low, word) }) && !strings.Contains(text, "%") {
+			return
+		}
+		seen++
+		for i := range names {
+			is := verb.ReplaceAllStringFunc(strings.ReplaceAll(text, "%d%s", "%d"), func(verb string) string {
+				i++
+				switch name := names[i%len(names)]; verb[len(verb)-1] {
+				case 'd':
+					return "4096"
+				case 'w':
+					return "connection refused"
+				case 'q':
+					return strconv.Quote(name)
+				default:
+					return name
+				}
+			})
+			if got := prose(is); got != is {
+				t.Errorf("%s: %s\nbecame %s", file, is, got)
+				return
+			}
+		}
+	}
+	for _, dir := range []string{"../../internal", "../../cmd", "../../api"} {
+		if err := filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") || strings.Contains(file, "/redact/") {
+				return err
+			}
+			parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+			if err == nil {
+				ast.Inspect(parsed, func(node ast.Node) bool {
+					if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+						look(file, literal)
+					}
+					return true
+				})
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seen < 1000 {
+		t.Errorf("only %d texts", seen)
+	}
+}
+
+// Some programs get a password without any name or option in front of it.
+func TestSecretsByTheirPlace(t *testing.T) {
+	const secret = "Tr0ub4dorKx9"
+	for script, want := range map[string]string{
+		"htpasswd -bc /etc/f admin @":                        "htpasswd -bc /etc/f admin ***",
+		"htpasswd -nbB admin @ && run":                       "htpasswd -nbB admin *** && run",
+		"htpasswd -c /etc/f admin":                           "htpasswd -c /etc/f admin",
+		"rabbitmqctl add_user app @":                         "rabbitmqctl add_user app ***",
+		"rabbitmqctl -n rabbit change_password app @":        "rabbitmqctl -n rabbit change_password app ***",
+		"rabbitmqctl set_user_tags app administrator":        "rabbitmqctl set_user_tags app administrator",
+		"docker exec vault vault login -no-print @":          "docker exec vault vault login -no-print ***",
+		"vault login -method=userpass username=ada":          "vault login -method=userpass username=ada",
+		"vault login -method userpass username=ada":          "vault login -method userpass username=ada",
+		"vault kv get secret/a":                              "vault kv get secret/a",
+		"mc alias set s3 https://s3 AKIAX @ --api S3v4":      "mc alias set s3 https://s3 AKIAX *** --api S3v4",
+		"mc config host add s3 https://s3 AKIAX @":           "mc config host add s3 https://s3 AKIAX ***",
+		"mc admin user add s3 ada @":                         "mc admin user add s3 ada ***",
+		"mc admin policy attach s3 readwrite --user ada":     "mc admin policy attach s3 readwrite --user ada",
+		"redis-cli -h c ACL SETUSER app on '>@' '~*' '+GET'": `redis-cli -h c ACL SETUSER app on ">***" '~*' '+GET'`,
+		"redis-cli auth app @":                               "redis-cli auth app ***",
+	} {
+		is := strings.ReplaceAll(script, "@", secret)
+		if got := fmt.Sprint(Command([]any{"sh", "-c"}, []any{is})); got != "["+want+"]" {
+			t.Errorf("%s\nbecame %s\nwant   %s", is, got, want)
+		}
+		if strings.ContainsAny(is, "'&") {
+			continue
+		}
+		if got := fmt.Sprint(Command(nil, anyOf(strings.Fields(is)))); got != "["+want+"]" {
+			t.Errorf("as a list, %s\nbecame %s\nwant   %s", is, got, want)
+		}
+	}
+	for name, secret := range map[string]bool{"KEYSTORE_PIN": true, "PIN": true, "keystorePin": true, "DB_PASSWORT": true, "SPIN": false, "PINNED": false, "shipping": false} {
+		if got := fmt.Sprint(Secrets(map[string]any{"name": name, "value": "Tr0ub4dorKx9"})); strings.Contains(got, Hidden) != secret {
+			t.Error(got)
+		}
+	}
+}

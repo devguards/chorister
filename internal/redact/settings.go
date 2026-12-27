@@ -27,7 +27,7 @@ import (
 var (
 	// secretKey is the name of a field whose texts are secret, also where anybody makes up the names: in the options of
 	// a volume, or in the settings of PostgreSQL. secretName would also fit fields such as secretName, which only name one.
-	secretKey = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization|pass|passcode|pwd|cookie|salt|signature|jwt|psk|.key|key[_.-]data|(?:^|[_.-])(?:auth|pw)|[a-z]pw)s?$`)
+	secretKey = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization|pass|passcode|pwd|cookie|salt|signature|jwt|psk|.key|key[_.-]data|(?:^|[_.-])(?:auth|pw|pin)|(?-i:[a-z]Pin)|[a-z]pw)s?$`)
 	// noSecret are names that fit secretKey or secretArgument: labels that say where pods run, keys that everybody may know, the
 	// name of a Secret, and where nginx sends requests. In capitals, as in PROXY_PASS, it is a variable with a password.
 	noSecret = regexp.MustCompile(`(?i)^-*(?:(?:topology|last[a-z]*|partition|sort|(?:mis)?match[_-]?label|label|annotation)[_.-]?keys?|(?:[\w.-]*[_.-])?(?:ssh[_-]?)?public[_.-]?keys?|` +

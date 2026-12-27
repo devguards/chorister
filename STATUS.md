@@ -1076,8 +1076,10 @@ means:
   and arguments of a Deployment, pod or the like that somebody changed or made past chorister are shown, because they are what ran, but not those of a
   component (ChoCompute) that nobody promoted. In them, what may be a secret is hidden up to the end of its word (`redact.Command` reads
   them like a shell does): `NAME=value` if the name sounds like a secret, what comes after `-p`, `-u name:` and the like, logins in addresses,
-  headers. docs/evidence.md says what it can't recognise, such as a password that is only a word of its own. In
-  free texts only the usual ways to write a password or token are recognised.
+  headers, and the word that some programs take as the password without any name (`rabbitmqctl add_user app x`, `redact.places`).
+  docs/evidence.md says what it can't recognise, such as a password that is only a word of its own. In
+  free texts only the usual ways to write a password or token are recognised, also in a sentence: `password: x`, `the password is x`. There the word
+  after the name decides, so that `password: not set` and the names of Secrets stay (`redact.prose`).
   In JSON each string is looked at on its own, so nobody can write something into one that takes others away
   with it, and a spec that the evidence can't read is named in part 1 as not known.
   Where a text names several things (fields, people, rules), each is cleaned on its own first, and one that looks like the beginning of a password,

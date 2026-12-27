@@ -189,7 +189,7 @@ func secretsOf(at place, value any) any {
 func Path(path string) string {
 	var clean strings.Builder
 	add := func(name string) {
-		name = Item(name)
+		name = item(name, whatFollowsInCode) // no sentence
 		if i := strings.LastIndex(name, "://"); i >= 0 && !strings.ContainsAny(name[i:], " \t\r\n\"") {
 			name += `"` // or the address would go on with the next name
 		}
@@ -212,7 +212,7 @@ func Path(path string) string {
 		from = at[1]
 	}
 	names(path[from:])
-	return Item(clean.String())
+	return item(clean.String(), whatFollowsInCode)
 }
 
 // Paths returns the Path of each. Those that differ only in what is hidden get a number.
@@ -271,7 +271,7 @@ func hideAll(value any, hide func(name string) bool) any {
 // authSchemes are the words that can stand before the secret in a header.
 const authSchemes = `bearer|basic|token|digest|negotiate|apikey|bot`
 
-const secretWord = `(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|credentials?)`
+const secretWord = `(?:passwor[dt]|passwd|passphrase|kennwort|secret|token|api[-_]?key|access[-_]?key|credentials?)`
 
 var (
 	// An address ends at a space or a quote. In JSON, a backslash can be before the quote.
@@ -303,13 +303,16 @@ var (
 	authScheme = regexp.MustCompile(authSchemes)
 
 	// What a text needs for a pattern. Most texts have none of it, and then nobody has to try the pattern.
-	words   = []string{"password", "passwd", "passphrase", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential"}
+	words   = []string{"password", "passwort", "passwd", "passphrase", "kennwort", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential"}
 	schemes = []string{"://"}
 	tokens  = []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox"}
-	needed  = slices.Concat(words, schemes, tokens, []string{"credentials", "authorization", "bearer", "@", "eyj", "private key"})
+	needed  = slices.Concat(words, schemes, tokens, []string{"credentials", "api key", "access key", "authorization", "bearer", "@", "eyj", "private key"})
 	blank   = []string{" ", "\t", "\n", "\r", "\f"}
 	// What can come after an item: a word, a name in quotes, the end of a string, the next item. It is long enough for a token.
-	whatFollows       = []string{" " + strings.Repeat("a", 40), ` "a"`, `",a`, ", a", "]: a", ")"}
+	whatFollowsInCode = []string{" " + strings.Repeat("a", 40), ` "a"`, `",a`, ", a", "]: a", ")"}
+	// In a sentence, a word that nobody finds in a dictionary counts too, see prose.
+	whatFollows       = append([]string{" Aa1bcdef2", ` "aaaa"`}, whatFollowsInCode...)
+	whatFollowsName   = append([]string{": Aa1bcdef2"}, whatFollows...)
 	whatFollowsInJSON = []string{`",a`, `": 1, "a"`}
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
@@ -373,7 +376,12 @@ func Text(text string) string {
 // Item is Text for one of several things that stand next to each other in a text that isn't JSON. People choose most
 // names, and one like token:" is the beginning of a password: whoever cleans the whole text later would hide what comes
 // after it, up to the next quotation mark. So such an item gets a quotation mark at its end, or two, where a password ends.
-func Item(text string) string { return item(text, whatFollows) }
+func Item(text string) string {
+	if isSaid.MatchString(text) {
+		return item(text, whatFollowsName)
+	}
+	return item(text, whatFollows)
+}
 
 func item(text string, whatFollows []string) string {
 	clean := ""
@@ -446,15 +454,29 @@ func Sprintf(format string, args ...any) string {
 	return fmt.Sprintf(format, args...)
 }
 
-// Errorf is fmt.Errorf for such a text: each text in args is an Item. An error in args stays as it is, so that it can be found.
+// Errorf is fmt.Errorf for such a text: each text and each error in args is an Item. An error behind %w can still be found.
 func Errorf(format string, args ...any) error {
+	shown := slices.Clone(args)
 	for i := range args {
 		if arg, ok := args[i].(string); ok {
 			args[i] = Item(arg)
 		}
 	}
-	return fmt.Errorf(format, args...)
+	err := fmt.Errorf(format, args...)
+	if text := Sprintf(strings.ReplaceAll(format, "%w", "%v"), shown...); text != err.Error() {
+		return cleanError{err, text}
+	}
+	return err
 }
+
+// cleanError is an error that says less than those in it.
+type cleanError struct {
+	error
+	text string
+}
+
+func (e cleanError) Error() string { return e.text }
+func (e cleanError) Unwrap() error { return e.error }
 
 func isJSON(text string) bool {
 	start := strings.TrimLeftFunc(text, unicode.IsSpace)
@@ -463,7 +485,7 @@ func isJSON(text string) bool {
 
 // mayGoOn is false for most texts that no pattern goes on from into what comes next, without trying all patterns.
 func mayGoOn(text string) bool {
-	text = lower(text)
+	text = saysIs.ReplaceAllString(lower(text), "")
 	if i := strings.LastIndex(text, "://"); i >= 0 && !strings.ContainsAny(text[i:], " \t\n\f\r\"") {
 		return true
 	}
@@ -495,6 +517,9 @@ func plain(text string) string {
 		if !slices.ContainsFunc(secret.needs, func(parts []string) bool { return !has(parts...) }) {
 			text = secret.hide(text)
 		}
+	}
+	if has(words...) || has("api key", "access key") {
+		text = prose(text)
 	}
 	return text
 }
