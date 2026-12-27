@@ -96,11 +96,14 @@ func (k *ruleKeeper) recall() {
 	if *subject.audited == nil {
 		*subject.audited = &choristerv1alpha1.AuditedState{}
 	}
-	audited := *subject.audited
+	audited, isOurs := *subject.audited, isOurRecord(k.obj)
 	for i, line := range pending.Pending {
 		if isIncident(eventIn(line)) && i < len(pending.PendingSeals) && !slices.Contains(audited.Pending, line) {
 			audited.Pending, audited.PendingSeals = append(audited.Pending, line), append(audited.PendingSeals, pending.PendingSeals[i])
 		}
+	}
+	if isOurs { // Never one that somebody else wrote.
+		sealRecord(k.obj)
 	}
 }
 

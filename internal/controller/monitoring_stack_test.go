@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +39,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // A look at the ChoCluster, and what it told the audit log about the monitoring stack.
@@ -162,6 +164,66 @@ var _ = Describe("What others change of the monitoring stack", func() {
 		loki := &appsv1.Deployment{}
 		get(loki, "loki")
 		Expect(loki.Spec.Template.Spec.Containers[0].Image).To(ContainSubstring("3.4.0"))
+	})
+
+	It("tells who took a label off its namespace, or put one there that rules go by", func() {
+		of := func(eventsOf []audit.Event) (out []map[string]string) {
+			for _, e := range eventsOf {
+				if e.Action == actionPutRight {
+					out = append(out, e.Details)
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		ns := func() *corev1.Namespace {
+			GinkgoHelper()
+			ns := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+			return ns
+		}
+		Expect(of(log.GetEvents())).To(BeEmpty())
+		now := ns()
+		now.Labels[clusterLabelComponent], now.Labels[labelSandbox] = "backup", "x"
+		now.Labels["team"], now.Labels[podSecurityKey+"enforce"] = "ops", "privileged"
+		Expect(k8sClient.Update(ctx, now, eve)).To(Succeed())
+		look()
+		Expect(ns().Labels).To(And(HaveKeyWithValue(clusterLabelComponent, compiler.MonitoringComponent), Not(HaveKey(labelSandbox)),
+			HaveKeyWithValue("team", "ops"), HaveKeyWithValue(podSecurityKey+"enforce", "privileged")), "the last two are for administrators")
+		events := of(log.GetEvents())
+		Expect(events).To(HaveLen(1))
+		Expect(events[0]).To(And(HaveKeyWithValue("changed", "Namespace "+namespace+" was changed. chorister puts it back"), HaveKeyWithValue("client", HavePrefix("eve at ")),
+			HaveKeyWithValue("values.Namespace."+namespace, And(ContainSubstring("backup"), ContainSubstring(labelSandbox)))))
+
+		By("one that is gone, while the status can't be saved: the policies come back all the same")
+		now = ns()
+		delete(now.Labels, clusterLabelManagedBy)
+		Expect(k8sClient.Update(ctx, now, eve)).To(Succeed())
+		policy := &networkingv1.NetworkPolicy{}
+		get(policy, compiler.LokiPolicy)
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		plain, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		r.Client = interceptor.NewClient(plain, interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return fmt.Errorf("no status now")
+		}})
+		Expect(reconciled()).NotTo(Succeed())
+		get(policy, compiler.LokiPolicy)
+		r.Client = k8sClient
+		look()
+		Expect(ns().Labels).To(HaveKeyWithValue(clusterLabelManagedBy, "chocluster"))
+		events = of(log.GetEvents())
+		Expect(events).To(HaveLen(1))
+		Expect(events[0]).NotTo(HaveKey("client"))
+
+		By("a move to a namespace that somebody made for it, and back")
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace + "-b"}}, eve)).To(Succeed())
+		for _, to := range []string{namespace + "-b", namespace} {
+			cluster.Spec.Observability.MonitoringNamespace = to
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+			look()
+		}
+		Expect(of(log.GetEvents())).To(BeEmpty())
 	})
 
 	It("tells that somebody deleted a part, or put another one there that can't become the right one", func() {

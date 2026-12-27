@@ -404,17 +404,11 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(own.Delete(ctx, quota())).To(Succeed())
 			ns := &corev1.Namespace{}
 			Expect(own.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
-			before := ns.DeepCopy()
 			Expect(own.Delete(ctx, ns)).To(Succeed())
-			c = interceptor.NewClient(own, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
-				if ns, ok := o.(*corev1.Namespace); ok && key.Name == namespace { // The cache doesn't know yet.
-					before.DeepCopyInto(ns)
-					return nil
-				}
-				return c.Get(ctx, key, o, options...)
-			}})
-			Expect(reconciled(app)).NotTo(Succeed())
-			Expect(said()).To(BeEmpty())
+			// The whole look stops before it gets here, unless the cache doesn't know yet that the namespace goes.
+			r := &ChoApplicationReconciler{Client: SavesStatus(own), Scheme: own.Scheme(), AuditLogger: log}
+			Expect(r.ensureResourceQuota(ctx, app, namespace)).To(MatchError(ContainSubstring("being terminated")))
+			Expect(app.Status.Audited.Pending).To(BeEmpty())
 		})
 	})
 

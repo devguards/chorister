@@ -429,7 +429,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	}
 
 	forgetObjects(app, func(kind, namespace, name string) bool {
-		if kind == "Namespace" {
+		if kind == kindNamespace {
 			namespace = name
 		}
 		return mine[strings.TrimPrefix(namespace, app.Name+"-")] != namespace
@@ -1145,7 +1145,7 @@ func ensureIsolatedNamespace(ctx context.Context, home, target client.Client, ob
 		}
 		// Whoever deletes a namespace leaves DomainNamespaceGone or SandboxNamespaceGone, and all in it goes too.
 		forgetObjects(obj, func(kind, namespace, name string) bool {
-			return namespace == claim.Namespace || kind == "Namespace" && name == claim.Namespace
+			return namespace == claim.Namespace || kind == kindNamespace && name == claim.Namespace
 		})
 	} else if err != nil {
 		return err

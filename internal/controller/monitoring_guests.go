@@ -232,8 +232,9 @@ func (r *ChoClusterReconciler) closeMonitoring(ctx context.Context, cluster *cho
 	if namespace == "" { // switched off
 		return nil
 	}
-	if err := r.ensureMonitoringNamespace(ctx, namespace); err != nil {
-		return err
+	isOurs, namespaceErr := r.ensureMonitoringNamespace(ctx, cluster, namespace)
+	if !isOurs || errors.IsConflict(namespaceErr) {
+		return namespaceErr
 	}
 	var wanted []*unstructured.Unstructured
 	for _, policy := range compiler.CompileMonitoringPolicies(namespace, map[string]string{
@@ -247,7 +248,7 @@ func (r *ChoClusterReconciler) closeMonitoring(ctx context.Context, cluster *cho
 		return err
 	}
 	before := cluster.Status.Rules.DeepCopy()
-	err = goerrors.Join(err, keeper.write(ctx, wanted))
+	err = goerrors.Join(namespaceErr, err, keeper.write(ctx, wanted))
 	if !equality.Semantic.DeepEqual(before, cluster.Status.Rules) {
 		err = goerrors.Join(err, r.Status().Update(ctx, cluster))
 	}

@@ -72,6 +72,8 @@ const (
 
 	wasDeleted = "was deleted"
 
+	kindNamespace = "Namespace"
+
 	labelPrefix    = "chorister.dev/"
 	podSecurityKey = "pod-security.kubernetes.io/"
 )
@@ -145,9 +147,12 @@ func isDeciding(declared client.Object, label string) bool {
 		return true
 	}
 	// The admission rules, for instance, take a namespace with chorister.dev/sandbox for a sandbox.
-	_, isNamespace := declared.(*corev1.Namespace)
-	return isNamespace && label != LabelRevision && ( // Administrators set that one.
-	strings.HasPrefix(label, labelPrefix) || strings.HasPrefix(label, podSecurityKey))
+	if _, isNamespace := declared.(*corev1.Namespace); !isNamespace || label == LabelRevision { // Administrators set that one.
+		return false
+	}
+	// That of the monitoring stack has no owner, and chorister sets no level there.
+	isOwned := declared.GetAnnotations()[ownership.Annotation] != ""
+	return strings.HasPrefix(label, labelPrefix) || isOwned && strings.HasPrefix(label, podSecurityKey)
 }
 
 // differences names what isn't as declared in what is there.
@@ -541,7 +546,7 @@ func isGoing(ctx context.Context, c client.Client, name string) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
-	ns, err := (&maker{Client: c}).live(ctx, corev1.SchemeGroupVersion.WithKind("Namespace"), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	ns, err := (&maker{Client: c}).live(ctx, corev1.SchemeGroupVersion.WithKind(kindNamespace), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
 	return err == nil && (ns == nil || !ns.GetDeletionTimestamp().IsZero()), err
 }
 
@@ -614,7 +619,7 @@ func dropRight(ctx context.Context, home, target client.Client, obj, undeclared 
 		}
 	}
 	if isOnRecord {
-		forgetObjects(obj, func(k, namespace, name string) bool { return strings.Join([]string{k, namespace, name}, "/") == key })
+		forgetObjects(obj, func(k, namespace, name string) bool { return k+"/"+namespace+"/"+name == key })
 	}
 	return nil
 }

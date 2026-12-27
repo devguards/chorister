@@ -105,8 +105,11 @@ var _ = Describe("ChoCluster Controller", func() {
 			made := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "obs-made"}}
 			Expect(k8sClient.Create(ctx, made)).To(Succeed())
 			r := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			Expect(r.ensureMonitoringNamespace(ctx, "obs-taken")).To(MatchError(ContainSubstring("belongs to ChoApplication/cho-system/obs")))
-			Expect(r.ensureMonitoringNamespace(ctx, "obs-made")).To(Succeed())
+			isOurs, err := r.ensureMonitoringNamespace(ctx, &choristerv1alpha1.ChoCluster{}, "obs-taken")
+			Expect(err).To(MatchError(ContainSubstring("belongs to ChoApplication/cho-system/obs")))
+			Expect(isOurs).To(BeFalse())
+			_, err = r.ensureMonitoringNamespace(ctx, &choristerv1alpha1.ChoCluster{}, "obs-made")
+			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(made), made)).To(Succeed())
 			Expect(compiler.IsMonitoring(made)).To(BeTrue(), "the collector and the admission rules go by the label")
 		})

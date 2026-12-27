@@ -1155,6 +1155,8 @@ means:
   chorister's notes on the object stay or go: what chorister wrote last is in `status.written` of the ChoCluster, under its seal. It is put right, with
   `AsWritten=False` and `MonitoringPartAltered` with the fields, their values and the last writer, later `MonitoringPartRestored`; part 1 of the evidence of every
   application names it for that time. While Loki is what somebody else made of it, the log takes no event, until the right pod runs. Loki, Alloy and Grafana start again if somebody changed their files.
+  The same goes for the two labels of its namespace, which the admission rules and the ways to the metrics go by, and for any other label `chorister.dev/...`
+  that somebody puts there: `MadeByChoristerChanged`. A Pod Security level there is the administrator's.
   A restart, another version or another setting accuses nobody. If something changes it again each time, such as a mutating webhook, events go on, and the condition stays. Tested with an API server, not on a cluster.
   **Not noticed:** what somebody does inside a pod, another password in `grafana-login` (Grafana starts again with it), a changed `kube-bench`, and what happens while the stack is switched off.
   Tested with envtest only.

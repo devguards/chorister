@@ -724,26 +724,32 @@ func isEncryptedStorageClass(sc storagev1.StorageClass) bool {
 // ensureMonitoringNamespace creates the namespace of the monitoring stack, or gives an existing one
 // the labels that the admission rule "monitoring" and the ways to the metrics go by. It refuses the
 // namespace of a domain or a sandbox: an application "cho" can have a domain "monitoring", and its
-// pods would pass for the collector.
-func (r *ChoClusterReconciler) ensureMonitoringNamespace(ctx context.Context, name string) error {
-	labels := map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: compiler.MonitoringComponent}
+// pods would pass for the collector, so it isn't ours. The log says who took a label off or put another one there.
+func (r *ChoClusterReconciler) ensureMonitoringNamespace(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, name string) (isOurs bool, err error) {
+	declared := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+		Labels: map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: compiler.MonitoringComponent}}}
 	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, types.NamespacedName{Name: name}, ns); errors.IsNotFound(err) {
-		return r.ensureClusterNamespace(ctx, name, labels)
-	} else if err != nil {
-		return err
+	if err := r.Get(ctx, types.NamespacedName{Name: name}, ns); client.IgnoreNotFound(err) != nil {
+		return false, err
 	}
 	if owner := ns.Annotations[ownership.Annotation]; owner != "" {
-		return redact.Errorf("the monitoring stack can't run in namespace %s, because that belongs to %s", name, owner)
+		return false, redact.Errorf("the monitoring stack can't run in namespace %s, because that belongs to %s", name, owner)
 	}
-	if compiler.IsMonitoring(ns) {
-		return nil
+	forgetObjects(cluster, func(kind, _, other string) bool { return kind == kindNamespace && other != name })
+	if cluster.Status.Audited != nil && ns.UID != "" && !hasLabels(ns, declared.Labels) {
+		if _, known := recordedObject(cluster, objectKey(kindNamespace, declared)); !known {
+			// Whoever made it for chorister couldn't know the labels.
+			before := ns.DeepCopy()
+			if ns.Labels == nil {
+				ns.Labels = map[string]string{}
+			}
+			maps.Copy(ns.Labels, declared.Labels)
+			if err := r.Patch(ctx, ns, client.MergeFrom(before)); err != nil {
+				return true, err
+			}
+		}
 	}
-	if ns.Labels == nil {
-		ns.Labels = map[string]string{}
-	}
-	maps.Copy(ns.Labels, labels)
-	return r.Update(ctx, ns)
+	return true, putRight(ctx, r.Client, r.Client, cluster, declared)
 }
 
 func (r *ChoClusterReconciler) ensureClusterNamespace(ctx context.Context, name string, labels map[string]string) error {
@@ -849,6 +855,10 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(metricsChanged)).
 		// Those on the network of their node are put on record.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(nodePodChanges)).
+		// The admission rules go by its labels.
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, ns client.Object) []reconcile.Request {
+			return r.clustersOfGuest(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns.GetName()}})
+		}), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		// Whoever deletes it waits for the next one.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest),
 			builder.WithPredicates(predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == grafanaLoginSecret })))).
