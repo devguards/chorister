@@ -213,7 +213,7 @@ func loggedValue(path string, value any) (string, bool) {
 		if args, ok := value.(arguments); ok {
 			object = map[string]any{"command": args.command, last: args.are}
 		}
-		if redacted, ok := redact.Runs(object).(map[string]any)[last]; ok {
+		if redacted, ok := redact.RunsIn(parts[:len(parts)-1], object).(map[string]any)[last]; ok {
 			value = redacted
 		}
 	}

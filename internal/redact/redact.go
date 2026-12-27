@@ -34,32 +34,41 @@ const Hidden = "***"
 // Fields returns a copy of a decoded JSON value without the values of fields that often
 // hold a secret, and with what looks like one taken out of all others, see inField, and to the names of all fields.
 func Fields(value any) any {
-	return fields("", value, func(any, any) any { return Hidden })
+	return fields(place{own: true}, value, func(any, any) any { return Hidden })
 }
 
 // Runs is Fields for something that somebody changed or made past chorister. Its commands and arguments
 // stay, like in Secrets: they are what it did.
 func Runs(value any) any {
-	return fields("", value, Command)
+	return fields(place{}, value, Command)
 }
 
-// fields is Fields for the value of the field of. command returns what stands for a command, or for arguments after their command.
-func fields(of string, value any, command func(before, value any) any) any {
+// RunsIn is Runs for an object that is in the last of these fields, each in the one before it: what is below passwords is one.
+func RunsIn(around []string, value any) any {
+	at := place{}
+	for _, field := range around {
+		at = at.in(field)
+	}
+	return fields(at, value, Command)
+}
+
+// fields is Fields for the value at a place. command returns what stands for a command, or for arguments after their command.
+func fields(at place, value any, command func(before, value any) any) any {
 	switch v := value.(type) {
 	case string:
-		return inField(of, v)
+		return inField(at, v)
 	case []any:
 		all := make([]any, len(v))
 		for i := range v {
-			all[i] = fields(of, v[i], command)
+			all[i] = fields(at.item(), v[i], command)
 		}
 		return all
 	case map[string]any:
 		clean, names := make(map[string]any, len(v)), make(taken, len(v))
 		for _, key := range slices.Sorted(maps.Keys(v)) {
 			field, name := v[key], names.add(Text(key))
-			clean[name] = fields(key, field, command)
-			if namesSecret(key) {
+			clean[name] = fields(at.in(key), field, command)
+			if at.in(key).isSecret() {
 				clean[name] = hideNamed(field, clean[name])
 			}
 			switch key {
@@ -104,17 +113,17 @@ func Details(details map[string]string) map[string]string {
 
 // Secrets returns a copy of a decoded JSON value without what looks like a secret. Unlike
 // Fields it keeps the rest of commands and variables: it is for people who have to judge them.
-func Secrets(value any) any { return secretsOf("", value) }
+func Secrets(value any) any { return secretsOf(place{}, value) }
 
-// secretsOf is Secrets for the value of the field of.
-func secretsOf(of string, value any) any {
+// secretsOf is Secrets for the value at a place.
+func secretsOf(at place, value any) any {
 	switch v := value.(type) {
 	case string:
-		return inField(of, v)
+		return inField(at, v)
 	case []any:
 		all := make([]any, len(v))
 		for i := range v {
-			all[i] = secretsOf(of, v[i])
+			all[i] = secretsOf(at.item(), v[i])
 			if text, ok := v[i].(string); ok && i > 0 && !strings.HasPrefix(text, "-") {
 				if before, ok := v[i-1].(string); ok && secretOption.MatchString(before) {
 					all[i] = Hidden
@@ -131,8 +140,8 @@ func secretsOf(of string, value any) any {
 			case "args":
 				field = Command(v["command"], field)
 			default:
-				field = secretsOf(key, field)
-				if namesSecret(key) {
+				field = secretsOf(at.in(key), field)
+				if at.in(key).isSecret() {
 					field = hideNamed(v[key], field)
 				}
 			}
@@ -201,6 +210,9 @@ func hideAll(value any, hide func(name string) bool) any {
 	return value
 }
 
+// authSchemes are the words that can stand before the secret in a header.
+const authSchemes = `bearer|basic|token|digest|negotiate|apikey|bot`
+
 const secretWord = `(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|credentials?)`
 
 // value is the value of a secret without quotes. If it is hidden already, what ends the sentence stays.
@@ -215,6 +227,9 @@ var (
 	hiddenAlready = regexp.MustCompile(`^\*\*\*[,;:.)\]]*$`)
 	port          = regexp.MustCompile(`^[^:]*(:\d*)?$|^\[.*\](:\d*)?$`)
 
+	// hookPath is the address of a webhook of a chat, up to what is its secret: who has it can write there.
+	hookPath = regexp.MustCompile(`(?i)^(@?(?:hooks\.[^/?#@,;\s]+/|[^/?#@,;\s]*\.webhook\.[^/?#@,;\s]+/|[^/?#@,;\s]+/api/webhooks/\d+/|[^/?#@,;\s]+/bot\d+:))[^?#,;\s"')\]]+`)
+
 	// The address of an image has no scheme: user:password@registry.example.com/app.
 	imageLogin = regexp.MustCompile(`(^|[\s"'=(,])[^\s"'\\/@:=(,]+:[^\s"'\\/][^\s"'\\]*(@[\w.-]+(?::\d+)?/)`)
 
@@ -228,7 +243,9 @@ var (
 	secretField = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization)$`)
 
 	// The rest of a line after the name of a secret.
-	secretSetting = regexp.MustCompile(`(?im)(` + secretWord + `[\w-]*["']?[ \t]*[:= \t][ \t]*)[^\s].*$`)
+	secretSetting = regexp.MustCompile(`(?i)(([\w.-]*` + secretWord + `[\w-]*)["']?[ \t]*[:= \t][ \t]*)[^\s]`)
+
+	authScheme = regexp.MustCompile(authSchemes)
 
 	// What a text needs for a pattern. Most texts have none of it, and then nobody has to try the pattern.
 	words   = []string{"password", "passwd", "passphrase", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential"}
@@ -245,14 +262,14 @@ var (
 		{regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`), [][]string{words, {`"`}, {"=", ":"}}},
 		{regexp.MustCompile(`(?i)(` + secretWord + `=)` + value), [][]string{words, {"="}}},
 		{regexp.MustCompile(`(?i)((?:^|[^\w-])--?[a-z-]*` + secretWord + `\s+)` + value), [][]string{words, {"-"}, blank}},
-		{regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:bearer|basic|token)\s+)?)` + value), [][]string{{"authorization"}, {"=", ":"}}},
+		{regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:` + authSchemes + `)\s+)?)` + value), [][]string{{"authorization"}, {"=", ":"}}},
 		{regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`), [][]string{{"bearer"}, blank}},
 		{regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`), [][]string{{"eyj"}, {"."}}},
 		{regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`), [][]string{tokens}},
 		// Whoever writes only its first line must not hide what others wrote after it. So a key ends where
 		// something stands that no key has. Its lines can stand in quotes, each on its own.
-		{regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY-----` +
-			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`), [][]string{{"private key"}}},
+		{regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----` +
+			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|(?:Version|Comment|Hash): ?[\w .()/-]*|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`), [][]string{{"private key"}}},
 	}
 )
 
@@ -270,7 +287,7 @@ type pattern struct {
 // that takes away the ones after it, and an audit log wouldn't say what they were.
 func Text(text string) string {
 	if isJSON(text) {
-		return jsonText(text, Text, nil)
+		return jsonText(text, eachText(Text))
 	}
 	return plain(text)
 }
@@ -283,7 +300,7 @@ func Item(text string) string { return item(text, whatFollows) }
 func item(text string, whatFollows []string) string {
 	clean := ""
 	if isJSON(text) {
-		clean = jsonText(text, func(text string) string { return item(text, whatFollowsInJSON) }, nil)
+		clean = jsonText(text, eachText(func(text string) string { return item(text, whatFollowsInJSON) }))
 	} else {
 		clean = plain(text)
 	}
@@ -378,7 +395,7 @@ func mayGoOn(text string) bool {
 			last = max(last, i+len(part))
 		}
 	}
-	return last >= 0 && strings.Trim(strings.ReplaceAll(text[last:], "basic", ""), " \t\n\f\r\\\"=:*") == ""
+	return last >= 0 && strings.Trim(authScheme.ReplaceAllString(text[last:], ""), " \t\n\f\r\\\"=:*") == ""
 }
 
 // lower also has the old long s as an s, like a pattern with (?i).
@@ -404,56 +421,82 @@ func plain(text string) string {
 	return text
 }
 
+// naming says what jsonText does with the strings, and which names are those of a secret. With one of its own, a secret
+// can be a number, what is in an object with such a name counts, and so does {"name": "PASSWORD", "value": ...}.
+type naming struct {
+	each   func(at place, text string) string
+	secret func(name string) bool // nil: as for Text
+	at     place                  // where the whole text is
+}
+
+func eachText(each func(string) string) *naming {
+	return &naming{each: func(_ place, text string) string { return each(text) }}
+}
+
+// jwkSecrets are the fields of a JSON Web Key that nobody else may know.
+var jwkSecrets = []string{"k", "d", "p", "q", "dp", "dq", "qi"}
+
 // jsonText is Text for a JSON text, with each for its strings. All but the strings stays as it is, also the order of the
-// fields. isSecret says which names are those of a secret. With one of its own, a secret can be a number, and
-// {"name": "PASSWORD", "value": ...} counts.
-func jsonText(text string, each func(string) string, isSecret func(string) bool) string {
-	called, more := "", isSecret != nil
+// fields.
+func jsonText(text string, by *naming) string {
+	called, more, isSecret := "", by.secret != nil, by.secret
 	var clean strings.Builder
-	var names []taken // those of the fields so far, for each object and list that is open
-	var hides []bool  // for each of them, whether it is a list of secrets
+	type container struct {
+		names taken // of the fields so far
+		hides bool  // it is a list of secrets
+		at    place
+	}
+	var open []container
 	if !more {
 		isSecret = secretField.MatchString
 	}
-	secret, isName := false, false
-	for at := 0; at < len(text); at++ {
-		switch text[at] {
+	at, secret, isName := by.at, false, false
+	isJWK := more && strings.Contains(text, `"kty"`)
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
 		case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			if secret && more {
 				clean.WriteString(`"` + Hidden + `"`)
-				at += len(text[at:]) - len(strings.TrimLeft(text[at:], "0123456789+-.eE")) - 1
+				i += len(text[i:]) - len(strings.TrimLeft(text[i:], "0123456789+-.eE")) - 1
 				continue
 			}
 		case '{', '[':
-			secret = secret && text[at] == '['
-			names, hides, called = append(names, nil), append(hides, secret), ""
+			secret = secret && text[i] == '['
+			open, called = append(open, container{hides: secret, at: at}), ""
+			if text[i] == '[' {
+				at = at.item()
+			}
 		case '}', ']':
-			names, hides, secret = names[:len(names)-1], hides[:len(hides)-1], false
+			at, open, secret = open[len(open)-1].at, open[:len(open)-1], false
 		case ',':
-			secret = hides[len(hides)-1]
+			secret = open[len(open)-1].hides
 		case '"':
-			end := at + 1
+			end := i + 1
 			for ; text[end] != '"'; end++ {
 				if text[end] == '\\' {
 					end++
 				}
 			}
-			quoted := text[at : end+1]
-			at = end
+			quoted := text[i : end+1]
+			i = end
 			var is string
 			_ = json.Unmarshal([]byte(quoted), &is) // It is valid.
-			shown := each(is)
+			var shown string
 			if strings.HasPrefix(strings.TrimLeft(text[end+1:], " \t\r\n"), ":") {
-				secret, isName = isSecret(is) || more && is == "value" && secretArgument.MatchString(called), is == "name"
-				in := &names[len(names)-1]
-				if *in == nil {
-					*in = taken{}
+				in := &open[len(open)-1]
+				at = in.at.in(is)
+				secret, isName = isSecret(is) || more && (is == valueField && soundsSecret(called) || at.isSecret() || isJWK && slices.Contains(jwkSecrets, is)), is == nameField
+				if in.names == nil {
+					in.names = taken{}
 				}
-				shown = in.add(shown)
+				shown = in.names.add(by.each(place{}, is))
 			} else if secret && is != "" {
 				shown = Hidden
-			} else if isName {
-				called = is
+			} else {
+				if isName {
+					called = is
+				}
+				shown = by.each(at, is)
 			}
 			if shown != is {
 				data, _ := json.Marshal(shown) // a string can't fail
@@ -462,7 +505,7 @@ func jsonText(text string, each func(string) string, isSecret func(string) bool)
 			clean.WriteString(quoted)
 			continue
 		}
-		clean.WriteByte(text[at])
+		clean.WriteByte(text[i])
 	}
 	return clean.String()
 }
@@ -488,6 +531,10 @@ func cleanAddress(url string) string {
 		if login >= 0 {
 			clean.WriteString(Hidden)
 			url, last = url[login:], last-login
+		}
+		if at := hookPath.FindStringSubmatchIndex(url); at != nil {
+			clean.WriteString(url[:at[3]] + Hidden)
+			url, last = url[at[1]:], last-at[1]
 		}
 		if first {
 			if i := strings.IndexAny(url, "?#"); i >= 0 {

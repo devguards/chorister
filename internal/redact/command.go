@@ -33,7 +33,7 @@ const maxDepth = 8
 
 var (
 	// secretArgument is secretName for a command, where the rest stays readable if one word too many goes.
-	secretArgument = regexp.MustCompile(secretName.String() + `|pass\d*$|keys?\d*$|auth$|creds?$|jwt|(?:^|[_.-])ps?w$|otp$|community$`)
+	secretArgument = regexp.MustCompile(secretName.String() + `|pass\d*$|keys?\d*$|auth$|creds?$|jwt|(?:^|[_.-])ps?w$|otp$|psk$|community$`)
 	// nameOf is a name and what stands between it and its value.
 	nameOf = regexp.MustCompile(`([\w.-]+)["'\]\\)]*[ \t]*(?:[+?:]?=[=>]?|:)["' \t]*`)
 	// lastNamed is a name at the end of a word, whose value is the next one.
@@ -50,8 +50,6 @@ var (
 	// A login with a space in it, which isn't a valid address.
 	loginWithSpace = regexp.MustCompile(`(://)[^/?#\s@:]*:[^/@]*@`)
 	knownToken     = regexp.MustCompile(`\b(?:[sr]k_(?:live|test)_|sk-|npm_|dckr_pat_|AIza|hvs\.|SG\.|AGE-SECRET-KEY-)[\w.-]{10,}`)
-	sqlFunction    = regexp.MustCompile(`(?i)(\bpassword\s*\(\s*)[^)]+`)
-	sqlSecret      = regexp.MustCompile(`(?i)(\b(?:password(?:\s+for\s+\S+)?|identified(?:\s+with\s+\S+)?\s+(?:by|as))(?:\s+password)?\s*[=(]?\s*E?)(?:'(?:[^'\\]|''|\\.)*'|\$\$.*?\$\$)`)
 
 	option       = regexp.MustCompile(`^--?[A-Za-z][\w.-]*$`)
 	looksLikeOne = regexp.MustCompile(`^--?$|^--[A-Za-z]|^-.$`)
@@ -237,7 +235,7 @@ func (r *reader) plainWord(before, is string) string {
 		r.identified = true
 	case lower == "set", lower == "setenv":
 		r.sets = true
-	case r.sets && secretArgument.MatchString(is) && !strings.Contains(is, "="):
+	case r.sets && soundsSecret(is) && !strings.Contains(is, "="):
 		r.next = hide
 	case between.MatchString(is) && endsWithSecret(before), strings.HasSuffix(is, ":") && endsWithSecret(strings.TrimSuffix(is, ":")):
 		r.next = hide
@@ -254,7 +252,7 @@ func (r *reader) plainWord(before, is string) string {
 // option returns an option, and says what the next word is.
 func (r *reader) option(is string) string {
 	if isLetter(is, r.letters) && len(is) > 2 && (r.known || !longP.MatchString(is)) { // -pPASSWORD
-		if !r.known && secretArgument.MatchString(is) {
+		if !r.known && soundsSecret(is) {
 			r.next = hide // It could also be -pgToken x.
 		}
 		return is[:2] + Hidden
@@ -308,7 +306,7 @@ func (r *reader) after(is string) func(string) string {
 		return login
 	case headerOption.MatchString(is):
 		return header
-	case !option.MatchString(is) || !secretArgument.MatchString(is) || strings.HasSuffix(is, "-stdin"):
+	case !option.MatchString(is) || !soundsSecret(is) || strings.HasSuffix(is, "-stdin"):
 	case namesAFile.MatchString(is):
 		return func(is string) string {
 			if isPath(is) {
@@ -335,7 +333,7 @@ func isPath(is string) bool { return strings.HasPrefix(is, "/") || strings.HasPr
 
 func endsWithSecret(is string) bool {
 	name := lastNamed.FindStringSubmatch(is)
-	return name != nil && secretArgument.MatchString(name[1])
+	return name != nil && soundsSecret(name[1])
 }
 
 // login hides the password in name:password.
@@ -361,7 +359,7 @@ func header(is string) string {
 // word returns one word without secrets. What comes after the name of one goes up to the end.
 func word(is string) string {
 	if isJSON(is) {
-		return jsonText(is, word, secretArgument.MatchString)
+		return jsonText(is, &naming{each: func(_ place, text string) string { return word(text) }, secret: soundsSecret})
 	}
 	is = address.ReplaceAllStringFunc(loginWithSpace.ReplaceAllString(is, "${1}"+Hidden+"@"), cleanAddress)
 	// Before the others, because the secret goes on after quotation marks in it, and those after this end there.
@@ -369,8 +367,7 @@ func word(is string) string {
 		is = is[:from] + Hidden
 	}
 	is = hideLogins(is)
-	is = sqlFunction.ReplaceAllString(is, "${1}"+Hidden)
-	is = knownToken.ReplaceAllString(sqlSecret.ReplaceAllString(is, "${1}'"+Hidden+"'"), Hidden)
+	is = knownToken.ReplaceAllString(sql(is), Hidden)
 	if from := valueOfSecret(is); from >= 0 {
 		is = is[:from] + Hidden
 	}
@@ -386,7 +383,7 @@ func valueOfSecret(is string) int {
 		}
 		name, rest := is[from+at[2]:from+at[3]], is[from+at[1]:]
 		from += at[1]
-		if secretArgument.MatchString(name) && rest != "" && !strings.HasPrefix(rest, "//") && !isHidden.MatchString(rest) &&
+		if soundsSecret(name) && rest != "" && !strings.HasPrefix(rest, "//") && !isHidden.MatchString(rest) &&
 			!isSwitch.MatchString(rest) && (!namesAFile.MatchString(name) || !isPath(rest)) {
 			return from
 		}

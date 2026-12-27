@@ -26,9 +26,21 @@ import (
 var (
 	// secretKey is the name of a field whose texts are secret, also where anybody makes up the names: in the options of
 	// a volume, or in the settings of PostgreSQL. secretName would also fit fields such as secretName, which only name one.
-	secretKey = regexp.MustCompile(`(?i:` + secretWord + `|authorization|pass|pwd|cookie|salt|signature|jwt)s?$|(?:[_.-][kK]ey|[a-z0-9]Key|[A-Z_]KEY)s?$`)
-	// noSecretKey are names of Kubernetes that fit secretKey.
-	noSecretKey = regexp.MustCompile(`(?i)^(?:topology|public|ssh[_-]?public|last[a-z]*|partition|sort|primary)[_.-]?keys?$`)
+	secretKey = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization|pass|passcode|pwd|cookie|salt|signature|jwt|psk|.key|key[_.-]data|(?:^|[_.-])(?:auth|pw)|[a-z]pw)s?$`)
+	// noSecret are names that fit secretKey or secretArgument: labels that say where pods run, keys that everybody may know, the
+	// name of a Secret, and where nginx sends requests.
+	noSecret = regexp.MustCompile(`(?i)^-*(?:(?:topology|last[a-z]*|partition|sort|(?:mis)?match[_-]?label|label|annotation)[_.-]?keys?|(?:[\w.-]*[_.-])?(?:ssh[_-]?)?public[_.-]?keys?|` +
+		`(?:[\w.-]*[_.-]|existing|pull|image[_-]?pull|tls)?secrets?[_-]?(?:name|namespace|ref)|(?:[\w.-]*[_.-])?existing[_-]?secrets?|(?:proxy|fastcgi|uwsgi|scgi|grpc)_pass)$`)
+	// holds is the name of a secret, or of an object with one or several, such as passwords by user. In such an object, all is
+	// one but what isn't by its name. authorization has rights in it, which are evidence.
+	holds = regexp.MustCompile(`(?i)(?:` + secretWord + `|pass|pwd|.key)s?$`)
+	// refers is the name of a field in there that says where a secret is or where it goes, and what else it says about it.
+	refers = regexp.MustCompile(`(?i)^(?:name|namespace|key|kind|type|version|group|mode|defaultMode|optional|driver|provider|command|args|image|enabled|scopes?|audiences?|issuer|port|address|endpoint|` +
+		`region|zone|bucket|protocol|scheme|method|algorithm|alg|operator|description|comment|note|labels|annotations|length|size|count|replicas|(?:min|max)\w*)$|` +
+		`(?:apiVersion|apiGroup|namespace|ref|path|file|url|uri|host|class|type|ttl|timeout|interval|duration|lifetime|seconds|minutes|days|expiry|expires|expiration)$|(?:Name|Port|KeyRef)$|[_.-](?:name|port)$|^username$`)
+	// refersToo are such names that could also be those of a user. In passwords, user is one; in credentials, it says whose they are.
+	refersToo = regexp.MustCompile(`(?i)^(?:id|uid|user|email|login|owner|role|subject|server|database|db)$`)
+	many      = regexp.MustCompile(`(?i)(?:words?|passwds|phrases|secrets|tokens|keys)$`)
 	// hostKey is the name of a field with a host or an address, before which a login can stand without a scheme. Elsewhere,
 	// oidc:ada@example.com is a person.
 	hostKey = regexp.MustCompile(`(?i)(?:host|hostname|server|servers|address|addresses|endpoint|endpoints|url|uri|dsn)$`)
@@ -40,8 +52,6 @@ var (
 	parameter = regexp.MustCompile(`([?&;][\w.%\[\]-]+=)[^&#\s"\\]+`)
 	// shareLogin is one before the address of a share, as in //name:secret@host/share.
 	shareLogin = regexp.MustCompile(`((?:^|[^:\w])//)[^\s"'/@:]+:[^\s"'@]*@`)
-	// assigned is a secret with its name in the middle of a text, in quotation marks or not.
-	assigned = regexp.MustCompile(`(?i)((?:` + secretWord + `|pass|pwd)\w*["']?(?:\s*=+\s*|:\s+))(?:'(?:[^'\\]|''|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s'",;]+)`)
 )
 
 // The fields of {name: DB_PASSWORD, value: ...}.
@@ -51,31 +61,69 @@ const (
 )
 
 func namesSecret(field string) bool {
-	return secretKey.MatchString(field) && !noSecretKey.MatchString(field)
+	return secretKey.MatchString(field) && !noSecret.MatchString(field)
+}
+
+// soundsSecret is namesSecret where the rest stays readable if one word too many goes: in commands and in settings.
+func soundsSecret(name string) bool {
+	return secretArgument.MatchString(name) && !noSecret.MatchString(name)
+}
+
+func holdsSecrets(field string) bool { return holds.MatchString(field) && !noSecret.MatchString(field) }
+
+// place is where a value is: in the field of the object in the field around, and whether that is a secret, or in one.
+type place struct {
+	field, around string
+	secret, list  bool
+	// own says that it is an object of chorister, which has no such fields, but components with names such as tokens.
+	own bool
+}
+
+// in returns the place of a field of the object at p.
+func (p place) in(field string) place {
+	is := place{field: field, around: p.field, secret: p.secret || !p.own && holdsSecrets(p.field), own: p.own}
+	if p.list { // Its names are those of what each entry has, and nobody made them up.
+		is.around = ""
+	}
+	return is
+}
+
+// item returns the place of what is in a list at p.
+func (p place) item() place { return place{field: p.field, secret: p.secret, list: true, own: p.own} }
+
+// isSecret says whether the value here is one, by its name or by where it is.
+func (p place) isSecret() bool {
+	return namesSecret(p.field) || p.secret && !refers.MatchString(p.field) && (many.MatchString(p.around) || !refersToo.MatchString(p.field))
 }
 
 // inField is Text for the text of a field of an object. All that isn't a secret stays: it can be what runs.
-func inField(field, text string) string {
+func inField(at place, text string) string {
 	if isJSON(text) {
-		return Text(jsonText(text, func(text string) string { return inField(field, text) }, namesSecret))
+		at.own = false
+		return Text(jsonText(text, &naming{at: at, each: inField, secret: namesSecret}))
 	}
+	field := at.field
 	switch {
 	case commandKey.MatchString(field):
-		return Text(script(text, 0, secretArgument.MatchString(field)))
+		return Text(script(text, 0, soundsSecret(field)))
 	case noteKey.MatchString(field):
 		return Settings(text)
 	case field == "image":
 		text = imageWithoutLogin(text)
 	case pathKey.MatchString(field):
+		if i := strings.IndexByte(text, '?'); i >= 0 && at.around == probe {
+			text = text[:i] + cleanQuery(text[i:])
+		}
 		text = parameter.ReplaceAllString(text, "${1}"+Hidden)
 	case hostKey.MatchString(field):
 		text = hideLogins(text)
 	}
-	text = shareLogin.ReplaceAllString(text, "${1}"+Hidden+"@")
-	text = sqlSecret.ReplaceAllString(sqlFunction.ReplaceAllString(text, "${1}"+Hidden), "${1}'"+Hidden+"'")
-	text = assigned.ReplaceAllString(knownToken.ReplaceAllString(text, Hidden), "${1}"+Hidden)
-	return Text(text)
+	text = formsOf(shareLogin.ReplaceAllString(text, "${1}"+Hidden+"@"))
+	return Text(assigned(knownToken.ReplaceAllString(text, Hidden)))
 }
+
+// probe is the field around the path that a probe or a hook asks for. Elsewhere, a path can be a pattern.
+const probe = "httpGet"
 
 // digestStart is how what follows the last @ of an image begins if it isn't the name of a registry.
 var digestStart = regexp.MustCompile(`^sha\d+:`)
@@ -114,21 +162,45 @@ func hideNamed(value, all any) any {
 	return Hidden
 }
 
+var (
+	// isTable is the end of the name of a file that has nothing but secrets in it, if the rest of the name says so, isConfig that
+	// of one with names in it.
+	isTable     = regexp.MustCompile(`(?i)\.(?:txt|csv|lst|list|dat|enc|b64)$`)
+	isConfig    = regexp.MustCompile(`(?i)\.(?:json|ya?ml|env|properties|ini|conf|cfg|toml|xml)$`)
+	isShellFile = regexp.MustCompile(`(?i)\.(?:sh|bash|zsh|ksh)$`)
+	isSQLFile   = regexp.MustCompile(`(?i)\.sql$`)
+	// ofAccounts is a file in which formsOf has found the password of an account in each line.
+	ofAccounts  = regexp.MustCompile(`^(?:(?:(?:[^\s:]+:)+\*\*\*|"[^"\n]*"[ \t]+\*\*\*|https?://\*\*\*@[\w.:/-]+)[ \t\r]*(?:\n\s*|$))+$`)
+	runsInShell = regexp.MustCompile(`^#![^\n]*\b(?:sh|bash|ash|dash|zsh|ksh)\b`)
+)
+
 // Setting is Settings for a file or a value with a name, which can be password.
 func Setting(name, text string) string {
-	if text != "" && !strings.Contains(strings.TrimSpace(text), "\n") && !isSwitch.MatchString(text) && (namesSecret(name) || secretArgument.MatchString(name) && !strings.ContainsAny(text, " =:")) {
+	is := strings.TrimSpace(text)
+	switch {
+	case is == "" || strings.EqualFold(is, "true") || strings.EqualFold(is, "false"):
+	case ofAccounts.MatchString(plain(formsOf(text))): // .pgpass or .git-credentials: who has a password there, and where, is no secret
+	case namesSecret(name), isTable.MatchString(name) && namesSecret(isTable.ReplaceAllString(name, "")):
 		return Hidden
+	case !strings.ContainsAny(is, "\n =:") && !isSwitch.MatchString(text) && soundsSecret(name):
+		return Hidden
+	case isShellFile.MatchString(name), runsInShell.MatchString(text):
+		return Text(script(text, 0, false))
+	case isSQLFile.MatchString(name):
+		return inField(place{field: "script"}, text)
+	case isConfig.MatchString(name):
+		return settings(text, holdsSecrets(isConfig.ReplaceAllString(name, "")))
 	}
 	return Settings(text)
 }
 
 var (
 	// yamlField is a line such as "- name: x".
-	yamlField = regexp.MustCompile(`^(\s*(?:- +)*)["']?([\w./-]+)["']?\s*(?:[:=](?:\s+|$)|=)(.*)$`)
+	yamlField = regexp.MustCompile(`^(\s*(?:- +|export +)*)["']?([\w./-]+)["']?\s*(?:[:=](?:\s+|$)|=)(.*)$`)
 	// inNextLines is a value that begins in the next line.
 	inNextLines = regexp.MustCompile(`^(?:[|>][-+\d]*)?\s*(?:#.*)?$`)
 	// spacedSetting is a secret after its name and a space, where secretWord isn't in the name.
-	spacedSetting = regexp.MustCompile(`(?i)((?:^|\s)(?:requirepass|masterauth|authorization|[\w-]+[_-](?:pass|pwd))["']?[ \t]+)[^\s{:=].*$`)
+	spacedSetting = regexp.MustCompile(`(?i)((?:^|\s)(requirepass|masterauth|authorization|bindpw|[\w-]+[_-](?:pass|pwd|pw)|\w+community)["']?[ \t]+)[^\s{:=]`)
 	// redisUser is a line with a user of Redis, whose passwords begin with one of these signs.
 	redisUser     = regexp.MustCompile(`(?i)^\s*(?:user|acl setuser)\s`)
 	redisPassword = regexp.MustCompile(`(\s[<>#!])\S+`)
@@ -136,13 +208,74 @@ var (
 
 // Settings is Text for the settings of a program. In each line, what comes after a word like password goes, and in the
 // lines after it what belongs to it: every program has its own way to write one.
-func Settings(text string) string {
-	if isJSON(text) {
-		return Text(jsonText(text, word, secretArgument.MatchString))
+func Settings(text string) string { return settings(text, false) }
+
+// opens is the line of an object or a list, with its name: "tokens:", "tokens = [", "tokens {", or variable "db_password" {. A
+// name behind other words needs quotation marks, or if token { in a program would be one.
+var opens = regexp.MustCompile(`^\s*(?:- +)*(?:["']?([\w./-]+)["']?\s*(?:[:=]\s*[{\[(]?|\{)|[\w-]+\s+(?:"[^"]*"\s+)*"([^"]+)"\s*\{)\s*(?:#.*)?$`)
+
+// inSecrets knows whether a line of settings is in an object whose name says that there are secrets in it.
+type inSecrets struct {
+	// from is how far in the line with the name begins, or -1, and first the lines right below it.
+	from, first int
+	name        string
+	isList      bool // up to the ] of a list, however far in its lines are
+	hasItems    bool // what is below it begins with a -
+}
+
+// at says whether a line is there. name is what is in front of its value.
+func (s *inSecrets) at(indent int, begin, name string) bool {
+	switch {
+	case s.isList:
+		s.isList = !strings.HasPrefix(begin, "]")
+		return s.isList && name == ""
+	case s.from < -1: // the whole file
+		if s.first < 0 {
+			s.first = indent
+		}
+	case s.from == -1:
+		return false
+	case indent < s.from || indent == s.from && !strings.HasPrefix(begin, "- "):
+		s.from = -1
+		return false
+	case s.first < 0:
+		s.first, s.hasItems = indent, strings.HasPrefix(begin, "- ")
 	}
-	all := strings.SplitAfter(plain(text), "\n")
+	is := place{field: name, secret: true}
+	if indent == s.first && !s.hasItems {
+		is.around = s.name
+	}
+	return is.isSecret()
+}
+
+func (s *inSecrets) open(line string, indent int) {
+	if found := opens.FindStringSubmatch(line); found != nil && s.from == -1 && !s.isList && holdsSecrets(found[1]+found[2]) {
+		*s = inSecrets{from: indent, first: -1, name: found[1]}
+		if strings.HasSuffix(strings.TrimSpace(line), "[") {
+			*s = inSecrets{from: -1, isList: true}
+		}
+	}
+}
+
+func settings(text string, secret bool) string {
+	if isJSON(text) {
+		at := place{}
+		if secret {
+			at.field = "secret"
+		}
+		return Text(jsonText(text, &naming{at: at, each: func(_ place, text string) string { return word(text) }, secret: soundsSecret}))
+	}
+	return strings.Join(settingsLines(strings.SplitAfter(plain(overLines(formsOf(text))), "\n"), secret), "")
+}
+
+// settingsLines is settings for the lines of what isn't JSON.
+func settingsLines(all []string, secret bool) []string {
 	column, whole := -1, false // of the name whose value is in these lines, and whether all lines are the value
 	named := false             // the last name was that of a secret, and value says what it is
+	in := inSecrets{from: -1}
+	if secret {
+		in.from, in.first = -2, -1
+	}
 	for i, line := range all {
 		content := strings.TrimRight(line, "\r\n")
 		end := line[len(content):]
@@ -152,6 +285,11 @@ func Settings(text string) string {
 		}
 		indent, isItem := len(content)-len(begin), strings.HasPrefix(begin, "-")
 		field := yamlField.FindStringSubmatch(content)
+		name, value := "", begin
+		if field != nil {
+			name, value = field[2], field[3]
+		}
+		isIn := !strings.HasPrefix(begin, "#") && in.at(indent, begin, name)
 		if column >= 0 {
 			if indent > column || indent == column && isItem && !whole {
 				if whole || field == nil {
@@ -161,6 +299,14 @@ func Settings(text string) string {
 			}
 			column = -1 // The line after it, or one with a name of its own, as in auth: with enabled: false below it.
 		}
+		in.open(content, indent)
+		if isIn && !noValue.MatchString(value) && !isSwitchIn(value) {
+			all[i] = content[:len(content)-len(value)] + Hidden + end
+			if field != nil && inNextLines.MatchString(value) {
+				column, whole = len(field[1]), true
+			}
+			continue
+		}
 		all[i] = setting(content) + end
 		if isItem {
 			named = false
@@ -168,40 +314,69 @@ func Settings(text string) string {
 		if field == nil {
 			continue
 		}
-		name, value := field[2], field[3]
-		isSecret := secretArgument.MatchString(name)
+		isSecret := soundsSecret(name)
 		switch {
 		case name == nameField:
-			named = secretArgument.MatchString(strings.Trim(value, `"' `))
+			named = soundsSecret(strings.Trim(value, `"' `))
 		case name == valueField && (named || i+1 < len(all) && namedAs(all[i+1])):
 			isSecret = true
-			if value != "" && !isSwitch.MatchString(strings.Trim(value, `"' `)) {
+			if value != "" && !isSwitchIn(value) {
 				all[i] = content[:len(content)-len(value)] + Hidden + end
 			}
 		}
 		if !isSecret {
 			continue
 		}
-		open := value != "" && strings.ContainsAny(value[:1], `"'`) && strings.Count(value, value[:1]) == 1
-		if open || inNextLines.MatchString(value) {
-			column, whole = len(field[1]), open || value != "" && strings.ContainsAny(value[:1], "|>")
+		if more, all := goesOnBelow(content[len(field[1])+len(name):], value); more {
+			column, whole = len(field[1]), all
 		}
 	}
-	return strings.Join(all, "")
+	return all
 }
+
+// goesOnBelow says whether lines after one with the name of a secret can belong to its value, and whether all that are
+// further in do, also those with a name of their own. rest is the line behind the name.
+func goesOnBelow(rest, value string) (more, whole bool) {
+	open := value != "" && strings.ContainsAny(value[:1], `"'`) && strings.Count(value, value[:1]) == 1
+	whole = open || value != "" && strings.ContainsAny(value[:1], "|>")
+	// A shell has no blank before the =, and runs what is in the next line.
+	sign := strings.TrimLeft(rest, `"'`)
+	spaced := strings.HasPrefix(sign, ":") || strings.HasPrefix(sign, " ")
+	return open || inNextLines.MatchString(value) || spaced && !strings.HasSuffix(value, "{") && !strings.HasSuffix(value, "["), whole
+}
+
+func isSwitchIn(value string) bool { return isSwitch.MatchString(strings.Trim(value, `"' `)) }
+
+// noValue is what stands in the place of a value where an object or a list begins or ends, or none.
+var noValue = regexp.MustCompile(`^[\s{}\[\](),;]*(?:#.*)?$|^\*\*\*$`)
 
 // namedAs says whether a line, which is not the first of an item, has the name of a secret.
 func namedAs(line string) bool {
 	field := yamlField.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
-	return field != nil && field[2] == nameField && !strings.Contains(field[1], "-") && secretArgument.MatchString(strings.Trim(field[3], `"' `))
+	return field != nil && field[2] == nameField && !strings.Contains(field[1], "-") && soundsSecret(strings.Trim(field[3], `"' `))
 }
 
 func setting(line string) string {
 	if redisUser.MatchString(line) {
 		line = redisPassword.ReplaceAllString(line, "${1}"+Hidden)
 	}
-	line = spacedSetting.ReplaceAllString(word(line), "${1}"+Hidden)
-	return secretSetting.ReplaceAllString(line, "${1}"+Hidden)
+	if xmlLine.MatchString(line) { // see xml
+		return plain(knownToken.ReplaceAllString(hideLogins(line), Hidden))
+	}
+	for _, found := range []*regexp.Regexp{spacedSetting, secretSetting} {
+		line = restHidden(found, word(line))
+	}
+	return line
+}
+
+// restHidden hides the rest of a line after the first name of a secret that pattern finds.
+func restHidden(pattern *regexp.Regexp, line string) string {
+	for _, at := range pattern.FindAllStringSubmatchIndex(line, -1) {
+		if !noSecret.MatchString(line[at[4]:at[5]]) {
+			return line[:at[3]] + Hidden
+		}
+	}
+	return line
 }
 
 // variable is Text for the value of a variable, for people who have to judge it. It can be arguments, as in

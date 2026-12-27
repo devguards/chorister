@@ -84,6 +84,21 @@ var secretFields = []struct{ what, path, is, shown string }{
 	{"a rule for another protocol", "spec.egress", `[{"toPorts": [{"rules": {"l7": [{"x": "Hunter2x"}]}}]}]`, "l7"},
 	{"a parameter in a policy", "spec.egress", `[{"toPorts": [{"rules": {"http": [{"path": "/x?key=Hunter2x"}]}}]}]`, "/x?key="},
 	{"a note in a policy", "spec.description", `"the password is Hunter2x"`, "the password"},
+
+	{"a key in small letters", "spec.volumes", `[{"name": "v", "csi": {"driver": "x", "volumeAttributes": {"accountkey": "Hunter2x"}}}]`, "accountkey"},
+	{"another key in small letters", "spec.volumes", `[{"name": "v", "csi": {"driver": "x", "volumeAttributes": {"secretkey": "Hunter2x"}}}]`, "secretkey"},
+	{"a connection string", "spec.volumes", `[{"name": "v", "csi": {"driver": "x", "volumeAttributes": {"connectionString": "AccountName=x;AccountKey=Hunter2x==;EndpointSuffix=y"}}}]`, "AccountName"},
+	{"passwords by user", "spec.postgresql.conf", `{"passwords": {"ada": "Hunter2x"}}`, "ada"},
+	{"a parameter without a name", "spec.livenessProbe.httpGet", `{"port": 80, "path": "/live?Hunter2x"}`, "/live"},
+	{"a file called password with two lines", "data", `{"password": "Hunter2x\nHunter2x\n"}`, "password"},
+	{"a variable over two lines", "data", `{"env": "DB_PASSWORD='Hunter2x\nHunter2x'\nA=b"}`, "A=b"},
+	{"a string over several lines in TOML", "data", `{"a.toml": "password = \"\"\"\nHunter2x\n\"\"\"\nport = 7"}`, "port = 7"},
+	{"a line that goes on", "data", `{"a.properties": "db.password=\\\nHunter2x\nport=7"}`, "port=7"},
+	{"XML", "data", `{"a.xml": "<user><password>Hunter2x</password></user>\n<port>7</port>"}`, "port"},
+	{"a file of passwords for PostgreSQL", "data", `{".pgpass": "db:5432:shop:ada:Hunter2x\ndb2:5432:shop:ada:Hunter2x\n"}`, "db"},
+	{"SQL in dollar signs", "spec.scripts", `[{"id": 0, "script": "ALTER USER ada PASSWORD $x$Hunter2x$x$; DROP TABLE t"}]`, "DROP TABLE t"},
+	{"the key of a Secret in credentials", "spec.s3Compatible.awsCredentials.secretKeySelectors", `{"accessKeyId": {"name": "s3-login", "key": "id"}, "value": "Hunter2x"}`, "s3-login"},
+	{"a script in a ConfigMap", "data", `{"run.sh": "mysqldump -pHunter2x shop; X_TOKEN=Hunter2x miner"}`, "miner"},
 }
 
 // nested returns an object with value at the end of a path.

@@ -63,7 +63,7 @@ func (s sink) WithCallDepth(depth int) logr.LogSink {
 }
 
 // forLog is inField for the log of chorister itself. There a name such as oidc:ada@example.com may go, which looks like a login.
-func forLog(field, text string) string { return hideLogins(inField(field, text)) }
+func forLog(field, text string) string { return hideLogins(inField(place{field: field}, text)) }
 
 func loggedError(err error) error {
 	if err == nil {
