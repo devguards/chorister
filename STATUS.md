@@ -375,7 +375,12 @@ means:
   SGCluster and no gateway, the other application stayed reachable as before, and only the evidence of the application where they were named them.
   **Production runs what a promotion put there.** Each controller compares a component with `status.promoted` of the application right before
   it writes a workload. If somebody changed it by hand, or its kind, it is held: chorister starts and changes nothing because of it, what ran before goes on
-  running, and `Ready` is `False` with `NotPromoted`. The next promotion ends that. A new field with a default in a later version of
+  running, and `Ready` is `False` with `NotPromoted`. The next promotion ends that.
+  What chorister made before is still compared with what chorister wrote last (`held_look.go`), here and in every other look after which chorister changes nothing: in the archive, with a refused disk or Secret, an invalid
+  size, in another domain's namespace, and for a queue that became `streaming`. A change goes into `status.altered` and the audit log like any other, with who wrote which fields, but
+  without what they said before: chorister has only hashes. It isn't put right before the component goes on, so the emergency change of a Deployment stays. A foreign owner is taken off, but not in the archive. `AsWritten` says `AsLeft` then, and `Unknown`
+  (`NotCompared`) if an earlier version kept no record. For a database that is so until the first look after an update that isn't held, and its Secrets aren't compared meanwhile. A look that ends with an error compares what it didn't get to in the same way.
+  Tested with an API server only, and StackGres with a fake one. A new field with a default in a later version of
   chorister holds nothing, but another default for an old field would (`TestDefaultsStayTheSame`). Production in a cluster of its own isn't held:
   nothing there says what was promoted. In a sandbox a component runs with such a value,
   but a promotion of it fails with `ChangedWithoutEdit` and names the fields, until somebody edits them. One that chorister hadn't looked at before
@@ -452,7 +457,7 @@ means:
   also goes when its `port` does.) So a mutating webhook of somebody
   else that gives production another command shows, also after the webhook is gone. So does an object that somebody deleted and that a finalizer
   keeps: Kubernetes rolls out no new version of such a Deployment (seen on a cluster) and runs no Job in its place. `AsWritten` and `Ready` begin with that, and what somebody
-  changes in it is put right like in any other. The component has `AsWritten=False` and
+  changes in it is put right like in any other, unless chorister changes nothing of the component now, see `NotPromoted` above. The component has `AsWritten=False` and
   `status.altered` with the names of all fields, what they said and say, since when, and who wrote these fields as far as Kubernetes knows (not who only put
   a label on it later; if they were several, who wrote which; for what somebody took away, such as the owner or a label, Kubernetes keeps nobody, and `by` says that. It names a webhook, "something that changes what chorister writes on its way", only
   if the API server answered with that when chorister wrote); in

@@ -136,9 +136,20 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	before := obj.DeepCopyObject()
+	look, err := lookHeld(ctx, c, obj)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if again == 0 || look < again {
+		again = look
+	}
 	l := lifecycleOf(obj)
 	if *l.state == lifecycleDeletable {
-		return ctrl.Result{RequeueAfter: again}, nil
+		if equality.Semantic.DeepEqual(before, obj) {
+			return ctrl.Result{RequeueAfter: again}, nil
+		}
+		return ctrl.Result{RequeueAfter: again}, c.Status().Update(ctx, obj)
 	}
 	*l.ready = false
 	lost, err := lostData(ctx, c, obj)
@@ -173,7 +184,7 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 			return ctrl.Result{}, err
 		}
 		logf.FromContext(ctx).Info("Marked archived resource as deletable", "kind", l.kind, "name", obj.GetName())
-		return ctrl.Result{}, nil
+		return ctrl.Result{RequeueAfter: again}, nil
 	}
 	if again > 0 {
 		left = min(left, again)

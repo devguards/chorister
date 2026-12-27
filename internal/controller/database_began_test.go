@@ -949,7 +949,7 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(unstructured.SetNestedSlice(w.cluster.Object, ran, "status", "managedSql", "scripts")).To(Succeed())
 		c = starts()
 		for range 2 {
-			Expect(look(c)).To(BeNumerically(">", 99*time.Hour))
+			Expect(look(c)).To(Equal(uneditedInterval), "only for what it runs, which is still compared")
 			Expect(w.db.Status.Restored).To(And(HaveField("Path", unbornFrom), HaveField("Backup", "base_000000010000000000000005")))
 			Expect(w.db.Status.Lifecycle).To(Equal(lifecycleArchived))
 		}

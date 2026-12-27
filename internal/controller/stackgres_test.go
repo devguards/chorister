@@ -1481,7 +1481,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(w.client.Delete(ctx, backup("h", 0, running()))).To(Succeed())
 			Expect(w.client.Create(ctx, backup("h", time.Minute, done()))).To(Succeed())
 			again, condition = look()
-			Expect(again).To(BeNumerically(">", time.Hour))
+			Expect(again).To(Equal(uneditedInterval), "only for what it runs, which is still compared")
 			Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{metav1.ConditionTrue, "Archived"}))
 			Expect(condition.Message).To(And(HavePrefix("Its last backup is of 20"), HaveSuffix("in s3://safe/folder/h"+next)))
 			Expect(w.db.Status.LastBackup.Path).To(Equal("s3://safe/folder/h"))

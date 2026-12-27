@@ -201,6 +201,7 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 	}
 	if _, known := db.Status.StackGres[secretKey(db, secret)]; !hasStorage && !known && secret.ResourceVersion == "" {
 		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName())
+		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName()+leftKey)
 		return nil
 	}
 	// First the database, or StackGres couldn't archive its changes and would keep them all.
@@ -476,7 +477,7 @@ func (b *backups) due(since time.Time, retry time.Duration) bool {
 func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, have *backups) error {
 	// StackGres 1.19.8 reads the time from the SGCluster. In the SGBackup it is a note for chorister.
 	timeout := int64(have.timeout(backupTimeout(db)) / time.Second)
-	if err := r.ensureOwnFields(ctx, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{
+	if err := r.writeSettings(ctx, db, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{
 		"backups": []any{map[string]any{"timeout": timeout}}}}), keepBackupSettings); isLocked(err) {
 		return nil // The next round tries again.
 	} else if err != nil {

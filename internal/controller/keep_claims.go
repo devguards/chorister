@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 const retentionPath = "spec.persistentVolumeClaimRetentionPolicy"
@@ -67,7 +68,7 @@ func keepClaims(ctx context.Context, c client.Client, component client.Object) (
 	}
 	last := m.last(kindStatefulSet, set.Name)
 	isOurs := last != nil && !slices.ContainsFunc(last.Fields, func(field string) bool { return !strings.HasPrefix(field, retentionPath) })
-	recent := isOurs && time.Since(last.Written.Time) < uneditedInterval
+	recent := retentionOf(last) != nil && time.Since(last.Written.Time) < uneditedInterval
 	save := func(one *choristerv1alpha1.AlteredObject) error {
 		altered := alteredIn(component)
 		*altered = slices.DeleteFunc(slices.Clone(*altered), func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == kindStatefulSet && o.Name == set.Name })
@@ -107,6 +108,47 @@ func keepClaims(ctx context.Context, c client.Client, component client.Object) (
 	ctrl.LoggerFrom(ctx).Info("Had a StatefulSet keep its volume claims", "namespace", set.Namespace, "name", set.Name)
 	one.PutBack = true
 	return uneditedInterval, save(one)
+}
+
+// retentionOf returns the part of a finding that is about this, or nil. Something else of the same StatefulSet can differ too, see lookHeld.
+func retentionOf(one *choristerv1alpha1.AlteredObject) *choristerv1alpha1.AlteredObject {
+	if one == nil {
+		return nil
+	}
+	part := *one
+	part.Fields = slices.DeleteFunc(slices.Clone(one.Fields), func(field string) bool { return !strings.HasPrefix(field, retentionPath) })
+	part.Values = slices.DeleteFunc(slices.Clone(one.Values), func(v choristerv1alpha1.AlteredValue) bool { return !strings.HasPrefix(v.Field, retentionPath) })
+	if len(part.Fields) == 0 {
+		return nil
+	}
+	return &part
+}
+
+// withRetention adds what keepClaims found to what was found of the rest of a StatefulSet, while that is shown: there is one entry for both.
+func (m *maker) withRetention(ctx context.Context, last *choristerv1alpha1.AlteredObject) {
+	part, one := retentionOf(last), &m.found[len(m.found)-1]
+	if part == nil || !staysThere(ctx, m.Client, m.component, *last) {
+		return
+	}
+	for i, field := range part.Fields {
+		if !slices.Contains(one.Fields, field) {
+			one.Fields = append(one.Fields, field)
+			if i < len(part.Values) {
+				one.Values = append(one.Values, part.Values[i])
+			}
+		}
+	}
+	switch {
+	case strings.Contains(one.By, last.By):
+	case strings.Contains(last.By, one.By):
+		one.By = last.By
+	default:
+		one.By = redact.Sprintf("%s; %s", last.By, one.By)
+	}
+	one.Written = last.Written
+	if hasAll(*last, *one) { // m.note didn't know this yet.
+		one.Since, one.Earlier = last.Since, last.Earlier
+	}
 }
 
 func keptClaims() *appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy {

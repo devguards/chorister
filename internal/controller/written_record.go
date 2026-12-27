@@ -25,7 +25,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -318,6 +317,8 @@ type difference struct {
 	deleted bool
 	// meanwhile says that something else is declared than what chorister wrote last.
 	meanwhile bool
+	// unnamed says that chorister compared it with its record, which has no fields, see held_look.go.
+	unnamed bool
 	// by is who it can have been if the object doesn't name a writer, or nothing for the usual.
 	by string
 }
@@ -552,6 +553,9 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	if found.meanwhile {
 		says.after += declaredMeanwhile
 	}
+	if found.unnamed {
+		says.after += notAllNamed
+	}
 	return m.note(ctx, kind, name, found.fields, there, written, says)
 }
 
@@ -572,9 +576,12 @@ func (m *maker) cameBack(record *choristerv1alpha1.WrittenObject, there client.O
 
 // noteDeleted keeps that somebody deleted an object, after chorister has made it again.
 func (m *maker) noteDeleted(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, there client.Object) error {
-	by := "somebody who deleted it, before " + time.Now().UTC().Format(time.RFC3339) + ". Kubernetes doesn't keep who that was"
+	by := somebodyDeleted()
 	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
 		by = last.whoTrapped(foreign)
+	}
+	if last := m.last(kind.Kind, record.Name); last != nil && isGoneFinding(*last, record.UID) { // chorister saw it while it made nothing.
+		by = last.By
 	}
 	if err := m.note(ctx, kind, record.Name, []changedField{{path: uidPath, was: record.UID, is: string(there.GetUID())}}, there, metav1.Now(),
 		doubt{by: by, after: ". chorister made it again"}); err != nil {

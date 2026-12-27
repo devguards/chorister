@@ -2099,6 +2099,41 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(look(computes, web)).To(Equal("NotPromoted"))
 			Expect(runs()).To(Equal(approved))
 
+			By("while somebody has what was made for it run another program")
+			asWritten := func() *metav1.Condition {
+				return meta.FindStatusCondition(web.Status.Conditions, conditionAsWritten)
+			}
+			Expect(asWritten()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", heldMessage)))
+			otherProgram := func(image string) {
+				GinkgoHelper()
+				deploy := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), deploy)).To(Succeed())
+				deploy.Spec.Template.Spec.Containers[0].Image = image
+				Expect(k8sClient.Update(ctx, deploy, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			}
+			otherProgram("other/program:1")
+			Expect(look(computes, web)).To(Equal("NotPromoted"))
+			Expect(asWritten()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(ContainSubstring("containers[web].image"), ContainSubstring("kubectl-edit"),
+				Not(ContainSubstring("puts right each minute"))))))
+			Expect(web.Status.Altered).To(ConsistOf(And(HaveField("Kind", kindDeployment), HaveField("PutBack", false), HaveField("From", Not(BeNil())),
+				HaveField("Fields", ConsistOf("spec.template.spec.containers[web].image")))))
+			version := web.ResourceVersion
+			aPast()
+			look(computes, web)
+			Expect(web.ResourceVersion).To(Equal(version))
+			found, err := findAltered(ctx, k8sClient, []string{inProd}) // The application writes these to the audit log.
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fmt.Sprint(found[0].Object)).To(ContainSubstring("other/program:1"))
+			putAlteredOnRecord(k8sClient, web)
+			otherProgram(approved.Image)
+			look(computes, web)
+			Expect(web.Status.Altered).To(ConsistOf(HaveField("PutBack", true)), "it is right again, and stays for a while")
+			web.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
+			look(computes, web)
+			Expect(web.Status.Altered).To(BeEmpty())
+			Expect(asWritten().Status).To(Equal(metav1.ConditionTrue))
+
 			By("until a promotion says what runs")
 			setImage("good:2")
 			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-again", Namespace: ns}, Spec: pr.Spec}

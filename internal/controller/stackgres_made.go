@@ -157,10 +157,13 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	declared := runtime.DeepCopyJSON(map[string]any{"spec": own.Object["spec"]})
 	hash, wrote := shortHash(declared), db.Status.StackGres[key]
 	there, err := r.writeOwnFields(ctx, own, keep, func(before, after *unstructured.Unstructured) error {
+		// If chorister can't save what it writes now, the next look must not take that for something that somebody else wrote.
+		_, wasLeft := db.Status.StackGres[key+leftKey]
+		delete(db.Status.StackGres, key+leftKey)
 		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: own.GetName(), Written: metav1.Now()}
 		switch {
 		case before == nil && wrote != "" && kind != sgClusterGVK.Kind: // An SGCluster that is gone has an event of its own.
-			one.Fields, one.By = []string{"all of it, it was deleted"}, nameless
+			one.Fields, one.By = []string{allDeleted}, nameless
 		case before != nil && (wrote == hash || wrote == ""): // If chorister doesn't know what it wrote, only what has a writer counts.
 			var changed []changedField
 			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string, was, is any) {
@@ -181,7 +184,10 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 			}
 		}
 		if len(one.Fields) == 0 {
-			return nil
+			if !wasLeft {
+				return nil
+			}
+			return r.Status().Update(ctx, db)
 		}
 		noteAltered(ctx, r.Client, db, one)
 		return r.Status().Update(ctx, db)
@@ -191,8 +197,11 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	}
 	settleAltered(ctx, r.Client, db, kind, own.GetName())
 	setStackGres(db, key, hash)
+	if there != nil {
+		setLeft(db, key, there)
+	}
 	if (kind == sgClusterGVK.Kind || kind == sgPostgresConfigGVK.Kind) && there != nil {
-		r.compareMade(ctx, db, there, there.GetName()+" (what StackGres filled in)", there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
+		r.compareMade(ctx, db, there, there.GetName()+filledInKey, there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
 	}
 	return nil
 }

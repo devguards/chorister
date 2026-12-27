@@ -169,14 +169,14 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if done, err := r.endPasswordRequest(ctx, db, "archived"); err != nil {
 			return ctrl.Result{}, err
 		} else if !done {
-			return ctrl.Result{RequeueAfter: appliedCheck}, nil
+			return r.holds(ctx, db, appliedCheck)
 		}
 		leaves, again, err := r.backUpAsItIs(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if leaves {
-			return ctrl.Result{RequeueAfter: lastBackupCheck}, r.Status().Update(ctx, db)
+			return r.holds(ctx, db, lastBackupCheck)
 		}
 		if db.Status.Lifecycle == lifecycleDeletable { // reconcileArchived saves nothing then.
 			if err := r.Status().Update(ctx, db); err != nil {
@@ -233,7 +233,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				again = lastBackupCheck
 			}
 		}
-		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, db)
+		return r.holds(ctx, db, again)
 	}
 
 	secretName := loginSecret(db)
@@ -425,7 +425,16 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 	r.settleDropped(ctx, db)
-	result = (&maker{Client: r.Client, found: db.Status.Altered}).finish(ctx, db, &db.Status.Conditions, result)
+	made := &maker{Client: r.Client}
+	if clusterErr != nil { // What came after the first error wasn't looked at.
+		made.failed = true
+		if made.compared, err = r.lookHeld(ctx, db); err != nil {
+			log.Error(err, "Failed to compare what StackGres runs the database from", "name", db.Name)
+			made.compared = false
+		}
+	}
+	made.found = db.Status.Altered
+	result = made.finish(ctx, db, &db.Status.Conditions, result)
 
 	if err := r.Status().Update(ctx, db); err != nil {
 		return ctrl.Result{}, err
@@ -449,6 +458,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		db.Status.Ready = false
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "BeingDeleted", ObservedGeneration: db.Generation,
 			Message: "It is being deleted. chorister has deleted what StackGres ran for it, but these finalizers keep it: " + redact.Join(db.Finalizers, ", ") + ". Whoever put them there has to take them off"})
+		meta.RemoveStatusCondition(&db.Status.Conditions, conditionAsWritten) // Nothing of it is left.
 		return ctrl.Result{}, client.IgnoreNotFound(r.Status().Update(ctx, db))
 	}
 
@@ -484,14 +494,14 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		db.Status.Ready = false
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
 			Reason: reasonNoLastBackup, Message: "It is being deleted, and waits: " + err.Error(), ObservedGeneration: db.Generation})
-		return ctrl.Result{RequeueAfter: wait}, r.Status().Update(ctx, db)
+		return r.holds(ctx, db, wait)
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
 	if done, err := r.endPasswordRequest(ctx, db, "deleted"); err != nil {
 		return ctrl.Result{}, err
 	} else if !done {
-		return ctrl.Result{RequeueAfter: appliedCheck}, nil
+		return r.holds(ctx, db, appliedCheck)
 	}
 	claims, err := r.expiredClaims(ctx, db)
 	if err != nil {

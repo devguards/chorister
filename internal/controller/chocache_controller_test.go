@@ -637,7 +637,7 @@ var _ = Describe("ChoCache Controller", func() {
 		archive(29 * 24 * time.Hour)
 		res, state := look()
 		Expect(state).To(Equal("Archived"))
-		Expect(res.RequeueAfter).To(BeNumerically("~", 29*24*time.Hour, time.Minute))
+		Expect(res.RequeueAfter).To(Equal(uneditedInterval), "what it runs is still compared")
 		Expect(meta.FindStatusCondition(cache.Status.Conditions, "Ready").Reason).To(Equal("Archived"))
 		archive(-time.Minute)
 		_, state = look()

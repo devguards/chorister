@@ -177,7 +177,7 @@ func (s *ownersSeen) own(ctx context.Context, there client.Object) (owners []met
 		kind, err := apiutil.GVKForObject(s.component, s.Scheme())
 		return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}, err
 	}
-	if s.madeVolume(there) {
+	if s.madeVolume(there) || s.hasWritten(there) {
 		kind, err := apiutil.GVKForObject(s.component, s.Scheme())
 		return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}, err
 	}
@@ -242,6 +242,35 @@ func (s *ownersSeen) madeVolume(there client.Object) bool {
 	})
 }
 
+// hasWritten says whether chorister made this for the component and changes nothing of it now. Its volume claim and its login have rules of their own.
+func (s *ownersSeen) hasWritten(there client.Object) bool {
+	kind := kindNameOf(there)
+	return s.held && kind != kindClaim && kind != kindSecret && slices.ContainsFunc(*recordsIn(s.component), func(o choristerv1alpha1.WrittenObject) bool {
+		return !isPlan(o) && o.Kind == kind && o.Name == there.GetName() && o.UID == string(there.GetUID())
+	})
+}
+
+// eachWritten hands over all of these.
+func (s *ownersSeen) eachWritten(ctx context.Context, check func(client.Object, belongs) error) error {
+	for _, record := range slices.Clone(*recordsIn(s.component)) {
+		_, there, err := madeKind(s.Scheme(), record.Kind)
+		if err != nil {
+			return err
+		}
+		if err := s.Get(ctx, client.ObjectKey{Namespace: s.component.GetNamespace(), Name: record.Name}, there); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("read what chorister made: %w", err)
+		}
+		if s.hasWritten(there) {
+			if err := check(there, only(s.Scheme(), s.component)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // mayOwnVolume says who may own the volume claim of a storage. The storage that had this name before accuses nobody, if chorister didn't make
 // the claim for this one: Kubernetes is about to delete it for that.
 func (s *ownersSeen) mayOwnVolume(storage *choristerv1alpha1.ChoStorage, claim client.Object) belongs {
@@ -258,7 +287,7 @@ func (s *ownersSeen) missing(ctx context.Context, there client.Object) (owners [
 	isOff := func(uid types.UID) bool {
 		return !slices.ContainsFunc(there.GetOwnerReferences(), func(o metav1.OwnerReference) bool { return o.UID == uid })
 	}
-	if s.madeVolume(there) {
+	if s.madeVolume(there) || s.hasWritten(there) {
 		own, err := s.own(ctx, there)
 		return slices.DeleteFunc(own, func(o metav1.OwnerReference) bool { return !isOff(o.UID) }), err
 	}

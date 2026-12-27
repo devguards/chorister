@@ -943,9 +943,10 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			Expect(set.Spec.Template.Spec.Containers[0].Image).To(Equal("example.com/nats:other"), state)
 			read(claims[0])
 			Expect(claims[0].OwnerReferences).To(BeEmpty(), state)
-			ofStatefulSet := And(HaveField("Kind", kindStatefulSet), HaveField("Name", "outlived"), HaveField("Fields", []string{"spec.persistentVolumeClaimRetentionPolicy.whenDeleted"}),
-				HaveField("By", And(HavePrefix(`who calls itself "kubectl-edit", at `), Not(ContainSubstring("innocent")))), HaveField("PutBack", true), HaveField("From", Not(BeNil())),
-				HaveField("Values", ConsistOf(And(HaveField("Was", `"Retain"`), HaveField("Is", `"Delete"`)))))
+			ofStatefulSet := And(HaveField("Kind", kindStatefulSet), HaveField("Name", "outlived"),
+				HaveField("Fields", []string{"spec.template.spec.containers[nats].image", "spec.persistentVolumeClaimRetentionPolicy.whenDeleted"}),
+				HaveField("By", And(HavePrefix(`who calls itself "kubectl-edit", at `), Not(ContainSubstring("innocent")))), HaveField("PutBack", false), HaveField("From", Not(BeNil())),
+				HaveField("Values", ConsistOf(HaveField("Is", `"example.com/nats:other"`), And(HaveField("Was", `"Retain"`), HaveField("Is", `"Delete"`)))))
 			Expect(queue.Status.Altered).To(ConsistOf(ofStatefulSet, HaveField("Kind", kindClaim)), state)
 			version, was := queue.ResourceVersion, set.ResourceVersion
 			nextSecond()

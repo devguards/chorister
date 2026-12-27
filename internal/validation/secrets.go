@@ -18,6 +18,7 @@ package validation
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -71,7 +72,7 @@ func CheckSecret(domain string, secret *corev1.Secret) error {
 	ours := func(name string) bool {
 		return strings.HasPrefix(name, "chorister.dev/") || strings.HasPrefix(name, "stackgres.io/")
 	}
-	for label := range secret.Labels {
+	for _, label := range slices.Sorted(maps.Keys(secret.Labels)) { // The same one each time: it goes into a status.
 		if ours(label) {
 			return fmt.Errorf("secret %s belongs to a component itself, as its label %s says, and isn't for computes", secret.Name, label)
 		}

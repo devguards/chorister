@@ -107,10 +107,14 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if refused, err := r.refusedSecrets(ctx, compute); err != nil {
 		return ctrl.Result{}, err
 	} else if refused != "" {
+		again, err := lookHeld(ctx, r.Client, compute)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		compute.Status.Ready = false
 		setCondition(&compute.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "SecretRefused",
 			Message: "chorister starts and changes nothing because of this. What ran before goes on running. " + refused, ObservedGeneration: compute.Generation})
-		return ctrl.Result{RequeueAfter: uneditedInterval}, r.Status().Update(ctx, compute)
+		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, compute)
 	}
 
 	variant := compute.Spec.Variant
@@ -119,6 +123,7 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	made := newMaker(r.Client, compute)
+	defer func() { err = made.giveUp(ctx, err) }()
 	switch variant {
 	case "long-running", "gpu":
 		if err := r.reconcileDeployment(ctx, made, compute); err != nil {

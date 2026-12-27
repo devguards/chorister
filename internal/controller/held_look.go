@@ -1,0 +1,505 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	goerrors "errors"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// There are looks at a component after which chorister changes nothing: it isn't as promoted, it is archived, its disk or a Secret is refused. What
+// chorister made for it before goes on running, and somebody can change that all the same. maker.put compares it with what is declared, and here
+// that isn't what chorister wrote. So it is compared with status.written. That has only hashes: it shows that somebody changed something, and the
+// API server says who wrote which fields. chorister says it, and puts nothing right: what a field said before it doesn't know, and it keeps no copy,
+// because that would show what is in variables. It does take foreign owners off, else what runs would go with them.
+
+const (
+	readySaysWhy = ", and Ready says why"
+	heldMessage  = "What chorister made for this is as chorister left it. It changes nothing of that now" + readySaysWhy
+	// notComparedMessage is for what an earlier version of chorister made, and for what chorister never made anything for.
+	notComparedMessage = "chorister changes nothing because of this now" + readySaysWhy + ". It has no record of what it made for this, or not of all of it, " +
+		"so nobody knows whether that still says what it should"
+	heldAlteredMessage = "Somebody else changed what chorister made for this, or StackGres for it. chorister changes nothing because of this now" + readySaysWhy +
+		", so it doesn't put that right before it goes on. Look at what these say, and put it right by hand if that can't wait: "
+
+	// ofLogins comes after heldMessage for a database.
+	ofLogins = ". It doesn't look at what the Secrets with the logins say while that is so"
+	// failedMessage and failedAlteredMessage are for a look that ended with an error.
+	failedMessage        = "What chorister made for this is as chorister left it, but it couldn't do all that it wanted to. Its log says why, and it tries again"
+	failedAlteredMessage = "Somebody else changed what chorister made for this. chorister couldn't do all that it wanted to, so perhaps not all of that is put " +
+		"right. Its log says why, and it tries again. Look at what these say, and take away what changes them: "
+
+	failedNotCompared = "chorister couldn't do all that it wanted to. Its log says why, and it tries again. It has no record of what it made for this, or not of all of it, " +
+		"so nobody knows whether that still says what it should"
+
+	reasonAsLeft      = "AsLeft"
+	reasonNotCompared = "NotCompared"
+	// notAllNamed is what the log says about fields that are found without what they said before.
+	notAllNamed = ". chorister doesn't know what these fields said before, and names none that was taken away"
+)
+
+// lookHeld looks at what chorister made for a component of which it changes nothing now, and puts what it finds into its status, which the caller
+// saves. again says when the next look has to come at the latest: nothing wakes chorister about an object that lost its owner.
+func lookHeld(ctx context.Context, c client.Client, component client.Object) (again time.Duration, err error) {
+	again = uneditedInterval
+	db, isDatabase := component.(*choristerv1alpha1.ChoDatabase)
+	if l := lifecycleOf(component); !isDatabase && (l == nil || !l.archived()) && component.GetDeletionTimestamp().IsZero() {
+		if err := goOn(ctx, takeOwnersOffHeld(ctx, c, component), &again); err != nil {
+			return 0, err
+		}
+	}
+	m := newMaker(c, component)
+	if isDatabase {
+		compared, err := (&ChoDatabaseReconciler{Client: c}).lookHeld(ctx, db)
+		if err != nil {
+			return 0, err
+		}
+		m = &maker{Client: c, found: db.Status.Altered, compared: compared}
+	} else if err := m.lookAtRest(ctx); err != nil {
+		return 0, err
+	}
+	m.held = true
+	m.finish(ctx, component, conditionsIn(component), ctrl.Result{})
+	return again, nil
+}
+
+// lookWhileItGoes is finishDeletion, and compares what still runs while the component waits for the audit log, or somebody else's finalizer keeps it.
+func lookWhileItGoes(ctx context.Context, c client.Client, component client.Object, finalizer string) (ctrl.Result, error) {
+	result, err := finishDeletion(ctx, c, component, finalizer)
+	if err != nil || len(component.GetFinalizers()) == 0 {
+		return result, err
+	}
+	again, err := lookHeld(ctx, c, component)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if result.RequeueAfter == 0 || again < result.RequeueAfter {
+		result.RequeueAfter = again
+	}
+	return result, client.IgnoreNotFound(c.Status().Update(ctx, component))
+}
+
+func conditionsIn(component client.Object) *[]metav1.Condition {
+	return reflect.ValueOf(component).Elem().FieldByName("Status").FieldByName("Conditions").Addr().Interface().(*[]metav1.Condition)
+}
+
+// giveUp is for a look that ends with an error: what it didn't get to is compared too, or AsWritten would say of it what it said before. It returns err.
+func (m *maker) giveUp(ctx context.Context, err error) error {
+	if err == nil || m.finished || errors.IsConflict(err) || goerrors.Is(err, errOvertaken) { // The next look comes at once.
+		return err
+	}
+	m.failed = true
+	if also := m.lookAtRest(ctx); also != nil {
+		return goerrors.Join(err, also)
+	}
+	m.finish(ctx, m.component, conditionsIn(m.component), ctrl.Result{})
+	return goerrors.Join(err, client.IgnoreNotFound(m.Status().Update(ctx, m.component)))
+}
+
+// lookAtRest compares all that chorister has a record of and hasn't looked at yet with that record.
+func (m *maker) lookAtRest(ctx context.Context) error {
+	for _, record := range slices.Clone(m.records) {
+		if m.seen[record.Kind+"/"+record.Name] {
+			m.compared = true
+			continue
+		}
+		m.see(record.Kind, record.Name)
+		if isPlan(record) {
+			continue
+		}
+		m.compared = true
+		if err := m.lookAtRecord(ctx, &record); err != nil {
+			return err
+		}
+	}
+	for _, last := range m.before {
+		if !last.PutBack && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) {
+			m.found = append(m.found, last)
+		}
+	}
+	return nil
+}
+
+// madeKind returns the kind that a record is about, and an empty object of it.
+func madeKind(scheme *runtime.Scheme, name string) (kind schema.GroupVersionKind, empty client.Object, err error) {
+	for _, group := range []schema.GroupVersion{corev1.SchemeGroupVersion, appsv1.SchemeGroupVersion, batchv1.SchemeGroupVersion,
+		autoscalingv2.SchemeGroupVersion, policyv1.SchemeGroupVersion} {
+		if kind = group.WithKind(name); scheme.Recognizes(kind) {
+			object, err := scheme.New(kind)
+			if err != nil {
+				return kind, nil, err
+			}
+			return kind, object.(client.Object), nil
+		}
+	}
+	return kind, nil, goerrors.New("chorister doesn't know the kind " + name)
+}
+
+func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.WrittenObject) error {
+	kind, there, err := madeKind(m.Scheme(), record.Kind)
+	if err != nil {
+		return err
+	}
+	there.SetNamespace(m.component.GetNamespace())
+	there.SetName(record.Name)
+	last := m.last(kind.Kind, record.Name)
+	asBefore := func() {
+		if last != nil && (!last.PutBack || time.Since(last.Written.Time) < uneditedInterval || staysThere(ctx, m.Client, m.component, *last)) {
+			m.found = append(m.found, *last)
+		}
+	}
+	found := difference{}
+	for _, live := range []bool{false, true} { // The cache may not have yet what chorister wrote last.
+		if !live {
+			err = m.Get(ctx, client.ObjectKeyFromObject(there), there)
+		} else if now, liveErr := m.live(ctx, kind, there); liveErr != nil {
+			err = liveErr
+		} else if there, err = now, nil; now == nil {
+			return m.noteGone(ctx, kind, record, last)
+		}
+		if errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if found, err = m.compareRecord(there, record); err != nil {
+			return err
+		} else if !found.foreign {
+			break
+		}
+	}
+	if goes, err := m.isKept(ctx, kind, there); err != nil {
+		return err
+	} else if goes {
+		if found.foreign {
+			err = m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there))
+		}
+		m.noteHeld(ctx, kind, there, record)
+		return err
+	}
+	if last != nil && found.deleted && slices.ContainsFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool {
+		return v.Field == uidPath && strings.Contains(v.Is, string(there.GetUID()))
+	}) {
+		m.found = append(m.found, *last) // The record stays, as chorister writes nothing, and what is known says when somebody deleted the one before.
+		return nil
+	}
+	if found.foreign {
+		if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
+			return err
+		}
+		m.withRetention(ctx, last)
+		return nil
+	}
+	if last != nil && !last.PutBack && !isOwnerFinding(*last) {
+		// chorister was about to put it right and couldn't: its record is of what somebody else wrote.
+		if meant, err := m.asMeant(record, there); err != nil {
+			return err
+		} else if !record.Writing || meant {
+			last.PutBack = true
+		}
+	}
+	asBefore()
+	return nil
+}
+
+// cmpTime is when chorister last wrote an object, as far as it knows.
+func cmpTime(at *metav1.Time, there client.Object) *metav1.Time {
+	if at != nil {
+		return at
+	}
+	made := there.GetCreationTimestamp()
+	return &made
+}
+
+// compareRecord says what is there that chorister didn't leave there.
+func (m *maker) compareRecord(there client.Object, record *choristerv1alpha1.WrittenObject) (found difference, err error) {
+	if found.deleted = record.UID != string(there.GetUID()); found.deleted {
+		if found.fields, err = everyField(there); err != nil {
+			return found, err
+		}
+		if record.Writing && there.GetAnnotations()[writtenAnnotation] == record.Declared && len(authorsOf(there, found.fields).named) == 0 {
+			found.fields = nil // chorister made it again and couldn't save that.
+		}
+		found.fields = inOrder(append(found.fields, changedField{path: uidPath, was: record.UID, is: string(there.GetUID())}))
+		found.foreign, found.unnamed = true, true
+		return found, nil
+	}
+	ours := record.Kind == kindClaim // Its size grows, and nobody can change the rest.
+	if !ours {
+		if ours, err = m.isOurs(record, there); err != nil {
+			return found, err
+		}
+	}
+	found.fields = relabeled(record, there)
+	if !record.Writing && !isWithoutNote(record.Kind) {
+		found.fields = append(found.fields, m.lostMetadata(there, there, record)...) // Of the owners it says nothing then.
+	}
+	if ours {
+		found.foreign = len(found.fields) > 0
+		return found, nil
+	}
+	all, err := everyField(there)
+	if err != nil {
+		return found, err
+	}
+	var written []changedField
+	for _, one := range authorsOf(there, all).named {
+		written = append(written, one.fields...)
+	}
+	if strings.HasSuffix(record.Content, ".") { // An autoscaler decides how many run.
+		written = slices.DeleteFunc(written, func(f changedField) bool { return f.path == "spec.replicas" })
+	}
+	if len(written) == 0 {
+		written = []changedField{{path: generationPath, was: record.Version, is: versionOf(there)}}
+	}
+	found.fields = inOrder(append(found.fields, written...))
+	found.content, found.foreign, found.unnamed = true, true, true
+	if record.Writing && record.Next == "" && there.GetAnnotations()[writtenAnnotation] == record.Declared {
+		found.by = oursOrNot
+	}
+	return found, nil
+}
+
+func isWithoutNote(kind string) bool { return kind == kindClaim }
+
+// everyField returns each field of an object by its own, as if all of them had changed. What they said before isn't known.
+func everyField(there client.Object) (fields []changedField, err error) {
+	content, err := contentOf(there)
+	if err != nil {
+		return nil, err
+	}
+	unstructured.RemoveNestedField(content, "spec", "template", "metadata", "annotations", restartedAnnotation)
+	compareValues("", unlike("", content), content, func(field string, _, is any) {
+		fields = append(fields, changedField{path: field, is: is, wasUnknown: true})
+	})
+	if _, isSecret := there.(*corev1.Secret); isSecret {
+		for i := range fields { // Only whether it is there.
+			fields[i].is = ""
+		}
+	}
+	return inOrder(fields), nil
+}
+
+// unlike returns a value of which each part says something else, but for the names by which the entries of a list are told apart.
+func unlike(name string, value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		other := map[string]any{}
+		for name, child := range v {
+			other[name] = unlike(name, child)
+		}
+		return other
+	case []any:
+		other := make([]any, len(v))
+		for i := range v {
+			other[i] = unlike("", v[i])
+		}
+		return other
+	case string:
+		if name == "name" { //nolint:goconst // the field
+			return v
+		}
+		return v + "\x00"
+	case bool:
+		return !v
+	case int64:
+		return v + 1
+	case float64:
+		return v + 1
+	}
+	return value
+}
+
+// noteGone keeps that something chorister made isn't there any more, while chorister doesn't make it again.
+func (m *maker) noteGone(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, last *choristerv1alpha1.AlteredObject) error {
+	if kind.Kind == kindClaim || !m.component.GetDeletionTimestamp().IsZero() { // missing.go tells of those, and Kubernetes deletes what belongs to it.
+		return nil
+	}
+	if goes, err := isGoing(ctx, m.Client, m.component.GetNamespace()); err != nil || goes {
+		return err
+	}
+	if last != nil && isGoneFinding(*last, record.UID) {
+		m.found = append(m.found, *last)
+		return nil
+	}
+	_, there, err := madeKind(m.Scheme(), kind.Kind)
+	if err != nil {
+		return err
+	}
+	there.SetNamespace(m.component.GetNamespace())
+	there.SetName(record.Name)
+	by := somebodyDeleted()
+	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
+		by = last.whoTrapped(foreign)
+	}
+	return m.note(ctx, kind, record.Name, []changedField{{path: uidPath, was: record.UID}}, there, metav1.Now(), doubt{by: by})
+}
+
+func somebodyDeleted() string {
+	return "somebody who deleted it, before " + time.Now().UTC().Format(time.RFC3339) + ". Kubernetes doesn't keep who that was"
+}
+
+// isGoneFinding says whether a finding says that the object with this UID is gone, and that chorister hasn't made it again.
+func isGoneFinding(one choristerv1alpha1.AlteredObject, uid string) bool {
+	return !one.PutBack && len(one.Fields) == 1 && one.Fields[0] == uidPath && len(one.Values) == 1 && one.Values[0].Is == notThere &&
+		strings.Contains(one.Values[0].Was, uid)
+}
+
+// filledInKey is what compareMade adds to the name for what StackGres filled in.
+const filledInKey = " (what StackGres filled in)"
+
+// leftKey is the key of status.stackGres under which chorister keeps an object of StackGres that it made as it was after its last look, all of it.
+const leftKey = " (as chorister left it)"
+
+// setLeft notes that. The hashes of the single fields show which ones somebody changes later. An SGScript gets none: a hash of a text with a password
+// in it would be one of that password.
+func setLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) {
+	content := map[string]any{"spec": there.Object["spec"]}
+	setMade(db, key+leftKey, leftHash(there), content)
+	if there.GetKind() == sgScriptGVK.Kind {
+		delete(db.Status.StackGresFields, key+leftKey)
+	}
+}
+
+// writeSettings writes a part of an SGCluster as ensureOwnFields does, for what isn't part of what ensureMade declares. If the object was as
+// chorister left it, it is so afterwards: chorister's own change isn't one of somebody else.
+func (r *ChoDatabaseReconciler) writeSettings(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured)) error {
+	key := own.GetKind() + "/" + own.GetName()
+	left, known := db.Status.StackGres[key+leftKey]
+	changes := false
+	there, err := r.writeOwnFields(ctx, own, keep, func(before, _ *unstructured.Unstructured) error {
+		if before == nil || !known || leftHash(before) != left {
+			return nil
+		}
+		changes = true
+		delete(db.Status.StackGres, key+leftKey) // As in ensureMade.
+		return r.Status().Update(ctx, db)
+	})
+	if changes && err != nil {
+		setStackGres(db, key+leftKey, left) // It was refused. Otherwise the next look finds it as it is, and nobody knows who wrote it.
+	} else if changes && there != nil {
+		setLeft(db, key, there)
+	}
+	return err
+}
+
+func leftHash(there *unstructured.Unstructured) string {
+	return shortHash(map[string]any{"spec": there.Object["spec"]}, string(there.GetUID()))
+}
+
+// lookHeld is lookHeld for what StackGres runs a database from. It returns whether chorister could compare all that it made.
+func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (compared bool, err error) {
+	compared = true
+	some := false
+	for _, kind := range madeForDatabases {
+		for key, value := range db.Status.StackGres {
+			name, is := strings.CutPrefix(key, kind.Kind+"/")
+			if !is || strings.Contains(name, " ") || strings.Contains(value, " ") {
+				continue
+			}
+			left, known := db.Status.StackGres[key+leftKey]
+			if compared = compared && known; !known {
+				continue // An earlier version of chorister didn't keep that.
+			}
+			some = true
+			there := &unstructured.Unstructured{}
+			there.SetGroupVersionKind(kind)
+			if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, there); isNoMatchError(err) {
+				compared = false // StackGres itself is away.
+				continue
+			} else if errors.IsNotFound(err) {
+				if err := r.noteMadeGone(ctx, db, kind.Kind, name); err != nil {
+					return false, err
+				}
+				continue
+			} else if err != nil {
+				return false, err
+			}
+			content := map[string]any{"spec": there.Object["spec"]}
+			if leftHash(there) == left {
+				settleAltered(ctx, r.Client, db, kind.Kind, name)
+				continue
+			}
+			changed := changedSince(db.Status.StackGresFields[key+leftKey], content)
+			if len(changed) == 0 {
+				changed = []changedField{{path: "spec", is: there.Object["spec"], wasUnknown: true}}
+			}
+			changed = inOrder(changed)
+			one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(changed), Values: valuesOf(changed), By: whoWrote(there, changed), Written: metav1.Now()}
+			cluster := sgClusterName(db)
+			_, had, _ := strings.Cut(db.Status.StackGres[sgClusterGVK.Kind+"/"+cluster+filledInKey], " ")
+			if version := there.GetAnnotations()[versionAnnotation]; version != "" && had != "" && version != had {
+				one.By += ". It may have been StackGres, which has version " + version + " since and had " + had
+			}
+			one.By = cutTo(one.By, maxBy)
+			if last := alteredEntry(db, kind.Kind, name); last == nil || last.PutBack || !hasAll(*last, one) || !hasAll(one, *last) {
+				noteAltered(ctx, r.Client, db, one)
+			}
+		}
+	}
+	return compared && some, r.compareDefaults(ctx, db)
+}
+
+// holds ends a look after which chorister changes nothing of what StackGres runs the database from.
+func (r *ChoDatabaseReconciler) holds(ctx context.Context, db *choristerv1alpha1.ChoDatabase, next time.Duration) (ctrl.Result, error) {
+	again, err := lookHeld(ctx, r.Client, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: min(again, next)}, r.Status().Update(ctx, db)
+}
+
+func alteredEntry(db *choristerv1alpha1.ChoDatabase, kind, name string) *choristerv1alpha1.AlteredObject {
+	at := slices.IndexFunc(db.Status.Altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == kind && o.Name == name })
+	if at < 0 {
+		return nil
+	}
+	return &db.Status.Altered[at]
+}
+
+func (r *ChoDatabaseReconciler) noteMadeGone(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind, name string) error {
+	if kind == sgClusterGVK.Kind || !db.DeletionTimestamp.IsZero() { // It has an event of its own, and chorister deletes the others with the database.
+		return nil
+	}
+	if goes, err := isGoing(ctx, r.Client, db.Namespace); err != nil || goes {
+		return err
+	}
+	one := choristerv1alpha1.AlteredObject{Kind: kind, Name: name, Fields: []string{allDeleted}, By: nameless, Written: metav1.Now()}
+	if last := alteredEntry(db, kind, name); last == nil || last.PutBack || !slices.Equal(last.Fields, one.Fields) {
+		noteAltered(ctx, r.Client, db, one)
+	}
+	return nil
+}

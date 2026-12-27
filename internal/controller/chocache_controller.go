@@ -125,7 +125,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	}
 
 	if !cache.DeletionTimestamp.IsZero() {
-		return finishDeletion(ctx, r.Client, cache, cacheFinalizerName)
+		return lookWhileItGoes(ctx, r.Client, cache, cacheFinalizerName)
 	}
 	if err := patchFinalizer(ctx, r.Client, cache, cacheFinalizerName, controllerutil.AddFinalizer); err != nil {
 		return ctrl.Result{}, err
@@ -148,9 +148,13 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	if cachePersists(cache) {
 		var err error
 		if size, err = cacheVolumeSize(cache); err != nil {
+			again, failed := lookHeld(ctx, r.Client, cache)
+			if failed != nil {
+				return ctrl.Result{}, failed
+			}
 			cache.Status.Ready = false
 			setCondition(&cache.Status.Conditions, invalidSize(cache, "persistence.size", err))
-			return ctrl.Result{}, r.Status().Update(ctx, cache)
+			return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, cache)
 		}
 		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, validation.ClaimOfStatefulSet(cache.Name))
 		if err != nil {
@@ -160,16 +164,21 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			if _, err := keepClaims(ctx, r.Client, cache); err != nil {
 				return ctrl.Result{}, err
 			}
+			again, err := lookHeld(ctx, r.Client, cache)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
 			cache.Status.Ready = false
 			setCondition(&cache.Status.Conditions, chosen.condition)
 			setCondition(&cache.Status.Conditions, chosen.ready())
-			return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, cache)
+			return ctrl.Result{RequeueAfter: min(again, diskCheckInterval)}, r.Status().Update(ctx, cache)
 		}
 		where = &chosen
 		cache.Spec.Persistence.StorageClass = chosen.class // In memory only, for the volume.
 	}
 
 	made := newMaker(r.Client, cache)
+	defer func() { err = made.giveUp(ctx, err) }()
 	// Reconcile the Dragonfly workload (Deployment or StatefulSet)
 	if cacheNeedsStatefulSet(cache) {
 		if err := r.reconcileStatefulSet(ctx, made, cache, size); err != nil {

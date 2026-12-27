@@ -80,7 +80,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Handle deletion via finalizer
 	if !storage.DeletionTimestamp.IsZero() {
-		return finishDeletion(ctx, r.Client, storage, storageFinalizerName)
+		return lookWhileItGoes(ctx, r.Client, storage, storageFinalizerName)
 	}
 
 	// Add finalizer if not present
@@ -96,39 +96,40 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if lifecycleOf(storage).archived() {
 		return reconcileArchived(ctx, r.Client, storage)
 	}
-	if wait, err := holdUnpromoted(ctx, r.Client, storage); err != nil {
+	if wait, err := holdUnpromoted(ctx, r.Client, storage); err != nil || !wait.IsZero() {
 		return wait, err
-	} else if !wait.IsZero() {
-		return wait, goOn(ctx, takeOwnersOffHeld(ctx, r.Client, storage), &next)
 	}
 
 	// ---- Normal Active reconciliation ----
 
 	// Reconcile PVC for block/file variants
 	made := newMaker(r.Client, storage)
+	defer func() { err = made.giveUp(ctx, err) }()
 	var where *disk
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
 		size := ptr.Deref(storage.Spec.Size, resource.Quantity{})
-		if _, err := validation.ParseVolumeSize(size.String()); err != nil {
-			if err := goOn(ctx, takeOwnersOffHeld(ctx, r.Client, storage), &next); err != nil {
+		if _, invalid := validation.ParseVolumeSize(size.String()); invalid != nil {
+			again, err := lookHeld(ctx, r.Client, storage)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 			storage.Status.Ready = false
-			setCondition(&storage.Status.Conditions, invalidSize(storage, "size", err))
-			return ctrl.Result{}, r.Status().Update(ctx, storage)
+			setCondition(&storage.Status.Conditions, invalidSize(storage, "size", invalid))
+			return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, storage)
 		}
 		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false, validation.ClaimOfStorage(storage))
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if chosen.refused {
-			if err := goOn(ctx, takeOwnersOffHeld(ctx, r.Client, storage), &next); err != nil {
+			again, err := lookHeld(ctx, r.Client, storage)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 			storage.Status.Ready = false
 			setCondition(&storage.Status.Conditions, chosen.condition)
 			setCondition(&storage.Status.Conditions, chosen.ready())
-			return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, storage)
+			return ctrl.Result{RequeueAfter: min(again, diskCheckInterval)}, r.Status().Update(ctx, storage)
 		}
 		where = &chosen
 		if err := r.reconcilePVC(ctx, made, storage, chosen.class); err != nil {

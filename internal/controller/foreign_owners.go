@@ -288,10 +288,10 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	return takeAllOwnersOff(ctx, c, &ownersSeen{Client: c, component: component})
 }
 
-// takeOwnersOffHeld is for a storage of which chorister changes nothing now, for example because its disk isn't encrypted and has to be. Else
-// maker.put looks at its volume claim, and the data would go for a foreign owner just where it matters most.
-func takeOwnersOffHeld(ctx context.Context, c client.Client, storage *choristerv1alpha1.ChoStorage) error {
-	return takeAllOwnersOff(ctx, c, &ownersSeen{Client: c, component: storage, held: true})
+// takeOwnersOffHeld is for a component of which chorister changes nothing now, for example because its disk isn't encrypted and has to be. Else
+// maker.put looks at what it made, and that, or the data in a volume, would go for a foreign owner just where it matters most.
+func takeOwnersOffHeld(ctx context.Context, c client.Client, component client.Object) error {
+	return takeAllOwnersOff(ctx, c, &ownersSeen{Client: c, component: component, held: true})
 }
 
 func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) error {
@@ -813,8 +813,13 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, se
 			}
 		}
 	}
+	if seen.held {
+		if err := seen.eachWritten(ctx, check); err != nil {
+			return err
+		}
+	}
 	l := lifecycleOf(component)
-	if l == nil || !usesDisk(component) { // A ChoCompute has no lifecycle.
+	if l == nil { // A ChoCompute has none, and no volume.
 		return nil
 	}
 
@@ -842,7 +847,7 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, se
 			return err
 		}
 	}
-	if isStorage && !l.archived() && !seen.held {
+	if isStorage && !l.archived() && !seen.held && usesDisk(component) {
 		return nil // maker.put does it.
 	}
 	claims := &corev1.PersistentVolumeClaimList{}

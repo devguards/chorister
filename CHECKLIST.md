@@ -52,8 +52,9 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **After `kubectl replace --force`, a finding can say that something else was declared at the same time, though nothing was** (reported from an earlier test, not looked at again).
 - [ ] **A quota that is too small, before a promotion.** With a quota of 4 CPU, promote three replicas without limits and a small database: does `chorister promote` say "needs at least 5", and
       does Kubernetes then refuse what it says? With something in the archive too.
-- [ ] **A foreign owner on a StatefulSet, Service or ConfigMap of a queue or a cache stays while its disk is refused**, and on the volumes that a cache without persistence or a queue that became
-      `streaming` left behind (by reading). Whoever wrote it can have Kubernetes delete them.
+- [ ] **Try on a cluster what chorister sees while it changes nothing.** In production, with the rules `chorister-promotions` and `chorister-components` away: change `spec.env` of a ChoCompute, so that it is
+      `NotPromoted`, and then the image of its Deployment. Within a minute `AlteredObjectFound` has to name the image and who wrote it, and `AsWritten` is False. Then undo it: `AlteredObjectGone`. The same
+      with a ChoDatabase and its SGCluster: does StackGres itself change something there that chorister then says of it?
 - [ ] **Whoever takes the same away a second time within a minute is in no event**, if chorister has put it right in between (by reading). It is an owner or a label, for example, and
       Kubernetes keeps nobody for what is gone, so it looks the same as a webhook that takes it off on its way in each time.
 - [ ] **An archived database whose SGCluster is gone still says that it runs** (seen on a cluster), that chorister makes the next one, and that it gets a last backup before it is deleted.

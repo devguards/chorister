@@ -130,7 +130,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 	// Handle deletion via finalizer
 	if !queue.DeletionTimestamp.IsZero() {
-		return finishDeletion(ctx, r.Client, queue, queueFinalizerName)
+		return lookWhileItGoes(ctx, r.Client, queue, queueFinalizerName)
 	}
 
 	// Add finalizer if not present
@@ -159,15 +159,23 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 	size, err := queueVolumeSize(queue)
 	if err != nil {
+		again, failed := lookHeld(ctx, r.Client, queue)
+		if failed != nil {
+			return ctrl.Result{}, failed
+		}
 		queue.Status.Ready = false
 		setCondition(&queue.Status.Conditions, invalidSize(queue, "storageSize", err))
-		return ctrl.Result{}, r.Status().Update(ctx, queue)
+		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, queue)
 	}
 	jsConfig, err := buildJetStreamConfig(queue)
 	if err != nil {
+		again, failed := lookHeld(ctx, r.Client, queue)
+		if failed != nil {
+			return ctrl.Result{}, failed
+		}
 		queue.Status.Ready = false
 		setCondition(&queue.Status.Conditions, invalidSize(queue, "jetStream.maxBytes", err))
-		return ctrl.Result{}, r.Status().Update(ctx, queue)
+		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, queue)
 	}
 	where, err := chooseDisk(ctx, r.Client, queue, "", false, validation.ClaimOfStatefulSet(queue.Name))
 	if err != nil {
@@ -177,13 +185,18 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		if _, err := keepClaims(ctx, r.Client, queue); err != nil {
 			return ctrl.Result{}, err
 		}
+		again, err := lookHeld(ctx, r.Client, queue)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		queue.Status.Ready = false
 		setCondition(&queue.Status.Conditions, where.condition)
 		setCondition(&queue.Status.Conditions, where.ready())
-		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, queue)
+		return ctrl.Result{RequeueAfter: min(again, diskCheckInterval)}, r.Status().Update(ctx, queue)
 	}
 
 	made := newMaker(r.Client, queue)
+	defer func() { err = made.giveUp(ctx, err) }()
 	// Reconcile the NATS StatefulSet
 	if err := r.reconcileStatefulSet(ctx, made, queue, size, jsConfig, where.class); err != nil {
 		return ctrl.Result{}, err
@@ -241,6 +254,9 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 // for one (AutoMQ, Strimzi) wouldn't help: chorister has nothing that would ask it.
 func (r *ChoQueueReconciler) reconcileStreamingQueue(ctx context.Context, queue *choristerv1alpha1.ChoQueue) (ctrl.Result, error) {
 	if err := r.Get(ctx, types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace}, queue); err != nil {
+		return ctrl.Result{}, err
+	}
+	if _, err := lookHeld(ctx, r.Client, queue); err != nil { // The error below has it look again.
 		return ctrl.Result{}, err
 	}
 	setCondition(&queue.Status.Conditions, metav1.Condition{

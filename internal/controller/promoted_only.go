@@ -79,7 +79,7 @@ func wrongPlace(ctx context.Context, c client.Reader, obj client.Object) (string
 // holdUnpromoted says in the status of obj, a component with a workload, that nothing is
 // written because of it, if it names another application or domain than that of its namespace, or
 // if no promotion put it into production like this. It also keeps on
-// record what somebody edited last, for a promotion of it. The caller has to
+// record what somebody edited last, for a promotion of it, and looks at what runs, see lookHeld. The caller has to
 // go on with the same obj: what it reads again can be something else by then. A result that isn't
 // empty means to stop here.
 func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ctrl.Result, error) {
@@ -107,8 +107,12 @@ func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ct
 		l := lifecycleOf(obj)
 		ready, conditions = l.ready, l.conditions
 	}
+	again, err := lookHeld(ctx, c, obj)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	*ready = false
 	setCondition(conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
 		Reason: reason, Message: message, ObservedGeneration: obj.GetGeneration()})
-	return ctrl.Result{RequeueAfter: uneditedInterval}, c.Status().Update(ctx, obj)
+	return ctrl.Result{RequeueAfter: again}, c.Status().Update(ctx, obj)
 }

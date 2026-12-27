@@ -461,6 +461,9 @@ type maker struct {
 	first bool
 	// waits says that something is being deleted, and nothing wakes chorister if it stays.
 	waits bool
+	// held says that chorister changes nothing now, and failed that it couldn't go on. compared says that it has a record to go by. See held_look.go.
+	held, failed, compared bool
+	finished               bool
 }
 
 func (m *maker) ofCluster() bool {
@@ -967,6 +970,7 @@ func (m *maker) isOnlyFoundBefore(one choristerv1alpha1.AlteredObject) bool {
 // finish puts the result into the status of the component, which the caller saves, and says
 // when to look again.
 func (m *maker) finish(ctx context.Context, component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
+	m.finished = true
 	for _, last := range m.before { // See takeOwnersOff, which has looked at these. And what chorister deleted wakes it at once, before anybody has read why.
 		if last.PutBack && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) && (isOwnerFinding(last) || staysThere(ctx, m.Client, component, last)) {
 			m.found = append(m.found, last)
@@ -985,10 +989,26 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 	}
 	condition := metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: "Same",
 		Message: "What chorister made for this says what it should", ObservedGeneration: component.GetGeneration()}
+	switch _, isDatabase := component.(*choristerv1alpha1.ChoDatabase); {
+	case m.failed && !m.compared:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotCompared, failedNotCompared
+	case m.failed:
+		condition.Reason, condition.Message = reasonAsLeft, failedMessage
+	case m.held && !m.compared:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotCompared, notComparedMessage
+	case m.held && isDatabase:
+		condition.Reason, condition.Message = reasonAsLeft, heldMessage+ofLogins
+	case m.held:
+		condition.Reason, condition.Message = reasonAsLeft, heldMessage
+	}
 	if len(m.found) > 0 {
 		message := alteredMessage
 		if m.ofCluster() {
 			message = stackAlteredMessage
+		} else if m.failed {
+			message = failedAlteredMessage
+		} else if m.held {
+			message = heldAlteredMessage
 		}
 		// Before all else what nobody finds by looking at the fields: they can be right, and yet the old version runs.
 		var gone []string
@@ -1004,6 +1024,12 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
 			res.RequeueAfter = uneditedInterval
 		}
+	}
+	if m.held && !component.GetDeletionTimestamp().IsZero() {
+		condition.Message = strings.Replace(condition.Message, readySaysWhy, ", because it is being deleted", 1)
+	}
+	if condition.Reason == reasonNotCompared && meta.FindStatusCondition(*conditions, conditionAsWritten) == nil {
+		return res // It never said anything, and most likely chorister made nothing yet.
 	}
 	setCondition(conditions, condition)
 	return res
