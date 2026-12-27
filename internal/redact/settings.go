@@ -28,9 +28,9 @@ var (
 	// a volume, or in the settings of PostgreSQL. secretName would also fit fields such as secretName, which only name one.
 	secretKey = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization|pass|passcode|pwd|cookie|salt|signature|jwt|psk|.key|key[_.-]data|(?:^|[_.-])(?:auth|pw)|[a-z]pw)s?$`)
 	// noSecret are names that fit secretKey or secretArgument: labels that say where pods run, keys that everybody may know, the
-	// name of a Secret, and where nginx sends requests.
+	// name of a Secret, and where nginx sends requests. In capitals, as in PROXY_PASS, it is a variable with a password.
 	noSecret = regexp.MustCompile(`(?i)^-*(?:(?:topology|last[a-z]*|partition|sort|(?:mis)?match[_-]?label|label|annotation)[_.-]?keys?|(?:[\w.-]*[_.-])?(?:ssh[_-]?)?public[_.-]?keys?|` +
-		`(?:[\w.-]*[_.-]|existing|pull|image[_-]?pull|tls)?secrets?[_-]?(?:name|namespace|ref)|(?:[\w.-]*[_.-])?existing[_-]?secrets?|(?:proxy|fastcgi|uwsgi|scgi|grpc)_pass)$`)
+		`(?:[\w.-]*[_.-]|existing|pull|image[_-]?pull|tls)?secrets?[_-]?(?:name|namespace|ref)|(?:[\w.-]*[_.-])?existing[_-]?secrets?|(?-i:(?:proxy|fastcgi|uwsgi|scgi|grpc)_pass))$`)
 	// holds is the name of a secret, or of an object with one or several, such as passwords by user. In such an object, all is
 	// one but what isn't by its name. authorization has rights in it, which are evidence.
 	holds = regexp.MustCompile(`(?i)(?:` + secretWord + `|pass|pwd|.key)s?$`)

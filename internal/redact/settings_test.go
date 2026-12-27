@@ -17,6 +17,7 @@ package redact
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -94,6 +95,30 @@ func TestSecretsInVariables(t *testing.T) {
 		if got := Secrets(map[string]any{"name": "OPTS", "value": is}).(map[string]any)["value"]; got != want {
 			t.Errorf("%q is %q, want %q", is, got, want)
 		}
+	}
+}
+
+// The name of a variable says whether its value is a secret, also in the short forms.
+func TestSecretsByTheNameOfAVariable(t *testing.T) {
+	shown := func(name, value string) any {
+		return Secrets(map[string]any{"name": name, "value": value}).(map[string]any)["value"]
+	}
+	for _, name := range []string{"JWT", "CREDS", "AWS_CREDS", "DB_PW", "DB_PASS1", "DB_PASS", "ENCRYPTIONKEY", "ACCOUNTKEY", "SIGNING_KEY2", "PSK", "ADMIN_OTP", "BASICAUTH", "PROXY_PASS", "DB_PASSWORD"} {
+		if got := shown(name, "Hunter2x"); got != Hidden {
+			t.Errorf("%s is %q", name, got)
+		}
+	}
+	for name, value := range map[string]string{"JWT_AUTH": "true", "SKIPAUTH": "false", "LOG_LEVEL": "debug", "PASSENGERS": "4", "JAVA_OPTS": "-Xmx1g", "KEYSPACE": "shop", "CREDSTORE": "none", "TOPOLOGY_KEYS": "zone"} {
+		if got := shown(name, value); got != value {
+			t.Errorf("%s is %q, want %q", name, got, value)
+		}
+	}
+	// proxy_pass of nginx says where requests go. In capitals it is the password for a proxy, also in a command.
+	if got := fmt.Sprint(Command(nil, []any{"sh", "-c", "export PROXY_PASS=Hunter2x; miner"})); strings.Contains(got, "Hunter2x") || !strings.Contains(got, "miner") {
+		t.Error(got)
+	}
+	if is := "proxy_pass http://shop;"; Settings(is) != is {
+		t.Error(Settings(is))
 	}
 }
 

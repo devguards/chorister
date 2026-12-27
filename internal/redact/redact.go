@@ -151,7 +151,7 @@ func secretsOf(at place, value any) any {
 				if text, ok := v[key].(string); ok {
 					fields[key] = variable(text)
 				}
-				if secretName.MatchString(name) && field != "" && field != "true" && field != "false" {
+				if (secretName.MatchString(name) || soundsSecret(name)) && field != "" && field != "true" && field != "false" {
 					fields[key] = Hidden
 				}
 			}
