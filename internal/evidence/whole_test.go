@@ -36,6 +36,9 @@ import (
 // tryNamespace is where the sandbox try of the domain web of the application shop runs.
 const tryNamespace = "shop-web-sandbox-try"
 
+// elsewhere is a namespace that has nothing to do with the application of a test.
+const elsewhere = "elsewhere"
+
 const nobodyKnows = "**Whether somebody else approved a link**: request shop-opens-1 of application shop is in force"
 
 // Somebody takes one line of the approval of a link out of Loki, or of the event that says it is in force, or changes one.

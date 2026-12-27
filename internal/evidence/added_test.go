@@ -133,7 +133,7 @@ func inventions(r *rand.Rand, real []audit.Event) audit.Event {
 	e.Actor = []string{e.Actor, real[r.Intn(len(real))].Actor, evil, "cleo@example.com", "zoe@example.com"}[r.Intn(5)]
 	e.Timestamp = []time.Time{firstDay.AddDate(-1, 0, 0), firstDay, firstDay.AddDate(0, 0, 12), firstDay.AddDate(0, 0, 100).Add(59 * time.Minute)}[r.Intn(4)]
 	if r.Intn(4) == 0 {
-		e.Namespace = "elsewhere"
+		e.Namespace = elsewhere
 	}
 	for key, values := range map[string][]string{"named": {"ben@example.com", "cleo@example.com"}, "approvedBy": {evil}, "spec": {`{"policy":{"promotion":{"requiredApprovers":1}}}`, spec(webReads+","+dataSells, "")},
 		"state": {membershipActive, ""}, "name": {"try"}, "sandbox": {"try", "other"}, choristerv1alpha1.EditorsDetail: {"zoe@example.com"}, "deletedAt": {"2025-03-20T12:00:00Z"}} {

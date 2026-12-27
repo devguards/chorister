@@ -51,15 +51,15 @@ func TestAForgedEventBeforeAGapDoesNotHideWhoApprovedTheirOwn(t *testing.T) {
 		forged audit.Event
 		place  int // after how many of the events
 	}{
-		"the first event is from another namespace":       {"own link", about("OpeningRejected", "elsewhere"), 0},
-		"and is about something else":                     {"own link", about("PromotionApprovalRefused", "elsewhere"), 0},
+		"the first event is from another namespace":       {"own link", about("OpeningRejected", elsewhere), 0},
+		"and is about something else":                     {"own link", about("PromotionApprovalRefused", elsewhere), 0},
 		"the request was replaced":                        {"own link", about(actionOpeningReplaced, "cho-system", "request", "shop-opens-1"), 4},
 		"the request was deleted":                         {"own link", about(actionOpeningDeleted, "cho-system", "request", "shop-opens-1"), 4},
 		"somebody asked for the link again":               {"own link", about(actionOpeningAsked, "cho-system", "request", "shop-opens-1"), 4},
 		"it was in force before":                          {"own link", about(actionInForce, "cho-system", "request", "shop-opens-1"), 4},
 		"the next link came into force":                   {"own link", about(actionInForce, "cho-system", "request", "shop-opens-2"), 5},
-		"another namespace, and a link nobody approved":   {"a link without an approval", about("OpeningRejected", "elsewhere"), 0},
-		"another namespace, and only the cluster has it":  {"a link in the cluster only", about("OpeningRejected", "elsewhere"), 0},
+		"another namespace, and a link nobody approved":   {"a link without an approval", about("OpeningRejected", elsewhere), 0},
+		"another namespace, and only the cluster has it":  {"a link in the cluster only", about("OpeningRejected", elsewhere), 0},
 		"somebody asked again before the approval":        {"own change, 1 needed", again("other"), 4},
 		"somebody asked again for the same sandbox":       {"own change, 1 needed", again("try"), 4},
 		"somebody asked again, for nothing":               {"own change, 1 needed", again(""), 4},
@@ -68,7 +68,7 @@ func TestAForgedEventBeforeAGapDoesNotHideWhoApprovedTheirOwn(t *testing.T) {
 		"somebody asked before, for another sandbox":      {"own change, 2 needed", again("other"), 3},
 		"the request was deleted between the approvals":   {"own change, 2 needed", logged(evil, deleted, "ChoPromotionRequest/shop-7", "domain", web), 5},
 		"asked again for nothing, between the approvals":  {"own change, 2 needed", again(""), 5},
-		"the application's namespace, and its own change": {"own change, 2 needed", about("OpeningRejected", "elsewhere"), 0},
+		"the application's namespace, and its own change": {"own change, 2 needed", about("OpeningRejected", elsewhere), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			wrong := wrongs()[test.wrong]
@@ -128,7 +128,7 @@ func TestADeletionInAnotherNamespaceIsNamed(t *testing.T) {
 	const title = "In which namespace the application was"
 	gone := logged(dana, actionApplicationDeleted, appShop)
 	forged := logged(evil, "OpeningRejected", appShop)
-	forged.Namespace = "elsewhere"
+	forged.Namespace = elsewhere
 	if f := foundIn(beforeGap(t, []audit.Event{created("cho-system"), forged}, gone, created("cho-system")), &content{}); !named(f.unknown, title, "event 5 (Application deleted, by "+dana+")") {
 		t.Errorf("want to read who deleted the application before, got %+v", f.unknown)
 	}
