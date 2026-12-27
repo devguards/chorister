@@ -443,8 +443,16 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, made *maker, co
 			return made.notOurs(ctx, desired, existing, record)
 		}
 	}
-	if err != nil || !metav1.IsControlledBy(existing, compute) || existing.DeletionTimestamp != nil {
+	if err != nil || !metav1.IsControlledBy(existing, compute) {
 		return err
+	}
+	if existing.DeletionTimestamp != nil { // The next one starts when nothing of this one runs any more.
+		kind := batchv1.SchemeGroupVersion.WithKind("Job")
+		if kept, err := made.isKept(ctx, kind, existing); err != nil || !kept || !isHeld(existing) {
+			return err
+		}
+		made.noteHeld(kind, existing, made.record("Job", compute.Name))
+		return nil
 	}
 	// Kubernetes can't change the pods of a Job. The UID, because the cache may still have
 	// the old Job when the new one is there.

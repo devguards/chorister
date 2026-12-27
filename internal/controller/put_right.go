@@ -414,9 +414,8 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 	if err != nil {
 		return err
 	}
+	// One that is being deleted counts for as long as a finalizer keeps it, so it is put right like any other.
 	switch {
-	case there != nil && !there.GetDeletionTimestamp().IsZero():
-		return nil // It goes, and the next look makes it anew.
 	case !isOnRecord: // Nothing about obj is, so chorister can't say that somebody else did something.
 		if look.write {
 			_, err = writeObject(ctx, target, declared, there)
@@ -518,6 +517,11 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 		at := kind.Kind + "." + declared.GetName()
 		details["altered."+at], details["values."+at] = redact.Join(namesOf(look.fields), ", "), valuesText(look.fields)
 	}
+	if there != nil {
+		if held := heldText(there, bySomebody); held != "" {
+			details[heldDetail] = held
+		}
+	}
 	if there != nil && look.last.Time != nil {
 		at := look.last.Time.UTC().Format(time.RFC3339)
 		details["from"], details["client"] = at, redact.Sprintf("%s at %s", look.last.Manager, at)
@@ -577,8 +581,8 @@ func dropRight(ctx context.Context, home, target client.Client, obj, undeclared 
 	if err != nil {
 		return err
 	}
-	isOurs := there != nil && hasLabels(there, undeclared.GetLabels())
-	if there != nil && !there.GetDeletionTimestamp().IsZero() || !known && !isOurs {
+	isOurs, held := there != nil && hasLabels(there, undeclared.GetLabels()), there != nil && !there.GetDeletionTimestamp().IsZero()
+	if !known && !isOurs {
 		return nil
 	}
 	if isOnRecord {
@@ -586,14 +590,19 @@ func dropRight(ctx context.Context, home, target client.Client, obj, undeclared 
 		if err != nil {
 			return err
 		}
-		then := "It isn't declared any more"
-		switch {
-		case there == nil:
+		if held && look.did == "" && known && r.state != "" && r.mark != isRemoving { // chorister says that first.
+			look.did = wasDeleted
+		}
+		if look.did != "" && (there == nil || look.did == wasDeleted) {
 			if goes, err := isGoing(ctx, target, undeclared.GetNamespace()); err != nil {
 				return err
 			} else if goes {
 				look.did = ""
 			}
+		}
+		then := "It isn't declared any more"
+		switch {
+		case there == nil:
 		case !isOurs:
 			for label, value := range undeclared.GetLabels() {
 				if valueOf(there.GetLabels(), label) != value {
@@ -603,6 +612,8 @@ func dropRight(ctx context.Context, home, target client.Client, obj, undeclared 
 			then += ", and doesn't say any more that it is from chorister, so chorister leaves it"
 		case !known && look.did != "":
 			look.did, then = "was there, and chorister has no record that it made it", "It isn't declared, so chorister deletes it"
+		case held:
+			then += ", so chorister takes out what it limits"
 		default:
 			then += ", so chorister deletes it"
 		}
@@ -617,15 +628,48 @@ func dropRight(ctx context.Context, home, target client.Client, obj, undeclared 
 			return err
 		}
 	}
-	if isOurs {
+	if isOurs && !held {
 		if err := deleteAsSeen(ctx, target, there); err != nil {
 			return err
 		}
+		if there, err = (&maker{Client: target}).live(ctx, kind, undeclared); err != nil {
+			return err
+		}
+		held = there != nil && !there.GetDeletionTimestamp().IsZero()
+	}
+	if isOurs && held { // It limits the pods for as long as a finalizer keeps it.
+		if err := takeLimitsOut(ctx, target, there); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if isOnRecord {
+			state, _ := noted(undeclared, there)
+			recordObject(obj, key, objectRecord{declared: r.declared, state: state, mark: isRemoving})
+		}
+		return nil
 	}
 	if isOnRecord {
 		forgetObjects(obj, func(k, namespace, name string) bool { return k+"/"+namespace+"/"+name == key })
 	}
 	return nil
+}
+
+// takeLimitsOut leaves nothing in a quota or a LimitRange that would limit anything. takeAway does that with what allows something.
+func takeLimitsOut(ctx context.Context, c client.Client, there client.Object) error {
+	switch o := there.(type) {
+	case *corev1.ResourceQuota:
+		if len(o.Spec.Hard) == 0 {
+			return nil
+		}
+		o.Spec.Hard = nil
+	case *corev1.LimitRange:
+		if len(o.Spec.Limits) == 0 {
+			return nil
+		}
+		o.Spec.Limits = []corev1.LimitRangeItem{}
+	default:
+		return nil
+	}
+	return c.Update(ctx, there)
 }
 
 // deleteAsSeen deletes an object only if it is still what chorister looked at.
@@ -642,6 +686,9 @@ func isFixed(declared, there client.Object) bool {
 // writeObject makes there say what declared says, or creates it if there is none, and returns what the API server has then.
 func writeObject(ctx context.Context, c client.Client, declared, there client.Object) (client.Object, error) {
 	if there != nil && isFixed(declared, there) {
+		if held := heldText(there, bySomebody); held != "" {
+			return nil, redact.Errorf("nobody can change what the ResourceQuota %s/%s counts, and there can't be another one: %s", there.GetNamespace(), there.GetName(), held)
+		}
 		if err := deleteAsSeen(ctx, c, there); err != nil {
 			return nil, err
 		}

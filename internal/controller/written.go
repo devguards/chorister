@@ -458,11 +458,64 @@ type maker struct {
 	seen    map[string]bool
 	// first says that chorister kept no record yet, so what has no note can be from an earlier version of it.
 	first bool
+	// waits says that something is being deleted, and nothing wakes chorister if it stays.
+	waits bool
 }
 
 func (m *maker) ofCluster() bool {
 	_, ok := m.component.(*choristerv1alpha1.ChoCluster)
 	return ok
+}
+
+// isKept says whether an object was deleted and is still there, and not because all of its namespace or its component goes.
+func (m *maker) isKept(ctx context.Context, kind schema.GroupVersionKind, there client.Object) (bool, error) {
+	if there.GetDeletionTimestamp().IsZero() || !m.component.GetDeletionTimestamp().IsZero() || kind.Kind == "PersistentVolumeClaim" && !m.ofCluster() { // volumes.go tells of those.
+		return false, nil
+	}
+	now, err := m.live(ctx, kind, there)
+	if err != nil || now == nil || now.GetUID() != there.GetUID() {
+		return false, err
+	}
+	goes, err := isGoing(ctx, m.Client, there.GetNamespace())
+	m.waits = m.waits || !goes
+	return !goes, err
+}
+
+// noteHeld keeps that somebody deleted an object and only a finalizer keeps it. What it says is right, or chorister has just put it right, but for
+// Kubernetes it is over: it starts no pods of a new version. With a record, somebody else deleted it: chorister takes that away first.
+func (m *maker) noteHeld(kind schema.GroupVersionKind, there client.Object, record *choristerv1alpha1.WrittenObject) {
+	at := there.GetDeletionTimestamp()
+	field := changedField{path: deletedPath, is: redact.Sprintf("%s, and it is still there because of the finalizer %s", at.UTC().Format(time.RFC3339), redact.Join(there.GetFinalizers(), ", "))}
+	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: there.GetName(), Since: metav1.Now(), Written: *at,
+		By: "somebody who deleted it, at " + at.UTC().Format(time.RFC3339) + ". Kubernetes doesn't keep who that was"}
+	if record == nil || record.UID != string(there.GetUID()) {
+		one.By = "chorister, which had no use for it then, or somebody else who deleted it, at " + at.UTC().Format(time.RFC3339) + ". Nobody knows"
+	}
+	if last := m.last(one.Kind, one.Name); last != nil {
+		one.Since = last.Since
+		if isDeletionFinding(*last) && last.Written.Equal(at) {
+			one.By = last.By
+		}
+	}
+	fields := []changedField{field}
+	one.Fields, one.Values = namesOf(fields), valuesOf(fields)
+	if at := slices.IndexFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }); at >= 0 {
+		found := &m.found[at]
+		if !isDeletionFinding(*found) {
+			found.By = redact.Sprintf("%s; %s (%s)", found.By, one.By, deletedPath)
+			found.Fields, found.Values = append(one.Fields, found.Fields...), append(one.Values, found.Values...)
+		}
+		found.PutBack = false
+		return
+	}
+	m.found = append(m.found, one)
+}
+
+// deletedPath says when an object was deleted that is still there.
+const deletedPath = "metadata.deletionTimestamp"
+
+func isDeletionFinding(one choristerv1alpha1.AlteredObject) bool {
+	return slices.Contains(one.Fields, deletedPath)
 }
 
 // repairs keeps that chorister puts an object right, or made it again, see WrittenObject.Repaired.
@@ -539,6 +592,23 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 	if err != nil {
 		return err
 	}
+	record := m.record(kind.Kind, declared.GetName())
+	if goes, err := m.isKept(ctx, kind, there); err != nil {
+		return err
+	} else if goes && record == nil && !isHeld(there) {
+		return nil // chorister may have deleted it itself, and then it goes in a moment.
+	} else if goes {
+		if err := m.putRightAsFound(ctx, kind, declared, there, found, hash); err != nil {
+			return err
+		}
+		m.noteHeld(kind, there, record)
+		return nil
+	}
+	return m.putRightAsFound(ctx, kind, declared, there, found, hash)
+}
+
+// putRightAsFound does what is left to do after the look that found this.
+func (m *maker) putRightAsFound(ctx context.Context, kind schema.GroupVersionKind, declared, there client.Object, found difference, hash string) error {
 	record, last := m.record(kind.Kind, declared.GetName()), m.last(kind.Kind, declared.GetName())
 	recent := last != nil && time.Since(last.Written.Time) < uneditedInterval
 	written := there.DeepCopyObject().(client.Object)
@@ -575,6 +645,7 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 			return err
 		}
 		last.PutBack = true
+		var err error
 		if last.Left, err = m.replacePods(ctx, there); err != nil {
 			return err
 		}
@@ -841,6 +912,9 @@ func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, 
 	}
 	*alteredIn(component), *recordsIn(component) = m.found, m.recordsSeen()
 	sealRecord(component)
+	if m.waits && (res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval) {
+		res.RequeueAfter = uneditedInterval
+	}
 	condition := metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: "Same",
 		Message: "What chorister made for this says what it should", ObservedGeneration: component.GetGeneration()}
 	if len(m.found) > 0 {
@@ -888,6 +962,8 @@ func describeAltered(all []choristerv1alpha1.AlteredObject) string {
 func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	state := ""
 	switch {
+	case isDeletionFinding(one):
+		state = ". It is being deleted, so Kubernetes rolls out no new version of it. Take its finalizer away, and chorister makes it anew"
 	case one.Kind == kindSecret && one.PutBack && slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool { return strings.HasPrefix(v.Is, itCounts) }):
 		state = ", put right except for the password: the one that somebody wrote opens the database from now on. If that isn't meant to be, ask for a new one"
 	case one.Kept && one.PutBack:

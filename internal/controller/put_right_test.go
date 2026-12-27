@@ -330,6 +330,84 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(events[0]).To(HaveKeyWithValue("changed", "LimitRange "+namespace+"/"+domainLimitRangeName+" was deleted. chorister makes it again"))
 		})
 
+		It("come back too while a finalizer keeps what somebody deleted, and limit nothing once they aren't declared", func() {
+			const keep = "example.com/keep"
+			free := func(o client.Object) {
+				GinkgoHelper()
+				o.SetFinalizers(nil)
+				Expect(own.Update(ctx, o)).To(Succeed())
+			}
+			q, l := quota(), defaults()
+			q.Finalizers, l.Finalizers = []string{keep}, []string{keep}
+			for _, o := range []client.Object{q, l} {
+				Expect(own.Update(ctx, o, kubectl)).To(Succeed())
+				Expect(own.Delete(ctx, o)).To(Succeed())
+			}
+			settle(app)
+			Expect(said()).To(BeEmpty(), "they say what they should, and the log has the deletion when they are gone")
+
+			By("more than declared")
+			q, l = quota(), defaults()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			l.Spec.Limits[0].Default[corev1.ResourceMemory] = resource.MustParse("64Gi")
+			Expect(own.Update(ctx, l, kubectl)).To(Succeed())
+			settle(app)
+			Expect(quota().Spec.Hard[corev1.ResourceLimitsCPU]).To(Equal(resource.MustParse("2")))
+			Expect(defaults().Spec.Limits[0].Default[corev1.ResourceMemory]).To(Equal(resource.MustParse("512Mi")))
+			events := said()
+			Expect(events).To(HaveLen(2))
+			for _, details := range events {
+				Expect(details).To(And(HaveKeyWithValue("changed", HaveSuffix(" was changed. chorister puts it back")), HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")),
+					HaveKeyWithValue(heldDetail, ContainSubstring(keep))))
+			}
+
+			By("another declaration")
+			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("4"), Memory: resource.MustParse("2Gi")}})
+			settle(app)
+			Expect(quota().Spec.Hard[corev1.ResourceLimitsCPU]).To(Equal(resource.MustParse("4")))
+			Expect(said()).To(BeEmpty())
+
+			By("one that is gone at last")
+			free(quota())
+			settle(app)
+			quota()
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(HaveKeyWithValue("changed", "ResourceQuota "+namespace+"/"+domainQuotaName+" was deleted. chorister makes it again"))
+
+			By("nothing is declared: chorister deletes one, and somebody had deleted the other")
+			q = quota()
+			q.Finalizers = []string{keep}
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			declare(nil)
+			settle(app)
+			Expect(quota().Spec.Hard).To(BeEmpty())
+			Expect(defaults().Spec.Limits).To(BeEmpty())
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(HaveKeyWithValue("changed", "LimitRange "+namespace+"/"+domainLimitRangeName+" was deleted. It isn't declared any more, so chorister takes out what it limits"))
+
+			By("and somebody lets it allow no pods")
+			q = quota()
+			q.Spec.Hard = corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")}
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			settle(app)
+			Expect(quota().Spec.Hard).To(BeEmpty())
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(And(HaveKeyWithValue("changed", HaveSuffix(" was changed. It isn't declared any more, so chorister takes out what it limits")),
+				HaveKeyWithValue("client", HavePrefix("kubectl-edit at "))))
+
+			free(quota())
+			free(defaults())
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			for key := range app.Status.Audited.Objects {
+				Expect(key).To(HavePrefix("Namespace/"))
+			}
+		})
+
 		It("accuse nobody because the API server writes an amount in another way", func() {
 			for _, d := range []struct{ cpu, memory, storage string }{
 				{"3", "1G", ""}, {"0.1255", "1000000001", "1.5Gi"}, {"1.5", "62.5Ki", "100M"}, {"1500m", "1500Mi", "1e3"}, {"", "3Gi", "0.0001"},

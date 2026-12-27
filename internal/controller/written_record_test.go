@@ -28,9 +28,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -248,6 +250,85 @@ var _ = Describe("What chorister wrote last", func() {
 		Expect(look()).To(BeEmpty())
 		Expect(web.Status.Written).NotTo(ContainElement(HaveField("Name", compiler.MetricsService("web"))))
 		Expect(look()).To(BeEmpty())
+	})
+
+	It("says that no new version runs while a finalizer keeps what somebody deleted", func() {
+		start(asBefore)
+		state := func() *metav1.Condition { return meta.FindStatusCondition(web.Status.Conditions, conditionAsWritten) }
+		edit(func(d *appsv1.Deployment) { d.Finalizers = []string{"example.com/keep"} })
+		Expect(look()).To(BeEmpty())
+		d := &appsv1.Deployment{}
+		get(d)
+		Expect(k8sClient.Delete(ctx, d)).To(Succeed())
+		held := And(HaveField("Kind", "Deployment"), HaveField("Fields", ConsistOf(deletedPath)), HaveField("PutBack", false), HaveField("By", HavePrefix("somebody who deleted it")),
+			HaveField("Values", ConsistOf(HaveField("Is", ContainSubstring("example.com/keep")))))
+		Expect(look()).To(ConsistOf(held))
+		Expect(*state()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("Kubernetes rolls out no new version of it"))))
+		version := web.ResourceVersion
+		Expect(look()).To(ConsistOf(held))
+		Expect(web.ResourceVersion).To(Equal(version))
+
+		By("a new version is declared")
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second })
+		Expect(look()).To(ConsistOf(held))
+		Expect(state().Status).To(Equal(metav1.ConditionFalse))
+
+		By("somebody changes it")
+		edit(func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Command = []string{"mine"} })
+		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf(deletedPath, command)), HaveField("PutBack", false), HaveField("By", ContainSubstring("mallory")))))
+
+		By("the finalizer goes")
+		edit(func(d *appsv1.Deployment) { d.Finalizers = nil })
+		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.uid")), HaveField("PutBack", true))))
+		get(d)
+		Expect(d.Spec.Template.Spec.Containers[0]).To(And(HaveField("Image", second), HaveField("Command", BeEmpty())))
+
+		By("one that chorister deleted itself, and that it needs again")
+		autoscaler := func(finalizers ...string) {
+			GinkgoHelper()
+			o := &autoscalingv2.HorizontalPodAutoscaler{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: web.Namespace, Name: "web" + hpaSuffix}, o)).To(Succeed())
+			o.Finalizers = finalizers
+			Expect(k8sClient.Update(ctx, o, client.FieldOwner("mallory"))).To(Succeed())
+		}
+		scaling := &choristerv1alpha1.AutoscalingSpec{MinReplicas: 1, MaxReplicas: 5}
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Autoscaling = scaling })
+		_ = look()
+		autoscaler("example.com/keep")
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Autoscaling = nil })
+		_ = look()
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Autoscaling = scaling })
+		waited := heldAfter
+		defer func() { heldAfter = waited }()
+		heldAfter = time.Hour
+		Expect(look()).NotTo(ContainElement(HaveField("Kind", "HorizontalPodAutoscaler")))
+		heldAfter = 0
+		for range 2 {
+			Expect(look()).To(ContainElement(And(HaveField("Kind", "HorizontalPodAutoscaler"), HaveField("Fields", ConsistOf(deletedPath)),
+				HaveField("By", And(HavePrefix("chorister"), ContainSubstring("Nobody knows"))))))
+		}
+		autoscaler()
+	})
+
+	It("says that a Job doesn't run while a finalizer keeps the one before", func() {
+		start(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Variant, spec.Port = "job", nil })
+		job := &batchv1.Job{}
+		get(job)
+		job.Finalizers = append(job.Finalizers, "example.com/keep")
+		Expect(k8sClient.Update(ctx, job)).To(Succeed())
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second })
+		Expect(look()).To(BeEmpty())
+		Expect(look()).To(BeEmpty(), "that is how it goes each time, for a moment")
+		waited := heldAfter
+		defer func() { heldAfter = waited }()
+		heldAfter = 0
+		Expect(look()).To(ConsistOf(And(HaveField("Kind", "Job"), HaveField("Fields", ConsistOf(deletedPath)), HaveField("By", HavePrefix("chorister")))))
+		get(job)
+		job.Finalizers = nil
+		Expect(k8sClient.Update(ctx, job)).To(Succeed())
+		Expect(look()).To(BeEmpty())
+		get(job)
+		Expect(job.Spec.Template.Spec.Containers[0].Image).To(Equal(second))
 	})
 
 	It("accuses nobody because the API server writes an amount in another way", func() {

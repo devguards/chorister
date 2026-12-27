@@ -428,7 +428,8 @@ means:
   `AsPromoted` also covers what chorister makes for these components: Deployments, StatefulSets, Jobs, CronJobs, Services, autoscalers,
   disruption budgets, the settings of a queue and the claims of a ChoStorage. chorister compares what the API server has with what it
   meant to write, right after writing and at each look, environment and added containers included. So a mutating webhook of somebody
-  else that gives production another command shows, also after the webhook is gone. The component has `AsWritten=False` and
+  else that gives production another command shows, also after the webhook is gone. So does an object that somebody deleted and that a finalizer
+  keeps: Kubernetes rolls out no new version of such a Deployment and runs no Job in its place (the first is from its source and not tried on a cluster). The component has `AsWritten=False` and
   `status.altered` with the names of all fields, what they said and say, since when, and who wrote last as far as Kubernetes knows; in
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. What decides what runs
   and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
@@ -492,7 +493,8 @@ means:
   If somebody changes or deletes the quota or the LimitRange that chorister made for a domain, it is back within seconds, and `MadeByChoristerChanged`
   says what was changed, with which program and when, also if the quota isn't declared any more a moment later. A program isn't named for
   something that was only taken out, because the API server doesn't note that. The same amount written in another way (1000m and 1, 250000000 and
-  250M, or less than a thousandth of a CPU, which the API server rounds up) is no change. Tested with an API server, not on a cluster.
+  250M, or less than a thousandth of a CPU, which the API server rounds up) is no change. One that somebody deleted and that a finalizer keeps still
+  limits, so it is put right like before, and if it isn't declared any more, chorister takes out what it limits. Tested with an API server, not on a cluster.
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
   `DatabasesFromChorister` does the same for objects of StackGres that are there for no ChoDatabase, such as an SGStream, which copies a
   database elsewhere, or an SGDbOps (audit log: `ForeignDatabaseObjectFound`, `ForeignDatabaseObjectGone`). An SGBackup counts as chorister's
