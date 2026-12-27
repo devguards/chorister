@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -69,6 +72,52 @@ var _ = Describe("A database in a domain with a quota", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(quota), quota)).To(Succeed())
 		Expect(quota.Status.Used.Name(corev1.ResourceLimitsCPU, resource.DecimalSI).String()).To(Equal("2"))
 		Expect(quota.Status.Used.Name(corev1.ResourceLimitsMemory, resource.BinarySI).String()).To(Equal("3Gi"))
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Size: "small"}}
+		counted, count, err := countedByQuota(db, app.Spec.Policy.Quotas.DefaultPerDomain)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(count).To(BeEquivalentTo(1))
+		Expect([]string{counted.Cpu().String(), counted.Memory().String()}).To(Equal([]string{"2", "3Gi"}), "a promotion counts the same")
+	})
+
+	It("is what whoever promotes and whoever approves hears of before it, with the numbers", func() {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "quota-over", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"owner@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+					Quotas: &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("4"), Memory: resource.MustParse("8Gi")}}}}}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, app)).To(Succeed()) })
+		putOnRecord(app)
+		const sandbox = "quota-over-pay-sandbox-ann"
+		for _, name := range []string{"quota-over-pay", sandbox} {
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: madeByChorister(name)}})).To(Succeed())
+		}
+		api := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: sandbox}, Spec: choristerv1alpha1.ChoComputeSpec{
+			Application: app.Name, Domain: "pay", Image: "example.com/api@sha256:" + strings.Repeat("a", 64), Replicas: ptr.To(int32(3))}}
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox}, Spec: choristerv1alpha1.ChoDatabaseSpec{
+			Application: app.Name, Domain: "pay", Engine: "postgres", Size: "small"}}
+		Expect(k8sClient.Create(ctx, api)).To(Succeed())
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		asks := func(name string) []string {
+			GinkgoHelper()
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: "pay", Sandbox: "ann", RequestedBy: "dev@example.com"}}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, pr)).To(Succeed()) })
+			_, err := (&ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}).
+				Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(pr.Status.Content).NotTo(BeNil(), "%v", pr.Status.Conditions)
+			return pr.Status.Content.Warnings
+		}
+		Expect(asks("quota-over-1")).To(ContainElements(
+			HavePrefix("the quota of the domain has 4 of CPU, and all of this together needs at least 5: ChoCompute api 3, ChoDatabase main 2. "),
+			HavePrefix("the quota of the domain has 8Gi of memory, and all of this together needs at least 9Gi: ChoCompute api 6Gi, ChoDatabase main 3Gi. ")))
+
+		By("one that fits exactly")
+		api.Spec.Replicas = ptr.To(int32(2))
+		Expect(k8sClient.Update(ctx, api)).To(Succeed())
+		Expect(asks("quota-over-2")).NotTo(ContainElement(ContainSubstring("quota")))
 	})
 })
 
@@ -118,4 +167,50 @@ func podFromStackGres(namespace string) *corev1.Pod {
 	restrictPod(&pod.Spec, &user)
 	pod.Spec.InitContainers[0].SecurityContext = pod.Spec.Containers[0].SecurityContext
 	return pod
+}
+
+func TestWhatDoesNotFitIntoAQuota(t *testing.T) {
+	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name} }
+	amounts := func(cpu, memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+	database := func(size string, ha bool) promotedResource {
+		return promotedResource{kindDatabase, &choristerv1alpha1.ChoDatabase{ObjectMeta: named("main"), Spec: choristerv1alpha1.ChoDatabaseSpec{Size: size, HA: ha}}}
+	}
+	compute := func(replicas int32, resources *corev1.ResourceRequirements) promotedResource {
+		return promotedResource{"ChoCompute", &choristerv1alpha1.ChoCompute{ObjectMeta: named("api"), Spec: choristerv1alpha1.ChoComputeSpec{Replicas: &replicas, Resources: resources}}}
+	}
+	archived := &choristerv1alpha1.ChoDatabase{ObjectMeta: named("old"), Spec: choristerv1alpha1.ChoDatabaseSpec{Size: "small"}}
+	archived.Status.Lifecycle = lifecycleArchived
+	for name, test := range map[string]struct {
+		quota               *choristerv1alpha1.DomainQuota
+		content, production promotionContent
+		want                []string
+	}{
+		"no quota": {content: promotionContent{database("large", true)}},
+		"the sizes of a database": {quota: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("4"), Memory: resource.MustParse("9Gi")},
+			content: promotionContent{database("large", false)}, want: []string{"has 4 of CPU, and all of this together needs at least 5: ChoDatabase main 5."}},
+		"two instances": {quota: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("5"), Memory: resource.MustParse("9Gi")},
+			content: promotionContent{database("medium", true)}, want: []string{"at least 6: ChoDatabase main 6.", "at least 10Gi: ChoDatabase main 10Gi."}},
+		"the limit counts, not the request": {quota: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("2")},
+			content: promotionContent{compute(3, &corev1.ResourceRequirements{Requests: amounts("100m", "1Gi"), Limits: amounts("1", "1Gi")})}, want: []string{"at least 3: ChoCompute api 3."}},
+		"none run": {quota: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("1")}, content: promotionContent{compute(0, nil)}},
+		"what is archived goes on running": {quota: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("3"), Memory: resource.MustParse("6Gi"), Storage: resource.MustParse("15Gi")},
+			content: promotionContent{database("small", false)}, production: promotionContent{{kindDatabase, archived}},
+			want: []string{"at least 4: ChoDatabase main 2, ChoDatabase old 2 (archived).", "has 15Gi of storage, and all of this together needs at least 20Gi: ChoDatabase main 10Gi, ChoDatabase old 10Gi (archived)."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			app := &choristerv1alpha1.ChoApplication{}
+			if test.quota != nil {
+				app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: test.quota}
+			}
+			got, err := test.content.overQuota(app, test.production)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got).To(HaveLen(len(test.want)))
+			for i, want := range test.want {
+				g.Expect(got[i]).To(ContainSubstring(want))
+			}
+		})
+	}
 }

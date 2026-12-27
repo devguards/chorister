@@ -128,8 +128,7 @@ Write the full test suite **before** implementing reconciliation logic. Every im
   - `TestValidateEgressWildcard` — wildcard egress → compile error
   - `TestValidateEgressUnapprovedDestination` — egress destination missing from application allowlist → compile error
   - `TestValidateComplianceEscalation` — domain sensitivity cannot weaken app compliance → error
-  - `TestValidateQuotaExceeded` — explicit resources exceed namespace quota → error
-  - `TestValidateExplicitResourcesVsQuota` — explicit override bypasses template but still fails quota validation with quota details
+  - `TestWhatDoesNotFitIntoAQuota` (internal/controller) — what a promotion declares needs more than the quota → a note with the numbers for whoever promotes and approves
   - `TestValidateArchivedResourceDependencies` — compute/queue/cache referencing archived database or queue → compile error (skip until Phase 18)
   - `TestValidateArchiveRetentionMinimum` — application archive retention below 30 days → validation error (skip until Phase 18)
   - `TestValidateRestrictedMembershipExpiryRequired` — restricted domain or regulated app membership without `expiresAt` → validation error

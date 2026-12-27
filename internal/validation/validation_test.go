@@ -22,8 +22,6 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -522,107 +520,6 @@ func TestValidateComplianceEscalation_OK(t *testing.T) {
 	errs := ValidateComplianceEscalation(app)
 	if len(errs) != 0 {
 		t.Fatalf("expected no errors, got: %v", errs)
-	}
-}
-
-func TestValidateQuotaExceeded(t *testing.T) {
-	quota := &choristerv1alpha1.DomainQuota{
-		CPU:    resource.MustParse("2"),
-		Memory: resource.MustParse("4Gi"),
-	}
-
-	// Resource requests exceed namespace quota
-	resources := &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("8"),
-			corev1.ResourceMemory: resource.MustParse("16Gi"),
-		},
-	}
-
-	errs := ValidateResourcesVsQuota(resources, quota, "ChoCompute/api")
-	if len(errs) == 0 {
-		t.Fatal("expected validation errors for quota exceeded, got none")
-	}
-	if len(errs) != 2 {
-		t.Fatalf("expected 2 errors (CPU + memory), got %d: %v", len(errs), errs)
-	}
-	if !contains(errs[0], "CPU") {
-		t.Fatalf("expected CPU error, got: %s", errs[0])
-	}
-	if !contains(errs[1], "memory") {
-		t.Fatalf("expected memory error, got: %s", errs[1])
-	}
-
-	// Within quota should pass
-	withinQuota := &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("1"),
-			corev1.ResourceMemory: resource.MustParse("2Gi"),
-		},
-	}
-	errs = ValidateResourcesVsQuota(withinQuota, quota, "ChoCompute/api")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for within-quota resources, got: %v", errs)
-	}
-
-	// Nil resources or nil quota should pass
-	errs = ValidateResourcesVsQuota(nil, quota, "ChoCompute/api")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for nil resources, got: %v", errs)
-	}
-	errs = ValidateResourcesVsQuota(resources, nil, "ChoCompute/api")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for nil quota, got: %v", errs)
-	}
-}
-
-func TestValidateExplicitResourcesVsQuota(t *testing.T) {
-	quota := &choristerv1alpha1.DomainQuota{
-		CPU:     resource.MustParse("2"),
-		Memory:  resource.MustParse("4Gi"),
-		Storage: resource.MustParse("100Gi"),
-	}
-
-	// Explicit override bypasses template but still fails quota validation
-	explicitResources := &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("8"),
-			corev1.ResourceMemory: resource.MustParse("16Gi"),
-		},
-	}
-
-	errs := ValidateExplicitResourcesVsQuota(explicitResources, quota, "ChoDatabase/main")
-	if len(errs) == 0 {
-		t.Fatal("expected errors for explicit resources exceeding quota, got none")
-	}
-	// Should include quota details
-	foundQuotaInfo := false
-	for _, e := range errs {
-		if contains(e, "domain quota") {
-			foundQuotaInfo = true
-			break
-		}
-	}
-	if !foundQuotaInfo {
-		t.Fatalf("expected quota details in error message, got: %v", errs)
-	}
-
-	// Within quota should pass
-	withinQuota := &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("1"),
-			corev1.ResourceMemory: resource.MustParse("2Gi"),
-		},
-	}
-	errs = ValidateExplicitResourcesVsQuota(withinQuota, quota, "ChoDatabase/main")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for within-quota resources, got: %v", errs)
-	}
-
-	// Nil explicit resources should pass
-	errs = ValidateExplicitResourcesVsQuota(nil, quota, "ChoDatabase/main")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for nil resources, got: %v", errs)
 	}
 }
 
