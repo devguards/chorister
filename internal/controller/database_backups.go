@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -202,14 +203,23 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 	if _, known := db.Status.StackGres[secretKey(db, secret)]; !hasStorage && !known && secret.ResourceVersion == "" {
 		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName())
 		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName()+leftKey)
+		if last := alteredEntry(db, storage.GetKind(), storage.GetName()); last != nil && last.PutBack { // Nothing else looks at it any more.
+			settleAltered(ctx, r.Client, db, storage.GetKind(), storage.GetName())
+		}
 		return nil
 	}
 	// First the database, or StackGres couldn't archive its changes and would keep them all.
 	cluster := ofStackGres(db, sgClusterGVK, nil)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err == nil {
 		if _, ok, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups"); ok {
+			before := cluster.DeepCopy()
 			unstructured.RemoveNestedField(cluster.Object, "spec", "configurations", "backups")
-			if err := r.Update(ctx, cluster); isLocked(err) {
+			if err := r.noteOwnWrite(ctx, db, cluster, func(first func(before, after *unstructured.Unstructured) error) (*unstructured.Unstructured, error) {
+				if err := first(before, cluster); err != nil {
+					return nil, err
+				}
+				return cluster, r.Update(ctx, cluster)
+			}); isLocked(err) {
 				return nil // The next round tries again.
 			} else if err != nil {
 				return fmt.Errorf("take the bucket from the database: %w", err)
@@ -219,7 +229,20 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 		return fmt.Errorf("read the database: %w", err)
 	}
 	if hasStorage {
-		if err := r.Delete(ctx, storage); client.IgnoreNotFound(err) != nil {
+		// What somebody else changed there is on record before it goes. And if chorister kept that it made this, the next look would say that
+		// somebody else deleted it.
+		key := storage.GetKind() + "/" + storage.GetName()
+		if _, known := db.Status.StackGres[key+leftKey]; known {
+			r.lookAtMade(ctx, db, sgObjectStorageGVK, storage)
+			settleAltered(ctx, r.Client, db, storage.GetKind(), storage.GetName())
+		}
+		delete(db.Status.StackGres, key)
+		delete(db.Status.StackGres, key+leftKey)
+		delete(db.Status.StackGresFields, key+leftKey)
+		if err := r.Status().Update(ctx, db); err != nil {
+			return err
+		}
+		if err := r.Delete(ctx, storage, client.Preconditions{UID: ptr.To(storage.GetUID()), ResourceVersion: ptr.To(storage.GetResourceVersion())}); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete what is left of the bucket: %w", err)
 		}
 	}

@@ -1,0 +1,152 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// losesAnswer is an API server that does what it is asked, or doesn't, while the connection breaks.
+type losesAnswer struct {
+	client.Client
+	does bool
+}
+
+func (c losesAnswer) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if c.does {
+		if err := c.Client.Update(ctx, obj, opts...); err != nil {
+			return err
+		}
+	}
+	return errors.New("connection reset by peer")
+}
+
+// StackGres is a fake client here: it takes objects of its kinds and changes nothing in them.
+var _ = Describe("What chorister itself writes for a database of which it changes nothing else", func() {
+	var db *choristerv1alpha1.ChoDatabase
+	var c client.Client
+	var cluster *choristerv1alpha1.ChoCluster
+	var r *ChoDatabaseReconciler
+	look := func() *metav1.Condition {
+		GinkgoHelper()
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		return meta.FindStatusCondition(db.Status.Conditions, conditionAsWritten)
+	}
+	read := func(kind schema.GroupVersionKind) (*unstructured.Unstructured, error) {
+		object := ofStackGres(db, kind, nil)
+		return object, c.Get(ctx, client.ObjectKeyFromObject(object), object)
+	}
+	edit := func(who string, kind schema.GroupVersionKind, change func(spec map[string]any)) {
+		GinkgoHelper()
+		object, err := read(kind)
+		Expect(err).NotTo(HaveOccurred())
+		change(object.Object["spec"].(map[string]any))
+		Expect(c.Update(ctx, object, client.FieldOwner(who))).To(Succeed())
+	}
+	gives := func(c client.Client, timeout int64) error {
+		return (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).writeSettings(ctx, db, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{
+			"backups": []any{map[string]any{"timeout": timeout}}}}), keepBackupSettings)
+	}
+	noBucket := func() {
+		GinkgoHelper()
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		cluster.Spec.DatabaseBackups = nil
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+	}
+	BeforeEach(func() {
+		var ns *corev1.Namespace
+		ns, db = databaseAtWork()
+		db.CreationTimestamp, db.UID = metav1.Now(), "db-uid"
+		cluster = &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://s3.example.com", CredentialsSecret: "bucket"}}}
+		writes := 0
+		c = withStackGres(&writes, ns, db, cluster, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
+			Data: map[string][]byte{"accessKeyId": []byte("id"), "secretAccessKey": []byte("made-up")}})
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "bank"}, app)).To(Succeed())
+		app.Status.DomainNamespaces = map[string]string{"pay": "bank-pay"}
+		Expect(c.Update(ctx, app)).To(Succeed())
+		r = &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+		for range 4 {
+			look()
+		}
+		db.Status.Altered = nil // The fake one gave the SGCluster settings of its own at first, and that is right again.
+		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now()}, &metav1.Time{Time: time.Now().Add(1000 * time.Hour)}
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		Expect(look()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", reasonAsLeft)), "%v", db.Status.Altered)
+	})
+
+	It("accuses nobody when the ChoCluster names no bucket any more", func() {
+		noBucket()
+		for range 2 {
+			Expect(look()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", reasonAsLeft)))
+			Expect(db.Status.Altered).To(BeEmpty())
+			aPast()
+		}
+		_, err := read(sgObjectStorageGVK)
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		Expect(err).To(HaveOccurred())
+		sg, err := read(sgClusterGVK)
+		Expect(err).NotTo(HaveOccurred())
+		_, has, _ := unstructured.NestedSlice(sg.Object, "spec", "configurations", "backups")
+		Expect(has).To(BeFalse())
+	})
+
+	It("keeps what somebody else changed there before", func() {
+		edit("anna", sgObjectStorageGVK, func(spec map[string]any) { spec["type"] = "elsewhere" })
+		edit("bert", sgClusterGVK, func(spec map[string]any) { spec["instances"] = int64(7) })
+		noBucket()
+		Expect(look().Status).To(Equal(metav1.ConditionFalse))
+		found := ConsistOf(And(HaveField("Kind", "SGObjectStorage"), HaveField("Fields", ConsistOf("spec.type")), HaveField("PutBack", true)),
+			And(HaveField("Kind", "SGCluster"), HaveField("Fields", ConsistOf("spec.instances")), HaveField("PutBack", false)))
+		Expect(db.Status.Altered).To(found)
+		aPast()
+		look()
+		Expect(db.Status.Altered).To(found, "the settings that chorister took away are no change of somebody else")
+	})
+
+	It("accuses nobody when chorister doesn't get the answer to what it wrote", func() {
+		Expect(gives(losesAnswer{c, true}, 4242)).To(MatchError(ContainSubstring("reset by peer")))
+		Expect(look()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", reasonAsLeft)))
+		Expect(gives(losesAnswer{c, false}, 4243)).To(MatchError(ContainSubstring("reset by peer")))
+		Expect(look()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", reasonAsLeft)))
+		Expect(db.Status.Altered).To(BeEmpty())
+		edit("anna", sgClusterGVK, func(spec map[string]any) { spec["instances"] = int64(7) })
+		Expect(look().Status).To(Equal(metav1.ConditionFalse))
+		Expect(gives(c, 4244)).To(Succeed())
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(HaveField("Fields", ConsistOf("spec.instances"))))
+	})
+})
