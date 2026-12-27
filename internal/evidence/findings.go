@@ -33,6 +33,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -665,6 +666,38 @@ type episode struct {
 	repeated string
 	// says are the events that say that it is over, and that somebody can have written who took a line out.
 	says []*audit.Record
+	// alike says that the log has the name in another way than the cluster, so that another one can look the same there.
+	alike string
+}
+
+// inLog returns the name of an object, such as "RoleBinding shop-web/x", as the audit log has it: people choose the names of
+// RoleBindings freely, and some names look like a secret, or like the beginning of one. The cluster has them as they are.
+// So whoever compares the two has to do it by this.
+func inLog(name string) string {
+	i := strings.Index(name, " ") // A kind can have two words, but what is hidden is never in those.
+	return audit.AsLogged(audit.Event{Details: map[string]string{"": name[:i+1] + redact.Item(name[i+1:])}}).Details[""]
+}
+
+// allInLog is inLog for several.
+func allInLog(names []string) []string {
+	all := make([]string, len(names))
+	for i, name := range names {
+		all[i] = inLog(name)
+	}
+	return all
+}
+
+// alikeIn says what nobody can tell about a thing from the log, because of its name. now are the names in the cluster that look like this there.
+func alikeIn(name string, now []string) string {
+	switch {
+	case len(now) > 1:
+		return fmt.Sprintf("The cluster has %d whose names look the same in the audit log, so an event can be about each of them", len(now))
+	case len(now) == 0 || now[0] == name:
+		return ""
+	case strings.Contains(name, redact.Hidden):
+		return "The audit log hides a part of this name, so an event can be about another one that looks the same there"
+	}
+	return "In the cluster it is " + now[0] + ". Another one can look the same in the audit log"
 }
 
 func (e *episode) finding(rank rank, title, detail string) finding {
@@ -677,6 +710,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 		}
 	}
 	f.noStart = e.first == nil
+	if e.alike != "" {
+		f.detail += ". " + e.alike
+	}
 	if e.repeated != "" {
 		f.detail += ". It came again and again: " + e.repeated
 	}
@@ -818,7 +854,7 @@ func (d *difference) opened(policy string) bool {
 
 // explains says whether a path in the bundle is part of the difference.
 func (d *difference) explains(r *access.Row) bool {
-	return d.verdict == r.Verdict && d.cause == r.Cause(func(policy string) bool { return !d.opened(policy) })
+	return d.verdict == r.Verdict && d.cause == redact.Text(r.Cause(func(policy string) bool { return !d.opened(inLog(policy)) }))
 }
 
 func differences(events []audit.Record) (all []*difference) {
@@ -1035,7 +1071,7 @@ type stray struct {
 }
 
 // foreignNow returns what is there now that chorister didn't make, by the detail that names
-// it in events. It is nil if nobody knows. The controller saves this together with the
+// it in events, each with its name as the cluster has it. It is nil if nobody knows. The controller saves this together with the
 // events, so what isn't there is gone, also if its event isn't in the log yet.
 func (s *summary) foreignNow() map[string][]string {
 	if s.c.declared == nil || s.c.declared.Application.Status.Rules == nil {
@@ -1108,10 +1144,10 @@ func (s *summary) foreignNow() map[string][]string {
 	return now
 }
 
-// policyGone says whether a policy isn't among those that were read for the bundle.
+// policyGone says whether a policy with this name in the log isn't among those that were read for the bundle.
 func (s *summary) policyGone(name string) bool {
 	return s.c.policies != nil && !slices.ContainsFunc(s.c.policies, func(p unstructured.Unstructured) bool {
-		return name == p.GetKind()+" "+strings.TrimPrefix(p.GetNamespace()+"/"+p.GetName(), "/")
+		return name == inLog(p.GetKind()+" "+strings.TrimPrefix(p.GetNamespace()+"/"+p.GetName(), "/"))
 	})
 }
 
@@ -1126,6 +1162,10 @@ func (s *summary) passed(check string) bool {
 // remarkable things: the log can lack how something began, or that it is over.
 func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, now map[string][]string) []*episode {
 	all := episodes(events, found, gone, detail)
+	there := map[string][]string{} // by the name in the log
+	for _, name := range now[detail] {
+		there[inLog(name)] = append(there[inLog(name)], name)
+	}
 	isGone := func(e *episode) bool {
 		name := e.name
 		if e.ofTheCluster() && (detail == ofPolicy || detail == ofGuest || detail == ofObject) {
@@ -1141,9 +1181,9 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 		case ofPolicy:
 			return s.policyGone(name)
 		}
-		return now != nil && !slices.Contains(now[detail], name)
+		return now != nil && there[name] == nil
 	}
-	for _, name := range now[detail] {
+	for _, name := range slices.Sorted(maps.Keys(there)) {
 		if !slices.ContainsFunc(all, func(e *episode) bool { return e.name == name && e.end == nil }) {
 			all = append(all, &episode{name: name})
 		}
@@ -1151,6 +1191,8 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 	for _, e := range all {
 		if isGone(e) {
 			s.notThere(e)
+		} else if e.end == nil {
+			e.alike = alikeIn(e.name, there[e.name])
 		}
 	}
 	return all
@@ -2135,6 +2177,9 @@ func (s *summary) byStrays(found *finding, by []stray) {
 		var some, noStart, stays bool
 		for _, one := range by {
 			found.events = append(found.events, one.episode.events...)
+			if said := ". " + one.alike; one.alike != "" && !strings.Contains(found.detail, said) {
+				found.detail += said
+			}
 			if way == "" && one.opens != "" || !strings.Contains(one.opens, way) {
 				continue
 			}
@@ -2216,7 +2261,7 @@ func (s *summary) findPaths(f *findings) {
 		switch r.Verdict {
 		case access.NotDeclared:
 			// The policies of others are the cause, not those of chorister at the other end.
-			causes := slices.DeleteFunc(slices.Clone(r.AllowedBy), func(policy string) bool {
+			causes := slices.DeleteFunc(allInLog(r.AllowedBy), func(policy string) bool {
 				return !slices.ContainsFunc(strays, func(s stray) bool { return s.policy == policy })
 			})
 			if len(causes) == 0 {

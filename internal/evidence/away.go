@@ -82,10 +82,16 @@ func (s *summary) findAway(f *findings, events []audit.Record, all []*episode) {
 			one.from, one.noStart = since, false
 		}
 		if s.c.declared != nil && !e.ended() {
-			if state := s.c.declared.Application.Status.Databases[e.name]; state.AwaySince != nil {
+			for name, state := range s.c.declared.Application.Status.Databases {
+				if state.AwaySince == nil || inLog(name) != e.name {
+					continue
+				}
 				one.detail = state.Problem // The event has what chorister saw first.
 				if e.first == nil {
 					one.from, one.detail = state.AwaySince.Time, state.Problem+". No event in the bundle says so"
+				}
+				if e.alike != "" {
+					one.detail += ". " + e.alike
 				}
 			}
 		}
