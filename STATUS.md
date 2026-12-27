@@ -1400,6 +1400,9 @@ Status fields only claim what the controller verified:
   `encrypted: "false"` no longer does.
 - `volumes-encrypted` is `Unknown` with the name of every database, queue, persistent cache, and block
   or file storage that has no volume yet, and of every object storage.
+  After "left behind:" its evidence names volume claims of databases that are gone, if nobody is going to delete them. Kubernetes makes one for a pod that starts again while
+  its SGCluster is being deleted, and StackGres can have made one a moment before the deletion. chorister has no record of either, so it doesn't delete them. Somebody has to
+  look at the data and delete the claim, past the rule `chorister-volumes`. A database that somebody deleted past the rules isn't named there: a promotion brings it back with its data.
 - **Sensitive data only on such a class**: in a confidential or restricted domain, and
   in a sandbox of one, a database, queue, persistent cache or block and file storage isn't
   created without it (`Ready` False, `DiskNotEncrypted`). Other domains get a warning

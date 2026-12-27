@@ -147,6 +147,7 @@ Here is only what somebody would notice, the most important first. Finished line
       encryption in a sensitive domain. Set `whenDeleted: Delete` on the StatefulSet of a queue: Kubernetes writes that one on the claims, chorister puts the StatefulSet right, and the claims have to be without an owner in the end, without a fight. The same for
       a queue in the archive.
       Delete the SGCluster of an archived database with the rules off for that moment: the volume claim has to stay, without an owner, and has to go when the database is deleted after its time.
+      Restart the pod of an archived database just while its SGCluster is being deleted: if a new claim is left, the evidence has to name it after "left behind:" (`volumes-encrypted`), and Break-glass has to be enough to delete it.
       Lose an SGCluster with a living foreign owner beside its StatefulSet on the claim, in the archive too: when chorister takes that one off, the claim has to stay.
       Does `ProductionVolumeLost` name who wrote the owner when Kubernetes was faster? It named only the garbage collector for a queue and a cache in a trial, because chorister had taken the owner off by then. That is
       repaired: `client`, `owners` and `went` have to be there now, also when the same owner was written twice within some seconds.

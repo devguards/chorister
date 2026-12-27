@@ -547,6 +547,74 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 	}
 }
 
+// Kubernetes made a claim for a pod that restarted while its SGCluster was being deleted. chorister has it on no record and leaves it, so the evidence has to name it.
+func TestEvidenceNamesWhatADatabaseLeft(t *testing.T) {
+	const left = "myproduct-payments/payments-main-data-payments-main-0 (the volume claim of an SGCluster payments-main"
+	key := "PersistentVolumeClaim/myproduct-payments/payments-main-data-payments-main-0"
+	const unread = "nobody can say which databases there are"
+	database := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "myproduct-payments"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "payments"}}
+	for name, tt := range map[string]struct {
+		says   bool
+		change func(app *choristerv1alpha1.ChoApplication, claim *corev1.PersistentVolumeClaim) []client.Object
+	}{
+		"the database is gone": {true, func(*choristerv1alpha1.ChoApplication, *corev1.PersistentVolumeClaim) []client.Object { return nil }},
+		"another one with its name was there": {true, func(app *choristerv1alpha1.ChoApplication, _ *corev1.PersistentVolumeClaim) []client.Object {
+			app.Status.Volumes = map[string]choristerv1alpha1.PromotedVolume{key: {UID: "before"}}
+			return nil
+		}},
+		"its time is over, and it has no owner": {true, func(_ *choristerv1alpha1.ChoApplication, claim *corev1.PersistentVolumeClaim) []client.Object {
+			claim.Annotations = map[string]string{"chorister.dev/expired": "true"}
+			return nil
+		}},
+		"Kubernetes is about to collect it": {false, func(_ *choristerv1alpha1.ChoApplication, claim *corev1.PersistentVolumeClaim) []client.Object {
+			claim.Annotations = map[string]string{"chorister.dev/expired": "true"}
+			claim.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "payments-main", UID: "gone"}}
+			return nil
+		}},
+		"it is going": {false, func(_ *choristerv1alpha1.ChoApplication, claim *corev1.PersistentVolumeClaim) []client.Object {
+			claim.DeletionTimestamp, claim.Finalizers = &metav1.Time{Time: time.Now()}, []string{"kubernetes.io/pvc-protection"}
+			return nil
+		}},
+		"the database is there": {false, func(*choristerv1alpha1.ChoApplication, *corev1.PersistentVolumeClaim) []client.Object {
+			return []client.Object{database}
+		}},
+		"somebody deleted the database past the rules, and a promotion brings it back": {false, func(app *choristerv1alpha1.ChoApplication, _ *corev1.PersistentVolumeClaim) []client.Object {
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"payments": {Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: "ChoDatabase", Name: "main"}, UID: "missing"}}}}
+			return nil
+		}},
+		"chorister has it on record, and deletes it": {false, func(app *choristerv1alpha1.ChoApplication, claim *corev1.PersistentVolumeClaim) []client.Object {
+			app.Status.Volumes = map[string]choristerv1alpha1.PromotedVolume{key: {UID: string(claim.UID)}}
+			return nil
+		}},
+		"it is of something else": {false, func(_ *choristerv1alpha1.ChoApplication, claim *corev1.PersistentVolumeClaim) []client.Object {
+			claim.Labels = nil
+			return nil
+		}},
+		unread: {false, func(*choristerv1alpha1.ChoApplication, *corev1.PersistentVolumeClaim) []client.Object { return nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "myproduct", Namespace: query.ControlPlaneNamespace},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}}}}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "payments-main-data-payments-main-0", Namespace: "myproduct-payments", UID: "claim",
+				Labels: map[string]string{"stackgres.io/cluster-name": "payments-main"}}}
+			objects := append(tt.change(app, claim), app, claim, testNamespace("restricted"))
+			check := checkEncryptionAtRest(t.Context(), testCluster(objects...).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*choristerv1alpha1.ChoDatabaseList); ok && name == unread {
+					return errors.New("not now")
+				}
+				return c.List(ctx, list, opts...)
+			}}).Build(), app)
+			if strings.Contains(check.Evidence, left) != tt.says {
+				t.Errorf("says %q", check.Evidence)
+			}
+			if check.Status != CheckUnknown || strings.Contains(check.Reason(), "SGCluster") {
+				t.Errorf("%s: %q: it says nothing about encryption", check.Status, check.Reason())
+			}
+		})
+	}
+}
+
 // TestComplianceReport_DefaultDenyExceptions adds one policy to a namespace that
 // denies by default. Who may get in has to be said, whichever way it is written.
 func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {

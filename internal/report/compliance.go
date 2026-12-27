@@ -519,6 +519,7 @@ func (f *findings) addEnforcement(network *access.Cluster, err error, namespace 
 // findings collects what a check saw, one line per thing it looked at.
 type findings struct {
 	passed, failed, unknown []string
+	left                    []string // what the check found on its way, and doesn't judge
 }
 
 // apply sets the status and evidence of a check. One failure fails it, and one
@@ -535,6 +536,9 @@ func (f *findings) apply(check *ComplianceCheck, looked string) {
 		check.Status = CheckNotApplicable
 	}
 	parts := []string{looked}
+	if len(f.left) > 0 {
+		parts = append(parts, labelLeft+strings.Join(f.left, "; "))
+	}
 	for _, group := range []struct {
 		label string
 		items []string
@@ -551,6 +555,7 @@ const (
 	labelFailed  = "failed: "
 	labelUnknown = "could not check: "
 	labelPassed  = "ok: "
+	labelLeft    = "left behind: "
 )
 
 // Reason is the part of the evidence that says why a check didn't pass, without what was
@@ -806,10 +811,17 @@ func checkEncryptionAtRest(ctx context.Context, c client.Client, app *choristerv
 		}
 		databases, queues := &choristerv1alpha1.ChoDatabaseList{}, &choristerv1alpha1.ChoQueueList{}
 		caches, storages := &choristerv1alpha1.ChoCacheList{}, &choristerv1alpha1.ChoStorageList{}
-		for _, list := range []client.ObjectList{databases, queues, caches, storages} {
+		var databasesErr error
+		for i, list := range []client.ObjectList{databases, queues, caches, storages} {
 			if err := c.List(ctx, list, client.InNamespace(ns)); err != nil {
 				f.unknown = append(f.unknown, fmt.Sprintf("what keeps data in %s (%v)", ns, err))
+				if i == 0 {
+					databasesErr = err
+				}
 			}
+		}
+		if databasesErr == nil {
+			f.addLeft(app, d.Name, claims.Items, databases.Items)
 		}
 		for i := range databases.Items {
 			needsVolume("database", databases.Items[i].Name, validation.ClaimOfDatabase(&databases.Items[i]))
@@ -906,6 +918,31 @@ func changesSaved(db *choristerv1alpha1.ChoDatabase) (says string, problem bool)
 			changes.Until.UTC().Format(time.RFC3339), changes.CheckedAt.UTC().Format(time.RFC3339)), true
 	}
 	return said.Message, false
+}
+
+// expiredAnnotation is what chorister puts on a volume claim whose time in the archive is over. Kubernetes may delete that one for an owner that is gone.
+const expiredAnnotation = "chorister.dev/expired"
+
+// addLeft names the volume claims in a domain that are from the SGCluster of a database that is gone, and that nobody is going to delete. Kubernetes makes one
+// for a pod that starts again while its SGCluster is being deleted, and StackGres can have made one a moment before that. chorister has no record of
+// either, so it leaves them. A database that is only missing gets its data back with the next promotion, and isn't meant here.
+func (f *findings) addLeft(app *choristerv1alpha1.ChoApplication, domain string, claims []corev1.PersistentVolumeClaim, databases []choristerv1alpha1.ChoDatabase) {
+	for i := range claims {
+		claim := &claims[i]
+		cluster := claim.Labels[compiler.LabelCluster]
+		_, expired := claim.Annotations[expiredAnnotation]
+		if cluster == "" || !claim.DeletionTimestamp.IsZero() || expired && len(claim.OwnerReferences) > 0 ||
+			app.Status.Volumes["PersistentVolumeClaim/"+claim.Namespace+"/"+claim.Name].UID == string(claim.UID) ||
+			slices.ContainsFunc(databases, func(db choristerv1alpha1.ChoDatabase) bool { return validation.ClaimOfDatabase(&db)(claim) }) ||
+			slices.ContainsFunc(app.Status.Promoted[domain].Resources, func(r choristerv1alpha1.PromotedComponent) bool {
+				return r.Kind == "ChoDatabase" && domain+"-"+r.Name == cluster
+			}) {
+			continue
+		}
+		f.left = append(f.left, fmt.Sprintf("%s/%s (the volume claim of an SGCluster %s, made at %s. No database with that name is there, no promotion has one on record, and chorister leaves "+
+			"what isn't on record as its own. Whoever knows that nobody needs what is on it can delete it: see \"Break-glass\" in SECURITY_COMPLIANCE.md if a rule of chorister refuses that)",
+			claim.Namespace, claim.Name, cluster, claim.CreationTimestamp.UTC().Format(time.RFC3339)))
+	}
 }
 
 // addVolume judges the volume a claim is bound to. A StorageClass only speaks
