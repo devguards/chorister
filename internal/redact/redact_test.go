@@ -86,12 +86,12 @@ func TestText(t *testing.T) {
 // A webhook reads what somebody sends before the schema limits how long it is.
 func TestTextInTime(t *testing.T) {
 	for _, part := range []string{"a://b:c@", "a://b:c", "a://", "https://user:pw@host/path?a=b&", "a", "@", "--token ", "password=", "password:", "password ", "token is ", "password: x1 ", "password for a b ", "set password to ", "password from a ", "password = ", "pass", "pin:\n", "curl a ", "mysql -p", "sshpass -p x1 ", "role a identified by ", "-----BEGIN PRIVATE KEY-----", "a:b@c/", `["`, `\"`} {
-		start := time.Now()
-		text := strings.Repeat(part, 1_000_000/len(part))
-		if got := Text(text); strings.Contains(got, "b:c@") {
+		text, got := strings.Repeat(part, 1_000_000/len(part)), ""
+		took := cputime.Took(func() { got = Text(text) })
+		if strings.Contains(got, "b:c@") {
 			t.Errorf("%s stayed: %.200s", part, got)
 		}
-		if took := time.Since(start); took > 10*time.Second {
+		if took > 10*time.Second {
 			t.Errorf("%s took %s", part, took)
 		}
 	}
@@ -140,14 +140,16 @@ func TestItemInTime(t *testing.T) {
 }
 
 func TestManyNames(t *testing.T) {
-	start, details := time.Now(), map[string]string{}
+	details := map[string]string{}
 	for i := range 50_000 {
 		details[fmt.Sprintf("token=hunter%d", i)] = "x"
 	}
-	if got := Details(details); len(got) != len(details) || got["token=*** (50000)"] == "" {
+	var got map[string]string
+	took := cputime.Took(func() { got = Details(details) })
+	if len(got) != len(details) || got["token=*** (50000)"] == "" {
 		t.Errorf("%d names became %d", len(details), len(got))
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took > 5*time.Second {
 		t.Errorf("took %s", took)
 	}
 }

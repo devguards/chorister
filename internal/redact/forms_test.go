@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chorister-dev/chorister/internal/cputime"
 )
 
 // forms are files as people write them, with Hunter2x for each piece of a secret, and what has to stay of them: which
@@ -206,9 +208,7 @@ func TestFormsInTime(t *testing.T) {
 		"<a password=\"", "<name>key</name><value>", "('token', '", "('token', 'a ", "a:1:b:c:", "\"a\" \"b\"\n", "tokens:\n", "tokens:\n a: b\n", " - ", "token = [\n", "password=\\\n", "https://hooks.a/b,", "https://hooks.a/b@", "$1$", "a ", "Private-Lines: 1\na\n", "(", "a.key.", "x: y: ", "/*", "/* */", "-- a\n", "'a' ", "\"a", "password=x;", "password=')", "https://a?b;", "password=abc(", "token=abc()"} {
 		text := strings.Repeat(part, 100_000/len(part))
 		for how, clean := range map[string]func(string){"Settings": func(text string) { Settings(text) }, "Setting": func(text string) { Setting("secrets.yaml", text+"'") }, "a field": func(text string) { Runs(map[string]any{"script": text + "'"}) }} {
-			start := time.Now()
-			clean(text)
-			if took := time.Since(start); took > 2*time.Second {
+			if took := cputime.Took(func() { clean(text) }); took > 2*time.Second {
 				t.Errorf("%s: %q took %s", how, part, took)
 			}
 		}

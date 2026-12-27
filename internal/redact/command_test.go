@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chorister-dev/chorister/internal/cputime"
 )
 
 func shown(t *testing.T, before, words []string) []string {
@@ -205,10 +207,8 @@ func TestCommandsHideNoNeighbour(t *testing.T) {
 // Cleaning it once more changes nothing, and it doesn't take long, whatever somebody sends.
 func TestCommandInTime(t *testing.T) {
 	for _, part := range []string{"$(", "`", "'", "\"", "${", "(", "\\", "X_TOKEN=$(", "a=", "token:", "\"$(", "<<a\n", "<<a <<b\n", "echo a|", "sh -c '", "-p ", "a:b@", "PASSWORD '", "{\"", "X=(", "'\\''", "$(a) ", "$(a)", "eval \"a b\" ", "# x\n", "password(", "://a:", "redis-cli auth "} {
-		start := time.Now()
 		text := strings.Repeat(part, 300_000/len(part))
-		_ = Command(nil, []any{"sh", "-c", text, text})
-		if took := time.Since(start); took > 10*time.Second {
+		if took := cputime.Took(func() { _ = Command(nil, []any{"sh", "-c", text, text}) }); took > 10*time.Second {
 			t.Errorf("%q took %s", part, took)
 		}
 	}

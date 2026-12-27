@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chorister-dev/chorister/internal/cputime"
 )
 
 // shownOf is all that a list of arguments says after a command, as the log has it.
@@ -136,9 +138,7 @@ func TestModeOfAFile(t *testing.T) {
 // Somebody can write a script that is made to take long.
 func TestLongScriptsWithCases(t *testing.T) {
 	for _, one := range []string{"$(case a in a) ", "case a in a) $(", "case ", "\"$(case x in ", "(echo x | ", "{ echo x; } | ", "echo x | tee f | "} {
-		began := time.Now()
-		shownOf([]string{"sh", "-c"}, []string{strings.Repeat(one, 40000/len(one))})
-		if took := time.Since(began); took > 2*time.Second { // about 0.1
+		if took := cputime.Took(func() { shownOf([]string{"sh", "-c"}, []string{strings.Repeat(one, 40000/len(one))}) }); took > 2*time.Second { // about 0.1
 			t.Errorf("%q again and again took %s", one, took)
 		}
 	}
