@@ -496,7 +496,7 @@ func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.R
 			groups[key].pods = append(groups[key].pods, pod)
 		}
 		for _, key := range slices.Sorted(maps.Keys(groups)) {
-			found = append(found, groups[key].object(namespace))
+			found = append(found, groups[key].object(namespace, namesOfComponents(app, namespace, origins.content)))
 		}
 	}
 	r.origins.Store(app.UID, next)
@@ -512,8 +512,8 @@ type strangerPods struct {
 	pods       []*corev1.Pod
 }
 
-// object is how these pods are on record.
-func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
+// object is how these pods are on record. ofComponent is for withoutOwnName.
+func (s *strangerPods) object(namespace string, ofComponent func(string) bool) *unstructured.Unstructured {
 	slices.SortFunc(s.pods, func(a, b *corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
 	since := s.pods[0].CreationTimestamp
 	images, accounts, programs, names := map[string]bool{}, map[string]bool{}, map[string]bool{}, []string{}
@@ -535,7 +535,7 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 	// What these pods are, each kind once with the name of one that is so: the names and the image don't say whether one reads the volume of a database.
 	runs := []any{}
 	for _, pod := range s.pods {
-		if content, kind := kindOfPod(pod); !programs[kind] {
+		if content, kind := kindOfPod(pod, ofComponent); !programs[kind] {
 			content["pod"] = pod.Name
 			programs[kind], runs = true, append(runs, content)
 		}
@@ -561,7 +561,7 @@ var policyLabels = []string{"app", compiler.LabelCluster}
 
 // kindOfPod returns what a pod runs and may do, and a hash that only pods have in common that are the same in
 // that. One more pod of an owner that is known already is no news, unless it reads the volume of a database.
-func kindOfPod(pod *corev1.Pod) (content map[string]any, kind string) {
+func kindOfPod(pod *corev1.Pod, ofComponent func(string) bool) (content map[string]any, kind string) {
 	content, err := podContent(&pod.Spec, true)
 	if err != nil {
 		content = map[string]any{"unreadable": err.Error()}
@@ -576,20 +576,21 @@ func kindOfPod(pod *corev1.Pod) (content map[string]any, kind string) {
 	if len(labels) > 0 {
 		content["matchLabels"] = labels // As in a policy: the log doesn't show what other labels say.
 	}
-	return content, shortHash(withoutOwnName(content, pod))
+	return content, shortHash(withoutOwnName(content, pod, ofComponent))
 }
 
 // withoutOwnName returns the content of a pod with ownName where the name of the pod is in what it alone has. A
 // StatefulSet gives the pod store-0 the claim data-store-0, and many operators do the like, also with a ConfigMap, a
 // Secret or a variable for each pod. What the pod has and how it is mounted stays, and so does what is named after another pod.
-func withoutOwnName(content map[string]any, pod *corev1.Pod) map[string]any {
+// What ofComponent knows stays as well: whoever makes a pod chooses its name and its owner, so both can fit the volume of a database.
+func withoutOwnName(content map[string]any, pod *corev1.Pod, ofComponent func(string) bool) map[string]any {
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil {
 		return content
 	}
 	name := regexp.MustCompile(`(^|[^A-Za-z0-9])` + regexp.QuoteMeta(pod.Name) + `($|[^A-Za-z0-9])`)
 	replace := func(object map[string]any, field string) {
-		if text, ok := object[field].(string); ok {
+		if text, ok := object[field].(string); ok && !ofComponent(text) {
 			object[field] = name.ReplaceAllString(text, "${1}"+ownName+"${2}")
 		}
 	}
@@ -607,7 +608,7 @@ func withoutOwnName(content map[string]any, pod *corev1.Pod) map[string]any {
 			each(container, "env", func(variable map[string]any) { replace(variable, "value") })
 		})
 	}
-	// Whoever makes a pod can name it after the volume of a database. An owner names it after itself.
+	// A pod with a name of its own has nothing from its owner.
 	if strings.HasPrefix(pod.Name, owner.Name+"-") {
 		each(same, "volumes", func(volume map[string]any) {
 			for kind, field := range map[string]string{"persistentVolumeClaim": "claimName", "configMap": "name", "secret": "secretName"} {
@@ -618,6 +619,39 @@ func withoutOwnName(content map[string]any, pod *corev1.Pod) map[string]any {
 		})
 	}
 	return same
+}
+
+var (
+	// namesInText finds what can be the name of something in a longer text, such as an address.
+	namesInText = regexp.MustCompile(`[A-Za-z0-9-]+`)
+	// namesOfLogins knows only the Secrets with the logins that chorister makes, in any namespace. Nothing else has two hyphens there.
+	namesOfLogins = regexp.MustCompile(`[A-Za-z0-9]--[A-Za-z0-9]`).MatchString
+)
+
+// namesOfComponents returns what tells whether a text has the name of something that a component in this namespace has: a volume, a
+// Secret, a ConfigMap or an address. Those on record count too, as their volumes can be there without them.
+func namesOfComponents(app *choristerv1alpha1.ChoApplication, namespace string, content promotionContent) func(text string) bool {
+	domain := strings.TrimPrefix(namespace, app.Name+"-")
+	var names []string
+	add := func(kind, name string) {
+		switch kind {
+		case kindDatabase: // StackGres begins all its names with that of the SGCluster.
+			names = append(names, domain+"-"+name)
+		case kindCache, "ChoQueue", "ChoStorage": // The claims of a StatefulSet begin with that of the template.
+			names = append(names, name, "data-"+name)
+		}
+	}
+	for _, r := range content {
+		add(r.kind, r.object.GetName())
+	}
+	for _, c := range app.Status.Promoted[domain].Resources {
+		add(c.Kind, c.Name)
+	}
+	return func(text string) bool {
+		return namesOfLogins(text) || slices.ContainsFunc(namesInText.FindAllString(text, -1), func(one string) bool {
+			return slices.ContainsFunc(names, func(name string) bool { return one == name || strings.HasPrefix(one, name+"-") })
+		})
+	}
 }
 
 // foundName is what a condition calls something that chorister didn't make.

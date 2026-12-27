@@ -125,7 +125,7 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 				}
 			}
 		}
-		_, kind := kindOfPod(same)
+		_, kind := kindOfPod(same, namesOfLogins)
 		key := kind + " " + workload
 		if there[key] == nil {
 			there[key] = &nodePods{workload: workload, nodes: map[string]bool{}}
@@ -164,7 +164,7 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 		found := there[key]
 		details := map[string]string{"workload": found.workload, actorUnknownDetail: actorNotSeenReason,
 			"nodes": redact.Join(slices.Sorted(maps.Keys(found.nodes)), ", ")}
-		for name, value := range found.object("").Object["spec"].(map[string]any) {
+		for name, value := range found.object("", namesOfLogins).Object["spec"].(map[string]any) {
 			text, isText := value.(string)
 			if !isText { // what the pods run and may do, as in the events about pods that no component explains
 				data, err := json.Marshal(redact.Runs(value))

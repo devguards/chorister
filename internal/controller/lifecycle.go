@@ -67,7 +67,7 @@ func lifecycleOf(obj client.Object) *lifecycle {
 		return &lifecycle{"ChoQueue", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStatefulSet(o.Name)}
 	case *choristerv1alpha1.ChoCache:
 		s := &o.Status
-		return &lifecycle{"ChoCache", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStatefulSet(o.Name)}
+		return &lifecycle{kindCache, &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStatefulSet(o.Name)}
 	case *choristerv1alpha1.ChoStorage:
 		s := &o.Status
 		return &lifecycle{"ChoStorage", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStorage(o)}

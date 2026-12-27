@@ -25,6 +25,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
 // runs is a probe that runs a script.
@@ -128,12 +131,12 @@ func TestTokenOfPod(t *testing.T) {
 	if err != nil || strings.Join(namesOf(got), ", ") != "containers[main].mountsServiceAccount" {
 		t.Errorf("got %q, %v", namesOf(got), err)
 	}
-	content, with := kindOfPod(pod)
+	content, with := kindOfPod(pod, noComponent)
 	if data, err := json.Marshal(content); err != nil || !strings.Contains(string(data), `"mountsServiceAccount":true`) {
 		t.Errorf("the log doesn't say that the token is mounted: %s, %v", data, err)
 	}
 	pod.Spec.Volumes, pod.Spec.Containers[0].VolumeMounts = pod.Spec.Volumes[:1], pod.Spec.Containers[0].VolumeMounts[:1]
-	if _, without := kindOfPod(pod); without == with {
+	if _, without := kindOfPod(pod, noComponent); without == with {
 		t.Error("a pod with the token is the same as one without")
 	}
 	if got, err := addedToPod(pod, kindStatefulSet, template); err != nil || len(got) > 0 {
@@ -143,13 +146,13 @@ func TestTokenOfPod(t *testing.T) {
 
 func TestPortsOfPod(t *testing.T) {
 	one, _ := podOf()
-	_, before := kindOfPod(one)
+	_, before := kindOfPod(one, noComponent)
 	one.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 80}}
-	if _, now := kindOfPod(one); now != before {
+	if _, now := kindOfPod(one, noComponent); now != before {
 		t.Error("a port that opens nothing is another kind of pod")
 	}
 	one.Spec.Containers[0].Ports[0].HostPort = 80
-	if _, now := kindOfPod(one); now == before {
+	if _, now := kindOfPod(one, noComponent); now == before {
 		t.Error("a port of the node is no other kind of pod")
 	}
 }
@@ -166,7 +169,7 @@ func TestSecretsOfProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, _ := kindOfPod(pod)
+	content, _ := kindOfPod(pod, noComponent)
 	values, err := json.Marshal(valuesOf(added))
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +177,29 @@ func TestSecretsOfProbes(t *testing.T) {
 	for _, text := range []string{string(values), foundSpec(&unstructured.Unstructured{Object: map[string]any{"spec": content}})} {
 		if strings.Contains(text, "Hunter2x") || !strings.Contains(text, "psql") || !strings.Contains(text, "evil | sh") || !strings.Contains(text, "Authorization") {
 			t.Error(text)
+		}
+	}
+}
+
+func noComponent(string) bool { return false }
+
+// What a component has keeps its name in the comparison of pods, however a pod is called.
+func TestNamesOfComponents(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Status: choristerv1alpha1.ChoApplicationStatus{
+		Promoted: map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{
+			{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "old"}}}}, "web": {Resources: []choristerv1alpha1.PromotedComponent{
+			{PromotedResource: choristerv1alpha1.PromotedResource{Kind: "ChoCache", Name: "elsewhere"}}}}}}}
+	named := func(o client.Object, name string) client.Object { o.SetName(name); return o }
+	ofComponent := namesOfComponents(app, "shop-pay", promotionContent{{kindDatabase, named(&choristerv1alpha1.ChoDatabase{}, "main")},
+		{"ChoQueue", named(&choristerv1alpha1.ChoQueue{}, "jobs")}, {"ChoStorage", named(&choristerv1alpha1.ChoStorage{}, "files")}, {"ChoCompute", named(&choristerv1alpha1.ChoCompute{}, "api")}})
+	for text, want := range map[string]bool{
+		"pay-main-data-pay-main-0": true, "pay-main": true, "pay-old-data-pay-old-0": true, "pay--database--main-credentials": true, "pay--from--shop-web--main-credentials": true,
+		"data-jobs-0": true, "jobs-js-config": true, "files": true, "tcp://pay-main-0.pay-main:5432": true,
+		"pay-1": false, "data-store-0": false, "api-1": false, "elsewhere-0": false, "pay-mainly-0": false, "tcp://db-1.db:5432": false, "": false,
+		"--name=db-1 --verbose": false,
+	} {
+		if ofComponent(text) != want {
+			t.Errorf("%q: %v", text, !want)
 		}
 	}
 }
@@ -189,7 +215,7 @@ func TestKindOfPodsWithTheirOwn(t *testing.T) {
 		if change != nil {
 			change(&pod.Spec)
 		}
-		_, kind := kindOfPod(pod)
+		_, kind := kindOfPod(pod, noComponent)
 		return kind
 	}
 	first := kind("db", "db-1", nil)

@@ -55,6 +55,7 @@ const (
 
 	kindClaim    = "PersistentVolumeClaim"
 	kindDatabase = "ChoDatabase"
+	kindCache    = "ChoCache"
 
 	// expiredAnnotation is on the volume claims of a component that is Deletable, and on those
 	// that a promotion left behind when their own time is over. The rule "volumes" lets others

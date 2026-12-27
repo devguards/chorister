@@ -1151,6 +1151,32 @@ var _ = Describe("Changes by others", func() {
 			Expect(pods()).To(ConsistOf(one.found), one.name)
 		}
 
+		By("naming one whose name is that of a volume or a login of a component, although each of its owner has something with its own name")
+		database := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "auth", Engine: "postgres", Size: "small"}}
+		put(database, nil)
+		anything := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "auth"}}
+		put(anything, nil)
+		mounts := func(name string, source corev1.VolumeSource, found ...string) {
+			GinkgoHelper()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: running("good:1")}
+			p.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: source}}
+			put(p, anything)
+			Expect(pods()).To(ConsistOf(found), name)
+		}
+		claim := func(name string) corev1.VolumeSource {
+			return corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}}
+		}
+		secret := func(name string) corev1.VolumeSource {
+			return corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name}}
+		}
+		const itsPods = "UnexplainedPodsFound Pods of ConfigMap auth"
+		mounts("auth-1", claim("auth-1"), itsPods)
+		mounts("auth-2", claim("auth-2"))
+		mounts("auth-main-data-auth-main-0", claim("auth-main-data-auth-main-0"), itsPods)
+		mounts("auth-3", secret("auth-3"), itsPods)
+		mounts("auth-4", secret("auth-4"))
+		mounts("auth--database--main-credentials", secret("auth--database--main-credentials"), itsPods)
+
 		By("but saying nothing about the next one of a StatefulSet, which has a claim of its own")
 		store := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "store"}, Spec: appsv1.StatefulSetSpec{Selector: selector, Template: template}}
 		put(store, nil)

@@ -71,7 +71,7 @@ var promotedKinds = []struct {
 	{"ChoCompute", func() client.ObjectList { return &choristerv1alpha1.ChoComputeList{} }},
 	{"ChoDatabase", func() client.ObjectList { return &choristerv1alpha1.ChoDatabaseList{} }},
 	{"ChoQueue", func() client.ObjectList { return &choristerv1alpha1.ChoQueueList{} }},
-	{"ChoCache", func() client.ObjectList { return &choristerv1alpha1.ChoCacheList{} }},
+	{kindCache, func() client.ObjectList { return &choristerv1alpha1.ChoCacheList{} }},
 	{kindNetwork, func() client.ObjectList { return &choristerv1alpha1.ChoNetworkList{} }},
 	{"ChoStorage", func() client.ObjectList { return &choristerv1alpha1.ChoStorageList{} }},
 }
