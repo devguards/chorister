@@ -857,7 +857,7 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	// Repairs the policies that close the monitoring stack, and says what others put there.
-	if err := watchRules(mgr, c, r.clustersOfGuest, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind}, pathKinds...)...); err != nil {
+	if err := watchRules(mgr, c, r.clustersOfGuest, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, roleKind}, pathKinds...)...); err != nil {
 		return err
 	}
 	wake := func(ctx context.Context, obj client.Object) []reconcile.Request {

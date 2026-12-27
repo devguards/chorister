@@ -442,7 +442,7 @@ means:
   other than those of the pods. A network rule of chorister that something changes on its way in is written again once a minute and is `ForeignNetworkPolicyFound` with the
   changed fields (`altered`) and what they said and say (`values`), and `NetworkIsolated` is False. When chorister puts a rule back, `NetworkRulesChanged` has both too.
   Events about network rules, roles, pods and objects of others have all that these say, up to 64 KiB each and 256 KiB for all that one look finds. Whoever makes
-  one longer takes nothing away from the others, and the event says how much is missing and what the policy opens (`opens`). A RoleBinding comes with the rules of its Role, not those of a ClusterRole. In between it stays there as altered: a rule for a declared path that is made too wide is open that wide.
+  one longer takes nothing away from the others, and the event says how much is missing and what the policy opens (`opens`). A RoleBinding comes with the rules of its Role, and comes again when somebody changes, deletes or makes that Role, with who wrote last. The rules of a ClusterRole chorister can't read. In between it stays there as altered: a rule for a declared path that is made too wide is open that wide.
   When others do the same to the same thing again and again (they change a network rule that chorister puts back, or something of theirs comes
   and goes), the audit log has the first ones as they come, about five, and then one every ten minutes with how often it was
   (`repeated`). What says something new never waits. While something comes and goes, the log says that it is there.
@@ -1096,7 +1096,7 @@ means:
   the other parts of the monitoring stack are open to their own namespace only.
   Tried with real requests in scenario 15. Whoever may write network policies in the monitoring
   namespace can still let somebody in. chorister deletes nothing there, but the condition `MonitoringClosed` of the ChoCluster names
-  each network policy and RoleBinding that it didn't make, and the audit log has `MonitoringGuestFound` with the content and later
+  each network policy and RoleBinding that it didn't make, and the audit log has `MonitoringGuestFound` with the content, also of the Role, and later
   `MonitoringGuestGone`; part 1 of the evidence too. It doesn't know who it was. `audit-log-access` in the compliance report reads the
   policies: it fails if one lets anything but the controller to Loki, and names it. It also asks the Cilium agents whether they enforce them.
   Whoever changes or deletes one of chorister's own two policies there leaves `NetworkRulesChanged` with the content, and chorister

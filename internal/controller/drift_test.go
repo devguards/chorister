@@ -1805,6 +1805,34 @@ var _ = Describe("Changes by others", func() {
 		settle(sandbox)
 		Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingGone RoleBinding " + own + "/persist"}))
 
+		By("naming a binding again when somebody changes or deletes the Role that it is for")
+		reads := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "reads"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}}}
+		Expect(k8sClient.Create(ctx, reads, client.FieldOwner("maker"))).To(Succeed())
+		reader := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "reader"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "reads"}, Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "eve@example.com"}}}
+		Expect(k8sClient.Create(ctx, reader, client.FieldOwner("maker"))).To(Succeed())
+		check(sandbox, own+"/reader")
+		settle(sandbox)
+		Expect(said()).To(BeEmpty(), "nothing has changed")
+		again := func(details OmegaMatcher) {
+			GinkgoHelper()
+			settle(sandbox)
+			events := log.GetEvents()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0].Details).To(And(HaveKeyWithValue("changed", "true"), details))
+			Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingFound RoleBinding " + own + "/reader"}))
+		}
+		time.Sleep(1100 * time.Millisecond) // The API server says to the second when somebody wrote.
+		reads.Rules[0].Resources = []string{"secrets"}
+		Expect(k8sClient.Update(ctx, reads, client.FieldOwner("widener"))).To(Succeed())
+		written := lastWrite(reads).Time.UTC().Format(time.RFC3339)
+		again(And(HaveKeyWithValue("found", ContainSubstring(`"resources":["secrets"]`)), HaveKeyWithValue("from", written), HaveKeyWithValue("client", "widener at "+written)))
+		Expect(k8sClient.Delete(ctx, reads)).To(Succeed())
+		again(HaveKeyWithValue("found", ContainSubstring("there is no such role")))
+		Expect(k8sClient.Delete(ctx, reader)).To(Succeed())
+		settle(sandbox)
+		Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingGone RoleBinding " + own + "/reader"}))
+
 		By("not believing a binding that only claims to be for a database")
 		posing := patroni.DeepCopy()
 		posing.ObjectMeta = metav1.ObjectMeta{Namespace: own, Name: "posing", OwnerReferences: patroni.OwnerReferences}

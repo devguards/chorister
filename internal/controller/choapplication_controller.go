@@ -874,5 +874,5 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.applicationsOfRule, slices.Concat([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, vpaKind}, stackGresKinds, pathKinds)...)
+	return watchRules(mgr, c, r.applicationsOfRule, slices.Concat([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, roleKind, vpaKind}, stackGresKinds, pathKinds)...)
 }

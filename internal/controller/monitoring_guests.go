@@ -88,7 +88,9 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 				if subjects, _ := o.Object["subjects"].([]any); len(subjects) == 0 {
 					continue
 				}
-				o.Object["spec"] = map[string]any{"roleRef": o.Object["roleRef"], "subjects": o.Object["subjects"]}
+				if err := keeper.addRules(ctx, o); err != nil {
+					return nil, err
+				}
 			}
 			if key := ruleKey(o); !ours[key] && o.GetDeletionTimestamp() == nil {
 				found[key] = o

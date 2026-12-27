@@ -736,7 +736,7 @@ func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.sandboxesOf, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind}, pathKinds...)...)
+	return watchRules(mgr, c, r.sandboxesOf, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, roleKind}, pathKinds...)...)
 }
 
 // sandboxesOf maps a namespace, or an object in it, to its sandbox, and a cluster-wide

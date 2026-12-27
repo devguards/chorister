@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -33,7 +34,10 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
-var roleBindingKind = rbacv1.SchemeGroupVersion.WithKind("RoleBinding")
+var (
+	roleBindingKind = rbacv1.SchemeGroupVersion.WithKind("RoleBinding")
+	roleKind        = rbacv1.SchemeGroupVersion.WithKind("Role")
+)
 
 // onlyMemberships is about RoleBindings from before the admission rules, or made while
 // they were off.
@@ -82,8 +86,9 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 				return nil, err
 			}
 			if !explained {
-				// The audit log shows the spec of what was found. A RoleBinding has none.
-				items[i].Object["spec"] = map[string]any{"roleRef": items[i].Object["roleRef"], "subjects": items[i].Object["subjects"], "rules": k.rulesOf(ctx, binding)}
+				if err := k.addRules(ctx, &items[i]); err != nil {
+					return nil, err
+				}
 				found = append(found, &items[i])
 			}
 		}
@@ -92,20 +97,30 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 	return found, nil
 }
 
-// rulesOf returns what the role of a binding allows, for the audit log. Somebody can call a role what they
-// like, and change or delete it later.
-func (k *ruleKeeper) rulesOf(ctx context.Context, binding *rbacv1.RoleBinding) any {
-	if binding.RoleRef.Kind != "Role" {
-		return "those of a ClusterRole, which chorister can't read"
+// addRules gives a RoleBinding a spec, which is what the audit log shows of something that was found, with what its
+// role allows. Whoever changes the Role gives other rights with it, while the RoleBinding stays as it is. So this is
+// part of ruleState, and who wrote the Role counts like who wrote the RoleBinding.
+func (k *ruleKeeper) addRules(ctx context.Context, binding *unstructured.Unstructured) error {
+	kind, _, _ := unstructured.NestedString(binding.Object, "roleRef", "kind")
+	name, _, _ := unstructured.NestedString(binding.Object, "roleRef", "name")
+	var rules any = "those of a ClusterRole, which chorister can't read"
+	if kind == roleKind.Kind {
+		role := &unstructured.Unstructured{}
+		role.SetGroupVersionKind(roleKind)
+		err := k.target.Get(ctx, client.ObjectKey{Namespace: binding.GetNamespace(), Name: name}, role)
+		switch {
+		case errors.IsNotFound(err):
+			rules = "none, there is no such role"
+		case err != nil: // As a text in the event it would look like a change.
+			return fmt.Errorf("read Role %s, which RoleBinding %s names: %w", name, binding.GetName(), err)
+		default:
+			rules = role.Object["rules"]
+			binding.SetManagedFields(append(binding.GetManagedFields(), role.GetManagedFields()...))
+		}
 	}
-	role := &unstructured.Unstructured{}
-	role.SetGroupVersionKind(rbacv1.SchemeGroupVersion.WithKind("Role"))
-	if err := k.target.Get(ctx, client.ObjectKey{Namespace: binding.Namespace, Name: binding.RoleRef.Name}, role); errors.IsNotFound(err) {
-		return "none, there is no such role"
-	} else if err != nil {
-		return "chorister could not read them: " + err.Error()
-	}
-	return role.Object["rules"]
+	binding.Object["spec"] = map[string]any{"roleRef": binding.Object["roleRef"], "subjects": binding.Object["subjects"], "rules": rules}
+	binding.Object[programsField] = shortHash(rules)
+	return nil
 }
 
 // wasBehind looks again at a binding that nothing explains, before anybody is accused. The

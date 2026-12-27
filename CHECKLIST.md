@@ -43,6 +43,8 @@ Here is only what somebody would notice, the most important first. Finished line
       while somebody has taken them away, before the controller saw it or while the audit log is full. The log has only that the webhooks were off
       then (`WebhooksMissing`, `WebhooksRestored`). It holds for ChoCompute, ChoDatabase, ChoQueue, ChoCache and ChoStorage. No other
       kind has this gap.
+- [ ] **A change of the Role that StackGres makes for the pods of a database isn't in the log** (read in the code). chorister knows its
+      RoleBinding by its owner and doesn't look at the Role. Whoever has the rights of an operator could give the pods of the database more.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
       means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither

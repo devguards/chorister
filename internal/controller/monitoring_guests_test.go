@@ -97,6 +97,23 @@ var _ = Describe("What others put into the namespace of the monitoring stack", f
 		look()
 		Expect(said()).To(Equal([]string{"Found NetworkPolicy to-loki true"}))
 
+		By("naming a RoleBinding again when somebody changes its Role")
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "reads"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}}}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		reader := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "reader"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "reads"}, Subjects: binding.Subjects}
+		Expect(k8sClient.Create(ctx, reader)).To(Succeed())
+		look()
+		Expect(said()).To(Equal([]string{"Found RoleBinding reader"}))
+		role.Rules[0].Resources = []string{"secrets"}
+		Expect(k8sClient.Update(ctx, role)).To(Succeed())
+		look()
+		Expect(log.GetEvents()[0].Details["found"]).To(ContainSubstring(`"resources":["secrets"]`))
+		Expect(said()).To(Equal([]string{"Found RoleBinding reader true"}))
+		Expect(k8sClient.Delete(ctx, reader)).To(Succeed())
+		look()
+		Expect(said()).To(Equal([]string{"Gone RoleBinding reader"}))
+
 		By("not deleting it")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
