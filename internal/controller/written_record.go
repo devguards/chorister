@@ -473,7 +473,7 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	if found.by != "" && lastWriter(there) == "" {
 		one.By = found.by
 	}
-	if foreign := foreignOwners(there, only(m.component.GetUID())); isOwnerFinding(*one) && len(foreign) > 0 {
+	if foreign := foreignOwners(there, only(m.Scheme(), m.component)); isOwnerFinding(*one) && len(foreign) > 0 {
 		one.By, one.From = whoWroteOwners(there, foreign)
 	}
 	if found.deleted {

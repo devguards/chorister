@@ -524,9 +524,15 @@ spec:
       request.resource.resource in ["resourcequotas", "limitranges", "horizontalpodautoscalers",
       "verticalpodautoscalers", "poddisruptionbudgets"]
   # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
-  # they count only for an object that such a deletion can be about. An SGCluster never has an owner, nor
-  # has what chorister makes in StackGres, and the rest has one of chorister or StackGres. Any
-  # other owner is from somebody who wants Kubernetes to delete it.
+  # they count only for an object that such a deletion can be about. An SGCluster and an SGBackup never have an owner, nor
+  # has what chorister makes in StackGres, nor the login of a consumer, whose database is in another namespace. The
+  # Secrets of a database have the ChoDatabase, but chorister deletes them itself before that one is gone. The rest has
+  # an owner of chorister or StackGres. Any other owner is from somebody who wants Kubernetes to delete it.
+  - name: ownerless
+    expression: >-
+      request.resource.resource in ["sgclusters", "sgbackups"] ||
+      variables.stackgres && oldObject.metadata.?labels[?"chorister.dev/managed-by"].orValue("") == "chodatabase-controller" ||
+      request.resource.resource == "secrets" && request.name.matches("^.+--(database--.+-(credentials|backups)|from--.+-credentials)$")
   - name: cleanup
     expression: >-
       request.operation == "DELETE" && (
@@ -535,7 +541,7 @@ spec:
       request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
       !variables.cluster && oldObject.metadata.?ownerReferences.orValue([]).size() > 0 && (
       namespaceObject.metadata.?deletionTimestamp.hasValue() ||
-      !(variables.stackgres && oldObject.metadata.?labels[?"chorister.dev/managed-by"].orValue("") == "chodatabase-controller") &&
+      !variables.ownerless &&
       oldObject.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/") || r.apiVersion.startsWith("stackgres.io/"))))
   # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
   # finalizer for that, and owners that went, but not the last sign of who made it: then people

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -71,8 +72,20 @@ type belongs func(metav1.OwnerReference) bool
 
 func nobody(metav1.OwnerReference) bool { return false }
 
-func only(uid types.UID) belongs {
-	return func(owner metav1.OwnerReference) bool { return owner.UID == uid }
+// only lets one object be the owner. Its UID alone says nothing: the garbage collector looks for the kind and the name that the
+// owner has beside it, and takes it for gone if nothing is there.
+func only(scheme *runtime.Scheme, object client.Object) belongs {
+	kind, err := apiutil.GVKForObject(object, scheme)
+	if err != nil { // Nothing that isn't in the scheme gets here.
+		return nobody
+	}
+	return func(owner metav1.OwnerReference) bool {
+		return isSameOwner(owner, *metav1.NewControllerRef(object, kind))
+	}
+}
+
+func isSameOwner(a, b metav1.OwnerReference) bool {
+	return a.UID == b.UID && a.Name == b.Name && a.Kind == b.Kind && a.APIVersion == b.APIVersion
 }
 
 // foreignOwners returns the owners that don't belong there.
@@ -83,7 +96,7 @@ func foreignOwners(there client.Object, may belongs) []metav1.OwnerReference {
 // undeclaredOwners returns the owners of an object that chorister doesn't declare.
 func undeclaredOwners(declared, there client.Object) []metav1.OwnerReference {
 	return foreignOwners(there, func(owner metav1.OwnerReference) bool {
-		return slices.ContainsFunc(declared.GetOwnerReferences(), func(o metav1.OwnerReference) bool { return o.UID == owner.UID })
+		return slices.ContainsFunc(declared.GetOwnerReferences(), func(o metav1.OwnerReference) bool { return isSameOwner(o, owner) })
 	})
 }
 
@@ -190,11 +203,13 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 func takeOwnersOff(ctx context.Context, c client.Client, component client.Object) error {
 	altered := alteredIn(component)
 	saved := slices.Clone(*altered)
+	seen := &ownersSeen{Client: c}
 	guard := &ownerGuard{Client: c, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
 		now := metav1.Now()
 		field := []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}
-		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: there.GetName(), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
+		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
 		one.By, one.From = whoWroteOwners(there, foreign)
+		one.By = seen.explain(kind, there, foreign, one.By)
 		*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }), one)
 		sealRecord(component)
 		if err := c.Status().Update(ctx, component); err != nil {
@@ -213,25 +228,36 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 			return nil
 		}
 		for i := range *altered {
-			if one := &(*altered)[i]; one.Name == there.GetName() && isOwnerFinding(*one) {
+			if one := &(*altered)[i]; one.Name == nameBeside(component, there) && isOwnerFinding(*one) {
 				one.PutBack = true
 			}
 		}
 		return nil
 	}
-	if ns := (&corev1.Namespace{}); c.Get(ctx, client.ObjectKey{Name: component.GetNamespace()}, ns) == nil && ns.Labels[labelApplication] != "" && ns.Labels[labelSandbox] == "" {
+	ns := &corev1.Namespace{}
+	production := c.Get(ctx, client.ObjectKey{Name: component.GetNamespace()}, ns) == nil && ns.Labels[labelApplication] != "" && ns.Labels[labelSandbox] == ""
+	if production {
 		if err := check(component, nobody); err != nil {
 			return err
 		}
 	}
-	if err := eachOwned(ctx, c, component, check); err != nil {
+	db, isDatabase := component.(*choristerv1alpha1.ChoDatabase)
+	if isDatabase {
+		seen.db, seen.sandbox, seen.now = db, ns.Labels[labelSandbox] != "", map[string][]string{}
+	}
+	if err := eachOwned(ctx, c, component, seen, check); err != nil {
 		return err
 	}
+	refused = append(refused, seen.err) // The next look can tell.
 	// Whoever makes what a component consists of says itself what is right again.
 	*altered = slices.DeleteFunc(*altered, func(one choristerv1alpha1.AlteredObject) bool {
 		return isOwnerFinding(one) && one.PutBack && time.Since(one.Written.Time) >= uneditedInterval
 	})
-	if !equality.Semantic.DeepEqual(saved, *altered) {
+	noted := false
+	if isDatabase && !maps.EqualFunc(db.Status.Owners, seen.now, slices.Equal) {
+		db.Status.Owners, noted = seen.now, true
+	}
+	if noted || !equality.Semantic.DeepEqual(saved, *altered) {
 		sealRecord(component)
 		refused = append(refused, c.Status().Update(ctx, component))
 	}
@@ -246,12 +272,7 @@ func freeOf(ctx context.Context, c client.Client, obj, there client.Object, may 
 	}
 	itself := obj == there
 	guard := &ownerGuard{Client: c, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
-		look := lookedAt{did: "was changed", fields: []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}}
-		if last := ownerWriter(there, foreign); last != nil {
-			look.last = *last
-		}
-		event := putRightEvent(obj, there, there, schema.GroupVersionKind{Kind: kind}, look,
-			"Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there")
+		event := ownerEvent(obj, kind, there, foreign, kept)
 		if _, ofCluster := obj.(*choristerv1alpha1.ChoCluster); !ofCluster || itself { // Of the rest, people declare each one.
 			event.Action, event.Domain = actionTrapped, auditSubjectOf(obj).domain
 		}
@@ -259,6 +280,15 @@ func freeOf(ctx context.Context, c client.Client, obj, there client.Object, may 
 	}}
 	_, err := guard.check(ctx, there, may)
 	return err
+}
+
+func ownerEvent(obj client.Object, kind string, there client.Object, foreign, kept []metav1.OwnerReference) audit.Event {
+	look := lookedAt{did: "was changed", fields: []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}}
+	if last := ownerWriter(there, foreign); last != nil {
+		look.last = *last
+	}
+	return putRightEvent(obj, there, there, schema.GroupVersionKind{Kind: kind}, look,
+		"Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there")
 }
 
 // actionTrapped says that Kubernetes would have deleted for an owner what people declared.
@@ -290,7 +320,7 @@ func (r *ChoApplicationReconciler) freeOpenings(ctx context.Context, app *choris
 		if req.Spec.Application != app.Name || req.CreationTimestamp.Before(&app.CreationTimestamp) {
 			continue
 		}
-		if err := onlyConflict(ctx, req, freeOf(ctx, r.Client, app, req, only(app.UID))); err != nil {
+		if err := onlyConflict(ctx, req, freeOf(ctx, r.Client, app, req, only(r.Scheme, app))); err != nil {
 			return err
 		}
 	}
@@ -324,7 +354,7 @@ func isOwnerFinding(one choristerv1alpha1.AlteredObject) bool {
 }
 
 // eachOwned hands over what a component would lose with a foreign owner, but for what maker.put looks at, and says who may own it.
-func eachOwned(ctx context.Context, c client.Client, component client.Object, check func(client.Object, belongs) error) error {
+func eachOwned(ctx context.Context, c client.Client, component client.Object, seen *ownersSeen, check func(client.Object, belongs) error) error {
 	namespace, set, stackGresOnly := component.GetNamespace(), component.GetName(), false
 	var secrets []string
 	switch o := component.(type) {
@@ -343,8 +373,22 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, ch
 		} else if err != nil {
 			return fmt.Errorf("read a login: %w", err)
 		}
-		if err := check(secret, only(component.GetUID())); err != nil {
+		if err := check(secret, only(c.Scheme(), component)); err != nil {
 			return err
+		}
+	}
+	if db, ok := component.(*choristerv1alpha1.ChoDatabase); ok {
+		for i := range db.Status.Consumers {
+			secret, err := consumerSecret(ctx, c, db, &db.Status.Consumers[i])
+			if err != nil {
+				return fmt.Errorf("read the login of a consumer: %w", err)
+			}
+			if secret.ResourceVersion == "" || !isLoginTo(db, secret) {
+				continue
+			}
+			if err := check(secret, nobody); err != nil { // Its database is in another namespace, and can't own it.
+				return err
+			}
 		}
 	}
 	l := lifecycleOf(component)
@@ -356,23 +400,18 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, ch
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: set}, statefulSet); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("read a StatefulSet: %w", err)
 	}
-	ofStackGres := func(owner metav1.OwnerReference) bool {
-		return owner.Kind == sgClusterGVK.Kind && strings.HasPrefix(owner.APIVersion, sgClusterGVK.Group+"/") && owner.Name == set
-	}
+	isComponent, isSet := only(c.Scheme(), component), only(c.Scheme(), statefulSet)
 	mayOwnClaim := func(owner metav1.OwnerReference) bool { // Kubernetes makes it the owner if somebody asks for that.
-		return owner.UID == component.GetUID() || statefulSet.UID != "" && owner.UID == statefulSet.UID
+		return isComponent(owner) || statefulSet.UID != "" && isSet(owner)
 	}
 	if stackGresOnly {
-		// dropDeadOwners sees to those that are gone.
-		mayOwnClaim = func(owner metav1.OwnerReference) bool {
-			return ofStackGres(owner) || owner.Kind == "StatefulSet" && strings.HasPrefix(owner.APIVersion, appsv1.GroupName+"/") && owner.Name == set
-		}
+		seen.set = statefulSet
 		if statefulSet.UID != "" {
-			if err := check(statefulSet, ofStackGres); err != nil {
+			if err := seen.check(ctx, statefulSet, check, sgClusterGVK); err != nil {
 				return err
 			}
 		}
-		if err := eachOfStackGres(ctx, c, namespace, set, ofStackGres, check); err != nil {
+		if err := eachOfStackGres(ctx, c, namespace, set, seen, check); err != nil {
 			return err
 		}
 	}
@@ -384,10 +423,18 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, ch
 		return fmt.Errorf("list volume claims: %w", err)
 	}
 	for i := range claims.Items {
-		if claim := &claims.Items[i]; l.isVolume(claim) {
-			if err := check(claim, mayOwnClaim); err != nil {
-				return err
-			}
+		claim := &claims.Items[i]
+		if !l.isVolume(claim) {
+			continue
+		}
+		var err error
+		if stackGresOnly {
+			err = seen.check(ctx, claim, check, sgClusterGVK, statefulSetGVK)
+		} else {
+			err = check(claim, mayOwnClaim)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -395,17 +442,17 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, ch
 
 // eachOfStackGres does that for the objects of StackGres of a database. What chorister makes there has no owner at all, see
 // deleteCluster, and the defaults of StackGres have the SGCluster.
-func eachOfStackGres(ctx context.Context, c client.Client, namespace, cluster string, ofCluster belongs, check func(client.Object, belongs) error) error {
+func eachOfStackGres(ctx context.Context, c client.Client, namespace, cluster string, seen *ownersSeen, check func(client.Object, belongs) error) error {
 	type one struct {
 		kind schema.GroupVersionKind
 		name string
-		may  belongs
+		made bool // by StackGres
 	}
 	all := make([]one, 0, 3+len(madeForDatabases))
-	all = append(all, one{sgPoolingConfigGVK, cluster + "-default", ofCluster}, one{sgScriptGVK, cluster + "-default", ofCluster},
-		one{sgPostgresConfigGVK, defaultPostgresConfig(cluster), ofCluster})
+	all = append(all, one{sgPoolingConfigGVK, cluster + "-default", true}, one{sgScriptGVK, cluster + "-default", true},
+		one{sgPostgresConfigGVK, defaultPostgresConfig(cluster), true})
 	for _, kind := range madeForDatabases {
-		all = append(all, one{kind, cluster, nobody})
+		all = append(all, one{kind, cluster, false})
 	}
 	for _, o := range all {
 		there := &unstructured.Unstructured{}
@@ -415,7 +462,13 @@ func eachOfStackGres(ctx context.Context, c client.Client, namespace, cluster st
 		} else if err != nil {
 			return fmt.Errorf("read %s %s: %w", o.kind.Kind, o.name, err)
 		}
-		if err := check(there, o.may); err != nil {
+		var err error
+		if o.made {
+			err = seen.check(ctx, there, check, sgClusterGVK)
+		} else {
+			err = check(there, nobody)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -431,9 +484,9 @@ func eachOfStackGres(ctx context.Context, c client.Client, namespace, cluster st
 		if of != cluster && of != namespace+"."+cluster {
 			continue
 		}
-		if err := check(&backups.Items[i], func(owner metav1.OwnerReference) bool { // Its Jobs may be from Kubernetes.
-			return strings.HasPrefix(owner.APIVersion, sgClusterGVK.Group+"/") || strings.HasPrefix(owner.APIVersion, "batch/")
-		}); err != nil {
+		// The script of StackGres that makes the scheduled ones, create-backup.sh, gives them no owner either: they shall outlive what made
+		// them, and the SGCluster too.
+		if err := check(&backups.Items[i], nobody); err != nil {
 			return err
 		}
 	}

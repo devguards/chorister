@@ -449,10 +449,17 @@ means:
   consists of, for the component itself in production, and for a database also for its SGCluster, SGScript, SGInstanceProfile, SGObjectStorage, SGPostgresConfig and SGPoolingConfig, its
   SGBackups, its StatefulSet, its volume claims and its Secrets, also while it is archived. The namespaces of chorister and the parts of the monitoring stack, Loki's volume claim too, are covered as well.
   Owners that StackGres and Kubernetes write there accuse nobody. Whether that is in time when the rules are off and the owner is gone already isn't sure: the garbage collector may be faster.
-  An owner that says it is the SGCluster or StatefulSet of the same database, with a UID that never was, isn't on record: on a volume claim chorister takes it off without a word.
+  An owner counts only if it is there with that kind, name and UID. An owner that says it is the SGCluster or StatefulSet of the same database can be gone without anybody having done wrong: an SGCluster
+  that was lost is made anew, and the volume claims name the StatefulSet of the one before. So `status.owners` of a ChoDatabase has the owners that chorister saw on each object while they were
+  there, and only those may be gone. Any other one is on record with who wrote it, also one that had been there once and that somebody writes again later. If chorister hadn't looked at
+  the object before, `by` begins with `nobody knows whom, and whether anybody did wrong`. That is so for the volume of a database that somebody deleted past the rules and that is made again. An owner that
+  came and went while chorister wasn't running is on record too, and `by` names StackGres or Kubernetes then. An SGBackup has no owner: neither chorister nor the script of StackGres gives it one.
+  The login of a consumer (`<domain>--from--...`) is looked at in the same way. The rule `chorister-parts` lets Kubernetes delete neither that one, nor an SGBackup, nor the login of a database or the key
+  of its backups for an owner: chorister deletes the last two itself when the database goes. If somebody takes chorister's finalizer off a ChoDatabase past the rules, they stay.
+  The address of a cache or a queue is different: with an owner of `chorister.dev` that never was, Kubernetes may delete it before chorister looks. chorister makes it again, and says that it was deleted, but not who wrote the owner.
   For the ChoCluster, a ChoApplication, a ChoNetwork, memberships, sandboxes and requests the webhook refuses an owner, and the rule `chorister-declarations` refuses that Kubernetes deletes one of them
-  for an owner. An owner written while the webhooks were off is taken off, and `ForeignOwnerFound` in the audit log says who wrote it. That doesn't hold for a ChoVulnerabilityReport: the rule keeps it,
-  and the owner stays. Only a request to open something has an owner, its application. If that owner has the right name and a UID that never was, Kubernetes can delete the request before chorister looks.
+  for an owner. An owner written while the webhooks were off is taken off, and `ForeignOwnerFound` in the audit log says who wrote it. For a ChoVulnerabilityReport the
+  owner stays until the log has taken that event. Only a request to open something has an owner, its application. If that owner has the right name and a UID that never was, Kubernetes can delete the request before chorister looks.
   In chorister's own namespace the same holds for the ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`: chorister takes the owner off, `MadeByChoristerChanged` in the audit
   log says who wrote it, and the rule `chorister-own-namespace` refuses that Kubernetes deletes them for an owner. They still go with the namespace, and an administrator can delete them.
   Before the ChoCluster is on record for the first time, nothing takes it off. Not tried on a cluster with a garbage collector yet.

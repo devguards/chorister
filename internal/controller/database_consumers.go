@@ -113,7 +113,7 @@ func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv
 
 // deleteLogin deletes the Secret of a consumer. Its namespace may be gone, or belong to somebody else by now.
 func (r *ChoDatabaseReconciler) deleteLogin(ctx context.Context, db *choristerv1alpha1.ChoDatabase, one *choristerv1alpha1.DatabaseConsumer) error {
-	secret, err := r.consumerSecret(ctx, db, one)
+	secret, err := consumerSecret(ctx, r.Client, db, one)
 	if err != nil || secret.ResourceVersion != "" && !isLoginTo(db, secret) {
 		return err
 	}
@@ -126,9 +126,9 @@ func isLoginTo(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) bool {
 }
 
 // consumerSecret reads the Secret of a consumer. Without one it has only its name.
-func (r *ChoDatabaseReconciler) consumerSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, one *choristerv1alpha1.DatabaseConsumer) (*corev1.Secret, error) {
+func consumerSecret(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, one *choristerv1alpha1.DatabaseConsumer) (*corev1.Secret, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: one.Application + "-" + one.Domain, Name: compiler.LoginSecretName(one.Domain, db.Namespace, db.Name)}}
-	return secret, client.IgnoreNotFound(liveGet(ctx, r.Client, client.ObjectKeyFromObject(secret), secret))
+	return secret, client.IgnoreNotFound(liveGet(ctx, c, client.ObjectKeyFromObject(secret), secret))
 }
 
 // loginsNow returns the logins that PostgreSQL shall know, for ensureSGScript. A new one, or one that may write
@@ -141,7 +141,7 @@ func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1a
 		}
 		login := &consumerLogin{status: one}
 		err := func() (err error) {
-			if login.secret, err = r.consumerSecret(ctx, db, &one); err != nil {
+			if login.secret, err = consumerSecret(ctx, r.Client, db, &one); err != nil {
 				return err
 			}
 			if login.secret.ResourceVersion != "" && !isLoginTo(db, login.secret) {
@@ -267,7 +267,7 @@ func (r *ChoDatabaseReconciler) endGoneLogins(ctx context.Context, app *choriste
 		if one.Gone || one.Secret == "" { // Without a Secret, PostgreSQL doesn't know it yet.
 			continue
 		}
-		secret, err := r.consumerSecret(ctx, db, &one)
+		secret, err := consumerSecret(ctx, r.Client, db, &one)
 		if err != nil {
 			return err
 		}

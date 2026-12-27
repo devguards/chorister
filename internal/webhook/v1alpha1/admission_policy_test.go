@@ -166,6 +166,13 @@ var _ = Describe("Admission policies", Ordered, func() {
 					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
 						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}}}},
 				}}, {
+				ObjectMeta: metav1.ObjectMeta{Name: "sgbackups.stackgres.io"},
+				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+					Group: "stackgres.io", Scope: apiextensionsv1.NamespaceScoped,
+					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "SGBackup", Plural: "sgbackups"},
+					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
+						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}}}},
+				}}, {
 				ObjectMeta: metav1.ObjectMeta{Name: "ciliumenvoyconfigs.cilium.io"},
 				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 					Group: "cilium.io", Scope: apiextensionsv1.NamespaceScoped,
@@ -1045,6 +1052,29 @@ var _ = Describe("Admission policies", Ordered, func() {
 		}
 		Expect(person.Create(ctx, secret(production, "pay--database--later-credentials", nil))).To(refused, "chorister would use it")
 		Expect(person.Create(ctx, secret(production, "pay--from--shop-auth--main-credentials", nil))).To(refused, "chorister would use it")
+
+		By("an owner that only somebody who wants Kubernetes to delete it can have written")
+		by := func(apiVersion, kind string) client.Patch {
+			return merge(`{"metadata":{"ownerReferences":[{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","name":"main","uid":"1"}]}}`)
+		}
+		backup := cluster(production, "nightly", nil)
+		backup.(*unstructured.Unstructured).SetKind("SGBackup")
+		for _, one := range []struct {
+			object client.Object
+			owner  client.Patch
+			why    OmegaMatcher
+		}{
+			{secret(production, "pay--database--main-credentials", nil), by("chorister.dev/v1alpha1", "ChoDatabase"), refused},
+			{secret(production, "pay--database--main-backups", own), by("chorister.dev/v1alpha1", "ChoDatabase"), refused},
+			{secret(production, "pay--from--shop-auth--main-credentials", own), by("chorister.dev/v1alpha1", "ChoDatabase"), refused},
+			{secret(production, "pay--cache--main-credentials", own), by("chorister.dev/v1alpha1", "ChoCache"), Succeed()},
+			{backup, by("stackgres.io/v1", "SGCluster"), Or(refused, refusedStackGres)},
+		} {
+			Expect(controller.Create(ctx, one.object)).To(Succeed())
+			Expect(controller.Patch(ctx, one.object, one.owner)).To(Succeed())
+			Expect(cleanup.Delete(ctx, one.object, client.DryRunAll)).To(one.why, one.object.GetName())
+			Expect(controller.Delete(ctx, one.object)).To(Succeed())
+		}
 
 		By("a namespace that goes")
 		Expect(controller.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}})).To(Succeed())

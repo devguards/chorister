@@ -245,6 +245,12 @@ type ChoDatabaseStatus struct {
 	// +optional
 	StackGresFields map[string]map[string]string `json:"stackGresFields,omitempty"`
 
+	// owners has, for each volume claim and other object that StackGres or Kubernetes gives an owner, the UIDs of the
+	// owners that chorister saw on it while they were there. An owner that is gone and isn't here is a forged one. The key
+	// is the kind, the name and the UID of the object.
+	// +optional
+	Owners map[string][]string `json:"owners,omitempty"`
+
 	// instances is the number of instances StackGres was asked for.
 	// +optional
 	Instances int32 `json:"instances,omitempty"`

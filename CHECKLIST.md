@@ -46,6 +46,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A change of the Role that StackGres makes for one backup isn't in the log** (read in the code). chorister knows its RoleBinding by its
       owner, an SGBackup, and each backup can have its own. For the pods of a database chorister compares the Role with what it was at first. Not on a cluster yet: whether StackGres
       puts such a Role back itself, and whether a new version of it changes the Role without changing the version that the SGCluster names.
+- [ ] **A forged owner of `chorister.dev` can still have the address of a cache or a queue deleted, or a request to open something, without its writer being named** (by reading).
+      The rules can't look whether an owner is there. For the logins of a database chorister deletes them itself, and the rule refuses it to Kubernetes. The same would do for these.
 - [ ] **A component that somebody deleted and that a finalizer of others keeps is called gone** (by reading). `PromotedComponentMissing` says "is gone" with
       `deletionAskedAt` as soon as the deletion begins, and its pods run until the finalizer goes. For rights and network policies this is right already.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
@@ -102,6 +104,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
+- [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
+      rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **A kind of chorister that loses a field while chorister runs, and one that lacks a field and can't be put right.** Both only against the API server of the tests. The update

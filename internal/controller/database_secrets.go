@@ -66,10 +66,15 @@ type isTaken struct{}
 
 // secretName is the name of a Secret in status.altered and status.stackGres of db.
 func secretName(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) string {
-	if secret.Namespace == db.Namespace {
-		return secret.Name
+	return nameBeside(db, secret)
+}
+
+// nameBeside is the name of an object in the status of a component, which can be in another namespace.
+func nameBeside(component, object client.Object) string {
+	if object.GetNamespace() == component.GetNamespace() {
+		return object.GetName()
 	}
-	return fmt.Sprintf("%s (in %s)", secret.Name, secret.Namespace)
+	return fmt.Sprintf("%s (in %s)", object.GetName(), object.GetNamespace())
 }
 
 func secretKey(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) string {

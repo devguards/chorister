@@ -167,6 +167,7 @@ var records = map[string]string{
 	"ChoQueue.status.altered":    "open: as for a ChoCompute",
 	"ChoStorage.status.altered":  "open: as for a ChoCompute",
 	"ChoDatabase.status.altered": "open: as for a ChoCompute",
+	"ChoDatabase.status.owners":  "open: the owners that chorister saw while they were there. Whoever writes there hides that they forged one",
 
 	// What the log has about an object already. On a ChoCluster all of it is under a seal.
 	"AuditedState.revision":     "none: which version of the record",
@@ -195,7 +196,7 @@ func TestEveryRecordSaysWhetherItIsSealed(t *testing.T) {
 		}
 		for i := range of.NumField() {
 			name, _, _ := strings.Cut(of.Field(i).Tag.Get("json"), ",")
-			if kind, _, _ := strings.Cut(of.Name(), "Status"); slices.Contains([]string{"ChoCompute", "ChoCache", "ChoQueue", "ChoStorage", "ChoDatabase"}, kind) && name != "written" && name != "altered" {
+			if kind, _, _ := strings.Cut(of.Name(), "Status"); slices.Contains([]string{"ChoCompute", "ChoCache", "ChoQueue", "ChoStorage", "ChoDatabase"}, kind) && name != "written" && name != "altered" && name != "owners" {
 				continue // The rest says how it is now.
 			}
 			if name != "conditions" && name != "phase" { // Those say how it is now, and chorister works it out again.

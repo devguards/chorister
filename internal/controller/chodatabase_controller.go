@@ -450,6 +450,9 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		if err := r.deleteCluster(ctx, db); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.deleteSecrets(ctx, db); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 	}
 
@@ -498,6 +501,9 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 			}
 		}
 	}
+	if err := r.deleteSecrets(ctx, db); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 }
 
@@ -518,6 +524,27 @@ func (r *ChoDatabaseReconciler) deleteCluster(ctx context.Context, db *chorister
 		object.SetName(sgClusterName(db))
 		if err := r.Delete(ctx, object); err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
 			return fmt.Errorf("delete %s %s: %w", gvk.Kind, object.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// deleteSecrets deletes the login of a database that is being deleted, and the key of its backups.
+func (r *ChoDatabaseReconciler) deleteSecrets(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	// The garbage collector would do that too, but the rule "parts" doesn't let it: it can't tell a database that is gone from one that
+	// somebody only wrote on the Secret.
+	for _, name := range []string{loginSecret(db), compiler.BackupSecretName(db)} {
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, secret); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("read the Secret %s: %w", name, err)
+		}
+		if owner := metav1.GetControllerOf(secret); !isSameSecret(db, secret) && (owner == nil || owner.UID != db.UID) {
+			continue // It isn't from chorister.
+		}
+		if err := r.Delete(ctx, secret, client.Preconditions{UID: &secret.UID}); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete the Secret %s: %w", name, err)
 		}
 	}
 	return nil
@@ -767,7 +794,7 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK, roleKind}, madeForDatabases...)...)
+	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK, sgBackupGVK, roleKind}, madeForDatabases...)...)
 }
 
 // databaseOf maps an SGCluster, which is made again if it is gone, its configurations and Roles, and the
@@ -785,7 +812,8 @@ func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.O
 	}
 	var requests []reconcile.Request
 	for i := range list.Items {
-		if slices.Contains(names, sgClusterName(&list.Items[i])) {
+		// The metadata of a backup doesn't say of which database it is.
+		if slices.Contains(names, sgClusterName(&list.Items[i])) || cluster.GetObjectKind().GroupVersionKind().Kind == sgBackupGVK.Kind {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}

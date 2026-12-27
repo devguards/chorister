@@ -1199,6 +1199,22 @@ func (in *ChoDatabaseStatus) DeepCopyInto(out *ChoDatabaseStatus) {
 			(*out)[key] = outVal
 		}
 	}
+	if in.Owners != nil {
+		in, out := &in.Owners, &out.Owners
+		*out = make(map[string][]string, len(*in))
+		for key, val := range *in {
+			var outVal []string
+			if val == nil {
+				(*out)[key] = nil
+			} else {
+				inVal := (*in)[key]
+				in, out := &inVal, &outVal
+				*out = make([]string, len(*in))
+				copy(*out, *in)
+			}
+			(*out)[key] = outVal
+		}
+	}
 	if in.ArchivedAt != nil {
 		in, out := &in.ArchivedAt, &out.ArchivedAt
 		*out = (*in).DeepCopy()

@@ -42,6 +42,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -74,6 +75,11 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		}
 		look()
 		cluster := sgClusterName(db)
+		own := &unstructured.Unstructured{}
+		own.SetGroupVersionKind(sgClusterGVK)
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: cluster}, own)).To(Succeed())
+		own.SetUID("right")
+		Expect(c.Update(ctx, own)).To(Succeed())
 		owner := func(apiVersion, kind, name string) []metav1.OwnerReference {
 			return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: name, UID: "right", Controller: ptr.To(true)}}
 		}
@@ -131,6 +137,161 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			Expect(found).To(Equal(1), want[i])
 		}
 		Expect(db.Status.Conditions).To(ContainElement(And(HaveField("Type", conditionAsWritten), HaveField("Status", metav1.ConditionFalse))))
+	})
+
+	It("counts only while it is there with that very UID, and accuses nobody if it was there and has just gone", func() {
+		namespace, db := databaseAtWork()
+		writes := 0
+		c := withStackGres(&writes, namespace, db)
+		look := func() map[string]choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			for range 2 { // The second one sees what the first one left.
+				_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			found := map[string]choristerv1alpha1.AlteredObject{}
+			for _, one := range db.Status.Altered {
+				found[one.Kind] = one
+			}
+			return found
+		}
+		look()
+		cluster := sgClusterName(db)
+		owner := func(apiVersion, kind, name string, uid types.UID) []metav1.OwnerReference {
+			return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: name, UID: uid}}
+		}
+		sgCluster := func(uid types.UID) {
+			o := &unstructured.Unstructured{Object: map[string]any{}}
+			o.SetGroupVersionKind(sgClusterGVK)
+			o.SetNamespace(db.Namespace)
+			o.SetName(cluster)
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			Expect(c.Delete(ctx, o)).To(Succeed())
+			o.SetUID(uid)
+			o.SetResourceVersion("")
+			Expect(unstructured.SetNestedSlice(o.Object, []any{map[string]any{"sgScript": cluster}}, "spec", "managedSql", "scripts")).To(Succeed()) // StackGres adds its own.
+			Expect(c.Create(ctx, o)).To(Succeed())
+		}
+		sgCluster("first")
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster, Namespace: db.Namespace, UID: "set-1", OwnerReferences: owner("stackgres.io/v1", "SGCluster", cluster, "first")}}
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: cluster + "-data-0", Namespace: db.Namespace,
+			Labels: map[string]string{"stackgres.io/cluster-name": cluster}, OwnerReferences: owner("apps/v1", "StatefulSet", cluster, "set-1")}}
+		backup := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"sgCluster": cluster}}}
+		backup.SetGroupVersionKind(sgBackupGVK)
+		backup.SetName("nightly")
+		backup.SetNamespace(db.Namespace)
+		script := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+		script.SetGroupVersionKind(sgScriptGVK)
+		script.SetName(cluster + "-default")
+		script.SetNamespace(db.Namespace)
+		script.SetOwnerReferences(owner("stackgres.io/v1", "SGCluster", cluster, "first"))
+		for _, o := range []client.Object{set, claim, backup, script} {
+			Expect(c.Create(ctx, o)).To(Succeed())
+		}
+		Expect(look()).To(BeEmpty())
+
+		By("as when the SGCluster and its StatefulSet are made anew, and Kubernetes hasn't collected all of the old ones yet")
+		sgCluster("second")
+		Expect(look()).To(BeEmpty())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
+		Expect(set.OwnerReferences).To(HaveLen(1), "it goes with the SGCluster that it was from, and StackGres makes another one")
+		Expect(c.Delete(ctx, set)).To(Succeed())
+		set = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster, Namespace: db.Namespace, UID: "set-2", OwnerReferences: owner("stackgres.io/v1", "SGCluster", cluster, "second")}}
+		Expect(c.Create(ctx, set)).To(Succeed())
+		Expect(look()).To(BeEmpty())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		Expect(claim.OwnerReferences).To(BeEmpty(), "the next one can't have the volume otherwise")
+
+		By("but not if it never was, or is written again after that")
+		forged := map[string]client.Object{"StatefulSet": set, "PersistentVolumeClaim": claim, "SGBackup": backup, "SGScript": script}
+		write := func(o client.Object, owners []metav1.OwnerReference) {
+			GinkgoHelper()
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			o.SetOwnerReferences(owners)
+			Expect(c.Update(ctx, o, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		}
+		for _, bogus := range []types.UID{"never-was", "first", "set-1"} {
+			db.Status.Altered = nil
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			write(set, owner("stackgres.io/v1", "SGCluster", cluster, bogus))
+			write(script, owner("stackgres.io/v1", "SGCluster", cluster, bogus+"-too"))
+			write(claim, owner("apps/v1", "StatefulSet", cluster, bogus))
+			write(backup, owner("batch/v1", "Job", "nightly", bogus))
+			found := look()
+			for kind, o := range forged {
+				by := `^who calls itself "kubectl-edit"`
+				if strings.HasPrefix(kind, "SG") || bogus != "never-was" {
+					by = "^(who calls itself|" + nameless + ")" // The fake API server doesn't note who wrote one entry there, and forgets it all with a patch.
+				}
+				Expect(found).To(HaveKeyWithValue(kind, And(HaveField("By", MatchRegexp(by)), HaveField("PutBack", true),
+					HaveField("Fields", []string{ownersPath}))), "%s %s", kind, bogus)
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+				Expect(o.GetOwnerReferences()).To(BeEmpty(), "%s %s", kind, bogus)
+			}
+			Expect(found["StatefulSet"].By).To(ContainSubstring("isn't there with that UID, and didn't own it when chorister last looked"))
+		}
+
+		By("and not if only its UID is right")
+		db.Status.Altered = nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		write(claim, owner("apps/v1", "StatefulSet", "other", "set-2"))
+		login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: loginSecret(db), Namespace: db.Namespace}}
+		write(login, owner("v1", "ConfigMap", "none", db.UID))
+		Expect(look()).To(And(HaveKey("PersistentVolumeClaim"), HaveKey("Secret")))
+	})
+
+	It("is taken off the login of a consumer, which is in another namespace than its database", func() {
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("lent", "pay"), Name: "main"},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "lent", Domain: "pay", Engine: "postgres", Size: "small"}}
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, db)).To(Succeed()) })
+		db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{Application: "lent", Domain: "web", User: "lent.web", Access: "read", Since: metav1.Now().Rfc3339Copy()}}
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "lent-web"}}))).To(Succeed())
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lent-web", Name: compiler.LoginSecretName("web", db.Namespace, "main"),
+			Annotations: map[string]string{loginOfAnnotation: db.Namespace + "/main"}}}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, secret)).To(Succeed()) })
+		Expect(takeOwnersOff(ctx, k8sClient, db)).To(Succeed())
+		Expect(db.Status.Altered).To(BeEmpty())
+		trap(k8sClient, secret)
+		Expect(takeOwnersOff(ctx, k8sClient, db)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+		Expect(secret.OwnerReferences).To(BeEmpty())
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "Secret"), HaveField("Name", secret.Name+" (in lent-web)"), HaveField("PutBack", true),
+			HaveField("By", HavePrefix(`who calls itself "kubectl-edit"`)))))
+	})
+
+	It("isn't what the login of a database goes by when the database is deleted", func() {
+		namespace, db := databaseAtWork()
+		db.UID, db.Finalizers = "of-db", []string{dbFinalizerName, "example.com/later"}
+		namespace.Labels[labelSandbox] = "al" // Without a last backup.
+		writes := 0
+		others := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
+		login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: loginSecret(db), OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(db, choristerv1alpha1.GroupVersion.WithKind("ChoDatabase"))}}}
+		c := withStackGres(&writes, namespace, db, login, others)
+		Expect(c.Delete(ctx, db)).To(Succeed())
+		_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(login), login)).To(MatchError(ContainSubstring("not found")), "Kubernetes' garbage collector may not do it")
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(others), others)).To(Succeed(), "chorister didn't make this one")
+	})
+
+	It("accuses nobody of the owner that a volume had before chorister first looked at it", func() {
+		namespace, db := databaseAtWork()
+		writes := 0
+		cluster := sgClusterName(db)
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: cluster + "-data-0", Namespace: db.Namespace, Labels: map[string]string{"stackgres.io/cluster-name": cluster},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: cluster, UID: "of-before"}}}}
+		c := withStackGres(&writes, namespace, db, claim)
+		_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		Expect(claim.OwnerReferences).To(BeEmpty())
+		Expect(db.Status.Altered).To(HaveLen(1))
+		Expect(db.Status.Altered[0].By).To(HavePrefix("nobody knows whom, and whether anybody did wrong"))
 	})
 
 	It("is taken off the volume also while StackGres takes no change of the SGCluster", func() {
@@ -355,6 +516,8 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			Application: name, Domain: "web", Sandbox: "al", RequestedBy: "al@example.com"}}
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: name + "-web"}, Spec: choristerv1alpha1.ChoNetworkSpec{Application: name, Domain: "web"}}
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		report := &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: meta(name + "-scan"), Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{
+			Application: name, Domain: "web", Trigger: "Promotion", TargetRef: name + "-up"}}
 		of := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		all := []struct {
 			object client.Object
@@ -366,6 +529,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			{promotion, &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
 			{network, &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
 			{cluster, &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+			{report, &ChoVulnerabilityReportReconciler{Client: k8sClient, AuditLogger: log}},
 		}
 		look := func(o client.Object, by reconcile.Reconciler) {
 			GinkgoHelper()
@@ -391,7 +555,9 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			})
 			look(one.object, one.by)
 			look(one.object, one.by)
-			Expect(*auditSubjectOf(one.object).audited).NotTo(BeNil(), "%T", one.object)
+			if one.object != report { // It has no record.
+				Expect(*auditSubjectOf(one.object).audited).NotTo(BeNil(), "%T", one.object)
+			}
 			Expect(found()).To(BeEmpty(), "%T", one.object)
 
 			trap(k8sClient, one.object)

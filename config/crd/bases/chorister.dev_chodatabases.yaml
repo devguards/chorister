@@ -710,6 +710,16 @@ spec:
                 - path
                 - startedAt
                 type: object
+              owners:
+                additionalProperties:
+                  items:
+                    type: string
+                  type: array
+                description: |-
+                  owners has, for each volume claim and other object that StackGres or Kubernetes gives an owner, the UIDs of the
+                  owners that chorister saw on it while they were there. An owner that is gone and isn't here is a forged one. The key
+                  is the kind, the name and the UID of the object.
+                type: object
               ready:
                 description: ready indicates whether the database is fully available.
                 type: boolean
