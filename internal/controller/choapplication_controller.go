@@ -283,6 +283,13 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Update status
+	var going []string
+	for _, domain := range app.Spec.Domains {
+		if !owners.HasDomain(app, domain.Name) { // All others had an error above.
+			going = append(going, fmt.Sprintf("Namespace %s of domain %s", desiredDomains[domain.Name], domain.Name))
+			delete(desiredDomains, domain.Name)
+		}
+	}
 	app.Status.DomainNamespaces = desiredDomains
 	app.Status.Phase = "Active"
 
@@ -314,7 +321,13 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		Message:            "All domain namespaces reconciled",
 		ObservedGeneration: app.Generation,
 	}
-	if len(validationErrors) > 0 {
+	if len(going) > 0 {
+		ready.Status, ready.Reason = metav1.ConditionFalse, "NamespaceGoes"
+		ready.Message = strings.Join(going, " and ") + " is being deleted. chorister makes a new one as soon as it is gone, and nobody has access there and nothing runs there until then. All else is in place"
+		if len(going) > 1 {
+			ready.Message = strings.Join(going, " and ") + " are being deleted. chorister makes new ones as soon as they are gone, and nobody has access there and nothing runs there until then. All else is in place"
+		}
+	} else if len(validationErrors) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "ValidationFailed"
 		ready.Message = "The spec has problems, see condition Valid. What is right in it is in place"
 	} else if encrypted != nil && encrypted.Status != metav1.ConditionTrue {
@@ -337,8 +350,14 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if len(app.WithoutBackup()) > 0 && (again.RequeueAfter == 0 || again.RequeueAfter > retryAtMost) {
 		again.RequeueAfter = retryAtMost // Nor when the last volume of a database is gone.
 	}
+	if len(going) > 0 && (again.RequeueAfter == 0 || again.RequeueAfter > goneCheckInterval) {
+		again.RequeueAfter = goneCheckInterval
+	}
 	return lookAgain(app, again), nil
 }
+
+// goneCheckInterval is how often chorister looks whether a namespace is gone in which it can't begin anything.
+const goneCheckInterval = 5 * time.Second
 
 // holdBack reports that the spec of an application changed without an edit. What that takes
 // away is closed already, and what it adds waits.

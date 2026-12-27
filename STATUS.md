@@ -778,6 +778,8 @@ means:
     request for a promotion doesn't any more: before, 3 of 120 on a cluster, now none of 160 with a request every half second, while one whose finalizer an administrator took away still does.
     Nor does a sandbox that somebody deletes and makes again under the same name at once: it waits until the earlier namespace is gone, and its condition Ready says so (tested with an
     API server, not on a cluster yet). It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
+    A domain that is put back into an application while its namespace still goes waits the same way: Ready of the application is `False` with
+    `NamespaceGoes` until chorister has made a new one, the rest of the application goes on, and memberships there wait (tested with an API server, not on a cluster yet).
     If somebody changes or deletes a component while the webhooks are off and writes that somebody else did, that is `unknown` too: such a note has no seal.
     Tried on a cluster on 2026-12-26 with an edit and a deletion: the log has `unknown` for both and the invented name as `claimed`, the approval got its remark, and part 1 of the
     evidence says that nobody can tell whether somebody approved their own change.

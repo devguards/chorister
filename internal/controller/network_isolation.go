@@ -356,6 +356,20 @@ func serviceSelector(node any) map[string]any {
 	return nil
 }
 
+// namespaceGoes says whether the namespace of a domain is being deleted. The domain can have left the application and come back, or
+// somebody else deleted it.
+func (r *ChoApplicationReconciler) namespaceGoes(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain string) (bool, error) {
+	claim, ns := ownership.ForDomain(app, domain), &corev1.Namespace{}
+	var reader client.Reader = r.Client
+	if app.Status.NamespaceUIDs[domain] == "" {
+		reader = r.live() // The cache may not know yet that chorister deleted the one before.
+	}
+	if err := reader.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return !ns.DeletionTimestamp.IsZero() && claim.Check(ns) == nil, nil
+}
+
 // reconcileNetworkIsolation makes the paths in the cluster equal to the paths in
 // the spec. It writes only in namespaces that belong to the application. neighbours
 // are the applications it may have links with. It returns who owns which namespace.
@@ -386,6 +400,14 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	for _, domain := range app.Spec.Domains {
 		declared[domain.Name] = true
 		claim := ownership.ForDomain(app, domain.Name)
+		if goes, err := r.namespaceGoes(ctx, app, domain.Name); err != nil {
+			errs = append(errs, err)
+			continue
+		} else if goes {
+			// What chorister writes there goes with it, and would look as if somebody had taken it away. So the domain has none until then.
+			delete(owners, claim.Namespace)
+			continue
+		}
 		if err := claim.Verify(ctx, r.Client); err != nil {
 			errs = append(errs, err)
 			if ownership.IsRefused(err) {

@@ -67,3 +67,30 @@ func TestNothingIsAllowedInASandboxThatGoesOrIsGone(t *testing.T) {
 		}
 	}
 }
+
+// Whoever acts in a namespace that goes loses it with that. A new one comes, so nobody was refused.
+func TestANamespaceThatGoesIsAsGoodAsMissing(t *testing.T) {
+	const owner = "ChoApplication/x/shop"
+	now := metav1.Now()
+	for name, one := range map[string]struct {
+		owner   string
+		deleted *metav1.Time
+		missing bool
+		says    string
+	}{
+		"it goes":                     {owner, &now, true, "it is being deleted"},
+		"it stays":                    {owner, nil, false, ""},
+		"somebody else has it, still": {"ChoApplication/y/shop", &now, false, "it belongs to"},
+	} {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", DeletionTimestamp: one.deleted, Annotations: map[string]string{Annotation: one.owner}}}
+		if one.deleted != nil {
+			ns.Finalizers = []string{"x/y"} // The fake client has no other way to show one that goes.
+		}
+		c := fake.NewClientBuilder().WithObjects(ns).Build()
+		err := RequireOwner(t.Context(), c, "shop-pay", owner)
+		refused, _ := err.(*RefusedError)
+		if (err != nil) != (one.says != "") || err != nil && (refused == nil || refused.Missing != one.missing || !strings.Contains(err.Error(), one.says)) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}

@@ -246,7 +246,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		} else if !ns.DeletionTimestamp.IsZero() {
 			setCondition(&sandbox.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NamespaceGoes", ObservedGeneration: sandbox.Generation,
 				Message: fmt.Sprintf("Namespace %s of an earlier sandbox with this name is being deleted. chorister makes this one as soon as that is gone", nsName)})
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, r.Status().Update(ctx, sandbox)
+			return ctrl.Result{RequeueAfter: goneCheckInterval}, r.Status().Update(ctx, sandbox)
 		}
 	}
 
