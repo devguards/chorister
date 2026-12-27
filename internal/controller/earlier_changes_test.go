@@ -167,7 +167,7 @@ func TestWhoeverWritesTheSameAsTheOneBeforeIsOnRecordToo(t *testing.T) {
 		app.Status.Rules = &choristerv1alpha1.NetworkRules{Foreign: map[string]string{ruleKey(object): ruleState(object)}}
 		return fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(production, app).Build()
 	}
-	long := strings.Repeat("x", maxBy) + "; " + at("k9s", time.Minute)
+	long := strings.Repeat("x", 2*maxBy) + "; " + at("k9s", time.Minute)
 	const before = " (before chorister itself wrote this, at 2026-01-01T00:00:00Z" + notRelied
 	first := at("kubectl-edit", -time.Minute)
 	for name, c := range map[string]struct {
