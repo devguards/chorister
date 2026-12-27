@@ -195,10 +195,8 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	// Update status
-	if err := r.Get(ctx, req.NamespacedName, queue); err != nil {
-		return ctrl.Result{}, err
-	}
+	// Not read again before it is saved: if this look began with an old state, saving has to fail, or it would overwrite what was
+	// found since then and take what chorister wrote since then for somebody else's.
 	queue.Status.CredentialsSecretRef = secretName
 	problem, err := workloadProblem(ctx, r.Client, req.NamespacedName, &appsv1.StatefulSet{})
 	if err != nil {
@@ -464,13 +462,7 @@ func (r *ChoQueueReconciler) ensureCredentialSecret(ctx context.Context, queue *
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: queue.Namespace}, existing)
 	if err == nil {
-		if !hasOwnerRef(existing, queue) {
-			if err := controllerutil.SetControllerReference(queue, existing, r.Scheme); err != nil {
-				return err
-			}
-			return r.Update(ctx, existing)
-		}
-		return nil
+		return ensureOwner(ctx, r.Client, queue, existing)
 	}
 	if !errors.IsNotFound(err) {
 		return err

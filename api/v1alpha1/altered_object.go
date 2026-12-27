@@ -105,4 +105,11 @@ type WrittenObject struct {
 	// was there before.
 	// +optional
 	Writing bool `json:"writing,omitempty"`
+
+	// next is a hash like content, of what the API server would make of what chorister was about to
+	// write. Without it, chorister couldn't tell what it wrote itself from what somebody else wrote right after
+	// it, if it can't save that it did. It is there only while writing is, and not if a webhook of others
+	// refuses to be asked.
+	// +optional
+	Next string `json:"next,omitempty"`
 }

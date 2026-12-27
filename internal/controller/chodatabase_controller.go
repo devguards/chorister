@@ -725,14 +725,18 @@ func dbProfileResources(size string) (string, string) {
 	}
 }
 
-// hasOwnerRef checks if the object has an owner reference to the given owner.
-func hasOwnerRef(obj metav1.Object, owner metav1.Object) bool {
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.UID == owner.GetUID() {
-			return true
-		}
+// ensureOwner makes component the owner of an object as SetControllerReference does, but also if it says the same UID with
+// another name or kind: then nothing would wake the controller of the component when the object changes.
+func ensureOwner(ctx context.Context, c client.Client, component, object client.Object) error {
+	declared := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: object.GetNamespace()}}
+	if err := controllerutil.SetControllerReference(component, declared, c.Scheme()); err != nil {
+		return err
 	}
-	return false
+	if isOwnedBy(object, metav1.GetControllerOf(declared)) {
+		return nil
+	}
+	setMetadata(object, declared)
+	return c.Update(ctx, object)
 }
 
 // generatePassword generates a cryptographically secure random password.

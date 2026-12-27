@@ -438,7 +438,10 @@ means:
   off the note or the owner, or gives the owner another name (a change of the object wakes chorister by that name, so nobody would see the next one), deletes the object (`metadata.uid`; chorister makes it again, and Kubernetes doesn't keep who it was) or changes it just when something else is declared (then
   `by` says that a field can differ because of either, and what it said before is missing). An object of somebody else in the place of chorister's is
   on record with all that it says, also if it doesn't say who made it (`by` is then `somebody, and nobody knows who`): whoever writes an object chooses
-  that too. chorister saves that it is about to make something again, so it takes only that one for its own. A promotion, an edit or a new version of chorister accuses
+  that too. chorister saves that it is about to make something again, so it takes only that one for its own. Before it changes something it asks the API server what
+  will be there (a dry run) and saves a hash of that, so a change right after its own shows also if it couldn't save that it wrote. If a webhook of others refuses the question,
+  `by` says that it was chorister itself or somebody else. What was there before the component, a Job too, is on record whatever its note says; if its owner is an earlier
+  component with the same name, `by` says that it can be from that one. A promotion, an edit or a new version of chorister accuses
   nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed.
   Not there: the values of variables, labels, annotations and headers, and what looks like a password in any other field
   (docs/evidence.md says what that is). A condition names 20 fields and says where all are. chorister puts it

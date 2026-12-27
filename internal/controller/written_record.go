@@ -118,12 +118,20 @@ func (m *maker) keep(kind schema.GroupVersionKind, declared, there client.Object
 }
 
 // about saves that chorister is about to write an object, and what it says until then, with what was found.
-func (m *maker) about(ctx context.Context, kind schema.GroupVersionKind, declared, there client.Object, hash string) error {
+func (m *maker) about(ctx context.Context, kind schema.GroupVersionKind, declared, there, written client.Object, hash string) error {
 	if err := m.keep(kind, declared, there, hash); err != nil {
 		return err
 	}
 	record := *m.record(kind.Kind, declared.GetName())
 	record.Writing = true
+	// An API server fills in more than what is declared, so only it can say what will be there. If it doesn't (a webhook of others
+	// can refuse such a question, and a Deployment can need another one in its place), the next look can't be sure, see compare.
+	if asked := written.DeepCopyObject().(client.Object); m.Update(ctx, asked, client.DryRunAll) == nil {
+		var err error
+		if record.Next, err = m.contentHash(asked); err != nil {
+			return err
+		}
+	}
 	m.setRecord(record)
 	return m.save(ctx)
 }
@@ -179,6 +187,24 @@ func (m *maker) asLeft(record *choristerv1alpha1.WrittenObject, there client.Obj
 	return was == is && (replicas == replicasNow || replicas == "" || replicasNow == ""), err
 }
 
+// asMeant says whether an object is as chorister was about to write it when the record was made.
+func (m *maker) asMeant(record *choristerv1alpha1.WrittenObject, there client.Object) (bool, error) {
+	if !record.Writing || record.Next == "" {
+		return false, nil
+	}
+	as := *record
+	as.Version, as.Content = "", record.Next
+	return m.asLeft(&as, there)
+}
+
+// isOurs says whether an object is as chorister left it, or as it was about to write it.
+func (m *maker) isOurs(record *choristerv1alpha1.WrittenObject, there client.Object) (bool, error) {
+	if left, err := m.asLeft(record, there); err != nil || left {
+		return left, err
+	}
+	return m.asMeant(record, there)
+}
+
 // difference is what a look at an object found.
 type difference struct {
 	fields []changedField
@@ -190,7 +216,16 @@ type difference struct {
 	deleted bool
 	// meanwhile says that something else is declared than what chorister wrote last.
 	meanwhile bool
+	// by is who it can have been if the object doesn't name a writer, or nothing for the usual.
+	by string
 }
+
+const (
+	// oursOrNot is for an object that has chorister's note, while chorister doesn't know what it would have looked like.
+	oursOrNot = "chorister itself, which was about to write it and could not save that it did, or somebody who left its note there. Nobody knows"
+	// earlierOrNot is for an object that chorister has no record of, and that says it is from an earlier component with this name.
+	earlierOrNot = "chorister for an earlier component with this name, or somebody else. Nobody knows"
+)
 
 // compare says what differs between what is declared and what is there, and whether that is from somebody else.
 func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1.WrittenObject, hash string) (difference, error) {
@@ -201,8 +236,17 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 		return found, err
 	}
 	if record == nil {
-		// One without a note isn't from chorister. Without the labels alone it is nothing to tell of.
-		found.foreign = len(fields) > 0 && note == hash || found.content && note == "" && !m.first
+		// One without a note isn't from chorister. Without the labels alone it is nothing to tell of. And anybody can write a note, but
+		// what chorister makes for a component always has it as its owner.
+		owner := metav1.GetControllerOf(declared)
+		strange := owner != nil && !isOwnedBy(there, owner)
+		found.foreign = len(fields) > 0 && note == hash || found.content && (strange || note == "" && !m.first)
+		if strange {
+			found.by = somebodyUnknown
+			if has := metav1.GetControllerOf(there); has != nil && has.Name == owner.Name && has.Kind == owner.Kind && has.APIVersion == owner.APIVersion {
+				found.by = earlierOrNot
+			}
+		}
 		return found, nil
 	}
 	left, err := m.asLeft(record, there)
@@ -213,9 +257,17 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 	found.meanwhile = record.Declared != hash
 	if record.Writing {
 		// It is as before, or as chorister was about to write it. If yet something else is declared
-		// now, the note has to say the latter.
-		if left || !found.deleted && (len(fields) == 0 && !found.meanwhile || found.meanwhile && note == record.Declared) {
+		// now, the note has to say the latter. Whoever changes it can leave the note, so the content has to be right as well.
+		if left || !found.deleted && len(fields) == 0 && !found.meanwhile {
 			return found, nil
+		}
+		if !found.deleted && found.meanwhile && note == record.Declared {
+			if written, err := m.asMeant(record, there); err != nil || written {
+				return found, err
+			}
+			if record.Next == "" {
+				found.by = oursOrNot
+			}
 		}
 		found.meanwhile = true
 	} else if !found.deleted {
@@ -306,16 +358,26 @@ func (m *maker) live(ctx context.Context, kind schema.GroupVersionKind, object c
 	return typed, err
 }
 
-// notOurs keeps that somebody deleted what chorister made and put something of their own there, which chorister
-// doesn't touch.
+// notOurs keeps that something is in the place of what chorister makes, which isn't from chorister and which it doesn't touch. With
+// a record, somebody deleted what chorister had made there.
 func (m *maker) notOurs(ctx context.Context, declared, there client.Object, record *choristerv1alpha1.WrittenObject) error {
 	kind, err := apiutil.GVKForObject(declared, m.Scheme())
 	if err != nil {
 		return err
 	}
-	found, err := m.compare(declared, there, record, record.Declared)
+	hash, err := m.declaredBy(declared)
 	if err != nil {
 		return err
+	}
+	if record != nil {
+		hash = record.Declared
+	}
+	found, err := m.compare(declared, there, record, hash)
+	if err != nil {
+		return err
+	}
+	if len(found.fields) == 0 { // It says the same as chorister's would.
+		found.fields = []changedField{{path: "metadata.ownerReferences"}}
 	}
 	m.see(kind.Kind, declared.GetName())
 	return m.noteFound(ctx, kind, declared.GetName(), found, there, there.GetCreationTimestamp())
@@ -339,6 +401,9 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 		} else if !left { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
 			one.By = somebodyUnknown
 		}
+	}
+	if found.by != "" && lastWriter(there) == "" {
+		one.By = found.by
 	}
 	if found.deleted {
 		one.By += ". Somebody had deleted the one that chorister made"
@@ -381,23 +446,25 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 		return err
 	}
 	if record := m.record(kind.Kind, object.GetName()); record != nil {
-		left, err := m.asLeft(record, object)
+		ours, err := m.isOurs(record, object)
 		if err != nil {
 			return err
 		}
-		if !left && (!record.Writing || record.UID != string(object.GetUID())) {
+		if !ours {
 			now, err := m.live(ctx, kind, object)
 			if err != nil {
 				return err
 			}
 			if now != nil {
-				if left, err = m.asLeft(record, now); err != nil {
+				if ours, err = m.isOurs(record, now); err != nil {
 					return err
 				}
-				if !left {
+				if !ours {
 					found := difference{fields: []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
 					if found.deleted {
 						found.fields = []changedField{{path: "metadata.uid", was: record.UID, is: string(now.GetUID())}}
+					} else if record.Writing && record.Next == "" {
+						found.by = oursOrNot
 					}
 					if err := m.noteFound(ctx, kind, object.GetName(), found, now, metav1.Now()); err != nil {
 						return err

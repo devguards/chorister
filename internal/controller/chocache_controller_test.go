@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -244,6 +245,17 @@ var _ = Describe("ChoCache Controller", func() {
 			}, secret)).To(Succeed())
 			Expect(secret.Data).To(HaveKey("host"))
 			Expect(secret.Data).To(HaveKey("port"))
+			Expect(secret.Data).To(HaveKey("uri"))
+
+			By("putting its owner right: with another name there, nothing would wake chorister when the Secret changes")
+			owners := slices.Clone(secret.OwnerReferences)
+			Expect(owners).To(HaveLen(1))
+			secret.OwnerReferences[0].Name = "renamed"
+			Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+			Expect(secret.OwnerReferences).To(Equal(owners))
 			Expect(secret.Data).To(HaveKey("uri"))
 			Expect(string(secret.Data["port"])).To(Equal("6379"))
 		})

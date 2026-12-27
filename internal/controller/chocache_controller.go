@@ -189,10 +189,8 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	// Update status
-	if err := r.Get(ctx, req.NamespacedName, cache); err != nil {
-		return ctrl.Result{}, err
-	}
+	// Not read again before it is saved: if this look began with an old state, saving has to fail, or it would overwrite what was
+	// found since then and take what chorister wrote since then for somebody else's.
 	cache.Status.CredentialsSecretRef = secretName
 
 	var workload client.Object = &appsv1.Deployment{}
@@ -353,13 +351,7 @@ func (r *ChoCacheReconciler) ensureCredentialSecret(ctx context.Context, cache *
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: cache.Namespace}, existing)
 	if err == nil {
-		if !hasOwnerRef(existing, cache) {
-			if err := controllerutil.SetControllerReference(cache, existing, r.Scheme); err != nil {
-				return err
-			}
-			return r.Update(ctx, existing)
-		}
-		return nil
+		return ensureOwner(ctx, r.Client, cache, existing)
 	}
 	if !errors.IsNotFound(err) {
 		return err

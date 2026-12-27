@@ -122,10 +122,8 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Update status
-	if err := r.Get(ctx, req.NamespacedName, storage); err != nil {
-		return ctrl.Result{}, err
-	}
+	// Not read again before it is saved: if this look began with an old state, saving has to fail, or it would overwrite what was
+	// found since then and take what chorister wrote since then for somebody else's.
 	if storage.Status.Lifecycle == "" {
 		storage.Status.Lifecycle = "Active"
 	}

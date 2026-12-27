@@ -429,8 +429,11 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, made *maker, co
 	}
 	// What the record says counts more than what is on the Job. Otherwise whoever changes the note there
 	// makes a migration run twice, and whoever takes the owner away has a Job that nobody looks at.
-	if record := made.record("Job", compute.Name); err == nil && record != nil {
+	if record := made.record("Job", compute.Name); err == nil {
 		switch {
+		case record == nil && !metav1.IsControlledBy(existing, compute): // It was there before the component.
+			return made.notOurs(ctx, desired, existing, nil)
+		case record == nil:
 		case record.UID == string(existing.UID) && record.Run == jobRun(compute):
 			return made.put(ctx, desired)
 		case record.UID != string(existing.UID) && !metav1.IsControlledBy(existing, compute):

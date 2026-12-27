@@ -515,7 +515,7 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 			}
 			m.repairs(kind.Kind, declared.GetName(), there)
 		}
-		if err := m.about(ctx, kind, declared, there, hash); err != nil {
+		if err := m.about(ctx, kind, declared, there, written, hash); err != nil {
 			return err
 		}
 	case len(found.fields) == 0 && there.GetAnnotations()[writtenAnnotation] == hash:
@@ -533,7 +533,7 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 	case record != nil && (!record.Writing || record.Declared != hash):
 		// If chorister stops right after this, or can't save what it wrote, the next look must
 		// not take that for something that somebody else wrote.
-		if err := m.about(ctx, kind, declared, there, hash); err != nil {
+		if err := m.about(ctx, kind, declared, there, written, hash); err != nil {
 			return err
 		}
 	}

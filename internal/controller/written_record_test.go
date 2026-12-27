@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -29,6 +30,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -54,7 +57,9 @@ var _ = Describe("What chorister wrote last", func() {
 		reconciler *ChoComputeReconciler
 		statusDown bool // once chorister wrote the Deployment
 		wrote      bool
-		stale      *appsv1.Deployment // what the cache still says
+		// noQuestions says that a webhook refuses what isn't meant to be written.
+		noQuestions bool
+		stale       *appsv1.Deployment // what the cache still says
 	)
 	look := func() []choristerv1alpha1.AlteredObject {
 		GinkgoHelper()
@@ -94,7 +99,7 @@ var _ = Describe("What chorister wrote last", func() {
 	}
 	asBefore := func(*choristerv1alpha1.ChoComputeSpec) {}
 	BeforeEach(func() {
-		statusDown, stale = false, nil
+		statusDown, noQuestions, stale = false, false, nil
 		homes++
 		app = fmt.Sprintf("record-%d", homes)
 		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: homeOf(app, "api")}}
@@ -113,7 +118,11 @@ var _ = Describe("What chorister wrote last", func() {
 				return c.Create(ctx, o, options...)
 			},
 			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
-				if _, ok := o.(*appsv1.Deployment); ok {
+				asks := len((&client.UpdateOptions{}).ApplyOptions(options).DryRun) > 0
+				if asks && noQuestions {
+					return errors.New("admission webhook of others does not support dry run")
+				}
+				if _, ok := o.(*appsv1.Deployment); ok && !asks {
 					wrote = true
 				}
 				return c.Update(ctx, o, options...)
@@ -267,6 +276,80 @@ var _ = Describe("What chorister wrote last", func() {
 		Expect(look()).To(BeEmpty())
 	})
 
+	DescribeTable("accuses nobody and forgets nothing because a cache, a queue or a storage was read from a cache that is behind",
+		func(declared client.Object, change func(o client.Object), made func() client.Object) {
+			declared = declared.DeepCopyObject().(client.Object)
+			declared.SetNamespace(web.Namespace)
+			spec := reflect.ValueOf(declared).Elem().FieldByName("Spec")
+			spec.FieldByName("Application").SetString(app)
+			spec.FieldByName("Domain").SetString("api")
+			Expect(k8sClient.Create(ctx, declared)).To(Succeed())
+			var behind client.Object
+			direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			c := interceptor.NewClient(direct, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if behind != nil && reflect.TypeOf(o) == reflect.TypeOf(declared) {
+					reflect.ValueOf(o).Elem().Set(reflect.ValueOf(behind).Elem())
+					behind = nil // The cache knows it a moment later.
+					return nil
+				}
+				return c.Get(ctx, key, o, options...)
+			}})
+			see := func() error {
+				_, err := map[string]reconcile.Reconciler{
+					"*v1alpha1.ChoCache":   &ChoCacheReconciler{Client: c, Scheme: c.Scheme()},
+					"*v1alpha1.ChoQueue":   &ChoQueueReconciler{Client: c, Scheme: c.Scheme()},
+					"*v1alpha1.ChoStorage": &ChoStorageReconciler{Client: c, Scheme: c.Scheme()},
+				}[fmt.Sprintf("%T", declared)].Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(declared)})
+				return err
+			}
+			altered := func() []choristerv1alpha1.AlteredObject {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(declared), declared)).To(Succeed())
+				return *alteredIn(declared)
+			}
+			Expect(see()).To(Succeed())
+			Expect(see()).To(Succeed())
+			Expect(altered()).To(BeEmpty())
+
+			seeBehind := func(old client.Object) {
+				GinkgoHelper()
+				behind = old
+				if err := see(); err != nil {
+					Expect(apierrors.IsConflict(err)).To(BeTrue(), err.Error())
+				}
+				Expect(behind).To(BeNil())
+			}
+
+			By("somebody changing something, which chorister puts right")
+			old := declared.DeepCopyObject().(client.Object)
+			one := made()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(declared), one)).To(Succeed())
+			one.GetLabels()[labelDomain] = "another"
+			Expect(k8sClient.Update(ctx, one, client.FieldOwner("mallory"))).To(Succeed())
+			Expect(see()).To(Succeed())
+			before := altered()
+			Expect(before).To(ConsistOf(And(HaveField("Fields", ContainElement("metadata.labels["+labelDomain+"]")), HaveField("PutBack", true))))
+			seeBehind(old)
+			Expect(altered()).To(Equal(before), "the change stays on record")
+
+			By("another declaration a moment later, and a look that doesn't know it yet")
+			old = declared.DeepCopyObject().(client.Object)
+			change(declared)
+			Expect(k8sClient.Update(ctx, declared)).To(Succeed())
+			Expect(see()).To(Succeed())
+			Expect(altered()).To(Equal(before))
+			seeBehind(old)
+			Expect(altered()).To(Equal(before), "what chorister itself wrote isn't from mallory")
+		},
+		Entry("a cache", &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "cache"}, Spec: choristerv1alpha1.ChoCacheSpec{Size: "small"}},
+			func(o client.Object) { o.(*choristerv1alpha1.ChoCache).Spec.Size = "medium" }, func() client.Object { return &appsv1.Deployment{} }),
+		Entry("a queue", &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "queue"}, Spec: choristerv1alpha1.ChoQueueSpec{Type: "nats", Size: "small"}},
+			func(o client.Object) { o.(*choristerv1alpha1.ChoQueue).Spec.Size = "medium" }, func() client.Object { return &appsv1.StatefulSet{} }),
+		Entry("a storage", &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "files"}, Spec: choristerv1alpha1.ChoStorageSpec{Variant: "file", Size: ptr.To(resource.MustParse("1Gi"))}},
+			func(o client.Object) { o.(*choristerv1alpha1.ChoStorage).Spec.Size = ptr.To(resource.MustParse("2Gi")) }, func() client.Object { return &corev1.PersistentVolumeClaim{} }),
+	)
+
 	It("shows a change that comes together with another declaration", func() {
 		start(asBefore)
 		edit(func(d *appsv1.Deployment) {
@@ -285,11 +368,72 @@ var _ = Describe("What chorister wrote last", func() {
 		Expect(d.Spec.Template.Spec.Containers[0].Command).To(BeEmpty())
 	})
 
+	DescribeTable("shows a change of what chorister wrote and couldn't record, also if chorister's note stays and something else is declared then",
+		func(noAnswer bool, by string) {
+			start(asBefore)
+			noQuestions = noAnswer
+			statusDown = true
+			declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second })
+			look()
+			statusDown = false
+			d := &appsv1.Deployment{}
+			get(d)
+			Expect(d.Spec.Template.Spec.Containers[0].Image).To(Equal(second))
+			d.Spec.Template.Spec.Containers[0].Command = []string{"mine"}
+			Expect(k8sClient.Update(ctx, d, client.FieldOwner("mallory"))).To(Succeed())
+			d.SetManagedFields([]metav1.ManagedFieldsEntry{{}}) // They hide who it was.
+			Expect(k8sClient.Update(ctx, d, client.FieldOwner("mallory"))).To(Succeed())
+			declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = "example.com/web:3" })
+			Expect(look()).To(ConsistOf(And(HaveField("Fields", ContainElement(command)), HaveField("PutBack", true), HaveField("By", by+declaredMeanwhile),
+				HaveField("Values", ContainElement(Equal(choristerv1alpha1.AlteredValue{Field: command, Is: `["mine"]`}))))))
+			get(d)
+			Expect(d.Spec.Template.Spec.Containers[0].Command).To(BeEmpty())
+			Expect(web.Status.Written).To(HaveEach(And(HaveField("Writing", false), HaveField("Next", ""))))
+		},
+		Entry("somebody did it", false, somebodyUnknown),
+		Entry("it can have been chorister, if a webhook of others lets nobody ask what will be there", true, oursOrNot),
+	)
+
+	DescribeTable("names what was there before the component, whatever its note says", func(note string, owner *metav1.OwnerReference, by string) {
+		web.Spec = choristerv1alpha1.ChoComputeSpec{Application: app, Domain: "api", Image: "example.com/web:1"}
+		labels := map[string]string{labelApplication: app, labelDomain: "api", "app": "web"}
+		there := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: web.Namespace, Annotations: map[string]string{writtenAnnotation: note}},
+			Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "example.com/other", Command: []string{"mine"}}}}}}}
+		if owner != nil {
+			there.OwnerReferences = []metav1.OwnerReference{*owner}
+		}
+		// As chorister names itself. Its writer chooses that.
+		Expect(k8sClient.Create(ctx, there, client.FieldOwner(filepath.Base(os.Args[0])))).To(Succeed())
+		Expect(k8sClient.Create(ctx, web)).To(Succeed())
+		Expect(look()).To(ConsistOf(And(HaveField("Kind", "Deployment"), HaveField("Fields", ContainElement(command)), HaveField("PutBack", true), HaveField("By", by))))
+		d := &appsv1.Deployment{}
+		get(d)
+		Expect(d.Spec.Template.Spec.Containers[0].Command).To(BeEmpty())
+	},
+		Entry("made up", "x", nil, somebodyUnknown),
+		Entry("none", "", nil, somebodyUnknown),
+		Entry("from an earlier component, or from somebody who says so", "x",
+			&metav1.OwnerReference{APIVersion: choristerv1alpha1.GroupVersion.String(), Kind: "ChoCompute", Name: "web", UID: "an-earlier-one", Controller: ptr.To(true)}, earlierOrNot),
+	)
+
+	It("names a Job that was there before the component, for as long as it is there", func() {
+		web.Spec = choristerv1alpha1.ChoComputeSpec{Application: app, Domain: "api", Image: "example.com/web:1", Variant: "job"}
+		there := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: web.Namespace, Annotations: map[string]string{writtenAnnotation: "x"}},
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever,
+				Containers: []corev1.Container{{Name: "web", Image: "example.com/other", Command: []string{"mine"}}}}}}}
+		Expect(k8sClient.Create(ctx, there, client.FieldOwner("mallory"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, web)).To(Succeed())
+		for range 2 {
+			Expect(look()).To(ConsistOf(And(HaveField("Kind", "Job"), HaveField("Fields", ContainElement(command)), HaveField("PutBack", false), HaveField("By", HavePrefix(`who calls itself "mallory"`)))))
+		}
+	})
+
 	It("shows a change that comes while chorister writes", func() {
 		start(asBefore)
 		inner, done := reconciler.Client, false
 		reconciler.Client = interceptor.NewClient(inner.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
-			if _, ok := o.(*appsv1.Deployment); ok && !done {
+			if _, ok := o.(*appsv1.Deployment); ok && !done && len((&client.UpdateOptions{}).ApplyOptions(options).DryRun) == 0 {
 				done = true
 				edit(func(d *appsv1.Deployment) {
 					d.Spec.Template.Spec.Containers[0].Command, d.Annotations = []string{"mine"}, nil

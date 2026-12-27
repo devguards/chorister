@@ -217,11 +217,11 @@ func lokiAltered(ctx context.Context, c client.Reader, cluster *choristerv1alpha
 		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: part.name}, part.object); client.IgnoreNotFound(err) != nil {
 			return err
 		}
-		left, err := m.asLeft(record, part.object)
+		ours, err := m.isOurs(record, part.object)
 		if err != nil {
 			return err
 		}
-		if !left && !record.Writing {
+		if !ours && (!record.Writing || record.Next != "") {
 			return redact.Errorf("somebody else changed %s %s in %s, through which the audit log is stored. What has to be in it waits until chorister has put that right", part.kind, part.name, namespace)
 		}
 		restarts = restarts || part.kind != "Service" && slices.ContainsFunc(cluster.Status.Altered, func(o choristerv1alpha1.AlteredObject) bool {
