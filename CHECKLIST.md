@@ -50,8 +50,7 @@ Here is only what somebody would notice, the most important first. Finished line
       The rules can't look whether an owner is there. For the logins of a database chorister deletes them itself, and the rule refuses it to Kubernetes. The same would do for these.
 - [ ] **While a database starts again after somebody deleted its StatefulSet, its own pod is reported as one that nobody can explain** (seen on a cluster). For seconds,
       `UnexplainedPodsFound` names the pod of the database.
-- [ ] **Two sentences of the evidence say more than is so** (seen on a cluster). What was there before a component reads "Somebody changed what chorister or StackGres made". And an event from before an
-      application was made counts as wrong "until now" for that application too.
+- [ ] **A sentence of the evidence says more than is so** (seen on a cluster). An event from before an application was made counts as wrong "until now" for that application too. Not found again: what was over by then is in a part of its own.
 - [ ] **After `kubectl replace --force`, a finding can say that something else was declared at the same time, though nothing was** (reported from an earlier test, not looked at again).
 - [ ] **A quota that is too small, before a promotion.** With a quota of 4 CPU, promote three replicas without limits and a small database: does `chorister promote` say "needs at least 5", and
       does Kubernetes then refuse what it says? With something in the archive too.

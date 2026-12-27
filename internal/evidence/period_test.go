@@ -139,7 +139,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				`{"spec":{"account":"default","image":"busybox:1.36","pods":"miner","since":"2026-03-01T10:00:00Z","why":"Pod miner has no owner"}}`),
 			gone:  event("UnexplainedPodsGone", "pods", "Pod shop-web/miner"),
 			holds: foreign("Pod/shop-web/miner")},
-		{name: "altered", title: "Somebody changed what chorister or StackGres made for a component in production**: Deployment shop-web/api",
+		{name: "altered", title: "What a component in production is made of was not as promoted**: Deployment shop-web/api",
 			found: event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api"), gone: event("AlteredObjectGone", "altered", "Altered Deployment shop-web/api"),
 			holds: foreign("Altered Deployment/shop-web/api")},
 		{name: "limit", title: "Something that is not from chorister scales or limits production**: PodDisruptionBudget shop-web/mine",

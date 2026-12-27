@@ -602,7 +602,7 @@ func TestFindingsFromEvents(t *testing.T) {
 				`{"spec":{"fields":"spec.template.spec.containers[loki].command","by":"who calls itself \"eve\", at 2026-01-01T00:30:00Z","since":"2026-01-01T01:00:00Z"}}`),
 			event("MonitoringPartRestored", "part", "Deployment cho-monitoring/loki")}, ended: []string{
 			"From 2026-01-01 00:30:00 to 02:00:00: **Somebody changed what the audit log and the metrics are stored or read with**: Deployment cho-monitoring/loki differed from what chorister made in " +
-				"spec.template.spec.containers\\[loki\\].command, changed by who calls itself \"eve\", at 2026-01-01T00:30:00Z. The log of this time went through something that somebody else had in their hands. " +
+				"spec.template.spec.containers\\[loki\\].command. Who did that: who calls itself \"eve\", at 2026-01-01T00:30:00Z. The log of this time went through something that somebody else had in their hands. " +
 				"Its events are in one chain, so the check of the log finds one that is missing or changed, but not one that never got there (see events 1 and 2)"}},
 		"rights and components": {events: []audit.Event{
 			event("UnpromotedComponentFound", "component", "ChoCompute shop-web/api", "found", "{}"),
@@ -626,13 +626,17 @@ func TestFindingsFromEvents(t *testing.T) {
 			"Pod miner has no owner. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a Deployment that a webhook changed": {events: []audit.Event{
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"kubectl\"","fields":"spec.template.spec.containers[api].command"}}`),
-		}, holds: []string{"**Somebody changed what chorister or StackGres made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
-			`spec.template.spec.containers\[api\].command, changed by who calls itself "kubectl". Since 2026-01-01 01:00:00 (see event 1)`}},
+		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			`spec.template.spec.containers\[api\].command. Who did that: who calls itself "kubectl". Since 2026-01-01 01:00:00 (see event 1)`}},
+		"a Deployment that was there before the component, and nobody knows from whom": {events: []audit.Event{
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"somebody, and Kubernetes doesn't know who","fields":"spec.image"}}`),
+		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			`spec.image. Who did that: somebody, and Kubernetes doesn't know who. Since 2026-01-01 01:00:00 (see event 1)`}},
 		"what somebody made of a Deployment, next to many labels": {events: []audit.Event{
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"kubectl","fields":"spec.image, `+strings.Repeat("spec.labels, ", 300)+
 				`","values":[{"field":"spec.image","was":"\"good:1\"","is":"\"evil:1\""}`+strings.Repeat(`,{"field":"spec.x","is":"1"}`, 11)+`]}}`),
-		}, holds: []string{"**Somebody changed what chorister or StackGres made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
-			("spec.image, " + strings.Repeat("spec.labels, ", 300))[:maxNamesShown] + `... (1912 characters more in event 1), changed by kubectl. spec.image was "good:1" and became "evil:1"` +
+		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			("spec.image, " + strings.Repeat("spec.labels, ", 300))[:maxNamesShown] + `... (1912 characters more in event 1). Who did that: kubectl. spec.image was "good:1" and became "evil:1"` +
 			strings.Repeat("; spec.x is now 1", 9) + "; and 2 more values in the audit log (event 1). Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a pod that uses the disk of its node": {events: []audit.Event{
 			event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found", `{"spec":{"account":"default","image":"busybox:1","runs":[{"hostNetwork":true}],"since":"2026-01-01T00:59:00Z","why":"Pod miner has no owner"}}`),
@@ -653,8 +657,8 @@ func TestFindingsFromEvents(t *testing.T) {
 		"what a program does again and again": {events: []audit.Event{
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"argocd","fields":"spec.replicas"}}`, "repeated", "57 times since 2026-01-01T00:50:00Z"),
 			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/default-deny was changed. chorister put it back", "repeated", "90 times since 2026-01-01T00:50:00Z"),
-		}, holds: []string{"**Somebody changed what chorister or StackGres made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
-			"spec.replicas, changed by argocd. It came again and again: 57 times since 2026-01-01T00:50:00Z. Since 2026-01-01 01:00:00 (see event 1)"},
+		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			"spec.replicas. Who did that: argocd. It came again and again: 57 times since 2026-01-01T00:50:00Z. Since 2026-01-01 01:00:00 (see event 1)"},
 			ended: []string{"At 2026-01-01 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/default-deny in domain web. " +
 				"chorister put this right at once. It came again and again: 90 times since 2026-01-01T00:50:00Z (see event 2)"}},
 		"what is missing": {events: []audit.Event{

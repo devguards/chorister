@@ -53,14 +53,14 @@ func foreign(keys ...string) *content {
 func TestANameThatTheLogWritesInAnotherWay(t *testing.T) {
 	const slack = "xoxb-123456789012-abcdef" // not a real one
 	for title, one := range map[string]struct{ found, detail, key string }{
-		"Rights that no membership gives":                                                 {"ForeignRoleBindingFound", "binding", `RoleBinding/shop-web/token:"`},
-		"Something runs in production that no component explains":                         {"UnexplainedPodsFound", ofPods, "Pods/shop-web/" + slack},
-		"A network policy that is not from chorister":                                     {"ForeignNetworkPolicyFound", ofPolicy, "NetworkPolicy/shop-web/" + slack},
-		"Something in production that no promotion put there like this":                   {"UnpromotedComponentFound", "component", "ChoCompute/shop-web/" + slack},
-		"Something that is not from chorister scales or limits production":                {"ForeignLimitFound", ofLimit, "ResourceQuota/shop-web/" + slack},
-		"Somebody used StackGres directly on a database in production":                    {"ForeignDatabaseObjectFound", ofStackGres, "SGScript/shop-web/" + slack},
-		"Somebody changed what chorister or StackGres made for a component in production": {"AlteredObjectFound", ofAltered, "Altered Deployment/shop-web/" + slack},
-		"Rights that no membership gives ":                                                {"ForeignRoleBindingFound", "binding", "RoleBinding/shop-web/password=apple"},
+		"Rights that no membership gives":                                  {"ForeignRoleBindingFound", "binding", `RoleBinding/shop-web/token:"`},
+		"Something runs in production that no component explains":          {"UnexplainedPodsFound", ofPods, "Pods/shop-web/" + slack},
+		"A network policy that is not from chorister":                      {"ForeignNetworkPolicyFound", ofPolicy, "NetworkPolicy/shop-web/" + slack},
+		"Something in production that no promotion put there like this":    {"UnpromotedComponentFound", "component", "ChoCompute/shop-web/" + slack},
+		"Something that is not from chorister scales or limits production": {"ForeignLimitFound", ofLimit, "ResourceQuota/shop-web/" + slack},
+		"Somebody used StackGres directly on a database in production":     {"ForeignDatabaseObjectFound", ofStackGres, "SGScript/shop-web/" + slack},
+		"What a component in production is made of was not as promoted":    {"AlteredObjectFound", ofAltered, "Altered Deployment/shop-web/" + slack},
+		"Rights that no membership gives ":                                 {"ForeignRoleBindingFound", "binding", "RoleBinding/shop-web/password=apple"},
 	} {
 		title = strings.TrimSpace(title)
 		t.Run(one.key, func(t *testing.T) {

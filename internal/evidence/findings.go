@@ -1380,7 +1380,7 @@ func (s *summary) findForeign(f *findings) {
 				f.add(found)
 			case ofAltered:
 				text := strings.TrimPrefix(name, "Altered ") + where + e.differed("what was promoted")
-				found := e.finding(notPromoted, "Somebody changed what chorister or StackGres made for a component in production", text)
+				found := e.finding(notPromoted, "What a component in production is made of was not as promoted", text)
 				found.about = []string{name}
 				f.add(found)
 			case ofPart:
@@ -1438,6 +1438,8 @@ func (s *summary) findForeign(f *findings) {
 }
 
 // differed says how something that chorister made differed from what it should be, and who changed it.
+//
+// It can have been like that before chorister made anything there, and chorister may not know who wrote it. So it doesn't say that somebody changed what chorister made.
 func (e *episode) differed(from string) string {
 	var seen struct {
 		Spec struct {
@@ -1449,7 +1451,7 @@ func (e *episode) differed(from string) string {
 	if seen.Spec.Fields == "" {
 		return ""
 	}
-	return " differed from " + from + " in " + e.start(seen.Spec.Fields, maxNamesShown) + ", changed by " + seen.Spec.By + e.became(seen.Spec.Values)
+	return " differed from " + from + " in " + e.start(seen.Spec.Fields, maxNamesShown) + ". Who did that: " + seen.Spec.By + e.became(seen.Spec.Values)
 }
 
 // addPolicy adds a network policy that isn't from chorister. findPaths and findDifferences go on with it.
