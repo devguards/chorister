@@ -178,6 +178,7 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		Expect(asked).To(BeZero())
 		Expect(takes()).To(Succeed())
 		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
 		look()
 		Expect(cluster.ResourceVersion).To(Equal(version), "each write wakes the controller again")
 	})
@@ -235,6 +236,7 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		events, _ := said()
 		Expect(events).To(Equal([]string{"Altered Pod " + pod.Name}))
 		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
 		look()
 		Expect(cluster.ResourceVersion).To(Equal(version))
 		Expect(isEnding(pod)).To(BeFalse())
@@ -253,6 +255,7 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		Expect(events).To(Equal([]string{"Altered Pods loki"}))
 		Expect(found).To(ContainSubstring("mirror.example.com/loki:1"))
 		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
 		look()
 		Expect(cluster.ResourceVersion).To(Equal(version))
 		Expect(isEnding(pod)).To(BeFalse())

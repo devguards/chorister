@@ -563,13 +563,14 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	if onlyLoki {
 		m.keepOthers()
 	}
-	m.finish(cluster, &cluster.Status.Conditions, ctrl.Result{}) // Reconcile looks again after a minute.
 	known, _ := stackKnown(cluster)
 	pods, _, err := r.alteredPods(ctx, cluster, known) // checkStack ends them.
 	if err != nil {
 		return err
 	}
-	addPodsToCondition(cluster, pods)
+	before := slices.Clone(cluster.Status.Conditions)
+	m.finish(cluster, &cluster.Status.Conditions, ctrl.Result{}) // Reconcile looks again after a minute.
+	addPodsToCondition(cluster, pods, before)
 
 	// Seen to run in the version that was applied, not merely applied.
 	cluster.Status.ObservabilityReady = len(problems) == 0

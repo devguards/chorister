@@ -356,8 +356,9 @@ func stackKnown(cluster *choristerv1alpha1.ChoCluster) (known map[string]string,
 	return known, others
 }
 
-// addPodsToCondition says in AsWritten which pods of the stack differ. m.finish has said it of the other parts.
-func addPodsToCondition(cluster *choristerv1alpha1.ChoCluster, found map[string]alteredPart) {
+// addPodsToCondition says in AsWritten which pods of the stack differ. m.finish has said it of the other parts, and
+// may have said that all is right. So the time since when it is so comes from before.
+func addPodsToCondition(cluster *choristerv1alpha1.ChoCluster, found map[string]alteredPart, before []metav1.Condition) {
 	var texts []string
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		if one := found[key].one; one.Kind != "" {
@@ -376,6 +377,9 @@ func addPodsToCondition(cluster *choristerv1alpha1.ChoCluster, found map[string]
 	}
 	next.Message += joinMessages(texts)
 	setCondition(&cluster.Status.Conditions, next)
+	if was := meta.FindStatusCondition(before, conditionAsWritten); was != nil && was.Status == next.Status {
+		meta.FindStatusCondition(cluster.Status.Conditions, conditionAsWritten).LastTransitionTime = was.LastTransitionTime
+	}
 }
 
 // stackPodChanges lets through who changes what a pod of the monitoring stack runs.
