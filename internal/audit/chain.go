@@ -576,6 +576,12 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 			last.lost = map[string]string{"changed": fmt.Sprintf("%s was replaced by one that ends at event %d, such as an old copy", headObject, head.Seq)}
 			return cm, last, nil
 		}
+		// If chorister had begun again after the end was lost, one from before has a higher number, and a good seal too.
+		if last := l.lastHead(); last != nil && last.Chain == head.Chain && head.Began.Before(last.Began) {
+			last.lost = map[string]string{"changed": fmt.Sprintf("%s was replaced by an old copy, which ends at event %d of the log before the one that began at %s",
+				headObject, head.Seq, last.Began.UTC().Format(time.RFC3339))}
+			return cm, last, nil
+		}
 		if !head.forged {
 			l.last = cm.Data[headKey]
 		}

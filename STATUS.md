@@ -478,7 +478,7 @@ means:
   With the rules off the garbage collector is faster than that, about 0.1 s in a trial. Then the last state that the watch gives with the deletion has the owner and who wrote it, and
   `MadeByChoristerChanged` says that the object was deleted, for whose owner, or that it had none. While chorister runs, nothing is lost with either of the two:
   chorister puts the same key back from its memory, at once if there is a ChoCluster and otherwise within two minutes, with the condition `SealKeyKept` of the ChoCluster,
-  and the log goes on after its last event, with `AuditLogEndPutBack`. That also holds if somebody puts an old copy of the end of the log back. To get a new key on purpose, stop chorister, delete the Secret and start it.
+  and the log goes on after its last event, with `AuditLogEndPutBack`. That also holds if somebody puts an old copy of the end of the log back, also one with a higher number from before chorister began to number again. To get a new key on purpose, stop chorister, delete the Secret and start it.
   What stays: chorister knows the last state, the key and the end of the log only in memory. If it wasn't running when somebody deleted them, it makes a new key, refuses what the old one sealed, begins
   the log again (`AuditLogBegunAgain`), and nobody is named. If the watch was interrupted just then, the key and the log go on, and the event says that nobody knows whether there was an owner.
   If somebody puts another key in place of the deleted one, chorister starts again with that one, `SealKeyKept` is False until then, and what it approved counts as forged. Not tried on a cluster yet.

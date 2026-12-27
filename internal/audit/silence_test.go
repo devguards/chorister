@@ -342,3 +342,61 @@ func TestTheLogGoesOnWhenAnOldCopyOfItsEndIsPutBack(t *testing.T) {
 		t.Errorf("got %s", last)
 	}
 }
+
+// If chorister had begun again meanwhile, that copy has the higher number, and is the older one all the same.
+func TestTheLogGoesOnWhenACopyFromBeforeItBeganAgainIsPutBack(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "a"}, audit.Event{Action: "b"}, audit.Event{Action: "c"}, audit.Event{Action: "d"})
+	key := client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}
+	old := &corev1.ConfigMap{}
+	if err := cluster.Get(t.Context(), key, old); err != nil {
+		t.Fatal(err)
+	}
+	dropHead(t, cluster)
+	log := started(t, "auto", cluster, loki)
+	mustLog(t, log, audit.Event{Action: "e"})
+	stored := func() string { // in the order in which they came, as some have the same number
+		var all []string
+		loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+			for _, line := range stored {
+				var e audit.Event
+				if json.Unmarshal([]byte(line.Text), &e) == nil && e.Action != "" {
+					all = append(all, e.Action)
+				}
+			}
+			return stored
+		})
+		return strings.Join(all, " ")
+	}
+	now := &corev1.ConfigMap{}
+	if err := cluster.Get(t.Context(), key, now); err != nil {
+		t.Fatal(err)
+	}
+	now.Data = old.Data
+	if err := cluster.Update(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	mustLog(t, log, audit.Event{Action: "f"})
+	if got := stored(); got != "a b c d e AuditLogEndPutBack f" {
+		t.Errorf("got %q", got)
+	}
+	head, err := audit.ReadHead(t.Context(), cluster)
+	if err != nil || head == nil || head.Seq != 3 {
+		t.Fatalf("got %+v, %v", head, err)
+	}
+	var last string
+	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+		last = stored[len(stored)-2].Text
+		return stored
+	})
+	if !strings.Contains(last, "ends at event 4 of the log before the one that began at") || !strings.Contains(last, "goes on after event 1,") {
+		t.Errorf("got %s", last)
+	}
+
+	// Another chorister that has added something meanwhile isn't somebody who put a copy there.
+	mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "g"})
+	mustLog(t, log, audit.Event{Action: "h"})
+	if got := stored(); got != "a b c d e AuditLogEndPutBack f g h" {
+		t.Errorf("got %q", got)
+	}
+}
