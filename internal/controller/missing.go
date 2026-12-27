@@ -53,7 +53,9 @@ const (
 	actionNamespaceGone  = "DomainNamespaceGone"
 	actionSandboxGone    = "SandboxNamespaceGone"
 
-	missingGone     = "is gone"
+	missingGone = "is gone"
+	// missingGoing is that of what a finalizer keeps, which can take as long as the last backup of a database. What runs for it runs on until then.
+	missingGoing    = "is being deleted and still there"
 	missingReplaced = "was deleted, and another one has its name"
 
 	// completeSaveInterval is how old status.completeAt gets at least before it is saved
@@ -77,6 +79,7 @@ type loss struct {
 	backup    *choristerv1alpha1.DatabaseBackup // the last one of an expired database
 	last      string                            // the UID of what came in place of volume and is what went now
 	there     client.Object                     // the volume or SGCluster if it is being deleted and a finalizer still keeps it
+	keeps     []string                          // the finalizers of the component, if it is being deleted
 	again     bool                              // That went and something else came, so the state is the same.
 }
 
@@ -181,8 +184,9 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 					slices.Sort(one.claims)
 				}
 				lost.losses[key] = *one
-			} else if at := obj.GetDeletionTimestamp(); at != nil {
-				lost.going[component.UID] = at
+			}
+			if component.UID != "" && obj != nil && component.UID == string(obj.GetUID()) && obj.GetDeletionTimestamp() != nil {
+				lost.going[component.UID] = obj.GetDeletionTimestamp()
 			}
 		}
 		if err := lost.findVolumes(ctx, c, app, domain, before[domain].Resources, after[domain].Resources, content[domain]); err != nil {
@@ -204,7 +208,7 @@ func lossOf(component choristerv1alpha1.PromotedComponent, obj client.Object) *l
 	// If its time is over, its controller waits for the event, and deletes the data then. That
 	// of a database does that differently.
 	case obj.GetDeletionTimestamp() != nil && (!one.expired || component.Kind != kindDatabase):
-		one.deleted = obj.GetDeletionTimestamp()
+		one.state, one.deleted, one.keeps = missingGoing, obj.GetDeletionTimestamp(), obj.GetFinalizers()
 	default:
 		return nil
 	}
@@ -451,6 +455,9 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 			details[name] = value
 		}
 	}
+	if len(one.keeps) > 0 {
+		details["went"] = redact.Sprintf("It is still there because of the finalizer %s", redact.Join(one.keeps, ", "))
+	}
 	if len(one.claims) > 0 {
 		details["claimsDeleted"] = redact.Join(one.claims, ", ")
 	}
@@ -477,7 +484,7 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		lastbackup.Note(details, app, lastbackup.Database{Name: name, UID: uid, Backup: one.backup, Saved: one.backup != nil && !lastbackup.Allowed(app, name, uid)})
 	}
 	actor := auditActorUnknown
-	if one.state == missingGone || one.state == missingReplaced || one.state == volumeDeleted {
+	if one.state == missingGone || one.state == missingGoing || one.state == missingReplaced || one.state == volumeDeleted {
 		if app.Status.Missing[key] != "" {
 			after = nil // It was missing already then.
 		}
@@ -732,7 +739,7 @@ func lostNamespace(name, known string, ns *corev1.Namespace, after *metav1.Time)
 		created := ns.CreationTimestamp
 		one.state, one.replaced = missingReplaced, &created
 	case !ns.DeletionTimestamp.IsZero():
-		one.deleted = ns.DeletionTimestamp
+		one.state, one.deleted = missingGoing, ns.DeletionTimestamp
 	default:
 		return nil
 	}

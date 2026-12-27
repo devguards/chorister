@@ -674,6 +674,24 @@ func TestFindingsFromEvents(t *testing.T) {
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 02:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"},
 			ended: []string{"At 2026-01-01 01:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
 				"Somebody asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
+		"what somebody deletes and a finalizer keeps": {events: []audit.Event{
+			{Action: "PromotedComponentMissing", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"component": "ChoDatabase shop-web/main", "state": "is being deleted and still there", "uid": "1", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z"}},
+			event("DomainNamespaceGone", "namespace", "shop-web", "state", "is being deleted and still there", "deletionAskedAt", "2026-01-01T00:59:00Z", "noticedAt", "2026-01-01T02:00:00Z"),
+		}, holds: []string{
+			"**Somebody deleted something in production that no promotion took away**: ChoDatabase shop-web/main in domain web. " +
+				"dana@x asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00, when it was still there. Since 2026-01-01 01:00:00 (see event 1)"},
+			ended: []string{"At 2026-01-01 02:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
+				"Somebody asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 02:00:00, when it was still there. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can (see event 2)"}},
+		"what was kept for a while and is gone now": {events: []audit.Event{
+			{Action: "PromotedComponentMissing", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"component": "ChoDatabase shop-web/main", "state": "is being deleted and still there", "uid": "1", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z"}},
+			{Action: "PromotedComponentMissing", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"component": "ChoDatabase shop-web/main", "state": "is gone", "uid": "1", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T02:00:00Z"}},
+		}, holds: []string{
+			"**Something is missing in production that no promotion took away**: ChoDatabase shop-web/main in domain web. " +
+				"dana@x asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00. Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
 		"a database that is missing, and its data isn't": {events: []audit.Event{
 			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "dataStillOn", "PersistentVolumeClaim shop-web/data"),
 			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "state", "was deleted", "dataStillOn", "PersistentVolumeClaim shop-web/data"),

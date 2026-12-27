@@ -416,7 +416,8 @@ means:
   The condition `AsPromoted` of the application compares production with what promotions left there, in both directions.
   It names components that somebody made or changed while the rules were off (audit log: `UnpromotedComponentFound`), which start
   nothing new, and those that are gone although no promotion took them away (`PromotedComponentMissing`, later
-  `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and names who deleted it and when. chorister's webhook
+  `PromotedComponentSettled`). One that somebody deleted and that a finalizer keeps, also a database that waits for its last backup, "is being deleted and still there"; when it goes, a second event
+  says "is gone". An event about a missing one has the promotion that brought it and names who deleted it and when. chorister's webhook
   notes that before the deletion (`status.deletions` of the application). If the webhook wasn't asked, the event says "unknown" and between which times it went
   (never before the promotion that brought it), and only the audit log of the Kubernetes API server says who it was. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
@@ -425,7 +426,7 @@ means:
   for the log, but for the last backup, and deletes only claims that are on record as this database's (in `status.volumes` of the application or `status.owners` of the database) and that have the
   name that Kubernetes gives those of its StatefulSet; it leaves any other one with its label and says so in its own log. Before the time is over chorister deletes none, whoever deleted the database. If
   production is in a cluster of its own, there is no such event, because nobody keeps a record of volumes there. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`,
-  and for the namespace of a sandbox `SandboxNamespaceGone`. Part 1 of the evidence has both. All of
+  and for the namespace of a sandbox `SandboxNamespaceGone`. Both come once, as soon as the deletion begins, and say so if the namespace is still there then. Part 1 of the evidence has both. All of
   this shows also if chorister wasn't running or the rules were off. What promotions put there, with the UIDs, is in
   `status.promoted` of the application, so a request can be deleted. Whoever may write there while the webhooks are off can hide a loss. If production is in a cluster of its own, `AsPromoted` is Unknown, because nobody looks there.
   The volumes of these components count too: a claim that was deleted, that is another one now, or that has no volume or another

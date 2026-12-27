@@ -54,8 +54,6 @@ Here is only what somebody would notice, the most important first. Finished line
       does Kubernetes then refuse what it says? With something in the archive too.
 - [ ] **A foreign owner on a StatefulSet, Service or ConfigMap of a queue or a cache stays while its disk is refused**, and on the volumes that a cache without persistence or a queue that became
       `streaming` left behind (by reading). Whoever wrote it can have Kubernetes delete them.
-- [ ] **A component that somebody deleted and that a finalizer of others keeps is called gone** (by reading). `PromotedComponentMissing` says "is gone" with
-      `deletionAskedAt` as soon as the deletion begins, and its pods run until the finalizer goes. The same for a database that waits for its last backup, and for a namespace. For rights and network policies this is right already.
 - [ ] **A second person who writes the same as the first one** is in no event, if the first change is on record and not put right yet (by reading). The log has the first name only.
 - [ ] **The evidence says that rules were away for longer than they were** (seen on a cluster): "9 minutes 48 seconds in all" for about 2.5 minutes. After several times within ten minutes chorister holds
       back the next events, and the evidence counts from the first to the last with what was in between.

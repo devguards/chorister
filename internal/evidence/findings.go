@@ -1023,10 +1023,13 @@ func (e *episode) losses() (all []*episode) {
 	return all
 }
 
-// isSameLoss says whether two events are about the same loss: of the object with that UID, and it was gone each time, or lacked the same.
+// beingDeleted is the state of what a finalizer still kept when chorister noticed that somebody deletes it.
+const beingDeleted = "is being deleted and still there"
+
+// isSameLoss says whether two events are about the same loss: of the object with that UID, and it was gone or going each time, or lacked the same.
 func isSameLoss(earlier, later *audit.Record) bool {
 	what := func(r *audit.Record) string {
-		if state := r.Details["state"]; state != "is gone" && !strings.HasPrefix(state, "was deleted") {
+		if state := r.Details["state"]; state != "is gone" && state != beingDeleted && !strings.HasPrefix(state, "was deleted") {
 			return state
 		}
 		return ""
@@ -1421,7 +1424,11 @@ func (s *summary) findForeign(f *findings) {
 				addUnedited(f, e, where)
 			case ofMissing:
 				e := e.losses()[0] // They are all about the component on record.
-				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.who(), e.detail)+stillOn(e.detail))
+				title := "Something is missing in production that no promotion took away"
+				if e.detail("state") == beingDeleted {
+					title = "Somebody deleted something in production that no promotion took away"
+				}
+				found := e.finding(notPromoted, title, name+where+lost(e.who(), e.detail)+stillOn(e.detail))
 				found.about, found.advice = []string{name}, whoDidIt
 				if e.who() != "" {
 					found.advice = ""
@@ -1564,6 +1571,9 @@ func lost(who string, detail func(string) string) string {
 		text += ". " + cmp.Or(who, "Somebody") + " asked to delete it at " + asked
 		if noticed := timeIn(detail("noticedAt")); noticed != "" {
 			text += ", and chorister noticed at " + noticed
+			if detail("state") == beingDeleted {
+				text += ", when it was still there"
+			}
 		}
 		return text
 	}

@@ -296,6 +296,66 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(who()).To(Equal([]string{"PromotedComponentMissing by unknown, also "}))
 	})
 
+	DescribeTable("isn't called gone while a finalizer keeps what somebody deletes", func(kind, name, finalizer string) {
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		promotion := promote()
+		obj := client.Object(&choristerv1alpha1.ChoQueue{})
+		if kind == kindDatabase {
+			obj = &choristerv1alpha1.ChoDatabase{}
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: name}, obj)).To(Succeed())
+		obj.SetFinalizers([]string{finalizer}) // No other controller runs here that would add or take one off.
+		Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, obj, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+		})
+		reconcileApp()
+		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: obj.GetUID(), Object: "x", User: "dana@example.com", At: metav1.Now()})
+		edits.SealProduction(app, &app.Status.Deletions[0])
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		log.Events = nil
+		event := func(state string) map[string]string {
+			GinkgoHelper()
+			Expect(log.GetEvents()).To(HaveLen(1))
+			e := log.GetEvents()[0]
+			log.Events = nil
+			Expect(e.Action + " by " + e.Actor).To(Equal("PromotedComponentMissing by dana@example.com"))
+			Expect(e.Details).To(And(HaveKeyWithValue("state", state), HaveKeyWithValue("uid", string(obj.GetUID())), HaveKeyWithValue("promotion", promotion),
+				HaveKey(askedDetail), HaveKey(noticedDetail), Not(HaveKey("goneBefore")), Not(HaveKey("goneAfter"))))
+			return e.Details
+		}
+
+		Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+		reconcileApp()
+		what := kind + " " + production + "/" + name
+		going := event("is being deleted and still there")
+		Expect(going).To(HaveKeyWithValue("went", "It is still there because of the finalizer "+finalizer))
+		Expect(condition().Message).To(HaveSuffix(what + " is being deleted and still there (from promotion " + promotion + ")"))
+		settled()
+		Expect(log.GetEvents()).To(BeEmpty())
+
+		By("letting hours go by, until it goes")
+		last := app.Status.Promoted["api"]
+		for i := range last.Resources {
+			if at := last.Resources[i].DeletedAt; at != nil {
+				last.Resources[i].DeletedAt = &metav1.Time{Time: at.Add(-3 * time.Hour)}
+			}
+		}
+		app.Status.Deletions[0].At = metav1.NewTime(app.Status.Deletions[0].At.Add(-3 * time.Hour))
+		edits.SealProduction(app, &app.Status.Deletions[0])
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		letGo(obj)
+		reconcileApp()
+		Expect(event("is gone")).NotTo(HaveKey("went"))
+		Expect(condition().Message).To(ContainSubstring(what + " is gone (from promotion " + promotion + ")"))
+		settled()
+		Expect(log.GetEvents()).To(BeEmpty())
+	},
+		Entry("of others", "ChoQueue", "jobs", "example.com/backup"),
+		Entry("of chorister, as a database waits for its last backup", kindDatabase, "main", dbFinalizerName),
+	)
+
 	It("names whoever deletes an archived database, however long its last backup takes", func() {
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
 			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
@@ -2457,7 +2517,7 @@ var _ = Describe("What promotions put into production", func() {
 		for range 2 {
 			_, _ = apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		}
-		Expect(said()).To(Equal([]string{"DomainNamespaceGone " + production + ": is gone",
+		Expect(said()).To(Equal([]string{"DomainNamespaceGone " + production + ": is being deleted and still there",
 			"PromotedComponentMissing ChoQueue " + production + "/jobs: is gone",
 			"PromotedComponentMissing ChoQueue " + production + "/mail: is gone"}))
 	})
@@ -2523,11 +2583,11 @@ var _ = Describe("The namespace of a sandbox", func() {
 		}, missingReplaced),
 		Entry("it is being deleted", "gone-b", func(_ *choristerv1alpha1.ChoSandbox, ns *corev1.Namespace) {
 			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
-		}, missingGone),
+		}, "is being deleted and still there"),
 		Entry("it is being deleted, and then the sandbox too", "gone-c", func(sandbox *choristerv1alpha1.ChoSandbox, ns *corev1.Namespace) {
 			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
-		}, missingGone),
+		}, "is being deleted and still there"),
 		Entry("chorister deletes it with the sandbox", "gone-d", func(sandbox *choristerv1alpha1.ChoSandbox, _ *corev1.Namespace) {
 			Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
 		}, ""))
