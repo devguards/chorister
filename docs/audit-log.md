@@ -155,6 +155,10 @@ chorister puts right what others change of the Deployments, Services, ConfigMaps
 
 While Loki isn't the one that chorister wrote, nothing is sent there. What has to be in the log waits, as if Loki was down. If something changes Loki again each time that chorister writes it, such as a mutating webhook, events go on, and the condition stays until somebody takes it away.
 
+A running pod can get another image or one more container while its Deployment stays as it is. So chorister compares each pod of the stack with its Deployment. One that differs is in the log as `Pod` with its name. chorister writes nothing to such a Loki and ends its pod, so that Kubernetes starts another one. The log is on a volume and stays. A pod of Grafana, Mimir or Alloy is only named: delete it yourself.
+
+If a webhook changes each pod on its way in, for example to add a container or to take images from a mirror, chorister sees that by asking the API server what would become of a new pod (a dry run, no pod is made). The log then has `MonitoringPartAltered` once, about `Pods` with the name of the part, events go on, and the condition stays. If the webhook doesn't support a dry run, chorister ends Loki's pod once, and goes on if the next one is the same.
+
 ## The login of Grafana
 
 Grafana asks for a login, and nobody can sign up. chorister makes the password of its administrator and keeps it in the Secret `grafana-login` of the monitoring namespace. Nobody gets rights to that Secret from chorister, so only those can read it who may read Secrets there, such as cluster administrators:

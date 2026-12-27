@@ -1191,7 +1191,10 @@ means:
   The same goes for the two labels of its namespace, which the admission rules and the ways to the metrics go by, and for any other label `chorister.dev/...`
   that somebody puts there: `MadeByChoristerChanged`. A Pod Security level there is the administrator's.
   A restart, another version or another setting accuses nobody. If something changes it again each time, such as a mutating webhook, events go on, and the condition stays. Tested with an API server, not on a cluster.
-  **Not noticed:** what somebody does inside a pod, another password in `grafana-login` (Grafana starts again with it), a changed `kube-bench`, and what happens while the stack is switched off.
+  A running pod of them with another image, one more container (also with `kubectl debug`) or anything else that its Deployment doesn't say is named the same way, as `Pod`. The log
+  isn't written to such a Loki, and chorister ends it; the others it only names. What a webhook makes of each pod is named once, as `Pods`, and events go on: chorister asks the
+  API server for a pod without making one (dry run), and has the right to make pods for that. Tested with an API server only.
+  **Not noticed:** what somebody does inside a pod, a pod that somebody changed and changed back between two looks, another password in `grafana-login` (Grafana starts again with it), a changed `kube-bench`, and what happens while the stack is switched off.
   Tested with envtest only.
 - **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it). Whoever deletes the
   Secret gets a new one within seconds, and the log has `GrafanaLoginDeleted`, without a name (envtest).

@@ -971,6 +971,12 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 		state = ". It is being deleted, so Kubernetes rolls out no new version of it. Take its finalizer away, and chorister makes it anew"
 	case one.Kind == kindSecret && one.PutBack && slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool { return strings.HasPrefix(v.Is, itCounts) }):
 		state = ", put right except for the password: the one that somebody wrote opens the database from now on. If that isn't meant to be, ask for a new one"
+	case one.Kind == kindEachPod:
+		state = ". Each new pod becomes that on its way in, so chorister goes on with it"
+	case one.Kind == kindPods && strings.HasPrefix(one.Name, "loki-"):
+		state = ". chorister writes nothing to it and ends it, and Kubernetes starts another one"
+	case one.Kind == kindPods:
+		state = ". Delete it, and Kubernetes starts another one"
 	case one.Kept && one.PutBack:
 		state = ", and it is what counts for chorister again"
 	case one.Kept:
@@ -1003,11 +1009,14 @@ func writtenByOthers(object client.Object) *metav1.Time {
 	return nil
 }
 
+// ofStatus is the subresource of who wrote only how something is.
+const ofStatus = "status"
+
 func lastOfOthers(object client.Object) *metav1.ManagedFieldsEntry {
 	var last metav1.ManagedFieldsEntry
 	us := filepath.Base(os.Args[0]) // as client-go does it
 	for _, entry := range object.GetManagedFields() {
-		if entry.Subresource == "status" || entry.Time == nil {
+		if entry.Subresource == ofStatus || entry.Time == nil {
 			continue
 		}
 		if last.Time == nil || last.Time.Before(entry.Time) || last.Time.Equal(entry.Time) && last.Manager == us {

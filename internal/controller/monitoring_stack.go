@@ -30,7 +30,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -88,30 +87,31 @@ func (m *maker) keepOthers() {
 // checkStack puts on record what status.altered of the ChoCluster says and what is over. The events are
 // saved for the next deliverAudit.
 func (r *ChoClusterReconciler) checkStack(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	known, now := map[string]string{}, map[string]string{}
-	var facts []string
-	for _, fact := range auditedFacts(cluster.Status.Audited) {
-		if rest, ok := strings.CutPrefix(fact, compiler.StackFact); ok {
-			key, state, _ := strings.Cut(rest, " ")
-			known[key] = state
-		} else {
-			facts = append(facts, fact)
-		}
-	}
+	now := map[string]string{}
+	known, facts := stackKnown(cluster)
 	namespace := ""
 	if cluster.Status.Monitoring != nil {
 		namespace = cluster.Status.Monitoring.Namespace
 	}
-	var events []audit.Event
-	room := min(max(roomForFound(cluster)/max(len(cluster.Status.Altered), 1), leastFound), maxFound)
+	altered, end, err := r.alteredPods(ctx, cluster, known)
+	if err != nil {
+		return err
+	}
 	for _, one := range cluster.Status.Altered {
-		object := alteredObject(one, namespace, "in status.altered of the ChoCluster and in the audit log")
-		key := one.Kind + "/" + namespace + "/" + one.Name
-		now[key], _, _ = unstructured.NestedString(object.Object, programsField)
+		state, _, _ := unstructured.NestedString(alteredObject(one, namespace, "").Object, programsField)
+		altered[one.Kind+"/"+namespace+"/"+one.Name] = alteredPart{one, state}
+	}
+	var events []audit.Event
+	room := min(max(roomForFound(cluster)/max(len(altered), 1), leastFound), maxFound)
+	for _, key := range slices.Sorted(maps.Keys(altered)) {
+		one := altered[key].one
+		now[key] = altered[key].state
 		facts = append(facts, compiler.StackFact+key+" "+now[key])
-		if known[key] == now[key] {
+		was, _, _ := strings.Cut(known[key], "@")
+		if is, _, _ := strings.Cut(now[key], "@"); was == is {
 			continue
 		}
+		object := alteredObject(one, namespace, "in status.altered of the ChoCluster and in the audit log")
 		details := map[string]string{monitoringParts.detail: ruleName(key), "found": cutTo(foundSpec(object), room), actorUnknownDetail: actorNotSeenReason}
 		if one.From != nil {
 			details["from"] = one.From.UTC().Format(time.RFC3339)
@@ -129,10 +129,12 @@ func (r *ChoClusterReconciler) checkStack(ctx context.Context, cluster *choriste
 	next := *cluster.Status.Audited.DeepCopy()
 	next.Facts = facts
 	events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, events)
-	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
-		return nil
+	if len(events) > 0 || !slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
+		if err := saveChange(ctx, r.Client, cluster, next, events...); err != nil {
+			return err
+		}
 	}
-	return saveChange(ctx, r.Client, cluster, next, events...)
+	return r.endPods(ctx, cluster, end) // Only now: afterwards nothing shows what was changed.
 }
 
 // lokiAlteredAt is lokiAltered for the Loki at this address, if one of chorister is there.
@@ -151,29 +153,32 @@ func lokiAlteredAt(ctx context.Context, c client.Reader, lokiURL string) error {
 
 // LokiPod returns what says which pod is the Loki at an address, for the audit log, or "" if no ChoCluster runs one there. Its
 // name isn't good enough: an EndpointSlice that somebody adds for Service loki has a part of the events go elsewhere,
-// and so can others who decide where a name leads. The pod has to come from the Deployment of chorister. c must not read from a cache.
+// and so can others who decide where a name leads. The pod has to come from the Deployment of chorister, and to be what that
+// says, or what each pod becomes on its way in, see monitoring_pods.go. c must not read from a cache.
 func LokiPod(c client.Reader) func(ctx context.Context, lokiURL string) (string, error) {
-	var known types.UID                                                // The one that was right the last time. A pod can't change to whom it belongs in the end.
+	var known string                                                   // The one that was right the last time, as it was then.
 	return func(ctx context.Context, lokiURL string) (string, error) { // The audit log calls it once at a time.
 		clusters := &choristerv1alpha1.ChoClusterList{}
 		if err := c.List(ctx, clusters); err != nil {
 			return "", fmt.Errorf("look for the pod of Loki: %w", err)
 		}
-		i := slices.IndexFunc(clusters.Items, func(cluster choristerv1alpha1.ChoCluster) bool { return audit.ClusterLokiURL(&cluster) == lokiURL })
-		if i < 0 {
+		at := slices.IndexFunc(clusters.Items, func(cluster choristerv1alpha1.ChoCluster) bool { return audit.ClusterLokiURL(&cluster) == lokiURL })
+		if at < 0 {
 			return "", nil
 		}
-		namespace, ofLoki := client.InNamespace(audit.MonitoringNamespace(&clusters.Items[i])), client.MatchingLabels{"app": "loki"}
+		namespace, ofLoki := client.InNamespace(audit.MonitoringNamespace(&clusters.Items[at])), client.MatchingLabels{"app": "loki"}
 		pods, sets, deployment := &corev1.PodList{}, &appsv1.ReplicaSetList{}, &appsv1.Deployment{}
 		if err := c.List(ctx, pods, namespace, ofLoki); err != nil {
 			return "", fmt.Errorf("look for the pod of Loki: %w", err)
 		}
-		for _, pod := range pods.Items {
+		why := redact.Errorf("no pod of the Loki in %s is ready", string(namespace))
+		for i := range pods.Items {
+			pod := &pods.Items[i]
 			if !pod.DeletionTimestamp.IsZero() || pod.Status.PodIP == "" ||
 				!slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
 				continue
 			}
-			if pod.UID != known {
+			if now := string(pod.UID) + "/" + pod.ResourceVersion; now != known {
 				if deployment.UID == "" {
 					if err := c.Get(ctx, client.ObjectKey{Namespace: string(namespace), Name: "loki"}, deployment); err != nil {
 						return "", fmt.Errorf("look for the pod of Loki: %w", err)
@@ -183,15 +188,24 @@ func LokiPod(c client.Reader) func(ctx context.Context, lokiURL string) (string,
 					}
 				}
 				if !slices.ContainsFunc(sets.Items, func(set appsv1.ReplicaSet) bool {
-					return metav1.IsControlledBy(&pod, &set) && metav1.IsControlledBy(&set, deployment)
+					return metav1.IsControlledBy(pod, &set) && metav1.IsControlledBy(&set, deployment)
 				}) {
 					continue
 				}
-				known = pod.UID
+				differ, err := addedToPod(pod, "ReplicaSet", &deployment.Spec.Template.Spec)
+				if err != nil {
+					return "", fmt.Errorf("compare the pod of Loki with its Deployment: %w", err)
+				}
+				if len(differ) > 0 && !isAccepted(&clusters.Items[at], &stackPod{pod: pod, part: "loki", fields: differ}) {
+					why = redact.Errorf("pod %s in %s isn't the Loki that chorister made. These differ: %s. What has to be in the audit log waits until the right one runs",
+						pod.Name, string(namespace), redact.Join(shorten(namesOf(differ), "in the audit log"), ", "))
+					continue
+				}
+				known = now
 			}
 			return net.JoinHostPort(pod.Status.PodIP, "3100"), nil // as in ClusterLokiURL
 		}
-		return "", redact.Errorf("no pod of the Loki in %s is ready", string(namespace))
+		return "", why
 	}
 }
 

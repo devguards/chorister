@@ -116,6 +116,8 @@ type ChoClusterReconciler struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
+// chorister makes no pod by itself. It asks what would become of one, see monitoring_pods.go.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update
@@ -562,6 +564,12 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		m.keepOthers()
 	}
 	m.finish(cluster, &cluster.Status.Conditions, ctrl.Result{}) // Reconcile looks again after a minute.
+	known, _ := stackKnown(cluster)
+	pods, _, err := r.alteredPods(ctx, cluster, known) // checkStack ends them.
+	if err != nil {
+		return err
+	}
+	addPodsToCondition(cluster, pods)
 
 	// Seen to run in the version that was applied, not merely applied.
 	cluster.Status.ObservabilityReady = len(problems) == 0
@@ -861,6 +869,8 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(metricsChanged)).
 		// Those on the network of their node are put on record.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(nodePodChanges)).
+		// Kubernetes leaves it at that if somebody changes one that runs.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackPodChanges)).
 		// The admission rules go by its labels.
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, ns client.Object) []reconcile.Request {
 			return r.clustersOfGuest(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns.GetName()}})
