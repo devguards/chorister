@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -108,6 +110,20 @@ var _ = Describe("The login of a database", func() {
 		Expect(found[0].Values).To(ContainElement(HaveField("Is", ContainSubstring("without a name"))))
 		values := len(found[0].Values)
 		Expect(look("", false, false)[0].Values).To(HaveLen(values), "and only once")
+	})
+
+	It("has everybody on record who wrote there, and each of them once", func() {
+		names := []string{"eve", "eve2", "x; eve"}
+		for i, name := range names {
+			secret.Data[fmt.Sprintf("extra%d", len(names)-i)] = []byte("x")
+			Expect(k8sClient.Update(ctx, secret, client.FieldOwner(name))).To(Succeed())
+			Expect(look("", false, false)).To(HaveLen(1))
+		}
+		found := look("", false, false)[0]
+		Expect(strings.Count(found.By, "who calls itself")).To(Equal(len(names)), found.By)
+		for _, name := range names {
+			Expect(found.By).To(ContainSubstring(fmt.Sprintf("who calls itself %q, at ", name)))
+		}
 	})
 
 	It("is on record too if whoever writes there takes the name of chorister's program", func() {

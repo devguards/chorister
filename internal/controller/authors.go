@@ -17,9 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,8 +86,10 @@ func doubtful(object client.Object, at, since *metav1.Time) string {
 	default:
 		return ""
 	}
-	return " (" + why + ", so neither the name nor the time can be relied on)"
+	return " (" + why + notRelied
 }
+
+const notRelied = ", so neither the name nor the time can be relied on)"
 
 // authorship is who wrote the fields that differ, the last one at the end. left are those that nobody else is noted for.
 type authorship struct {
@@ -491,14 +495,92 @@ type doubt struct {
 	since *metav1.Time
 }
 
-// joinBy puts who is known already before who was found now. Each look finds the last one again.
+// joinBy puts who is known already before who was found now. Each look finds the last ones again, in another order and with other fields: whoever
+// wrote after them took some over. So it goes name by name, and one is named again only for another time or for fields that aren't there yet.
 func joinBy(last, by string) string {
-	between := func(text string) string { return redact.Join([]string{"", text, ""}, "; ") }
-	if last == "" {
-		return by
+	if last == "" || cutOff.MatchString(last) { // What is cut off has no room for more, and says so.
+		return cmp.Or(last, by)
 	}
-	if strings.Contains(between(last), between(by)) {
-		return last
+	all := splitOutside(last, "; ")
+	known := make([]namedBy, 0, len(all))
+	writers := 0
+	for _, text := range all {
+		one := readNamed(text)
+		known, writers = append(known, one), writers+one.before
+		if one.isWriter {
+			writers++
+		}
 	}
-	return cutTo(redact.Join([]string{last, by}, "; "), maxBy)
+	for _, text := range splitOutside(by, "; ") {
+		one := readNamed(text)
+		if one.before > 0 && one.before <= writers || slices.ContainsFunc(known, one.isIn) {
+			continue
+		}
+		all = append(all, text)
+	}
+	return cutTo(redact.Join(all, "; "), maxBy)
+}
+
+var (
+	cutOff  = regexp.MustCompile(`\.\.\. \(cut off, \d+ bytes more\)$`)
+	unnamed = regexp.MustCompile(`^(\d+) who wrote before these$`)
+)
+
+// namedBy is one of those that a finding says wrote something, see authorship.text.
+type namedBy struct {
+	text string
+	// isWriter says that it names one with a time. who is that without the rest.
+	isWriter bool
+	who      string
+	fields   []string
+	// after is what comes behind that.
+	after string
+	// before is how many it stands for that aren't named.
+	before int
+}
+
+func readNamed(text string) namedBy {
+	one := namedBy{text: text}
+	if found := unnamed.FindStringSubmatch(text); found != nil {
+		one.before, _ = strconv.Atoi(found[1])
+		return one
+	}
+	who, after, hasMore := text, "", false
+	if parts := splitOutside(text, ". "); len(parts) > 1 {
+		who, after = parts[0], text[len(parts[0]):]
+	}
+	one.who = splitOutside(who, " (")[0]
+	fields := strings.TrimPrefix(who, one.who)
+	if at := strings.Index(fields, notRelied); at >= 0 {
+		fields = fields[at+len(notRelied):]
+	}
+	if fields, hasMore = strings.CutPrefix(fields, " ("); hasMore {
+		one.fields = splitOutside(strings.TrimSuffix(fields, ")"), ", ")
+	}
+	one.after, one.isWriter = after, strings.HasPrefix(who, "who calls itself ")
+	return one
+}
+
+// isIn says whether the other one says the same or more. One without fields is for all that differed then.
+func (n namedBy) isIn(other namedBy) bool {
+	return n.text == other.text || n.isWriter && n.who == other.who && (n.after == "" || n.after == other.after) &&
+		(len(other.fields) == 0 || !slices.ContainsFunc(n.fields, func(f string) bool { return !slices.Contains(other.fields, f) }))
+}
+
+// splitOutside splits a text where it isn't in quotation marks: everybody chooses the name themselves, and it can look like the text between two.
+func splitOutside(text, between string) (parts []string) {
+	start, quoted := 0, false
+	for i := 0; i < len(text); i++ {
+		switch {
+		case quoted && text[i] == '\\':
+			i++
+		case text[i] == '"':
+			quoted = !quoted
+		case !quoted && strings.HasPrefix(text[i:], between):
+			parts = append(parts, text[start:i])
+			start = i + len(between)
+			i = start - 1
+		}
+	}
+	return append(parts, text[start:])
 }

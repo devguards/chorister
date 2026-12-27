@@ -173,6 +173,47 @@ func TestNoDoubtInWhatIsHashedOfASecret(t *testing.T) {
 	}
 }
 
+// Each look finds again who is on record already, in another order and with other fields.
+func TestWhoIsKnownAlreadyIsNamedOnce(t *testing.T) {
+	who := func(name string, second int) string {
+		return fmt.Sprintf("who calls itself %q, at 2026-01-01T00:00:%02dZ", name, second)
+	}
+	const inDoubt = " (that is still to come" + notRelied
+	for name, one := range map[string]struct{ last, by, want string }{
+		"the first":                      {"", who("a", 1), who("a", 1)},
+		"the same":                       {who("a", 1), who("a", 1), who("a", 1)},
+		"in another order":               {who("a", 1) + "; " + who("b", 2), who("b", 2) + "; " + who("c", 3) + "; " + who("a", 1), who("a", 1) + "; " + who("b", 2) + "; " + who("c", 3)},
+		"another time":                   {who("a", 1), who("a", 2), who("a", 1) + "; " + who("a", 2)},
+		"part of a name":                 {who("ab", 1), who("b", 1), who("ab", 1) + "; " + who("b", 1)},
+		"fewer fields":                   {who("a", 1) + " (data[x], data[y])", who("a", 1) + " (data[y]); " + who("b", 2) + " (data[x])", who("a", 1) + " (data[x], data[y]); " + who("b", 2) + " (data[x])"},
+		"it was for all fields":          {who("a", 1), who("a", 1) + " (data[y]); " + who("b", 2) + " (data[x])", who("a", 1) + "; " + who("b", 2) + " (data[x])"},
+		"it is for all fields":           {who("a", 1) + " (data[y])", who("a", 1), who("a", 1) + " (data[y])"},
+		"another field in that second":   {who("a", 1) + " (data[x])", who("a", 1) + " (data[x], data[y])", who("a", 1) + " (data[x]); " + who("a", 1) + " (data[x], data[y])"},
+		"a time that has come":           {who("a", 1) + inDoubt + " (data[x])", who("a", 1) + " (data[x])", who("a", 1) + inDoubt + " (data[x])"},
+		"a time to come":                 {who("a", 1) + inDoubt, who("a", 1) + inDoubt, who("a", 1) + inDoubt},
+		"more to say":                    {who("a", 1), who("a", 1) + ". Somebody had deleted it", who("a", 1) + "; " + who("a", 1) + ". Somebody had deleted it"},
+		"more to say, again":             {who("a", 1) + ". Somebody had deleted it", who("b", 2) + "; " + who("a", 1) + ". Somebody had deleted it", who("a", 1) + ". Somebody had deleted it; " + who("b", 2)},
+		"nothing more to say":            {who("a", 1) + ". Somebody had deleted it", who("a", 1), who("a", 1) + ". Somebody had deleted it"},
+		"nobody is known":                {nameless, nameless, nameless},
+		"nobody for another field":       {nameless + " (data[x])", nameless + " (data[y])", nameless + " (data[x]); " + nameless + " (data[y])"},
+		"a name that looks like two":     {who(`x"; who calls itself "a`, 1), who("a", 1), who(`x"; who calls itself "a`, 1) + "; " + who("a", 1)},
+		"a name with what is between":    {who("a; b", 1), who("a; b", 1) + "; " + who("b", 1), who("a; b", 1) + "; " + who("b", 1)},
+		"those before are named":         {who("a", 1) + "; " + who("b", 2), "1 who wrote before these; " + who("b", 2) + "; " + who("c", 3), who("a", 1) + "; " + who("b", 2) + "; " + who("c", 3)},
+		"those before are counted":       {"2 who wrote before these; " + who("a", 1), "3 who wrote before these; " + who("b", 2), "2 who wrote before these; " + who("a", 1) + "; " + who("b", 2)},
+		"those before are more":          {who("a", 1), "2 who wrote before these; " + who("b", 2), who("a", 1) + "; 2 who wrote before these; " + who("b", 2)},
+		"what is cut stays as it says":   {who("a", 1) + "; who ca... (cut off, 7 bytes more)", who("b", 2), who("a", 1) + "; who ca... (cut off, 7 bytes more)"},
+		"no more than there is room for": {strings.Repeat("x", maxBy), who("a", 1) + strings.Repeat(" ", 100), strings.Repeat("x", maxBy) + "... (cut off, 147 bytes more)"},
+	} {
+		got := joinBy(one.last, one.by)
+		if got != one.want {
+			t.Errorf("%s:\n%s\ninstead of\n%s", name, got, one.want)
+		}
+		if again := joinBy(got, one.by); again != got {
+			t.Errorf("%s: another look makes it\n%s\ninstead of\n%s", name, again, got)
+		}
+	}
+}
+
 var _ = Describe("Who changed something", func() {
 	ctx := context.Background()
 	homes := 0
