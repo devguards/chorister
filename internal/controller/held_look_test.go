@@ -377,6 +377,64 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(now).To(Equal(state), "the autoscaler changed nothing that counts")
 	})
 
+	It("names nobody who only started new pods while something else is declared at the same time, and chorister puts it right or deletes it", func() {
+		restart := func(deploy *appsv1.Deployment) {
+			GinkgoHelper()
+			as("innocent", deploy, func() {
+				deploy.Spec.Template.Annotations = map[string]string{restartedAnnotation: "2026-12-27T10:00:00Z"}
+			})
+		}
+		declares := func(name, value string) (*choristerv1alpha1.ChoCompute, *appsv1.Deployment) {
+			GinkgoHelper()
+			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: named(name), Spec: choristerv1alpha1.ChoComputeSpec{Application: application, Domain: ownDomain, Image: "good:1",
+				Env: []corev1.EnvVar{{Name: "MODE", Value: value}}}}
+			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, compute))).To(Succeed()) })
+			altered, _, _ := look(compute)
+			Expect(altered).To(BeEmpty())
+			return compute, &appsv1.Deployment{ObjectMeta: named(name)}
+		}
+		isMode := func(e corev1.EnvVar) bool { return e.Name == "MODE" }
+
+		By("somebody takes a variable away that the spec doesn't have any more either")
+		compute, deploy := declares("dropped", "fast")
+		as("culprit", deploy, func() {
+			pod := &deploy.Spec.Template.Spec.Containers[0]
+			pod.Env = slices.DeleteFunc(pod.Env, isMode)
+		})
+		restart(deploy)
+		compute.Spec.Env = nil
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		one, _ := finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("Fields", ConsistOf(generationPath)), HaveField("From", BeNil()), HaveField("By", And(HavePrefix(somebodyUnknown), Not(ContainSubstring("innocent"))))))
+
+		By("somebody writes what the spec says a moment later")
+		compute, deploy = declares("same", "fast")
+		as("anna", deploy, func() {
+			env := deploy.Spec.Template.Spec.Containers[0].Env
+			env[slices.IndexFunc(env, isMode)].Value = "slow"
+		})
+		aPast()
+		restart(deploy)
+		compute.Spec.Env[0].Value = "slow"
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		one, _ = finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("Fields", ConsistOf(ContainSubstring("env"))), HaveField("By", And(HavePrefix(`who calls itself "anna"`), Not(ContainSubstring("innocent"))))))
+
+		By("chorister deletes it, because the spec asks for another kind")
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: named("hot"), Spec: choristerv1alpha1.ChoCacheSpec{Application: application, Domain: ownDomain, Size: "small"}}
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, cache))).To(Succeed()) })
+		look(cache)
+		deploy = &appsv1.Deployment{ObjectMeta: named("hot")}
+		as("culprit", deploy, unconfined(deploy))
+		restart(deploy)
+		cache.Spec.Persistence = &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "1Gi"}
+		Expect(k8sClient.Update(ctx, cache)).To(Succeed())
+		one, _ = finds(cache, kindDeployment)
+		Expect(one).To(And(HaveField("Fields", ConsistOf(generationPath)), HaveField("By", And(HavePrefix(somebodyUnknown), Not(ContainSubstring("innocent"))))))
+	})
+
 	It("says it again when somebody changes the same object once more, also by taking something away", func() {
 		compute, deploy := heldCompute("pair", func(s *choristerv1alpha1.ChoComputeSpec) { s.Env = []corev1.EnvVar{{Name: "MODE", Value: "fast"}} })
 		mode := func(value string) func() {

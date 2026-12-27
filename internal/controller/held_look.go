@@ -403,24 +403,42 @@ func (m *maker) compareRecord(there client.Object, record *choristerv1alpha1.Wri
 		found.foreign = len(found.fields) > 0
 		return found, nil
 	}
-	all, err := everyField(there)
+	written, err := writtenByOthers(there, record)
 	if err != nil {
 		return found, err
 	}
-	var written []changedField
-	for _, one := range authorsOf(there, all).named {
-		written = append(written, one.fields...)
-	}
-	if strings.HasSuffix(record.Content, ".") { // An autoscaler decides how many run.
-		written = slices.DeleteFunc(written, func(f changedField) bool { return f.path == "spec.replicas" })
-	}
-	found.named = len(written) > 0 // Whoever only started new pods, or decides how many run, isn't named for what somebody else took away.
+	found.named = len(written) > 0
 	found.fields = inOrder(append(found.fields, written...))
 	found.content, found.foreign, found.unnamed = true, true, true
 	if record.Writing && record.Next == "" && there.GetAnnotations()[writtenAnnotation] == record.Declared {
 		found.by = oursOrNot
 	}
 	return found, nil
+}
+
+// writtenByOthers returns which fields somebody else is noted for, for an object of which chorister only knows that it isn't as it was. Whoever only
+// started new pods, or decides how many run, isn't named for what somebody else took away, which the API server notes for nobody.
+func writtenByOthers(there client.Object, record *choristerv1alpha1.WrittenObject) (written []changedField, err error) {
+	all, err := everyField(there)
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range authorsOf(there, all).named {
+		written = append(written, one.fields...)
+	}
+	if strings.HasSuffix(record.Content, ".") { // An autoscaler decides how many run.
+		written = slices.DeleteFunc(written, func(f changedField) bool { return f.path == "spec.replicas" })
+	}
+	return written, nil
+}
+
+// changedSomehow is writtenByOthers, or if there is nobody, that it is another version than chorister left.
+func changedSomehow(there client.Object, record *choristerv1alpha1.WrittenObject) ([]changedField, error) {
+	written, err := writtenByOthers(there, record)
+	if len(written) == 0 {
+		written = []changedField{{path: versionFieldOf(there), was: record.Version, is: versionOf(there)}}
+	}
+	return written, err
 }
 
 func isWithoutNote(kind string) bool { return kind == kindClaim }

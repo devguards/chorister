@@ -462,7 +462,8 @@ means:
   keeps: Kubernetes rolls out no new version of such a Deployment (seen on a cluster) and runs no Job in its place. `AsWritten` and `Ready` begin with that, and what somebody
   changes in it is put right like in any other, unless chorister changes nothing of the component now, see `NotPromoted` above. The component has `AsWritten=False` and
   `status.altered` with the names of all fields, what they said and say, since when, and who wrote these fields as far as Kubernetes knows (not who only put
-  a label on it later; if they were several, who wrote which; for what somebody took away, such as the owner or a label, Kubernetes keeps nobody, and `by` says that. It names a webhook, "something that changes what chorister writes on its way", only
+  a label on it later; if they were several, who wrote which; for what somebody took away, such as the owner or a label, Kubernetes keeps nobody, and `by` says that. If that is all that is known, the field is `metadata.generation`, and nobody who
+  only started new pods is named for it, also if something else was declared at the same time. It names a webhook, "something that changes what chorister writes on its way", only
   if the API server answered with that when chorister wrote); in
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. An entry stays until that event is
   saved, also if it is right again for longer than a minute. If somebody changes the same object once more before that, `earlier` in the entry has the changes before, up to four and each in short, with a line

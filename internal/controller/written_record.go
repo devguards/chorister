@@ -418,11 +418,13 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 			found.fields = append(slices.DeleteFunc(found.fields, known), labels...)
 		}
 	}
-	if found.deleted || len(found.fields) == 0 {
+	if found.deleted {
 		found.fields = append(found.fields, changedField{path: uidPath, was: record.UID, is: string(there.GetUID())})
-		if !found.deleted {
-			found.fields = []changedField{{path: generationPath, was: record.Version, is: versionOf(there)}}
+	} else if len(found.fields) == 0 { // It says what is declared since.
+		if found.fields, err = changedSomehow(there, record); err != nil {
+			return found, err
 		}
+		found.unnamed = true
 	}
 	found.fields = inOrder(found.fields)
 	return found, nil
@@ -651,11 +653,15 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 					}
 					m.found[len(m.found)-1].PutBack = true
 				} else if !ours {
-					found := difference{fields: []changedField{{path: generationPath, was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
+					found := difference{meanwhile: true, deleted: record.UID != string(now.GetUID())}
 					if found.deleted {
 						found.fields = []changedField{{path: uidPath, was: record.UID, is: string(now.GetUID())}}
 					} else {
-						found.fields = append(found.fields, labels...)
+						if found.fields, err = changedSomehow(now, record); err != nil {
+							return err
+						}
+						found.unnamed = true
+						found.fields = inOrder(append(found.fields, labels...))
 						if record.Writing && record.Next == "" {
 							found.by = oursOrNot
 						}

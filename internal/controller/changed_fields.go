@@ -62,7 +62,7 @@ type changedField struct {
 	was, is any
 	// wasUnknown says that chorister doesn't know what it was.
 	wasUnknown bool
-	// onlyIfNoted says that whoever made the object, or wrote it last, isn't named for this field: only somebody who is noted for it.
+	// onlyIfNoted says that whoever made the object isn't named for this field: only somebody who is noted for it.
 	onlyIfNoted bool
 }
 

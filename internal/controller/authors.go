@@ -152,12 +152,6 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 		}
 		if len(wrote) == 0 && !field.onlyIfNoted && isAnother { // Whoever made it chose also what it lacks.
 			wrote = makerOf(object, ours, others)
-		} else if !field.onlyIfNoted && field.path == generationPath { // It says the same as before, so it isn't known which field it was.
-			for _, note := range others {
-				if note.hasContent() || note.fields["f:status"] != nil { // Without a subresource, a status counts here as well.
-					wrote = []noteOfFields{note}
-				}
-			}
 		}
 		for _, note := range wrote {
 			add(note, field)
