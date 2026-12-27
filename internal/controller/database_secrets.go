@@ -107,8 +107,9 @@ func remembered(secret *corev1.Secret, name string) (same, known bool) {
 	return known && entries.(map[string][sha256.Size]byte)[name] == sha256.Sum256(secret.Data[name]), known
 }
 
-// aboutToWrite saves that chorister writes a Secret or makes one.
-func (r *ChoDatabaseReconciler) aboutToWrite(ctx context.Context, db *choristerv1alpha1.ChoDatabase, declared, there *corev1.Secret) error {
+// aboutToWrite saves that chorister writes a Secret or makes one, which is as next then.
+func (r *ChoDatabaseReconciler) aboutToWrite(ctx context.Context, db *choristerv1alpha1.ChoDatabase, declared, there, next *corev1.Secret) error {
+	keepNotes(db, secretName(db, declared), trueNotes(keptNotes(db, there), there), notesOn(next))
 	rememberedSecrets.Delete(secretID(there)) // Without an answer nobody knows whether it was written.
 	setStackGres(db, secretKey(db, declared), string(there.UID)+"."+namesInSecret(declared)+"."+isWriting)
 	return r.saveSecrets(ctx, db)
@@ -124,8 +125,8 @@ func isSameSecret(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) bool
 	return known && uid == string(secret.UID)
 }
 
-// foreignInSecret returns what somebody else did to a Secret, by who wrote what is there, and by noted if it isn't.
-func foreignInSecret(declared, there *corev1.Secret, noted string) (fields []changedField) {
+// foreignInSecret returns what somebody else did to a Secret, by who wrote what is there, and by noted and kept if it isn't.
+func foreignInSecret(declared, there *corev1.Secret, noted string, kept []choristerv1alpha1.PasswordNotes) (fields []changedField) {
 	uid, rest, known := strings.Cut(noted, ".")
 	names, at, _ := strings.Cut(rest, ".")
 	isIts, writes := known && uid == string(there.UID), at == isWriting
@@ -178,14 +179,15 @@ func foreignInSecret(declared, there *corev1.Secret, noted string) (fields []cha
 		declared, there map[string]string
 	}{{"labels", declared.Labels, there.Labels}, {"annotations", declared.Annotations, there.Annotations}} {
 		for _, name := range slices.Sorted(maps.Keys(of.declared)) {
-			if name == passwordChangedAnnotation || name == passwordAskedByAnnotation { // See below.
+			if isPasswordNote(name) { // See below.
 				continue
 			}
 			add("metadata/"+of.part, "metadata."+of.part, name, of.declared[name], valueOf(of.there, name))
 		}
 	}
-	for _, name := range []string{passwordChangedAnnotation, passwordWorksAnnotation, passwordAskedByAnnotation} { // Of these, chorister says no more than that they were changed.
-		if _, is := there.Annotations[name]; is {
+	fields = append(fields, foreignNotes(kept, there)...)
+	for _, name := range passwordNotes {
+		if _, is := there.Annotations[name]; is && kept == nil {
 			add("metadata/annotations", "metadata.annotations", name, "", "")
 		}
 	}
@@ -204,8 +206,8 @@ func alteredSecret(db *choristerv1alpha1.ChoDatabase, there *corev1.Secret, fiel
 	var by []string
 	for _, field := range fields {
 		who := ""
-		if name, isEntry := secretEntry(field.path); isEntry {
-			who = strangerOf(there, "data", name)
+		if part, name, ok := partOf(field.path); ok {
+			who = strangerOf(there, part, name)
 		} else if part, name, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(field.path, "metadata."), "]"), "["); ok {
 			who = strangerOf(there, "metadata/"+part, name)
 		}
@@ -267,7 +269,8 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 				return nil, err
 			}
 		}
-		if err := r.aboutToWrite(ctx, db, declared, there); err != nil {
+		delete(db.Status.PasswordNotes, name)
+		if err := r.aboutToWrite(ctx, db, declared, there, declared); err != nil {
 			return nil, err
 		}
 		made := declared.DeepCopy()
@@ -280,7 +283,8 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 		return made, r.settleSecret(ctx, db, declared, made)
 	}
 
-	fields := foreignInSecret(declared, there, db.Status.StackGres[key])
+	kept := keptNotes(db, there)
+	fields := foreignInSecret(declared, there, db.Status.StackGres[key], kept)
 	if inSandbox {
 		fields = slices.DeleteFunc(fields, func(f changedField) bool { return f.path == "data[password]" })
 	}
@@ -301,6 +305,7 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 	}
 	next := there.DeepCopy()
 	next.Data = maps.Clone(declared.Data)
+	putNotes(next, trueNotes(kept, there))
 	setMetadata(next, declared)
 	if _, asked := declared.Annotations[passwordAskedByAnnotation]; !asked && declared.Annotations[passwordChangedAnnotation] != "" {
 		delete(next.Annotations, passwordAskedByAnnotation) // Nobody asked for this one.
@@ -318,7 +323,7 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 		if err := deleteAsSeen(ctx, r.Client, there); err != nil {
 			return nil, err
 		}
-		if err := r.aboutToWrite(ctx, db, declared, &corev1.Secret{}); err != nil {
+		if err := r.aboutToWrite(ctx, db, declared, &corev1.Secret{}, next); err != nil {
 			return nil, err
 		}
 		next = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: next.Namespace, Name: next.Name, Labels: next.Labels, Annotations: next.Annotations,
@@ -327,7 +332,7 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 			return nil, err
 		}
 	} else if differs || !isAllClaimed(there) {
-		if err := r.aboutToWrite(ctx, db, declared, there); err != nil {
+		if err := r.aboutToWrite(ctx, db, declared, there, next); err != nil {
 			return nil, err
 		}
 		if differs {
@@ -350,6 +355,7 @@ func onlyTaken(fields []changedField) bool {
 // settleSecret keeps which Secret chorister has written, and looks whether something changed it on its way.
 func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, declared, written *corev1.Secret) error {
 	setStackGres(db, secretKey(db, declared), notedSecret(written, declared))
+	keepNotes(db, secretName(db, declared), notesOn(written))
 	remember(written)
 	fields, err := alteredValues(declared, written)
 	if err != nil {
@@ -371,12 +377,14 @@ func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv
 func (r *ChoDatabaseReconciler) dropSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, there *corev1.Secret) error {
 	key := secretKey(db, there)
 	noted, known := db.Status.StackGres[key]
+	kept := keptNotes(db, there)
 	delete(db.Status.StackGres, key)
+	delete(db.Status.PasswordNotes, secretName(db, there))
 	if there.ResourceVersion != "" {
 		same := there.DeepCopy()
 		same.Annotations = nil
 		maps.DeleteFunc(same.Labels, func(name, _ string) bool { return name != labelApplication && name != labelDomain })
-		fields := foreignInSecret(same, there, noted)
+		fields := foreignInSecret(same, there, noted, kept)
 		for i := range fields {
 			if _, isEntry := secretEntry(fields[i].path); isEntry { // chorister doesn't compare it with anything any more.
 				fields[i].is = ""

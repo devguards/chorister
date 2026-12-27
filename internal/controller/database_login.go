@@ -24,7 +24,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -164,9 +163,13 @@ func passwordAskerParts(secret *corev1.Secret, changed, who string) vouch.Parts 
 	return vouch.Parts{{"asked for a password", secret.Namespace, secret.Name, changed, who}}
 }
 
+func passwordAskedNote(secret *corev1.Secret, changed, who string) string {
+	return who + " " + vouch.Seal(passwordAskerParts(secret, changed, who))
+}
+
 // notePasswordAsker notes on the Secret who asked for the password that is from changed.
 func notePasswordAsker(secret *corev1.Secret, changed, who string) {
-	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordAskedByAnnotation, who+" "+vouch.Seal(passwordAskerParts(secret, changed, who)))
+	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordAskedByAnnotation, passwordAskedNote(secret, changed, who))
 }
 
 // passwordAsker returns who asked for the password in the Secret, or "" if nobody did. If chorister didn't write
@@ -182,22 +185,20 @@ func passwordAsker(secret *corev1.Secret) (who, claimed string) {
 	return auditActorUnknown, note
 }
 
-// notePassword says on the Secret when its password changed, who asked for that, and if it works already.
-func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1.Secret, changed, askedBy string, works bool) error {
-	before := secret.DeepCopy()
+// notePassword says on the Secret when its password changed, who asked for that, and if it works already. Without changed, the password
+// is the one that it was.
+func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret, changed, askedBy string, works bool) error {
+	notes := trueNotes(keptNotes(db, secret), secret)
+	changed = cmp.Or(changed, notes.Changed)
 	if askedBy != "" {
-		notePasswordAsker(secret, changed, askedBy)
-	} else if secret.Annotations[passwordChangedAnnotation] != changed {
-		delete(secret.Annotations, passwordAskedByAnnotation) // Nobody asked for this one.
+		notes.AskedBy = passwordAskedNote(secret, changed, askedBy)
+	} else if notes.Changed != changed {
+		notes.AskedBy = "" // Nobody asked for this one.
 	}
-	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordChangedAnnotation, changed)
-	if works {
-		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordWorksAnnotation, changed)
+	if notes.Changed = changed; works {
+		notes.Works = changed
 	}
-	if maps.Equal(before.Annotations, secret.Annotations) {
-		return nil
-	}
-	return r.Patch(ctx, secret, client.MergeFrom(before))
+	return r.writeNotes(ctx, db, secret, notes)
 }
 
 // recordPassword writes to the audit log that a password somebody asked for opens the database. The
@@ -217,9 +218,9 @@ func (r *ChoDatabaseReconciler) recordPassword(ctx context.Context, app *chorist
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 		return err
 	}
-	before := secret.DeepCopy()
-	delete(secret.Annotations, passwordAskedByAnnotation)
-	return r.Patch(ctx, secret, client.MergeFrom(before))
+	notes := trueNotes(keptNotes(db, secret), secret)
+	notes.AskedBy = ""
+	return r.writeNotes(ctx, db, secret, notes)
 }
 
 // passwordWaits tells whether a database that ran doesn't take its new password yet.
@@ -299,34 +300,36 @@ func (r *ChoDatabaseReconciler) endPasswordRequest(ctx context.Context, db *chor
 		return writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event)
 	}
 
-	secret := &corev1.Secret{}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: loginSecret(db)}}
 	// The note goes when the password works. In an old one from the cache it would still be there.
-	if err := liveGet(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: loginSecret(db)}, secret); client.IgnoreNotFound(err) != nil {
+	if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(secret), secret); client.IgnoreNotFound(err) != nil {
 		return false, err
 	}
-	if askedBy, claimed := passwordAsker(secret); askedBy != "" {
-		if err := end(name, askedBy, claimed, "chorister saw that the new password opens it", secret.Annotations[passwordChangedAnnotation]); err != nil {
+	notes := trueNotes(keptNotes(db, secret), secret)
+	says := secret.DeepCopy()
+	putNotes(says, notes)
+	if askedBy, claimed := passwordAsker(says); askedBy != "" {
+		if err := end(name, askedBy, claimed, "chorister saw that the new password opens it", notes.Changed); err != nil {
 			return false, err
 		}
-		before := secret.DeepCopy()
-		delete(secret.Annotations, passwordAskedByAnnotation)
-		if err := r.Patch(ctx, secret, client.MergeFrom(before)); err != nil {
-			return false, err
-		}
+		notes.AskedBy = ""
+	}
+	if err := r.writeNotes(ctx, db, secret, notes); err != nil {
+		return false, err
 	}
 
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(plan.app), app); err != nil {
 		return true, client.IgnoreNotFound(err)
 	}
-	notes := edits.Of(app)
+	asks := edits.Of(app)
 	for _, login := range choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]) {
 		if login != name && !strings.HasPrefix(login, name+"/") { // The owner's, or that of a consumer.
 			continue
 		}
 		asked := edits.Edit{User: auditActorUnknown}
-		if at := slices.IndexFunc(notes, func(e edits.Edit) bool { return e.What == edits.NewPassword+login }); at >= 0 {
-			asked = notes[at]
+		if at := slices.IndexFunc(asks, func(e edits.Edit) bool { return e.What == edits.NewPassword+login }); at >= 0 {
+			asked = asks[at]
 		}
 		if app.Status.Audited == nil || asked.Seq > app.Status.Audited.Edits {
 			return false, nil

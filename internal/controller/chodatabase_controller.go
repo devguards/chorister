@@ -264,7 +264,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	if clusterErr == nil {
 		loginsErr = stderrors.Join(loginsErr, r.writeLogins(ctx, db, logins))
-		if err := r.notePassword(ctx, secret, changed, askedBy, false); err != nil {
+		if err := r.notePassword(ctx, db, secret, changed, askedBy, false); err != nil {
 			return ctrl.Result{}, err
 		}
 		if asked != nil {
@@ -295,11 +295,12 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Update status
-	consumers, altered, stackGres, fields := db.Status.Consumers, db.Status.Altered, db.Status.StackGres, db.Status.StackGresFields // Not all of that is saved yet.
+	consumers, altered, stackGres, fields, notes := db.Status.Consumers, db.Status.Altered, db.Status.StackGres, db.Status.StackGresFields, db.Status.PasswordNotes // Not all of that is saved yet.
 	if err := r.readPastCache(ctx, req.NamespacedName, db); err != nil {
 		return ctrl.Result{}, err
 	}
 	db.Status.Consumers, db.Status.Altered, db.Status.StackGres, db.Status.StackGresFields = consumers, altered, stackGres, fields
+	db.Status.PasswordNotes = notes
 	db.Status.Instances = instances
 	db.Status.CredentialsSecretRef = secretName
 	if db.Status.Lifecycle == "" {
@@ -324,7 +325,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		} else if comes {
 			result.RequeueAfter = passwordCheck
 		} else {
-			if err := r.notePassword(ctx, secret, changed, "", true); err != nil {
+			if err := r.notePassword(ctx, db, secret, changed, "", true); err != nil {
 				return ctrl.Result{}, err
 			}
 			if err := r.recordPassword(ctx, plan.app, db, secret, loginName(db, "")); err != nil {

@@ -100,6 +100,7 @@ Here is only what somebody would notice, the most important first. Finished line
       keeps the other address as a variable until it starts again, and chorister doesn't say which pods these are.
 - [ ] **A changed login on a cluster.** Tried with an API server and without StackGres only: write another `password` and `host` into the Secret of a database and of a consumer in production, and see that the
       password works, the programs start again, and the log has each once.
+      The same with the notes `chorister.dev/password-...` on it, also taken off and with `--field-manager=manager`: they come back, and nobody is accused after a new password that somebody asked for.
 - [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
 

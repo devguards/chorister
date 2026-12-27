@@ -623,7 +623,10 @@ means:
     what was in there. Only somebody who writes another password while chorister doesn't run, and then puts the notes of the API server back as they were, isn't noticed.
     Address, user and key are put right at once, and then once a minute until they stay that way. chorister keeps no password, so it can't put an earlier one back: the one that
     somebody wrote opens the database from then on, and the log says so. For a deleted login it makes a new password. If somebody puts a Secret of their own in the place of a consumer's,
-    chorister says so and leaves it alone. Not noticed: a change by a program that calls itself like chorister's (`manager`), and one of the notes with `chorister.dev/password-...` taken off.
+    chorister says so and leaves it alone.
+    The Secret also says when its password changed, whether that one works and who asked for it (`chorister.dev/password-...`). chorister keeps what it wrote there
+    in `status.passwordNotes` and goes by that. So whoever changes such a note, takes it off or puts back an old one of somebody else is on record too, also under the name of chorister's program.
+    chorister puts the note right in the same look, and the log names the one who really asked. If a note changes, the programs of that domain can start again once or twice until then.
     In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters, anything else is
     replaced, and so is what somebody writes into its other keys. Queues and caches have no password.
   - **Backups, in production only:** `spec.databaseBackups` of the ChoCluster names a bucket that speaks the protocol of S3, and a Secret in the

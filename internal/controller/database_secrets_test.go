@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -51,7 +53,7 @@ var _ = Describe("The login of a database", func() {
 		secret, err = r.ensureLogin(ctx, db, loginSecret(db), password, inSandbox)
 		Expect(err).NotTo(HaveOccurred())
 		if !crash {
-			Expect(r.notePassword(ctx, secret, "2026-12-27T00:00:00Z", "", false)).To(Succeed())
+			Expect(r.notePassword(ctx, db, secret, "2026-12-27T00:00:00Z", "", false)).To(Succeed())
 			Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
 		}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
@@ -142,6 +144,79 @@ var _ = Describe("The login of a database", func() {
 		forge(func(s *corev1.Secret) { s.Data["host"] = []byte("elsewhere.example.com") })
 		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf("data[host]")), HaveField("By", HavePrefix(underOurName)))))
 		Expect(secret.Data["host"]).NotTo(Equal([]byte("elsewhere.example.com")))
+	})
+
+	It("is on record if somebody writes, takes off or puts back what it says about its password", func() {
+		const changed, long = "2026-12-27T00:00:00Z", "2026-11-01T00:00:00Z"
+		at := func(name string) string { return "metadata.annotations[" + name + "]" }
+		again := func() {
+			GinkgoHelper()
+			db.Status.Altered = nil
+			Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		}
+		asked := passwordAskedNote(secret, changed, "ann")
+		ask := func() {
+			GinkgoHelper()
+			Expect(r.notePassword(ctx, db, secret, changed, "ann", true)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			Expect(db.Status.PasswordNotes[secret.Name]).To(HaveLen(1), "what was there before counts no more, or somebody could put it back")
+			Expect(look("", false, false)).To(BeEmpty())
+			Expect(notesOn(secret)).To(Equal(choristerv1alpha1.PasswordNotes{Changed: changed, Works: changed, AskedBy: asked}))
+		}
+		ask()
+
+		By("under the name of chorister's program")
+		for _, name := range []string{passwordChangedAnnotation, passwordWorksAnnotation, passwordAskedByAnnotation} {
+			secret.Annotations[name] = hidden
+			Expect(k8sClient.Update(ctx, secret, client.FieldOwner(ourName()))).To(Succeed())
+			found := look("", false, false)
+			Expect(found).To(ConsistOf(And(HaveField("Fields", ConsistOf(at(name))), HaveField("By", HavePrefix(underOurName)),
+				HaveField("Values", ConsistOf(HaveField("Is", ContainSubstring(underOurName)))))), name)
+			Expect(look("", false, false)[0].Values).To(Equal(found[0].Values), "once")
+			Expect(notesOn(secret)).To(Equal(choristerv1alpha1.PasswordNotes{Changed: changed, Works: changed, AskedBy: asked}), name)
+			again()
+		}
+
+		By("taken off, which leaves no name")
+		write(func(s *corev1.Secret) { delete(s.Annotations, passwordAskedByAnnotation) })
+		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf(at(passwordAskedByAnnotation))), HaveField("By", nameless),
+			HaveField("Values", ConsistOf(HaveField("Is", HavePrefix(notThere)))))))
+		Expect(passwordAsker(secret)).To(Equal("ann"), "so the log still gets whether the password that Ann asked for works")
+		again()
+
+		By("the one of another person from last month, with its seal")
+		write(func(s *corev1.Secret) {
+			s.Annotations[passwordChangedAnnotation], s.Annotations[passwordAskedByAnnotation] = long, passwordAskedNote(s, long, "bob")
+		})
+		Expect(passwordAsker(secret)).To(Equal("bob"))
+		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf(at(passwordAskedByAnnotation), at(passwordChangedAnnotation))),
+			HaveField("By", ContainSubstring(`"kubectl-edit"`)))))
+		Expect(passwordAsker(secret)).To(Equal("ann"))
+		again()
+
+		By("chorister stops right before it writes, or right after")
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		for _, writes := range []bool{false, true} {
+			r.Client = interceptor.NewClient(direct, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if writes {
+					Expect(c.Patch(ctx, o, patch, opts...)).To(Succeed())
+				}
+				return errors.New("chorister stops here")
+			}})
+			Expect(r.notePassword(ctx, db, secret, "2026-12-28T00:00:00Z", "", false)).NotTo(Succeed())
+			r.Client = k8sClient
+			Expect(look("", false, true)).To(BeEmpty())
+			says := changed
+			if writes {
+				says = "2026-12-28T00:00:00Z"
+			}
+			Expect(secret.Annotations).To(HaveKeyWithValue(passwordChangedAnnotation, says))
+		}
+		Expect(look("", false, false)).To(BeEmpty())
+		write(func(s *corev1.Secret) { s.Annotations[passwordAskedByAnnotation] = asked })
+		Expect(look("", false, false)).To(HaveLen(1), "nobody asked for that one any more")
+		Expect(notesOn(secret)).To(Equal(choristerv1alpha1.PasswordNotes{Changed: changed, Works: changed}))
 	})
 
 	It("is on record if it was there before chorister made one, and accuses nobody after a restart", func() {

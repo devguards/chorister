@@ -720,6 +720,30 @@ spec:
                   owners that chorister saw on it while they were there. An owner that is gone and isn't here is a forged one. The key
                   is the kind, the name and the UID of the object.
                 type: object
+              passwordNotes:
+                additionalProperties:
+                  items:
+                    description: PasswordNotes is what a Secret with a login says
+                      about its password.
+                    properties:
+                      askedBy:
+                        description: askedBy is who asked for the password, with a
+                          seal, until the audit log has that it works.
+                        type: string
+                      changed:
+                        description: changed is when the password in the Secret was
+                          made.
+                        type: string
+                      works:
+                        description: works is the time of the password that opens
+                          the database.
+                        type: string
+                    type: object
+                  type: array
+                description: |-
+                  passwordNotes has, for each Secret with a login, what chorister last wrote there about its password, or this
+                  and what it was about to write. So chorister sees if somebody else changes that or takes it off.
+                type: object
               ready:
                 description: ready indicates whether the database is fully available.
                 type: boolean

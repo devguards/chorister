@@ -244,7 +244,7 @@ func (r *ChoDatabaseReconciler) settleLogins(ctx context.Context, app *chorister
 				break
 			}
 			one.Admitted = true
-			if failed := r.notePassword(ctx, login.secret, login.secret.Annotations[passwordChangedAnnotation], "", true); failed != nil {
+			if failed := r.notePassword(ctx, db, login.secret, "", "", true); failed != nil {
 				err = stderrors.Join(err, failed)
 			} else if failed := r.recordPassword(ctx, app, db, login.secret, loginName(db, one.User)); failed != nil {
 				err = stderrors.Join(err, failed)

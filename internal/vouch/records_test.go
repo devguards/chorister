@@ -48,9 +48,9 @@ var records = map[string]string{
 	"chorister.dev/scan-request":          "none: which wish for a scan was the last one",
 	"chorister.dev/scan-request-":         "none: a wish of people",
 	"chorister.dev/promotion":             "seal: promotion_content.go. Which promotion last changed a ChoNetwork in production, and who asked for and approved it",
-	"chorister.dev/password-asked-by":     "seal: database_login.go. On a Secret in production, who asked for the password",
-	"chorister.dev/password-changed":      "none: a time",
-	"chorister.dev/password-works":        "none: a time",
+	"chorister.dev/password-asked-by":     "seal: database_login.go. On a Secret in production, who asked for the password. status.passwordNotes of the ChoDatabase says if it is the one that chorister wrote",
+	"chorister.dev/password-changed":      "none: a time. status.passwordNotes of the ChoDatabase is what counts, and the programs start again with another one",
+	"chorister.dev/password-works":        "none: a time, as for password-changed",
 	"chorister.dev/passwords":             "none: times",
 	"chorister.dev/written":               "none: whoever changes the object can change it too. status.written of the component is what counts, and this only without that",
 	"chorister.dev/config-hash":           "none: a hash, compared with what is there",
@@ -158,16 +158,17 @@ var records = map[string]string{
 	"ChoNetwork.status.compiledWithRevision":    "none: which version",
 
 	// What components say about the objects that chorister made for them.
-	"ChoCompute.status.written":  "open: what chorister wrote last. Whoever writes there hides that somebody changed it, or has them accused of what chorister wrote",
-	"ChoCache.status.written":    "open: as for a ChoCompute",
-	"ChoQueue.status.written":    "open: as for a ChoCompute",
-	"ChoStorage.status.written":  "open: as for a ChoCompute",
-	"ChoCompute.status.altered":  "open: what somebody changed, until the application has it in the log. Whoever writes there in between hides that",
-	"ChoCache.status.altered":    "open: as for a ChoCompute",
-	"ChoQueue.status.altered":    "open: as for a ChoCompute",
-	"ChoStorage.status.altered":  "open: as for a ChoCompute",
-	"ChoDatabase.status.altered": "open: as for a ChoCompute",
-	"ChoDatabase.status.owners":  "open: the owners that chorister saw while they were there. Whoever writes there hides that they forged one",
+	"ChoCompute.status.written":        "open: what chorister wrote last. Whoever writes there hides that somebody changed it, or has them accused of what chorister wrote",
+	"ChoCache.status.written":          "open: as for a ChoCompute",
+	"ChoQueue.status.written":          "open: as for a ChoCompute",
+	"ChoStorage.status.written":        "open: as for a ChoCompute",
+	"ChoCompute.status.altered":        "open: what somebody changed, until the application has it in the log. Whoever writes there in between hides that",
+	"ChoCache.status.altered":          "open: as for a ChoCompute",
+	"ChoQueue.status.altered":          "open: as for a ChoCompute",
+	"ChoStorage.status.altered":        "open: as for a ChoCompute",
+	"ChoDatabase.status.altered":       "open: as for a ChoCompute",
+	"ChoDatabase.status.passwordNotes": "open: what chorister wrote on a login. Whoever writes there hides that somebody changed that. Who asked for the password has its own seal in it",
+	"ChoDatabase.status.owners":        "open: the owners that chorister saw while they were there. Whoever writes there hides that they forged one",
 
 	// What the log has about an object already. On a ChoCluster all of it is under a seal.
 	"AuditedState.revision":     "none: which version of the record",
@@ -196,7 +197,7 @@ func TestEveryRecordSaysWhetherItIsSealed(t *testing.T) {
 		}
 		for i := range of.NumField() {
 			name, _, _ := strings.Cut(of.Field(i).Tag.Get("json"), ",")
-			if kind, _, _ := strings.Cut(of.Name(), "Status"); slices.Contains([]string{"ChoCompute", "ChoCache", "ChoQueue", "ChoStorage", "ChoDatabase"}, kind) && name != "written" && name != "altered" && name != "owners" {
+			if kind, _, _ := strings.Cut(of.Name(), "Status"); slices.Contains([]string{"ChoCompute", "ChoCache", "ChoQueue", "ChoStorage", "ChoDatabase"}, kind) && name != "written" && name != "altered" && name != "owners" && name != "passwordNotes" {
 				continue // The rest says how it is now.
 			}
 			if name != "conditions" && name != "phase" { // Those say how it is now, and chorister works it out again.

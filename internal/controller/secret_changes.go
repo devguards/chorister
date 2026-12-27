@@ -189,11 +189,6 @@ func claimSecret(ctx context.Context, c client.Client, secret *corev1.Secret) er
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, secret)
 }
 
-// isPasswordNote is for what chorister writes on a login after it has claimed it.
-func isPasswordNote(annotation string) bool {
-	return annotation == passwordChangedAnnotation || annotation == passwordWorksAnnotation || annotation == passwordAskedByAnnotation
-}
-
 // secretEntry returns the name of the entry of a Secret that a field is about.
 func secretEntry(field string) (string, bool) {
 	name, isEntry := strings.CutPrefix(field, "data[")
@@ -205,8 +200,8 @@ func secretEntry(field string) (string, bool) {
 func secretValues(changed []changedField, there client.Object) []choristerv1alpha1.AlteredValue {
 	var all []choristerv1alpha1.AlteredValue
 	for _, field := range changed {
-		name, isEntry := secretEntry(field.path)
-		if !isEntry {
+		part, name, known := partOf(field.path)
+		if !known || part != configData && there == nil {
 			all = append(all, valuesOf([]changedField{field})...)
 			continue
 		}
@@ -218,12 +213,12 @@ func secretValues(changed []changedField, there client.Object) []choristerv1alph
 		}
 		one := choristerv1alpha1.AlteredValue{Field: shownNames([]changedField{field})[0], Was: says(field.was), Is: says(field.is)}
 		if _, taken := field.is.(isTaken); taken {
-			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(strangerOf(there, "data", name), "without a name"))
+			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(strangerOf(there, part, name), "without a name"))
 		} else if _, back := field.is.(isChangedBack); back {
-			by := strangerOf(there, "data", name)
+			by := strangerOf(there, part, name)
 			one.Is += redact.Sprintf(" (what chorister wrote, so whoever wrote there changed it back: somebody %s)", cmp.Or(by, "without a name"))
 		} else if there != nil {
-			if by := strangerOf(there, "data", name); by != "" {
+			if by := strangerOf(there, part, name); by != "" {
 				one.Is += redact.Sprintf(" (another value, but not shown, from somebody %s)", by)
 			} else {
 				one.Is += redact.Sprintf(" (seen in version %s of the Secret)", there.GetResourceVersion())

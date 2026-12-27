@@ -2611,10 +2611,10 @@ var _ = Describe("A database with StackGres", func() {
 			}
 			made := &corev1.Secret{}
 			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: strings.TrimSuffix(secret, "=")}, made)).To(Succeed())
-			notePasswordAsker(made, made.Annotations[passwordChangedAnnotation], "dana")
-			Expect(c.Update(ctx, made)).To(Succeed())
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
 			active := db.DeepCopy()
+			// chorister wrote on the Secret who asked for this password, and somebody took that off.
+			db.Status.PasswordNotes[made.Name][0].AskedBy = passwordAskedNote(made, made.Annotations[passwordChangedAnnotation], "dana")
 			db.Status.Lifecycle, db.Status.DeletableAfter = lifecycleArchived, ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))
 			Expect(c.Status().Update(ctx, db)).To(Succeed())
 			archived := func() (result reconcile.Result, said []string) {
@@ -2634,6 +2634,9 @@ var _ = Describe("A database with StackGres", func() {
 				"DatabasePasswordRequestEnded pay pay/main by erin: The database was archived before it got a new password",
 				"DatabasePasswordRequestEnded pay pay/main/shop.web by frank: The database was archived before it got a new password"}
 			Expect(said).To(Equal(want[:1]))
+			ended := &choristerv1alpha1.ChoDatabase{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), ended)).To(Succeed())
+			Expect(ended.Status.Altered).To(ContainElement(HaveField("Fields", ConsistOf("metadata.annotations["+passwordAskedByAnnotation+"]"))))
 			askFor(10, 10)
 			_, said = archived()
 			Expect(said).To(Equal(want))

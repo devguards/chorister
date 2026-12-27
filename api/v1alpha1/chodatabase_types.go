@@ -181,6 +181,21 @@ type DatabaseConsumer struct {
 	DroppedAt *metav1.Time `json:"droppedAt,omitempty"`
 }
 
+// PasswordNotes is what a Secret with a login says about its password.
+type PasswordNotes struct {
+	// changed is when the password in the Secret was made.
+	// +optional
+	Changed string `json:"changed,omitempty"`
+
+	// works is the time of the password that opens the database.
+	// +optional
+	Works string `json:"works,omitempty"`
+
+	// askedBy is who asked for the password, with a seal, until the audit log has that it works.
+	// +optional
+	AskedBy string `json:"askedBy,omitempty"`
+}
+
 // ChoDatabaseStatus defines the observed state of ChoDatabase.
 type ChoDatabaseStatus struct {
 	// conditions represent the current state of the ChoDatabase resource.
@@ -239,6 +254,11 @@ type ChoDatabaseStatus struct {
 	// a hash of the names of its entries, and nothing of what they say.
 	// +optional
 	StackGres map[string]string `json:"stackGres,omitempty"`
+
+	// passwordNotes has, for each Secret with a login, what chorister last wrote there about its password, or this
+	// and what it was about to write. So chorister sees if somebody else changes that or takes it off.
+	// +optional
+	PasswordNotes map[string][]PasswordNotes `json:"passwordNotes,omitempty"`
 
 	// stackGresFields has, for each of these that StackGres made, a hash of what each field said then. So
 	// chorister can name what somebody changes or takes away. It is missing if the fields need too much room.
