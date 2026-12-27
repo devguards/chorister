@@ -197,7 +197,7 @@ func (s *summary) logFrom() time.Time {
 	if log.Head.Began.After(from) {
 		from = log.Head.Began
 	}
-	expired := slices.ContainsFunc(log.Verify().Problems, func(p audit.ChainProblem) bool { return p.Kind == audit.KindExpired })
+	expired := slices.ContainsFunc(s.checked().Problems, func(p audit.ChainProblem) bool { return p.Kind == audit.KindExpired })
 	if log.Head.StdoutOnly == 0 && !expired {
 		return from
 	}

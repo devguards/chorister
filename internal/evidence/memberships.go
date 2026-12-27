@@ -337,13 +337,20 @@ func (s *summary) comings() (all []string) {
 	ownEvent := func(e *audit.Record) bool {
 		return slices.Contains(membershipEvents, e.Action) || slices.Contains(sandboxEvents, e.Action)
 	}
-	history := s.history()
+	history, places := s.history(), map[string][]int{} // where the events about each stand
+	for i := range history {
+		if e := &history[i]; ownEvent(e) || slices.Contains(editsOfAccess, e.Action) {
+			key := e.Namespace + "/" + e.Resource
+			places[key] = append(places[key], i)
+		}
+	}
 	// lateFor tells whether somebody took back what an event gives before the log had that event: chorister gives it only then.
 	lateFor := func(i int, access string) bool {
 		e := &history[i]
-		return slices.ContainsFunc(history[i+1:], func(later audit.Record) bool {
-			return later.Resource == e.Resource && later.Namespace == e.Namespace && (ownEvent(&later) || slices.Contains(editsOfAccess, later.Action)) &&
-				slices.ContainsFunc(closingsIn(&later), func(c closing) bool { return c.what == access && e.Logged.Sub(c.Time) > logLag })
+		about := places[e.Namespace+"/"+e.Resource]
+		next, _ := slices.BinarySearch(about, i+1)
+		return slices.ContainsFunc(about[next:], func(later int) bool {
+			return slices.ContainsFunc(closingsIn(&history[later]), func(c closing) bool { return c.what == access && e.Logged.Sub(c.Time) > logLag })
 		})
 	}
 	for i, e := range history {

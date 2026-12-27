@@ -40,14 +40,15 @@ import (
 type entry struct {
 	link
 	text   string
-	intact bool // its hash fits
-	inside bool // in the period, or waiting in the cluster, and not from before the period
-	proof  bool // only there to show which of the others are real
-	real   bool // the cluster knows of it, see above
-	old    bool // from before the log had hashes
-	added  bool // chorister can't have written it, as it is
-	loose  bool // nothing leads to it, because a line after it is missing, or was changed
-	early  bool // from before there was a Loki, and nothing shows whether chorister wrote it, see checkEarly
+	intact bool  // its hash fits
+	inside bool  // in the period, or waiting in the cluster, and not from before the period
+	proof  bool  // only there to show which of the others are real
+	real   bool  // the cluster knows of it, see above
+	old    bool  // from before the log had hashes
+	added  bool  // chorister can't have written it, as it is
+	loose  bool  // nothing leads to it, because a line after it is missing, or was changed
+	early  bool  // from before there was a Loki, and nothing shows whether chorister wrote it, see checkEarly
+	broken error // why it can't be read
 }
 
 // place is a number in the log of one cluster. An event has that of its first line.
@@ -68,13 +69,72 @@ type trail struct {
 	events map[place][]*entry   // of all in own, by the event that they belong to
 
 	earlier []*entry // all lines from before the period that can be read
+
+	read map[string]*entry // each line by its text, also those that can't be read
+	made map[wanted][]Record
 }
 
-// trail finds out which lines are real.
+// found is a trail, and what it was made of.
+type found struct {
+	*trail
+	lines, earlier, proof []Line
+	head, after           knows
+	pending               []string
+	known                 map[uint64]string
+	before                Line
+}
+
+// knows is what a trail takes from a Head.
+type knows struct {
+	there           bool
+	chain, hash     string
+	seq, stdoutOnly uint64
+	began           time.Time
+}
+
+func (h *Head) knows() (k knows) {
+	if h != nil {
+		k = knows{true, h.Chain, h.Hash, h.Seq, h.StdoutOnly, h.Began}
+	}
+	return k
+}
+
+// makes returns what a trail of this excerpt is made of.
+func (e *Excerpt) makes() *found {
+	f := &found{lines: e.Lines, earlier: e.Earlier, proof: e.Proof, head: e.Head.knows(), after: e.After.knows(), known: e.Known}
+	if e.Head != nil {
+		f.pending = e.Head.Pending
+	}
+	if e.Before != nil && e.Before.Line != nil {
+		f.before = *e.Before.Line
+	}
+	return f
+}
+
+func (f *found) same(as *found) bool {
+	return f.head == as.head && f.after == as.after && f.before == as.before && slices.Equal(f.pending, as.pending) && maps.Equal(f.known, as.known) &&
+		slices.Equal(f.lines, as.lines) && slices.Equal(f.earlier, as.earlier) && slices.Equal(f.proof, as.proof)
+}
+
+// trail finds out which lines are real. Nearly everything that somebody asks about an excerpt needs that, and it reads each line and makes its
+// hash. So it is kept, and made again if anything that it was made of is another one: a check must never go by lines that were there before.
 func (e *Excerpt) trail() *trail {
-	t := &trail{known: map[uint64]string{}, byHash: map[string]*entry{},
+	now := e.makes()
+	if e.found == nil || !e.found.same(now) {
+		now.trail = e.newTrail()
+		// Copies, because somebody can change a line in its place.
+		now.lines, now.earlier, now.proof = slices.Clone(now.lines), slices.Clone(now.earlier), slices.Clone(now.proof)
+		now.pending, now.known = slices.Clone(now.pending), maps.Clone(now.known)
+		e.found = now
+	}
+	return e.found.trail
+}
+
+func (e *Excerpt) newTrail() *trail {
+	t := &trail{read: map[string]*entry{}, made: map[wanted][]Record{},
+		known: map[uint64]string{}, byHash: map[string]*entry{},
 		places: map[place][]*entry{}, events: map[place][]*entry{}, put: map[place][]*version{}}
-	t.read(e)
+	t.readAll(e)
 	if e.Head != nil {
 		t.know(e)
 	}
@@ -138,17 +198,16 @@ func (t *trail) weigh(e *Excerpt) {
 	}
 }
 
-// read reads each line once.
-func (t *trail) read(e *Excerpt) {
-	seen := map[string]*entry{}
+// readAll reads each line once.
+func (t *trail) readAll(e *Excerpt) {
 	add := func(line Line, inside, proof bool) {
-		if known := seen[line.Text]; known != nil {
+		if known := t.read[line.Text]; known != nil {
 			known.inside, known.proof = known.inside || inside, known.proof && proof
 			return
 		}
 		one := &entry{text: line.Text, inside: inside, proof: proof}
-		seen[line.Text] = one
-		if json.Unmarshal([]byte(line.Text), &one.chained) != nil {
+		t.read[line.Text] = one
+		if one.broken = json.Unmarshal([]byte(line.Text), &one.chained); one.broken != nil {
 			return
 		}
 		one.hash, one.intact = unseal(line.Text)
@@ -405,9 +464,20 @@ func (v *version) doubt(why string) {
 	v.event.Details[DetailLinesMissing] = why
 }
 
+// wanted says which events records returns, and how.
+type wanted struct{ trusted, inside bool }
+
 // records returns the events, oldest first: those of the period, or those from before it. One that
 // goes on in the period is of the period.
 func (t *trail) records(trusted, inside bool) []Record {
+	w := wanted{trusted, inside}
+	if _, ok := t.made[w]; !ok {
+		t.made[w] = t.makeRecords(trusted, inside)
+	}
+	return slices.Clone(t.made[w]) // Whoever asks may leave out some of them.
+}
+
+func (t *trail) makeRecords(trusted, inside bool) []Record {
 	var records []Record
 	for _, one := range t.own {
 		if one.Seq == 0 && one.inside == inside {

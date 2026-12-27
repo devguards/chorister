@@ -58,6 +58,8 @@ type Excerpt struct {
 	Before *Before `json:"before,omitempty"`
 	// Proof are lines that show which of the others are real, and count as no events. Only "admin audit" needs them.
 	Proof []Line `json:"-"`
+
+	found *found // see trail
 }
 
 // Verify checks the lines, with the clock at the time the log was read, so that the result is the
@@ -206,10 +208,10 @@ func (e *Excerpt) Long() (numbers []uint64) {
 // shows that somebody added one of them.
 func (e *Excerpt) EarlierNumbers() []uint64 {
 	numbers := map[uint64]bool{}
+	t := e.trail()
 	for _, line := range e.Earlier {
-		var c chained
-		if json.Unmarshal([]byte(line.Text), &c) == nil && c.Seq > 0 {
-			numbers[c.Seq] = true
+		if one := t.read[line.Text]; one.broken == nil && one.Seq > 0 {
+			numbers[one.Seq] = true
 		}
 	}
 	return sortedKeys(numbers)
@@ -373,11 +375,10 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	changed := map[string]map[uint64]bool{}
 	var plain []Line // events from before chorister chained them, or added by hand
 	for _, line := range lines {
-		var e chained
-		err := json.Unmarshal([]byte(line.Text), &e)
-		hash, intact := unseal(line.Text)
+		one := t.read[line.Text]
+		e, hash, intact := one.chained, one.hash, one.intact
 		switch {
-		case err != nil:
+		case one.broken != nil:
 			r.problem("unreadable", "line filed at %s is not an audit event", stamp(line.Time))
 			continue
 		case e.Seq == 0 && e.Chain == "":

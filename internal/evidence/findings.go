@@ -218,7 +218,7 @@ func (s *summary) find() *findings {
 		}
 	}
 	if s.c.log != nil {
-		for _, p := range s.c.log.Verify().Problems {
+		for _, p := range s.checked().Problems {
 			f.add(finding{rank: logBroken, title: "The audit log is not intact", detail: p.Detail, look: []string{"part 7"}})
 		}
 		var broken, unproven []*audit.Record
@@ -1504,7 +1504,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.title = "A note about the settings of Cilium that chorister did not go by"
 			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])
 		case "ClusterRecordRefused", "ClusterRecordMissing":
-			if isSetup(s.c.log.Records(), e) {
+			if isSetup(s.all, e) {
 				continue // There was nothing yet that somebody could have changed.
 			}
 			told["AdmissionRulesRecorded"], told["WebhooksRecorded"], told["SchemasRecorded"] = true, true, true
@@ -1523,7 +1523,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			}
 		case "AdmissionRulesRecorded", "WebhooksRecorded", "SchemasRecorded":
 			// A new record always comes with these.
-			if again := told[e.Action]; again || isSetup(s.c.log.Records(), e) {
+			if again := told[e.Action]; again || isSetup(s.all, e) {
 				told[e.Action] = false
 				continue
 			}
@@ -1781,7 +1781,7 @@ func (s *summary) findRulesOff(f *findings, e *episode, what string) {
 		rules = "The kinds of chorister, which say what its objects can say,"
 		still, before = " are not all as chorister ships them", " were not all as chorister ships them"
 	}
-	if e.end != nil && isSetup(s.c.log.Records(), e.end) {
+	if e.end != nil && isSetup(s.all, e.end) {
 		f.setup = append(f.setup, fmt.Sprintf("%s were installed at %s, before there was any application (see %s). Until then everybody with rights in the cluster could change these",
 			rules, at(e.end.Timestamp), eventNumbers(e.events)))
 		return

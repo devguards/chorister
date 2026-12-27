@@ -61,7 +61,7 @@ type authorship struct {
 	lacks string
 	// by says which events this goes by.
 	by reading
-	// perhaps is the same by other readings, which nothing shows to be right or wrong.
+	// perhaps is the same by other readings, which nothing shows to be right or wrong. These have only the names of the authors.
 	perhaps []*authorship
 }
 
@@ -92,7 +92,15 @@ var componentVerbs = map[string]string{
 }
 
 // authorships returns that for each request the log has the beginning of, the oldest first.
-func (s *summary) authorships() (all []*authorship) {
+func (s *summary) authorships() []*authorship {
+	if s.made == nil {
+		s.made = s.findAuthors()
+	}
+	return s.made
+}
+
+func (s *summary) findAuthors() []*authorship {
+	all := []*authorship{}
 	requests := s.requests()
 	copies := func(r *loggedRequest) bool {
 		return r.asked != nil && (r.asked.Details["sandbox"] != "" || notWhole(r.asked) != "")
@@ -107,9 +115,9 @@ func (s *summary) authorships() (all []*authorship) {
 		if r.asked.Unsure {
 			by, others = byAll, nil
 		}
-		a := s.authorsOf(r, requests, by)
+		a := s.authorsOf(r, by)
 		for _, other := range others {
-			a.perhaps = append(a.perhaps, s.authorsOf(r, requests, other))
+			a.perhaps = append(a.perhaps, s.namesOf(r, other))
 		}
 		of[r], all = a, append(all, a)
 	}
@@ -123,7 +131,7 @@ func (s *summary) authorships() (all []*authorship) {
 		}
 		for _, one := range r.asOne() {
 			if last != nil && copies(one) {
-				of[last].perhaps = append(of[last].perhaps, s.authorsOf(one, requests, byProven))
+				of[last].perhaps = append(of[last].perhaps, s.namesOf(one, byProven))
 			}
 		}
 	}
@@ -153,22 +161,20 @@ func ofEarlierSandbox(e, start *audit.Record) bool {
 }
 
 // authorsOf returns who changed what a request copies, by one reading of the log.
-func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest, by reading) *authorship {
-	last, start, begins := s.contentBegins(r, requests, by)
+func (s *summary) authorsOf(r *loggedRequest, by reading) *authorship {
+	last, start, begins := s.contentBegins(r, by)
 	a := &authorship{request: r, by: by, before: last == nil && start == nil, ended: start != nil && isSandboxEnd(start), broken: s.brokenFor(r)}
 	if begins > 0 {
 		a.lacks = s.lacks(begins, r.asked.Seq)
 	}
-	namespace := ownership.SandboxNamespace(s.m.Application, r.asked.Domain, r.asked.Details["sandbox"])
 	made := map[string]bool{}
-	for _, e := range s.history() {
-		verb := componentVerbs[e.Action]
-		if verb == "" || !by.counts(&e) || e.Namespace != namespace || !r.has(&e) ||
-			last != nil && last.has(&e) || start != nil && ofEarlierSandbox(&e, start) {
+	for _, e := range s.basis().changesIn(s.sandboxOf(r)).since(start, last, r) {
+		if !s.copied(e, start, last, r, by) {
 			continue
 		}
+		verb := componentVerbs[e.Action]
 		made[e.Resource] = made[e.Resource] || verb == "made"
-		a.add(verb, &e)
+		a.add(verb, e)
 	}
 	if last == nil || start != nil {
 		for resource := range strings.SplitSeq(r.asked.Details["resources"], ", ") {
@@ -179,6 +185,29 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest, by read
 		}
 	}
 	return a
+}
+
+// namesOf returns only who changed what a request copies, for the readings in perhaps. By those the content can begin with the log,
+// for every request after that. So this takes one change by each person, and doesn't go through all of them.
+func (s *summary) namesOf(r *loggedRequest, by reading) *authorship {
+	last, start, _ := s.contentBegins(r, by)
+	a := &authorship{request: r, by: by}
+	for name, changes := range s.basis().changesIn(s.sandboxOf(r)).by {
+		if slices.ContainsFunc(changes.since(start, last, r), func(e *audit.Record) bool { return s.copied(e, start, last, r, by) }) {
+			a.authors = append(a.authors, author{name: name})
+		}
+	}
+	return a
+}
+
+// sandboxOf returns the namespace of the sandbox that a request copies.
+func (s *summary) sandboxOf(r *loggedRequest) string {
+	return ownership.SandboxNamespace(s.m.Application, r.asked.Domain, r.asked.Details["sandbox"])
+}
+
+// copied says whether a request copies what this event says that somebody did in the sandbox. start and last are where the content begins.
+func (s *summary) copied(e, start *audit.Record, last, r *loggedRequest, by reading) bool {
+	return by.counts(e) && r.has(e) && (last == nil || !last.has(e)) && (start == nil || !ofEarlierSandbox(e, start))
 }
 
 // add takes what an event says that somebody did.
@@ -200,37 +229,22 @@ func (a *authorship) add(verb string, e *audit.Record) {
 
 // contentBegins returns where that begins what a request copies: the last request that was carried out before it, or the
 // event that the sandbox starts with, or was gone with. Both can be nil, and both can be there. begins is the number of the later one, or 0.
-func (s *summary) contentBegins(r *loggedRequest, requests []*loggedRequest, by reading) (last *loggedRequest, start *audit.Record, begins uint64) {
-	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
+func (s *summary) contentBegins(r *loggedRequest, by reading) (last *loggedRequest, start *audit.Record, begins uint64) {
 	// It begins with the last request from this sandbox that was carried out before somebody asked
 	// for this one, or with the sandbox: there can have been others of this name. One that was still open then doesn't count: this request
 	// was for the same changes.
-	for _, other := range requests {
-		if other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox {
-			continue
-		}
-		for _, e := range other.events {
-			if e.Action == completed && by.excuses(&e) && e.Seq < r.asked.Seq && e.Seq > begins {
-				last, begins = other, e.Seq
-			}
-		}
-	}
-	for _, e := range s.history() {
-		if (e.Action == actionSandboxCreated || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && by.excuses(&e) && r.has(&e) && (last == nil || !last.has(&e)) {
-			start, begins = &e, max(begins, e.Seq)
-		}
-	}
-	return last, start, begins
+	last, begins = s.basis().lastDone(r, by)
+	start, seq := s.basis().lastStart(r, last, by)
+	return last, start, max(begins, seq)
 }
 
 // brokenFor returns the events that the content of a request rests on and that aren't whole.
 func (s *summary) brokenFor(r *loggedRequest) (broken []*audit.Record) {
-	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
-	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
-	for _, e := range s.history() {
-		if notWhole(&e) != "" && r.has(&e) && (e.Namespace == namespace || e.Resource == "ChoApplication/"+s.m.Application ||
-			e.Domain == domain && (e.Action == actionSandboxCreated || isSandboxEnd(&e))) {
-			broken = append(broken, &e)
+	domain, namespace := r.asked.Domain, s.sandboxOf(r)
+	for _, e := range s.basis().broken {
+		if r.has(e) && (e.Namespace == namespace || e.Resource == "ChoApplication/"+s.m.Application ||
+			e.Domain == domain && (e.Action == actionSandboxCreated || isSandboxEnd(e))) {
+			broken = append(broken, e)
 		}
 	}
 	for i := range r.events {
@@ -291,29 +305,21 @@ func (a *authorship) ownApprovers() (own, others []string) {
 }
 
 // approversAt returns how many approvals the application needed at a time, or 0 if the log
-// doesn't say. More count at once, and fewer once that is approved.
+// doesn't say.
 func (s *summary) approversAt(t time.Time) int {
-	needed, wanted, later := 0, 0, false
-	for _, e := range s.history() {
-		if e.Unsure || e.Resource != "ChoApplication/"+s.m.Application { // Whoever adds one could make the rules easier.
-			continue
-		}
-		if e.Timestamp.After(t) {
-			later = later || e.Details["spec"] != ""
-			continue
-		}
-		switch e.Action {
-		case actionInForce:
-			needed = wanted
-			continue
-		case actionApplicationCreated: // Maybe after another one of the same name.
-			needed = 0
-		}
-		if says, ok := approversIn(&e); ok {
-			wanted = says
-		}
-		needed = max(needed, wanted)
+	rules, needed, declared, later := s.basis().rules, 0, 0, false
+	some, none := s.basis().upTo(t)
+	if some > 0 {
+		needed, declared = rules[some-1].needed, rules[some-1].declared
 	}
+	for i := some; i < none; i++ {
+		if r := &rules[i]; r.Timestamp.After(t) {
+			later = later || r.Details["spec"] != ""
+		} else {
+			needed, declared = r.next(needed, declared)
+		}
+	}
+	later = later || none < len(rules) && rules[none].spec
 	if needed == 0 && !later && s.c.declared != nil {
 		return opening.InForceUnverified(&s.c.declared.Application).Spec.Policy.Promotion.RequiredApprovers // as nobody changed it since
 	}
@@ -350,11 +356,9 @@ func (s *summary) unprovenRules(r *loggedRequest) (wanted []int) {
 			last = e.Timestamp
 		}
 	}
-	for _, e := range s.history() {
-		if e.Unproven && !e.Unsure && e.Resource == "ChoApplication/"+s.m.Application && !e.Timestamp.After(last) {
-			if says, ok := approversIn(&e); ok && !slices.Contains(wanted, says) {
-				wanted = append(wanted, says)
-			}
+	for _, l := range s.basis().loose {
+		if !l.Timestamp.After(last) && !slices.Contains(wanted, l.wanted) {
+			wanted = append(wanted, l.wanted)
 		}
 	}
 	return wanted
@@ -439,8 +443,12 @@ func (s *summary) authorSection(about *aboutRequests) {
 func (s *summary) sayWebhooks(events []uint64) {
 	var names []string
 	var with []uint64
+	meant := map[uint64]bool{}
+	for _, seq := range events {
+		meant[seq] = true
+	}
 	for _, e := range s.history() {
-		if webhooks := e.Details[edits.WebhooksDetail]; webhooks != "" && slices.Contains(events, e.Seq) {
+		if webhooks := e.Details[edits.WebhooksDetail]; webhooks != "" && meant[e.Seq] {
 			names, with = append(names, strings.Split(webhooks, ", ")...), append(with, e.Seq)
 		}
 	}
@@ -454,15 +462,14 @@ func (s *summary) sayWebhooks(events []uint64) {
 
 // rulesSince returns the last event by which approversAt knows how many approvals it took at a time, or 0 if there is none.
 func (s *summary) rulesSince(t time.Time) (seq uint64) {
-	for _, e := range s.history() {
-		if e.Unsure || e.Resource != "ChoApplication/"+s.m.Application || e.Timestamp.After(t) {
-			continue
-		}
-		if _, says := approversIn(&e); says || e.Action == actionInForce || e.Action == actionApplicationCreated {
-			seq = e.Seq
+	rules := s.basis().rules
+	_, none := s.basis().upTo(t)
+	for i := none - 1; i >= 0; i-- {
+		if r := &rules[i]; !r.Timestamp.After(t) && (r.says || r.Action == actionInForce || r.Action == actionApplicationCreated) {
+			return r.Seq
 		}
 	}
-	return seq
+	return 0
 }
 
 // sureOf says which of those who approved a request and are among its authors did so for sure. If a line is missing after the last change

@@ -70,6 +70,12 @@ type summary struct {
 	lines []audit.Gap
 	// all are the events of the log, and past those of history. It takes long to put them together, and much asks for them.
 	all, past []audit.Record
+	// asked are the requests of history, made what authorships returns, and basics what they are found by.
+	asked  []*loggedRequest
+	made   []*authorship
+	basics *basis
+	// chain is what the check of the log found, see checked.
+	chain *audit.ChainReport
 	// notes are what lines of the table of links have in common.
 	notes []string
 }
@@ -95,6 +101,14 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	s.about()
 	s.howToCheck()
 	return []byte(s.String()), nil
+}
+
+// checked returns what the check of the log found. It reads every line, so it is done once.
+func (s *summary) checked() *audit.ChainReport {
+	if s.chain == nil {
+		s.chain = s.c.log.Verify()
+	}
+	return s.chain
 }
 
 func newSummary(m *Manifest, c *content) *summary {
@@ -630,8 +644,8 @@ const databaseRestored = "DatabaseRestored"
 
 // restored says with which backups databases began because of a request made at that time. The request can't say it if the bucket was away then.
 func (s *summary) restored(request string, made time.Time) (items []string) {
-	for _, e := range s.history() {
-		if e.Action != databaseRestored || e.Details["request"] != request || e.Timestamp.Before(made) {
+	for _, e := range s.basis().restored[request] {
+		if e.Timestamp.Before(made) {
 			continue // Another one can have had the name before.
 		}
 		_, name, _ := strings.Cut(e.Details["database"], "/")
@@ -772,7 +786,7 @@ func (s *summary) history() []audit.Record {
 		return nil
 	}
 	if s.past != nil {
-		return slices.Clone(s.past)
+		return slices.Clip(s.past) // Nobody changes these: thousands of questions go through them.
 	}
 	return append(s.earlier(), s.events()...)
 }
@@ -785,7 +799,7 @@ func (s *summary) logSection() {
 	if !s.section("7. What happened", auditLogFile, s.c.log != nil) {
 		return
 	}
-	chain := s.c.log.Verify()
+	chain := s.checked()
 	s.line("chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. "+
 		"%s an intact checksum.\n", number(chain.Verified, "event has", "events have"))
 	switch {

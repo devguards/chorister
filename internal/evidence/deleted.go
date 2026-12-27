@@ -528,8 +528,15 @@ func (s *summary) lostBefore(r *loggedRequest) string {
 }
 
 // requests returns those that the log has events about, the oldest first.
-func (s *summary) requests() (all []*loggedRequest) {
-	open := map[string]*loggedRequest{}
+func (s *summary) requests() []*loggedRequest {
+	if s.asked == nil {
+		s.asked = s.findRequests()
+	}
+	return s.asked
+}
+
+func (s *summary) findRequests() []*loggedRequest {
+	all, open := []*loggedRequest{}, map[string]*loggedRequest{}
 	for _, e := range s.history() {
 		if !strings.HasPrefix(e.Resource, "ChoPromotionRequest/") {
 			continue

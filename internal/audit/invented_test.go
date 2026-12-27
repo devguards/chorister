@@ -214,3 +214,86 @@ func TestAChangedLineBesideAWholeOneBelowAGap(t *testing.T) {
 		t.Errorf("want what is left of the real events, the second not proven, got %d: %+v", len(records), records)
 	}
 }
+
+// An excerpt keeps what it found out about its lines, because that takes long. Whatever of it is another one later, it says the same as one
+// that nobody has asked yet. Otherwise a line that was changed after the first question would pass.
+func TestAnExcerptGoesByWhatItHasNow(t *testing.T) {
+	now := time.Now()
+	begin := func() *audit.Excerpt {
+		log := &audit.Excerpt{From: now.Add(-5 * time.Hour), Read: now, Whole: true, Known: map[uint64]string{}}
+		head := audit.Head{Chain: "prod", Began: now.Add(-6 * time.Hour), Time: now}
+		for i := range 5 {
+			text, hash := lineOf(i+1, "", head.Hash)
+			head.Seq, head.Hash = uint64(i+1), hash
+			log.Lines = append(log.Lines, audit.Line{Time: now.Add(time.Duration(i-5) * time.Minute), Text: text})
+		}
+		log.Lines, log.Earlier = log.Lines[1:], log.Lines[:1:1]
+		after := head
+		log.Head, log.After = &head, &after
+		return log
+	}
+	says := func(log *audit.Excerpt) string {
+		return fmt.Sprintf("%+v\n%+v\n%+v\n%+v\n%v", log.Verify(), log.Records(), log.EarlierRecords(), log.Gaps(), log.EarlierNumbers())
+	}
+	extra, hash := lineOf(6, "", begin().Head.Hash)
+	for name, change := range map[string]func(*audit.Excerpt){
+		"a line, in its place": func(log *audit.Excerpt) {
+			log.Lines[1].Text = strings.Replace(log.Lines[1].Text, `"seq":3`, `"seq":4`, 1)
+		},
+		"the time of a line": func(log *audit.Excerpt) { log.Lines[1].Time = now.Add(-4 * time.Hour) },
+		"a line is gone":     func(log *audit.Excerpt) { log.Lines = log.Lines[:3] },
+		"an earlier line, in place": func(log *audit.Excerpt) {
+			log.Earlier[0].Text = strings.Replace(log.Earlier[0].Text, `"seq":1`, `"seq":2`, 1)
+		},
+		"no earlier lines":        func(log *audit.Excerpt) { log.Earlier = nil },
+		"another hash at the end": func(log *audit.Excerpt) { log.Head.Hash = "other" },
+		"the end is before":       func(log *audit.Excerpt) { log.Head.Seq--; log.After = log.Head },
+		"no end":                  func(log *audit.Excerpt) { log.Head = nil },
+		"an end without anything": func(log *audit.Excerpt) {
+			log.Head, log.After = nil, nil
+			log.Verify()
+			log.Head = &audit.Head{}
+		},
+		"there was no Loki first": func(log *audit.Excerpt) { log.Head.StdoutOnly = 3 },
+		"a line waits in the cluster": func(log *audit.Excerpt) {
+			log.Head.Seq, log.Head.Hash = 6, hash
+			log.Verify()
+			log.Head.Pending = []string{extra}
+		},
+		"the cluster knew more after": func(log *audit.Excerpt) {
+			log.Lines = append(log.Lines, audit.Line{Time: now, Text: extra})
+			log.Verify()
+			log.After.Seq, log.After.Hash = 6, hash
+		},
+		"what is known of the earlier": func(log *audit.Excerpt) { log.Lines = log.Lines[1:]; log.Verify(); log.Known[1] = "other" },
+		"a line that only proves": func(log *audit.Excerpt) {
+			gone := log.Lines[1]
+			log.Lines = slices.Delete(log.Lines, 1, 2)
+			log.Verify()
+			log.Proof = []audit.Line{gone}
+		},
+		"the line before": func(log *audit.Excerpt) {
+			gone := log.Lines[1]
+			log.Lines = slices.Delete(log.Lines, 1, 2)
+			log.Verify()
+			log.Before = &audit.Before{Line: &gone}
+		},
+	} {
+		asked := begin()
+		before := says(asked)
+		asked.Records()[0].Actor = "somebody else" // Whoever gets these may change them.
+		if again := says(asked); again != before {
+			t.Errorf("%s: the second answer isn't the first one:\n%s\nwant\n%s", name, again, before)
+		}
+		change(asked)
+		fresh := &audit.Excerpt{From: asked.From, Read: asked.Read, Whole: asked.Whole, Head: asked.Head, After: asked.After, Lines: asked.Lines,
+			Earlier: asked.Earlier, Known: asked.Known, Before: asked.Before, Proof: asked.Proof}
+		got, want := says(asked), says(fresh)
+		if got != want {
+			t.Errorf("%s: goes by what was there before:\n%s\nwant\n%s", name, got, want)
+		}
+		if want == before {
+			t.Errorf("%s: changes nothing, so this shows nothing", name)
+		}
+	}
+}
