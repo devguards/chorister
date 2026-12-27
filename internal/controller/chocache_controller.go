@@ -99,7 +99,7 @@ type ChoCacheReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // Reconcile moves the cluster state to match the desired ChoCache spec.
-func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) { //nolint:gocyclo // It was this long before.
 	log := logf.FromContext(ctx)
 
 	cache := &choristerv1alpha1.ChoCache{}

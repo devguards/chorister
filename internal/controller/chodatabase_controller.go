@@ -106,7 +106,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=list
 
 // Reconcile moves the cluster state to match the desired ChoDatabase spec.
-func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) { //nolint:gocyclo // It was this long before.
 	log := logf.FromContext(ctx)
 
 	db := &choristerv1alpha1.ChoDatabase{}
