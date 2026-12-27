@@ -18,8 +18,10 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -156,7 +158,7 @@ func TestDataOfADatabaseWithTwoInstances(t *testing.T) {
 }
 
 func TestWorkloadProblem(t *testing.T) {
-	meta := metav1.ObjectMeta{Name: "w", Namespace: "n", Generation: 2}
+	meta := metav1.ObjectMeta{Name: "w", Namespace: "n", UID: "u", Generation: 2}
 	labels := map[string]string{"app": "w"}
 	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}}
 	deploy := func(s appsv1.DeploymentStatus) client.Object {
@@ -168,36 +170,56 @@ func TestWorkloadProblem(t *testing.T) {
 	job := func(s batchv1.JobStatus) client.Object {
 		return &batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: template}, Status: s}
 	}
+	const refused = `is forbidden: exceeded quota: domain-quota, requested: limits.cpu=5, used: limits.cpu=0, limited: limits.cpu=4`
+	event := func(minute int, reason, kind, uid, says string) client.Object {
+		return &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("e%d%s%s", minute, kind, uid), Namespace: "n"}, Reason: reason, Message: says,
+			InvolvedObject: corev1.ObjectReference{Kind: kind, Name: "w", UID: types.UID(uid)}, LastTimestamp: metav1.NewTime(time.Date(2026, 12, 27, 9, minute, 0, 0, time.UTC))}
+	}
 	pod := func(s corev1.PodStatus) client.Object {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "n", Labels: labels}, Spec: corev1.PodSpec{NodeName: "n1"}, Status: s}
 	}
 	for name, c := range map[string]struct {
 		workload, pod client.Object
 		want          string
+		events        []client.Object
 	}{
-		"rolled out":          {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}), nil, ""},
-		"status of old spec":  {deploy(appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}), nil, "1 of 1 pods of this version are ready"},
-		"old pod still there": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1, UnavailableReplicas: 1}), nil, "0 of 1 pods of this version are ready"},
+		"rolled out":          {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}), nil, "", nil},
+		"status of old spec":  {deploy(appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}), nil, "1 of 1 pods of this version are ready", nil},
+		"old pod still there": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1, UnavailableReplicas: 1}), nil, "0 of 1 pods of this version are ready", nil},
 		"pods refused": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Conditions: []appsv1.DeploymentCondition{
-			{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: "violates PodSecurity"}}}), nil, "violates PodSecurity"},
+			{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: "violates PodSecurity"}}}), nil, "violates PodSecurity", nil},
+		"pods refused, each time with another name": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Conditions: []appsv1.DeploymentCondition{
+			{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: `pods "w-5d8f-x7k2p" ` + refused}}}), nil, "a pod " + refused, nil},
+		"pod of a set refused": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2}), nil,
+			"0 of 1 pods of this version are ready. Kubernetes couldn't make one when it tried last: create Pod w-0 in StatefulSet w failed error: a pod " + refused, []client.Object{
+				event(1, "FailedCreate", "StatefulSet", "u", "something else"),
+				event(2, "FailedCreate", "StatefulSet", "u", `create Pod w-0 in StatefulSet w failed error: pods "w-0" `+refused),
+				event(3, "FailedCreate", "StatefulSet", "one of before", "not about this one"),
+				event(4, "FailedCreate", "Job", "u", "not about this one")}},
+		"pod of a set refused before": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2}), nil, "0 of 1 pods of this version are ready", []client.Object{
+			event(2, "FailedCreate", "StatefulSet", "u", "refused"), event(3, "SuccessfulCreate", "StatefulSet", "u", "create Pod w-0 in StatefulSet w successful")}},
+		"set has its pod now": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, Replicas: 1}), nil, "0 of 1 pods of this version are ready", []client.Object{
+			event(2, "FailedCreate", "StatefulSet", "u", "refused")}},
+		"pod of a job refused": {job(batchv1.JobStatus{}), nil, "0 of 1 pods of this version are ready. Kubernetes couldn't make one when it tried last: Error creating: a pod " + refused,
+			[]client.Object{event(2, "FailedCreate", "Job", "u", `Error creating: pods "w-abcde" `+refused)}},
 		"image can't be pulled": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, UnavailableReplicas: 1}),
 			pod(corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
-				Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "no such image"}}}}}), "pod p: ImagePullBackOff: no such image"},
+				Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "no such image"}}}}}), "pod p: ImagePullBackOff: no such image", nil},
 		"no node": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, UnavailableReplicas: 1}),
 			pod(corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "not enough memory"}}}),
-			"pod p has no node: not enough memory"},
+			"pod p has no node: not enough memory", nil},
 		"node lost": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, Replicas: 1, CurrentRevision: "b", UpdateRevision: "b"}),
 			pod(corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}, {Type: corev1.ContainersReady, Status: corev1.ConditionTrue}}}),
-			"0 of 1 pods of this version are ready. The node n1 of pod p doesn't answer"},
-		"set runs":        {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 1, CurrentRevision: "b", UpdateRevision: "b"}), nil, ""},
-		"set still moves": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 1, CurrentRevision: "a", UpdateRevision: "b"}), nil, "1 of 1 pods of this version are ready"},
-		"job runs":        {job(batchv1.JobStatus{Ready: ptr.To(int32(1))}), nil, ""},
-		"job is done":     {job(batchv1.JobStatus{Succeeded: 1}), nil, ""},
+			"0 of 1 pods of this version are ready. The node n1 of pod p doesn't answer", nil},
+		"set runs":        {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 1, CurrentRevision: "b", UpdateRevision: "b"}), nil, "", nil},
+		"set still moves": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 1, CurrentRevision: "a", UpdateRevision: "b"}), nil, "1 of 1 pods of this version are ready", nil},
+		"job runs":        {job(batchv1.JobStatus{Ready: ptr.To(int32(1))}), nil, "", nil},
+		"job is done":     {job(batchv1.JobStatus{Succeeded: 1}), nil, "", nil},
 		"job failed": {job(batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "too many retries"}}}),
-			nil, "too many retries"},
+			nil, "too many retries", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			objs := []client.Object{c.workload}
+			objs := append([]client.Object{c.workload}, c.events...)
 			if c.pod != nil {
 				objs = append(objs, c.pod)
 			}

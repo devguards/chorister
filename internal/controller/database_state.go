@@ -172,7 +172,11 @@ func awayProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.Cho
 		if problem, err = podProblem(ctx, c, key.Namespace, workload.Spec.Template.Labels, ready, want); err != nil {
 			return "", "", err
 		}
-		problem += fails
+		refused, err := refusedPods(ctx, c, workload)
+		if err != nil {
+			return "", "", err
+		}
+		problem += refused + fails
 		if ready > 0 {
 			lacks, problem = fmt.Sprintf("Only %d of %d instances runs, and while that is so, the database stops when this one does: %s", ready, want, problem), ""
 		}
@@ -348,18 +352,14 @@ var verifierText = regexp.MustCompile(`SCRAM-SHA-256\$\S*`)
 
 // reportOfStackGres returns the last warning that StackGres wrote about an SGCluster.
 func reportOfStackGres(ctx context.Context, c client.Client, key client.ObjectKey) (string, error) {
-	events := &unstructured.UnstructuredList{} // From the API server: no cache keeps all events.
-	events.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "EventList"})
-	if err := c.List(ctx, events, client.InNamespace(key.Namespace)); err != nil {
+	events, err := eventsIn(ctx, c, key.Namespace)
+	if err != nil {
 		return "", err
 	}
 	var last time.Time
 	var message string
-	for i := range events.Items {
-		event := &corev1.Event{}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(events.Items[i].Object, event); err != nil {
-			return "", fmt.Errorf("read an event of %s: %w", key.Name, err)
-		}
+	for i := range events {
+		event := &events[i]
 		if about := event.InvolvedObject; event.Type != corev1.EventTypeWarning || about.Kind != sgClusterGVK.Kind || about.Name != key.Name ||
 			time.Since(event.LastTimestamp.Time) > stackGresReport || !event.LastTimestamp.After(last) {
 			continue

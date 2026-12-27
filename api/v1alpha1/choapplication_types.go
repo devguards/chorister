@@ -132,7 +132,9 @@ type QuotaPolicy struct {
 	DefaultPerDomain *DomainQuota `json:"defaultPerDomain,omitempty"`
 }
 
-// DomainQuota specifies resource limits for a domain namespace.
+// DomainQuota is what all pods and volumes of a domain may take together. Kubernetes counts their limits. A component that says none
+// gets a quarter of the quota for each of its pods. A database needs its size (small 1 CPU and 2Gi, medium 2 and 4Gi, large 4 and
+// 8Gi) and 1 CPU and 1Gi more for what StackGres puts beside it, twice with ha, and each of its backups 50m and 128Mi while it runs.
 type DomainQuota struct {
 	// +optional
 	CPU resource.Quantity `json:"cpu,omitempty"`

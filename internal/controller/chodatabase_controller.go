@@ -707,6 +707,8 @@ func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string,
 			"persistentVolume": persistentVolume,
 			// Else a new version of StackGres would start all databases again.
 			"updateStrategy": map[string]any{"type": "OnlyDbOps"},
+			// Else only the container with PostgreSQL has limits, and with a quota Kubernetes counts its default for each of the others.
+			"resources": map[string]any{"enableClusterLimitsRequirements": true},
 		},
 		"nonProductionOptions": map[string]any{
 			"disableClusterPodAntiAffinity": !db.Spec.HA,
@@ -737,10 +739,24 @@ func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db 
 
 	// The pod that starts a backup only waits for the one of the database. StackGres would ask for
 	// a whole CPU for it, and the backup waits while no node has that.
-	starter := map[string]any{"backup.create-backup": map[string]any{"cpu": "50m", "memory": "128Mi"}}
+	limits := map[string]any{"backup.create-backup": map[string]any{"cpu": "50m", "memory": "128Mi"}}
+	requests := maps.Clone(limits)
+	for container, most := range besideDatabase {
+		limits[container], requests[container] = map[string]any{"cpu": most.cpu, "memory": most.memory}, map[string]any{"cpu": "10m", "memory": most.usual}
+	}
 	return r.ensureMade(ctx, db, ofStackGres(db, sgInstanceProfileGVK, map[string]any{
-		"cpu": cpu, "memory": memory, "containers": starter, "requests": map[string]any{"containers": starter},
+		"cpu": cpu, "memory": memory, "containers": limits, "requests": map[string]any{"containers": requests},
 	}), nil)
+}
+
+// besideDatabase is what the containers may take that StackGres puts beside the one with PostgreSQL, 1 CPU and 1Gi in all, and
+// the memory that is kept free for each. That is at least what StackGres itself would give them, and part of what a quota has to
+// have room for (see DomainQuota). Those that prepare the pod run before, with the limits of PostgreSQL.
+var besideDatabase = map[string]struct{ cpu, memory, usual string }{
+	"cluster-controller":           {"250m", "512Mi", "128Mi"},
+	"pgbouncer":                    {"250m", "128Mi", "32Mi"},
+	"postgres-util":                {"250m", "128Mi", "32Mi"},
+	"prometheus-postgres-exporter": {"250m", "256Mi", "64Mi"},
 }
 
 // dbProfileResources returns (cpu, memory) for the given database sizing tier.

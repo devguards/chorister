@@ -27,6 +27,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,7 +81,7 @@ func workloadProblem(ctx context.Context, c client.Client, key client.ObjectKey,
 		}
 		for _, cond := range s.Conditions {
 			if cond.Type == appsv1.DeploymentReplicaFailure && cond.Status == corev1.ConditionTrue {
-				return cond.Message, nil
+				return podName.ReplaceAllString(cond.Message, "a pod"), nil
 			}
 		}
 	case *appsv1.StatefulSet:
@@ -101,10 +104,84 @@ func workloadProblem(ctx context.Context, c client.Client, key client.ObjectKey,
 		return "", fmt.Errorf("can't tell whether %T runs", workload)
 	}
 	problem, err := podProblem(ctx, c, key.Namespace, labels, max(ready, 0), want)
+	if err == nil {
+		var refused string
+		refused, err = refusedPods(ctx, c, workload)
+		problem += refused
+	}
 	if kind, _ := apiutil.GVKForObject(workload, c.Scheme()); err == nil && !workload.GetDeletionTimestamp().IsZero() { // Nothing that the pods say explains that.
 		problem = beingDeleted(kind.Kind, key.Name) + ". " + problem
 	}
 	return problem, err
+}
+
+// refusedPods says why Kubernetes doesn't make the pods that a StatefulSet or Job lacks, for instance because of a quota.
+// Only its events tell: neither of them has a condition for that, as a Deployment does.
+func refusedPods(ctx context.Context, c client.Client, workload client.Object) (string, error) {
+	kind := ""
+	switch w := workload.(type) {
+	case *appsv1.StatefulSet:
+		if w.Status.Replicas < ptr.Deref(w.Spec.Replicas, 1) {
+			kind = kindStatefulSet
+		}
+	case *batchv1.Job:
+		if w.Status.Active == 0 {
+			kind = "Job"
+		}
+	}
+	if kind == "" {
+		return "", nil
+	}
+	events, err := eventsIn(ctx, c, workload.GetNamespace())
+	if err != nil {
+		return "", err
+	}
+	var last time.Time
+	why := ""
+	for i := range events {
+		event := &events[i]
+		if about := event.InvolvedObject; about.Kind != kind || about.UID != workload.GetUID() || !lastSeen(event).After(last) {
+			continue
+		}
+		switch event.Reason {
+		case "FailedCreate":
+			last, why = lastSeen(event), event.Message
+		case "SuccessfulCreate": // Whatever kept it from that before is over.
+			last, why = lastSeen(event), ""
+		}
+	}
+	if why == "" {
+		return "", nil
+	}
+	return ". Kubernetes couldn't make one when it tried last: " + podName.ReplaceAllString(why, "a pod"), nil
+}
+
+// eventsIn returns the events in a namespace, from the API server: no cache keeps them.
+func eventsIn(ctx context.Context, c client.Client, namespace string) ([]corev1.Event, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "EventList"})
+	if err := c.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list the events in %s: %w", namespace, err)
+	}
+	events := make([]corev1.Event, len(list.Items))
+	for i := range list.Items {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &events[i]); err != nil {
+			return nil, fmt.Errorf("read an event in %s: %w", namespace, err)
+		}
+	}
+	return events, nil
+}
+
+// lastSeen is when something was reported last. Some programs only write one of the times.
+func lastSeen(event *corev1.Event) time.Time {
+	at := event.LastTimestamp.Time
+	if event.Series != nil && event.Series.LastObservedTime.After(at) {
+		at = event.Series.LastObservedTime.Time
+	}
+	if event.EventTime.After(at) {
+		at = event.EventTime.Time
+	}
+	return at
 }
 
 // podProblem gives the reason that the first pod in trouble has, or else a count.

@@ -255,6 +255,10 @@ means:
   spec. `chorister admin access`, `AccessAsDeclared` and the evidence show the path as "metrics of
   ChoCompute ...". Tried on a cluster, see "Metrics" below. Databases, caches and queues can't declare metrics.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced.
+  With a quota for CPU or memory, a component without limits gets a quarter of it for each pod. A database takes its size, and 1 CPU and 1Gi more for the four containers that StackGres puts beside
+  it: small 2 CPU and 3Gi, medium 3 and 5Gi, large 5 and 9Gi, twice that with `ha`, and 50m and 128Mi for each backup while it runs. When Kubernetes refuses a pod because of the quota or for another
+  reason, `Ready` of the component says it in its words, and so does a promotion that fails because of it. Nothing compares a quota with what is declared before a promotion.
+  Tried with the quota of a real API server and a pod as StackGres makes it, not with StackGres itself.
   chorister doesn't encrypt traffic, Cilium does. For apps
   with confidential or restricted domains it checks that: `TrafficEncrypted` and
   `Ready` are True only while every node says that it encrypts, and `traffic-encrypted` in the

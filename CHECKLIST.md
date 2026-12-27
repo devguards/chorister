@@ -118,6 +118,9 @@ Here is only what somebody would notice, the most important first. Finished line
       Then scale chorister to 0, delete the Secret and scale it up: is `SealKeyKept` False with `AnotherKey` and the time of the new Secret, and does no sentence say that the key is the same?
       Then replace the Secret by one with a key of 5 bytes, once while two pods of chorister run and once while it is scaled to 0: do the pods stay up and the key comes back, and does it start in the second case, with `AnotherKey`?
       And while chorister runs, empty the ConfigMap, then change a number in it: is there one `AuditLogEndPutBack` for each within about a minute, with no gap in `chorister audit verify`?
+- [ ] **A database in a domain with a quota, with StackGres.** `quotas.defaultPerDomain: {cpu: "4", memory: 8Gi}` and a small ChoDatabase: does its pod start, does each of its containers have limits, and
+      does the domain use 2 CPU and 3Gi? Do the containers beside PostgreSQL stay within their memory for a day, with backups? Then `{cpu: "1"}`: does `Ready` say "exceeded quota"?
+      And a database from an older version: its StatefulSet gets the limits, and its pod only at its next start.
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and
       a RoleBinding: does `AlteredObjectFound` or `MadeByChoristerChanged` name who wrote it, once? Then restore a database and let an old backup go: nobody may be accused.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the

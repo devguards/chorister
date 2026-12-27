@@ -3064,6 +3064,13 @@ var _ = Describe("A database with StackGres", func() {
 				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Reason: "ClusterConfigFailed", Message: "no such thing",
 					InvolvedObject: corev1.ObjectReference{Kind: "SGCluster", Name: "pay-main"}, LastTimestamp: metav1.Now()}
 			}, "0 of 1 pods of this version are ready. StackGres says: ClusterConfigFailed: no such thing"),
+			Entry("a quota that is too small for its pod", func(w *world) {
+				w.set.Status.ReadyReplicas, w.set.UID = 0, "set"
+				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Reason: "FailedCreate", LastTimestamp: metav1.Now(),
+					InvolvedObject: corev1.ObjectReference{Kind: "StatefulSet", Name: "pay-main", UID: "set"},
+					Message:        `create Pod pay-main-0 in StatefulSet pay-main failed error: pods "pay-main-0" is forbidden: exceeded quota: domain-quota, requested: limits.cpu=5, used: limits.cpu=0, limited: limits.cpu=4`}
+			}, "Can't be used: 0 of 1 pods of this version are ready. Kubernetes couldn't make one when it tried last: create Pod pay-main-0 in StatefulSet pay-main failed error: "+
+				"a pod is forbidden: exceeded quota: domain-quota, requested: limits.cpu=5, used: limits.cpu=0, limited: limits.cpu=4"),
 			Entry("a warning of long ago", func(w *world) {
 				w.set.Status.ReadyReplicas = 0
 				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Message: "no such thing",
