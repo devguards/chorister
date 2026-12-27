@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -345,6 +346,40 @@ var _ = Describe("ChoCluster Controller", func() {
 			fakeLoki.Refuse(0)
 			Expect(auditReady()).To(Equal("True Loki"))
 			Expect(fakeLoki.Texts()).To(HaveLen(2), "created, without admission rules in this test")
+
+			By("knowing since when, although somebody else wrote another time there, or none")
+			key := types.NamespacedName{Name: cluster.Name}
+			since := cluster.Status.AuditLogSince.UTC()
+			for _, wrote := range []*metav1.Time{nil, {Time: time.Now().Add(time.Hour)}} {
+				cluster.Status.AuditLogSince = wrote
+				Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+				Expect(look("auto")).To(Succeed())
+				Expect(k8sClient.Get(ctx, key, cluster)).To(Succeed())
+				Expect(audit.IsClusterRecord(cluster)).To(BeTrue())
+				Expect(cluster.Status.AuditLogSince.UTC()).To(Equal(since), "the end of the log says it")
+				Expect(cluster.Status.Audited.Facts).NotTo(ContainElement(HavePrefix("auditLogSince=")))
+			}
+
+			By("saying that nothing shows it when the end of the log is gone too")
+			end := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(head), end)).To(Succeed())
+			for _, one := range []struct {
+				wrote *metav1.Time
+				fact  string
+			}{{nil, audit.SinceNoticed}, {&metav1.Time{Time: time.Now().Add(time.Hour)}, audit.SinceClaimed}} {
+				Expect(k8sClient.Delete(ctx, end)).To(Succeed())
+				cluster.Status.AuditLogSince = one.wrote
+				cluster.Status.Audited.Facts = nil
+				Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+				Expect((&ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).checkRecord(ctx, cluster)).To(Succeed())
+				end = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: end.Namespace, Name: end.Name}, Data: end.Data}
+				Expect(k8sClient.Create(ctx, end)).To(Succeed())
+				Expect(look("auto")).To(Succeed())
+				Expect(k8sClient.Get(ctx, key, cluster)).To(Succeed())
+				Expect(audit.IsClusterRecord(cluster)).To(BeTrue())
+				Expect(cluster.Status.AuditLogSince).NotTo(BeNil())
+				Expect(cluster.Status.Audited.Facts).To(ContainElement(one.fact), "it stays with what later looks note")
+			}
 
 			By("not going on without the log, also when the end of it was deleted")
 			Expect(cluster.Status.AuditLogSince).NotTo(BeNil())

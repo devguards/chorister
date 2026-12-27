@@ -548,6 +548,9 @@ func ReadHead(ctx context.Context, c client.Reader) (*Head, error) {
 	return head, nil
 }
 
+// Proven says whether the end of the log has the seal of chorister.
+func (h *Head) Proven() bool { return !h.forged }
+
 func parseHead(cm *corev1.ConfigMap) (*Head, error) {
 	head := &Head{}
 	if err := json.Unmarshal([]byte(cm.Data[headKey]), head); err != nil {

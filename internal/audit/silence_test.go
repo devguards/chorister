@@ -176,6 +176,45 @@ func TestBegunAgainSaysThatAnotherKeyProvesNoTime(t *testing.T) {
 	}
 }
 
+// Whoever may write the status of the ChoCluster can write any time there, for instance one after what they want to hide.
+func TestBegunAgainSaysWhenNothingShowsTheTimeInTheRecord(t *testing.T) {
+	began := metav1.NewTime(time.Now().Add(-time.Hour))
+	sealed := func(c *choristerv1alpha1.ChoCluster) { c.Status.Seal = vouch.Seal(audit.ClusterRecordParts(c)) }
+	for name, one := range map[string]struct {
+		change func(*choristerv1alpha1.ChoCluster)
+		want   string
+	}{
+		"a good seal": {sealed, ""},
+		"no seal":     {func(*choristerv1alpha1.ChoCluster) {}, "its record had no good seal"},
+		"chorister sealed it after somebody else wrote it": {func(c *choristerv1alpha1.ChoCluster) {
+			c.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{audit.SinceClaimed}}
+			sealed(c)
+		}, "its record had no good seal"},
+		"chorister only noticed that it was gone": {func(c *choristerv1alpha1.ChoCluster) {
+			c.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{audit.SinceNoticed}}
+			sealed(c)
+		}, "The log can have begun long before"},
+	} {
+		loki, cluster := lokitest.New(t), newCluster("prod")
+		choCluster(t, cluster, func(c *choristerv1alpha1.ChoCluster) {
+			c.Status.AuditLogSince = &began
+			one.change(c)
+		})
+		mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "a"})
+		var first audit.Event
+		loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+			if err := json.Unmarshal([]byte(stored[0].Text), &first); err != nil {
+				t.Error(err)
+			}
+			return stored
+		})
+		why := first.Details[audit.DetailUnproven]
+		if first.Action != audit.ActionLogBegunAgain || first.Details["since"] != began.UTC().Format(time.RFC3339) || !strings.Contains(why, one.want) || (why == "") != (one.want == "") {
+			t.Errorf("%s: got %s %v", name, first.Action, first.Details)
+		}
+	}
+}
+
 // Somebody tries chorister out without a log, and gets one later.
 func TestNone_FirstLogSaysSinceWhenThereWasNone(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")

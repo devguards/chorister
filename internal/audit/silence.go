@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,11 @@ const (
 	DetailUnproven = "unproven"
 
 	clusterKind = "ChoCluster/"
+
+	// SinceNoticed and SinceClaimed are facts in the record of the ChoCluster about its status.auditLogSince, after somebody else had
+	// written the record: that chorister only noticed then that there was no time any more, or that nobody knows who wrote the time.
+	SinceNoticed = "auditLogSince=noticed"
+	SinceClaimed = "auditLogSince=claimed"
 )
 
 // ClusterRecordParts are what the seal of the ChoCluster is for.
@@ -97,7 +103,8 @@ func IsClusterRecord(cluster *choristerv1alpha1.ChoCluster) bool {
 type earlierLog struct {
 	was   bool
 	since string // when it began
-	began time.Time
+	// unproven says why nothing shows that this is right.
+	unproven string
 	// allowed names the ChoCluster that lets chorister go on without it.
 	allowed string
 }
@@ -111,7 +118,7 @@ func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
 		if since := cluster.Status.AuditLogSince; since != nil {
-			log.was, log.since, log.began = true, stamp(since.Time), since.Time
+			log.was, log.since, log.unproven = true, stamp(since.Time), sinceUnproven(cluster)
 		}
 		// Whoever wrote there may have taken it out.
 		log.was = log.was || !IsClusterRecord(cluster)
@@ -120,6 +127,24 @@ func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
 		}
 	}
 	return log, nil
+}
+
+// sinceUnproven says why nothing shows that the ChoCluster has the right status.auditLogSince, or nothing.
+func sinceUnproven(cluster *choristerv1alpha1.ChoCluster) string {
+	since := cluster.Status.AuditLogSince.Time
+	var facts []string
+	if cluster.Status.Audited != nil {
+		facts = cluster.Status.Audited.Facts
+	}
+	switch key := vouch.Since(); {
+	case key.After(since):
+		return fmt.Sprintf("the ChoCluster says so, but chorister has another key for its seals since %s, so nothing shows that this is what chorister wrote there", stamp(key))
+	case slices.Contains(facts, SinceNoticed):
+		return "that is when chorister noticed that the record of the ChoCluster had no good seal, and this time wasn't in it. The log can have begun long before"
+	case !IsClusterRecord(cluster) || slices.Contains(facts, SinceClaimed):
+		return "the ChoCluster says so, but its record had no good seal, so nothing shows that this is what chorister wrote there"
+	}
+	return ""
 }
 
 // discard drops the events, and remembers since when that goes on. It is an error if there was
@@ -288,8 +313,8 @@ func (l *ChainLogger) withGaps(ctx context.Context, head *Head, events []Event, 
 		}
 		if log.was {
 			details := map[string]string{"since": log.since}
-			if key := vouch.Since(); !log.began.IsZero() && key.After(log.began) {
-				details[DetailUnproven] = fmt.Sprintf("the ChoCluster says so, but chorister has another key for its seals since %s, so nothing shows that this is what chorister wrote there", stamp(key))
+			if log.unproven != "" {
+				details[DetailUnproven] = log.unproven
 			}
 			gaps = append(gaps, aboutLog(ActionLogBegunAgain, details))
 		}

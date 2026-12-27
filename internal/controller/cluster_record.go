@@ -18,6 +18,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -83,9 +84,8 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 	}
 	held := released(cluster) // They have seals of their own too.
 	cluster.Status.Audited = next
-	if generation == recordRefused && cluster.Status.AuditLogSince == nil {
-		// Whoever wrote the record may have taken this out.
-		cluster.Status.AuditLogSince = &metav1.Time{Time: now}
+	if generation == recordRefused {
+		r.checkLogSince(ctx, cluster, now)
 	}
 	if err := refusePending(cluster); err != nil {
 		return err
@@ -108,6 +108,28 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 	}
 	sealRecord(cluster)
 	return r.Status().Update(ctx, cluster)
+}
+
+// checkLogSince looks since when there is an audit log, after somebody else wrote the record of the ChoCluster: they can have taken that
+// time out, or written another one. The end of the log says it too, with a seal of its own. Without that, the record says that nothing
+// shows this time, before it gets a new seal.
+func (r *ChoClusterReconciler) checkLogSince(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, now time.Time) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	head, err := audit.ReadHead(ctx, reader)
+	if err == nil && head != nil && head.Proven() {
+		cluster.Status.AuditLogSince = &metav1.Time{Time: head.Began}
+		return
+	}
+	fact := audit.SinceClaimed
+	if cluster.Status.AuditLogSince == nil {
+		cluster.Status.AuditLogSince, fact = &metav1.Time{Time: now}, audit.SinceNoticed
+	}
+	audited := cluster.Status.Audited
+	audited.Facts = append(audited.Facts, fact)
+	slices.Sort(audited.Facts)
 }
 
 // noteAuditLog puts on the record of the ChoCluster since when there is an audit log. The end of
