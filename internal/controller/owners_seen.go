@@ -27,7 +27,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -43,6 +45,9 @@ var statefulSetGVK = appsv1.SchemeGroupVersion.WithKind(kindStatefulSet)
 // status.owners has for each object the owners that chorister saw on it while they were there. Only those may be gone.
 type ownersSeen struct {
 	client.Client
+	component client.Object
+
+	// The rest is for a database only.
 	db      *choristerv1alpha1.ChoDatabase
 	sandbox bool
 	set     *appsv1.StatefulSet // as the cache has it
@@ -106,7 +111,7 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 			}
 			all = append(all, one)
 			kept := foreignOwners(one.meta, func(o metav1.OwnerReference) bool { return !may(o) })
-			field := []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(one.meta.OwnerReferences)}}
+			field := []changedField{s.changed(ctx, one.meta.Kind, one.meta, kept)}
 			now := metav1.Now()
 			found := choristerv1alpha1.AlteredObject{Kind: one.meta.Kind, Name: nameBeside(s.db, one.meta), Fields: namesOf(field), Values: valuesOf(field),
 				By: one.whoTrapped(foreign), Since: now, Written: now, PutBack: true}
@@ -121,6 +126,54 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 			one.told.Store(s.db.UID, true)
 		}
 	}
+}
+
+// own returns the owners that chorister itself gives something of the component beside maker.put: a login goes with it. The login of a consumer is
+// in another namespace, where Kubernetes would take that owner for gone.
+func (s *ownersSeen) own(there client.Object) []metav1.OwnerReference {
+	if there.GetNamespace() != s.component.GetNamespace() || kindNameOf(there) != kindSecret {
+		return nil
+	}
+	kind, err := apiutil.GVKForObject(s.component, s.Scheme())
+	if err != nil {
+		return nil
+	}
+	return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}
+}
+
+// changed says which owners something had before somebody wrote others there, and which ones it has. Whoever writes the list anew takes the right
+// ones off with it, so those that are left don't say all.
+func (s *ownersSeen) changed(ctx context.Context, kind string, there client.Object, kept []metav1.OwnerReference) changedField {
+	before := withOwners(kept, s.own(there))
+	field := changedField{path: ownersPath, is: shownOwners(there.GetOwnerReferences())}
+	if s.db != nil && (kind == kindClaim || s.isMade(kind, there.GetName())) {
+		had, known := s.db.Status.Owners[ownersKey(kind, there)]
+		field.wasUnknown = !known && len(kept) == 0
+		for _, uid := range had {
+			if slices.ContainsFunc(before, func(o metav1.OwnerReference) bool { return string(o.UID) == uid }) {
+				continue
+			}
+			// It is the SGCluster or the StatefulSet, and both have this name. Only a volume claim can have the second one.
+			owner := metav1.OwnerReference{Name: sgClusterName(s.db), UID: types.UID(uid)}
+			for _, of := range []schema.GroupVersionKind{sgClusterGVK, statefulSetGVK} {
+				owner.APIVersion, owner.Kind = of.GroupVersion().String(), of.Kind
+				if kind != kindClaim || s.isThere(ctx, of, owner) {
+					break
+				}
+				owner.APIVersion, owner.Kind = "", ""
+			}
+			before = append(before, owner)
+		}
+	}
+	field.was = shownOwners(before)
+	return field
+}
+
+// isMade says whether StackGres makes this for the database, with the SGCluster as its owner.
+func (s *ownersSeen) isMade(kind, name string) bool {
+	cluster := sgClusterName(s.db)
+	return kind == kindStatefulSet && name == cluster || (kind == sgPoolingConfigGVK.Kind || kind == sgScriptGVK.Kind) && name == cluster+"-default" ||
+		kind == sgPostgresConfigGVK.Kind && name == defaultPostgresConfig(cluster)
 }
 
 // mayOwn says who may own something that is gone, or nil if it wasn't of this database.
@@ -140,9 +193,7 @@ func (s *ownersSeen) mayOwn(ctx context.Context, gone *metav1.PartialObjectMetad
 		return nil
 	case gone.Kind == kindSecret && (gone.Name == loginSecret(s.db) || gone.Name == compiler.BackupSecretName(s.db)):
 		return only(s.Scheme(), s.db)
-	case gone.Kind == kindStatefulSet && gone.Name == cluster,
-		(gone.Kind == sgPoolingConfigGVK.Kind || gone.Kind == sgScriptGVK.Kind) && gone.Name == cluster+"-default",
-		gone.Kind == sgPostgresConfigGVK.Kind && gone.Name == defaultPostgresConfig(cluster):
+	case s.isMade(gone.Kind, gone.Name):
 		return made
 	case gone.Name == cluster && slices.ContainsFunc(madeForDatabases, func(kind schema.GroupVersionKind) bool { return kind.Kind == gone.Kind }):
 		return nobody

@@ -104,7 +104,10 @@ func undeclaredOwners(declared, there client.Object) []metav1.OwnerReference {
 func shownOwners(owners []metav1.OwnerReference) any {
 	all := make([]any, 0, len(owners))
 	for _, owner := range owners {
-		one := map[string]any{"apiVersion": owner.APIVersion, "kind": owner.Kind, "name": owner.Name, "uid": string(owner.UID)}
+		one := map[string]any{"name": owner.Name, "uid": string(owner.UID)}
+		if owner.Kind != "" { // See ownersSeen.changed.
+			one["apiVersion"], one["kind"] = owner.APIVersion, owner.Kind
+		}
 		if owner.Controller != nil {
 			one["controller"] = *owner.Controller
 		}
@@ -156,6 +159,8 @@ func whoWroteOwners(there client.Object, owners []metav1.OwnerReference) (by str
 type ownerGuard struct {
 	client.Client
 	save func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error
+	// own, if there is one, returns the owners that chorister gave the object itself, which are put back.
+	own func(there client.Object) []metav1.OwnerReference
 }
 
 // check looks at one object and returns whether it took something off.
@@ -181,6 +186,9 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 	if err := g.save(kind.Kind, now, foreign, kept); err != nil {
 		return false, err
 	}
+	if g.own != nil {
+		kept = withOwners(kept, g.own(now))
+	}
 	// Only the owners, and only if they are still these. Else the next look sees the others.
 	patch, err := json.Marshal([]map[string]any{
 		{"op": "test", "path": "/metadata/ownerReferences", "value": now.Object["metadata"].(map[string]any)["ownerReferences"]},
@@ -198,15 +206,26 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 	return true, nil
 }
 
+// withOwners returns the owners in all, and those of more that aren't there yet.
+func withOwners(all, more []metav1.OwnerReference) []metav1.OwnerReference {
+	all = slices.Clone(all)
+	for _, owner := range more {
+		if !slices.ContainsFunc(all, func(o metav1.OwnerReference) bool { return isSameOwner(o, owner) }) {
+			all = append(all, owner)
+		}
+	}
+	return all
+}
+
 // takeOwnersOff does that for a component, and keeps in its status what it found. In a sandbox the component itself is somebody
 // else's to give an owner to.
 func takeOwnersOff(ctx context.Context, c client.Client, component client.Object) error {
 	altered := alteredIn(component)
 	saved := slices.Clone(*altered)
-	seen := &ownersSeen{Client: c}
-	guard := &ownerGuard{Client: c, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
+	seen := &ownersSeen{Client: c, component: component}
+	guard := &ownerGuard{Client: c, own: seen.own, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
 		now := metav1.Now()
-		field := []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}
+		field := []changedField{seen.changed(ctx, kind, there, kept)}
 		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
 		one.By, one.From = whoWroteOwners(there, foreign)
 		one.By = seen.explain(kind, there, foreign, one.By)
@@ -289,8 +308,13 @@ func freeOf(ctx context.Context, c client.Client, obj, there client.Object, may 
 	return err
 }
 
+const kindOpeningRequest = "ChoOpeningRequest"
+
 func ownerEvent(obj client.Object, kind string, there client.Object, foreign, kept []metav1.OwnerReference) audit.Event {
-	look := lookedAt{did: "was changed", fields: []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}}
+	field := changedField{path: ownersPath, was: shownOwners(kept), is: shownOwners(there.GetOwnerReferences())}
+	// The application owns a request to open something. If only others are left there, somebody may have replaced that one.
+	field.wasUnknown = kind == kindOpeningRequest && len(kept) == 0
+	look := lookedAt{did: "was changed", fields: []changedField{field}}
 	if last := ownerWriter(there, foreign); last != nil {
 		look.last = *last
 	}

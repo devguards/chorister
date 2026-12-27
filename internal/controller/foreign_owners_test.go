@@ -394,6 +394,54 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(db.Status.Altered[0].By).To(HavePrefix("nobody knows whom, and whether anybody did wrong"))
 	})
 
+	It("is on record with the owners that were there before, also if somebody replaced those", func() {
+		namespace, db := databaseAtWork()
+		writes := 0
+		cluster := sgClusterName(db)
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster, Namespace: db.Namespace, UID: "the-set"}}
+		claim := func(name string, owners ...metav1.OwnerReference) *corev1.PersistentVolumeClaim {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: cluster + name, Namespace: db.Namespace, UID: types.UID("claim" + name),
+				Labels: map[string]string{"stackgres.io/cluster-name": cluster}, OwnerReferences: owners}}
+		}
+		known := claim("-data-0", metav1.OwnerReference{APIVersion: "apps/v1", Kind: "StatefulSet", Name: cluster, UID: "the-set"})
+		c := withStackGres(&writes, namespace, db, set, known)
+		look := func() {
+			GinkgoHelper()
+			_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		}
+		look()
+		Expect(db.Status.Altered).To(BeEmpty())
+
+		login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: loginSecret(db), Namespace: db.Namespace}}
+		for _, o := range []client.Object{known, login} {
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			o.SetOwnerReferences([]metav1.OwnerReference{foreignOwner})
+			Expect(c.Update(ctx, o, client.FieldOwner("kubectl-patch"))).To(Succeed())
+		}
+		Expect(c.Create(ctx, claim("-data-1", foreignOwner))).To(Succeed())
+		// Kubernetes was faster with this one.
+		gone := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: "SGScript"}, ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: cluster + "-default",
+			UID: types.UID("script-" + db.UID), OwnerReferences: []metav1.OwnerReference{foreignOwner}}}
+		db.Status.Owners[ownersKey("SGScript", gone)] = []string{"the-cluster"}
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		Expect(seesDeletions.Delete(event.DeleteEvent{Object: gone})).To(BeTrue())
+		look()
+
+		was := map[string]string{}
+		for _, one := range db.Status.Altered {
+			Expect(one.Values).To(HaveLen(1), one.Name)
+			Expect(one.Values[0].Is).To(And(ContainSubstring("trap-uid"), Not(ContainSubstring(cluster))), one.Name)
+			was[one.Name] = one.Values[0].Was
+		}
+		Expect(was).To(And(HaveLen(4),
+			HaveKeyWithValue(known.Name, And(ContainSubstring(`"kind":"StatefulSet"`), ContainSubstring(`"uid":"the-set"`))),
+			HaveKeyWithValue(login.Name, ContainSubstring(`"kind":"ChoDatabase","name":"`+db.Name+`"`)),
+			HaveKeyWithValue(gone.Name, And(ContainSubstring(`"kind":"SGCluster"`), ContainSubstring(`"uid":"the-cluster"`))),
+			HaveKeyWithValue(cluster+"-data-1", BeEmpty())), "chorister hadn't looked at the last one before, so it doesn't know")
+	})
+
 	It("is taken off the volume also while StackGres takes no change of the SGCluster", func() {
 		namespace, db := databaseAtWork()
 		writes := 0
@@ -810,5 +858,8 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		events := found()
 		Expect(events).To(ConsistOf(HaveField("Details", HaveKeyWithValue("client", HavePrefix("kubectl-edit at "))),
 			HaveField("Details", HaveKeyWithValue("client", HavePrefix("kubectl-create at ")))))
+		for _, e := range events {
+			Expect(fmt.Sprint(e.Details)).NotTo(ContainSubstring("not there"), "somebody can have written that list anew, and chorister doesn't know what was in it")
+		}
 	})
 })
