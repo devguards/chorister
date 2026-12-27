@@ -196,6 +196,9 @@ func TestALineLeadsOnlyToTheNumberBefore(t *testing.T) {
 	ahead := &audit.Excerpt{From: now.Add(-4 * time.Hour), Read: now, Whole: true, Head: head, After: head, Lines: []audit.Line{line(time.Minute, three), line(time.Minute, one)}}
 	if r := ahead.Verify(); r.Verified != 1 || !strings.Contains(kinds(r), "missing") || !strings.Contains(kinds(r), "added") {
 		t.Errorf("the log ends with event 2, and that isn't there, got %d and %+v", r.Verified, r.Problems)
+	} else if i := slices.IndexFunc(r.Problems, func(p audit.ChainProblem) bool { return p.Kind == "added" }); !strings.Contains(r.Problems[i].Detail, "the last one the cluster wrote is event 2: the line filed at ") ||
+		!strings.Contains(r.Problems[i].Detail, `that says it is event 3 ("Event3" on "x" by "ada")`) {
+		t.Errorf("want what the added line says and about whom, got %s", r.Problems[i].Detail)
 	}
 }
 

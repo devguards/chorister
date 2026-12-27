@@ -467,6 +467,7 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 		after = head
 	}
 	var meanwhile, added []uint64
+	var claims []*entry
 	for _, seq := range sortedKeys(events) {
 		if seq <= head.Seq {
 			continue
@@ -475,6 +476,9 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 			meanwhile = append(meanwhile, seq)
 		} else {
 			added = append(added, seq)
+			for _, one := range events[seq] {
+				claims = append(claims, &entry{link: one})
+			}
 		}
 		delete(events, seq)
 	}
@@ -482,7 +486,8 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 		r.note("%s written while the log was being read, and not checked yet", eventRange(meanwhile[0], meanwhile[n-1], "was", "were"))
 	}
 	if n := len(added); n > 0 {
-		r.problem("added", "%s in the log, but the last one the cluster wrote is event %d", eventRange(added[0], added[n-1], "is", "are"), after.Seq)
+		names, _ := listed(claims)
+		r.problem("added", "%s in the log, but the last one the cluster wrote is event %d: %s", eventRange(added[0], added[n-1], "is", "are"), after.Seq, names)
 	}
 }
 
@@ -499,15 +504,15 @@ func (r *ChainReport) checkEarly(t *trail, head *Head) {
 
 // named names the lines that are meant, and says how many those are.
 func (t *trail) named(meant func(*entry) bool) (names string, n int) {
+	return listed(slices.DeleteFunc(slices.Clone(t.all), func(one *entry) bool { return !meant(one) }))
+}
+
+func listed(lines []*entry) (names string, n int) {
 	const most = 20
-	var all []string
-	for _, one := range t.all {
-		if !meant(one) {
-			continue
-		}
-		if n++; n <= most {
-			all = append(all, one.String())
-		}
+	n = len(lines)
+	all := make([]string, 0, most+1)
+	for _, one := range lines[:min(n, most)] {
+		all = append(all, one.String())
 	}
 	if n > most {
 		all = append(all, fmt.Sprintf("and %d more", n-most))
