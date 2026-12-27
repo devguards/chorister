@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -50,7 +51,8 @@ import (
 //
 // A webhook can change each pod on its way in, such as one that adds a container or takes images from
 // a mirror. Ending pods doesn't help then, and the log would never go on. So chorister asks the API server what would
-// become of a new pod, without making one. If that is what runs, it says so once, and goes on.
+// become of a new pod, without making one. If that is what runs, it says so once, and goes on. As long as such a pod runs
+// it asks again: when the webhook is gone, the pod of Loki has to end like any other that isn't what its Deployment says.
 
 const (
 	// kindEachPod is the kind under which it is on record that each pod of a part is changed on its way in.
@@ -78,7 +80,11 @@ func (p *stackPod) exact() string {
 	if p.pod.Generation == 0 { // Kubernetes before 1.34 counts nothing here.
 		what = differenceHash(p.fields)
 	}
-	return fmt.Sprintf("%s.%s.%d", what, p.pod.UID, p.pod.Generation)
+	generation := p.pod.Generation
+	if generation > 0 && !p.pod.DeletionTimestamp.IsZero() { // Kubernetes counts that one too, and it changes nothing in the pod.
+		generation--
+	}
+	return fmt.Sprintf("%s.%s.%d", what, p.pod.UID, generation)
 }
 
 func pathsOf(fields []changedField) []string {
@@ -167,6 +173,8 @@ func (r *ChoClusterReconciler) changedPods(ctx context.Context, cluster *chorist
 type alteredPart struct {
 	one   choristerv1alpha1.AlteredObject
 	state string
+	// old says that the pod came that way, and that new ones no longer do.
+	old bool
 }
 
 // alteredPods returns what is to be on record about the pods of the stack, by key, and the pods of Loki that have to
@@ -178,6 +186,12 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 	}
 	found := map[string]alteredPart{}
 	var end []*corev1.Pod
+	namespace := audit.MonitoringNamespace(cluster)
+	before, old := r.noLonger[namespace], map[types.UID]time.Time{}
+	if r.noLonger == nil {
+		r.noLonger = map[string]map[types.UID]time.Time{}
+	}
+	r.noLonger[namespace] = old
 	for i := range changed {
 		p := &changed[i]
 		each := kindEachPod + "/" + p.pod.Namespace + "/" + p.part
@@ -186,7 +200,19 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 			if err != nil {
 				return nil, nil, err
 			}
-			found[each] = alteredPart{one, state + "@" + exact}
+			isOld := r.comesNoLonger(ctx, p)
+			if isOld {
+				since, seen := before[p.pod.UID]
+				if !seen {
+					since = time.Now()
+				}
+				old[p.pod.UID] = since
+				// Not at once: a webhook that doesn't answer in time is left out, and the next pod has what it adds again.
+				if p.part == "loki" && p.pod.DeletionTimestamp.IsZero() && time.Since(since) >= uneditedInterval {
+					end = append(end, p.pod)
+				}
+			}
+			found[each] = alteredPart{one, state + "@" + exact, isOld}
 			continue
 		}
 		state := differenceHash(p.fields)
@@ -207,15 +233,15 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 			if err != nil {
 				return nil, nil, err
 			}
-			found[each] = alteredPart{one, differenceHash(common) + "@" + p.exact()}
+			found[each] = alteredPart{one: one, state: differenceHash(common) + "@" + p.exact()}
 			continue
 		}
 		if was, exact, _ := strings.Cut(known[p.key()], "@"); exact == p.exact() {
 			state = was
 		}
 		by, from := podWriter(p.pod)
-		found[p.key()] = alteredPart{choristerv1alpha1.AlteredObject{Kind: kindPods, Name: p.pod.Name,
-			Fields: namesOf(p.fields), Values: valuesOf(p.fields), By: by, From: &from, Since: from}, state + "@" + p.exact()}
+		found[p.key()] = alteredPart{one: choristerv1alpha1.AlteredObject{Kind: kindPods, Name: p.pod.Name,
+			Fields: namesOf(p.fields), Values: valuesOf(p.fields), By: by, From: &from, Since: from}, state: state + "@" + p.exact()}
 		if p.part == "loki" && p.pod.DeletionTimestamp.IsZero() && (err == nil || !isPassing(err)) {
 			end = append(end, p.pod)
 		}
@@ -223,7 +249,7 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 	for key, state := range known { // It is over when another one is there.
 		rest, isPod := strings.CutPrefix(key, kindPods+"/")
 		_, name, _ := strings.Cut(rest, "/")
-		if part, _, _ := strings.Cut(name, "-"); isPod && !there[part] && found[key].state == "" && audit.MonitoringNamespace(cluster) != "" {
+		if part, _, _ := strings.Cut(name, "-"); isPod && !there[part] && found[key].state == "" && namespace != "" {
 			found[key] = alteredPart{state: state}
 		}
 	}
@@ -247,6 +273,25 @@ func isAccepted(cluster *choristerv1alpha1.ChoCluster, p *stackPod) bool {
 	known, _ := stackKnown(cluster)
 	_, exact, _ := strings.Cut(known[kindEachPod+"/"+p.pod.Namespace+"/"+p.part], "@")
 	return exact == p.exact()
+}
+
+// comesNoLonger says whether new pods don't get all any more that this one got on its way in. If nobody can tell, they do.
+func (r *ChoClusterReconciler) comesNoLonger(ctx context.Context, p *stackPod) bool {
+	next := p.planned.DeepCopy()
+	err := r.Create(ctx, next, client.DryRunAll)
+	var fields []changedField
+	if err == nil {
+		fields, err = addedToPod(next, "ReplicaSet", &p.planned.Spec)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Info("Could not find out what becomes of a new pod", "pod", p.pod.Name, "reason", err.Error())
+		return false
+	}
+	return slices.ContainsFunc(p.fields, func(had changedField) bool {
+		return !slices.ContainsFunc(fields, func(has changedField) bool { // Some have another name in each pod, but not what decides what runs.
+			return has.path == had.path || !saysWhatRuns(had.path) && listOf(has.path) == listOf(had.path)
+		})
+	})
 }
 
 // onTheWayIn asks the API server what would become of a new pod. It returns what of the differences each pod has if
@@ -373,7 +418,15 @@ func stackKnown(cluster *choristerv1alpha1.ChoCluster) (known map[string]string,
 func addPodsToCondition(cluster *choristerv1alpha1.ChoCluster, found map[string]alteredPart, before []metav1.Condition) {
 	var texts []string
 	for _, key := range slices.Sorted(maps.Keys(found)) {
-		if one := found[key].one; one.Kind != "" {
+		switch one := found[key].one; {
+		case found[key].old: // Who is asked now says nothing about it.
+			ends := "Delete the one that runs"
+			if one.Name == "loki" {
+				ends = "chorister ends the one that runs after a minute"
+			}
+			texts = append(texts, redact.Sprintf("%s %s (since %s: %s. The one that runs got that on its way into the cluster. New pods no longer become that. %s, and Kubernetes starts another one)",
+				one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), redact.Join(shorten(one.Fields, "in the audit log"), ", "), ends))
+		case one.Kind != "":
 			texts = append(texts, describeOne(one, "in the audit log"))
 		}
 	}

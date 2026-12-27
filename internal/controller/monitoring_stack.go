@@ -99,7 +99,7 @@ func (r *ChoClusterReconciler) checkStack(ctx context.Context, cluster *choriste
 	}
 	for _, one := range cluster.Status.Altered {
 		state, _, _ := unstructured.NestedString(alteredObject(one, namespace, "").Object, programsField)
-		altered[one.Kind+"/"+namespace+"/"+one.Name] = alteredPart{one, state}
+		altered[one.Kind+"/"+namespace+"/"+one.Name] = alteredPart{one: one, state: state}
 	}
 	var events []audit.Event
 	room := min(max(roomForFound(cluster)/max(len(altered), 1), leastFound), maxFound)

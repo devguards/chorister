@@ -108,6 +108,8 @@ type ChoClusterReconciler struct {
 	seen  map[string]rulesSeen
 	// leftOver are pods from something that is gone, by namespace, with when this process first saw them so, see addForeignPods.
 	leftOver map[string]map[types.UID]time.Time
+	// noLonger are pods of the stack that new ones no longer become like, by namespace, with when this process first saw that, see comesNoLonger.
+	noLonger map[string]map[types.UID]time.Time
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch;create;update;patch;delete
@@ -314,7 +316,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if next := nextRelease(cluster.Status.Audited.Repeated); next > 0 {
 		again = min(again, next)
 	}
-	if len(cluster.Status.Altered) > 0 {
+	if len(cluster.Status.Altered) > 0 || len(r.noLonger[audit.MonitoringNamespace(cluster)]) > 0 {
 		again = min(again, uneditedInterval)
 	}
 	again = lookAgain(cluster, ctrl.Result{RequeueAfter: again}).RequeueAfter

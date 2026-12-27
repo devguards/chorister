@@ -285,6 +285,62 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		Expect(takes()).To(Succeed())
 	})
 
+	It("doesn't go on with it when new pods no longer become that, because the webhook is gone", func() {
+		onTheWay = func(pod *corev1.Pod) {
+			pod.Spec.Containers[0].Image = "mirror.example.com/loki:1"
+			pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "sidecar", Image: "example.com/mesh:1"})
+		}
+		webhook := onTheWay
+		pods := map[string]*corev1.Pod{}
+		for _, part := range []string{"loki", "grafana"} {
+			pods[part] = start(part)
+			DeferCleanup(func() { stop(pods[part]) })
+		}
+		Expect(look().Message).To(And(ContainSubstring("Pods grafana"), ContainSubstring("Pods loki"), ContainSubstring("Each new pod becomes that"), Not(ContainSubstring("no longer"))))
+		events, _ := said()
+		Expect(events).To(Equal([]string{"Altered Pods grafana", "Altered Pods loki"}))
+
+		By("not ending a pod because a webhook didn't answer once")
+		onTheWay = nil
+		Expect(look().Message).To(And(ContainSubstring("New pods no longer become that"), Not(ContainSubstring("Each new pod")), Not(ContainSubstring("Those that are asked"))))
+		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
+		look()
+		Expect(cluster.ResourceVersion).To(Equal(version))
+		Expect(isEnding(pods["loki"])).To(BeFalse())
+		onTheWay = webhook
+		Expect(look().Message).To(ContainSubstring("Each new pod becomes that"))
+		Expect(r.noLonger[namespace]).To(BeEmpty())
+
+		By("ending the one of Loki after a minute, and only that one")
+		onTheWay = nil
+		look()
+		Expect(takes()).To(Succeed(), "it is the same one, and the log goes on until it ends")
+		Expect(r.noLonger[namespace]).To(HaveLen(2))
+		for uid := range r.noLonger[namespace] {
+			r.noLonger[namespace][uid] = time.Now().Add(-uneditedInterval - time.Second)
+		}
+		look()
+		Expect(isEnding(pods["loki"])).To(BeTrue())
+		Expect(isEnding(pods["grafana"])).To(BeFalse())
+		look()
+		events, _ = said()
+		Expect(events).To(BeEmpty(), "nobody has changed anything since")
+		stop(pods["loki"])
+		pods["loki"] = start("loki")
+		Expect(look().Message).To(And(ContainSubstring("Pods grafana"), Not(ContainSubstring("Pods loki")), Not(ContainSubstring("Pod "+pods["loki"].Name))))
+		Expect(takes()).To(Succeed())
+
+		By("ending with it when somebody deletes the other one")
+		Expect(k8sClient.Delete(ctx, pods["grafana"])).To(Succeed())
+		look()
+		stop(pods["grafana"])
+		pods["grafana"] = start("grafana")
+		Expect(look().Status).To(Equal(metav1.ConditionTrue))
+		events, _ = said()
+		Expect(events).To(Equal([]string{"Restored Pods loki", "Restored Pods grafana"}))
+	})
+
 	It("goes on with a webhook that puts something else into each pod, but with no other program", func() {
 		number := 0
 		onTheWay = func(pod *corev1.Pod) {
