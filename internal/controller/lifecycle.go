@@ -25,8 +25,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -219,28 +221,40 @@ func finishDeletion(ctx context.Context, c client.Client, obj client.Object, fin
 }
 
 // deleteAddress deletes the Secret with the address of a queue or a cache that is being deleted. The garbage collector would do that too, but
-// the rule "parts" doesn't let it: it can't tell a queue that is gone from one that somebody only wrote on the Secret.
+// the rule "parts" doesn't let it: it can't tell a queue that is gone from one that somebody only wrote on the Secret. The name of the Secret has the
+// domain in it, and somebody may have changed that in the spec since, so chorister goes by the names under which it wrote one.
 func deleteAddress(ctx context.Context, c client.Client, obj client.Object) error {
-	secret := &corev1.Secret{}
+	names := sets.New[string]()
 	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoQueue:
-		secret.Name = queueSecret(o)
+		names.Insert(queueSecret(o))
 	case *choristerv1alpha1.ChoCache:
-		secret.Name = cacheSecret(o)
+		names.Insert(cacheSecret(o))
 	default:
 		return nil
 	}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: secret.Name}, secret); err != nil {
-		return client.IgnoreNotFound(err)
+	records := *recordsIn(obj)
+	for i := range records {
+		if records[i].Kind == kindSecret {
+			names.Insert(records[i].Name)
+		}
 	}
-	made := slices.ContainsFunc(*recordsIn(obj), func(o choristerv1alpha1.WrittenObject) bool {
-		return o.Kind == kindSecret && o.Name == secret.Name && o.UID == string(secret.UID)
-	})
-	if !made && !metav1.IsControlledBy(secret, obj) {
-		return nil // It isn't from chorister.
-	}
-	if err := c.Delete(ctx, secret, client.Preconditions{UID: &secret.UID}); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("delete the Secret %s: %w", secret.Name, err)
+	for _, name := range sets.List(names) {
+		secret := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}, secret); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("read the Secret %s: %w", name, err)
+		}
+		made := slices.ContainsFunc(records, func(o choristerv1alpha1.WrittenObject) bool {
+			return o.Kind == kindSecret && o.Name == name && o.UID == string(secret.UID)
+		})
+		if !made && !metav1.IsControlledBy(secret, obj) {
+			continue // It isn't from chorister.
+		}
+		if err := c.Delete(ctx, secret, client.Preconditions{UID: &secret.UID}); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete the Secret %s: %w", name, err)
+		}
 	}
 	return nil
 }

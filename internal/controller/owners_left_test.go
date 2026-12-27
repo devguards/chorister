@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // wouldBeCollected says what the garbage collector of Kubernetes would do with an object now, as none runs beside these tests: it deletes one whose
@@ -568,15 +569,34 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				GinkgoHelper()
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(address), address)).To(expected)
 			}
+			elsewhere := func(o client.Object) { // as somebody can write it while the webhooks are off
+				GinkgoHelper()
+				switch one := read(o).(type) {
+				case *choristerv1alpha1.ChoQueue:
+					one.Spec.Domain = "books"
+				case *choristerv1alpha1.ChoCache:
+					one.Spec.Domain = "books"
+				}
+				Expect(k8sClient.Update(ctx, o)).To(Succeed())
+				look(o)
+				again(Succeed())
+				Expect(meta.FindStatusCondition(*conditionsIn(read(o)), "Ready").Reason).To(Equal(ownership.ReasonWrongNamespace))
+			}
 			gone := WithTransform(apierrors.IsNotFound, BeTrue())
-			for what, change := range map[string]func(){
-				"as chorister made it": func() {},
-				"with the owner of somebody": func() {
+			for what, change := range map[string]func(client.Object){
+				"as chorister made it": func(client.Object) {},
+				"with the owner of somebody": func(client.Object) {
 					address.OwnerReferences = []metav1.OwnerReference{keeper}
 					Expect(k8sClient.Update(ctx, address)).To(Succeed())
 				},
-				"gone already": func() { Expect(k8sClient.Delete(ctx, address)).To(Succeed()) },
-				"from somebody else": func() {
+				"with another domain in the spec now": func(o client.Object) { elsewhere(o) },
+				"with another domain in the spec, and the owner of somebody": func(o client.Object) {
+					elsewhere(o)
+					address.OwnerReferences = []metav1.OwnerReference{keeper}
+					Expect(k8sClient.Update(ctx, address)).To(Succeed())
+				},
+				"gone already": func(client.Object) { Expect(k8sClient.Delete(ctx, address)).To(Succeed()) },
+				"from somebody else": func(client.Object) {
 					Expect(k8sClient.Delete(ctx, address)).To(Succeed())
 					address.ObjectMeta = called(address.Name)
 					Expect(k8sClient.Create(ctx, address)).To(Succeed())
@@ -588,7 +608,7 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				look(o)
 				again(Succeed())
 				Expect(metav1.IsControlledBy(address, read(o))).To(BeTrue())
-				change()
+				change(o)
 				Expect(k8sClient.Delete(ctx, o)).To(Succeed())
 				look(o)
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(gone)
