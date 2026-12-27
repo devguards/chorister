@@ -469,7 +469,7 @@ means:
   database elsewhere, or an SGDbOps (audit log: `ForeignDatabaseObjectFound`, `ForeignDatabaseObjectGone`). An SGBackup counts as chorister's
   by its label. If somebody changes or deletes an SGCluster, SGInstanceProfile, SGScript or SGObjectStorage that chorister made, it puts that
   right and `AlteredObjectFound` names the fields. The same event tells of a change in what StackGres filled into the SGCluster or made itself
-  (SGPoolingConfig, SGPostgresConfig, its own SGScript): all fields that differ or are gone since then, and who wrote which, also if StackGres wrote something
+  (SGPoolingConfig, SGPostgresConfig, its own SGScript, and the rules of the Roles that its RoleBindings give to the pods of the database): all fields that differ or are gone since then, and who wrote which, also if StackGres wrote something
   else later. It has a hash of each field only (`status.stackGresFields`), so it can't say what it said before. chorister can't put that right, so `AsPromoted=False` names it until it
   says again what it did when chorister first saw it. That first look is in the audit log with who wrote what (`DatabaseFirstSeen`): it can't
   tell what somebody changed before. If StackGres has a new version, chorister takes the new content for right after one report.

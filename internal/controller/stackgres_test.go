@@ -37,6 +37,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -256,6 +257,45 @@ var _ = Describe("A database with StackGres", func() {
 		altered()
 		Expect(altered()).To(BeEmpty())
 
+		By("what the pods of the database may do")
+		role, binding := &rbacv1.Role{}, &rbacv1.RoleBinding{}
+		role.Namespace, role.Name = "bank-pay", "pay-main-patroni"
+		role.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}}
+		binding.Namespace, binding.Name, binding.RoleRef = role.Namespace, role.Name, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}
+		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: role.Namespace, Name: role.Name}}
+		cluster = get(sgClusterGVK, "pay-main")
+		cluster.SetUID("of-the-cluster")
+		cluster.SetAnnotations(map[string]string{"stackgres.io/operatorVersion": "1.19.8"})
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		binding.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cluster, sgClusterGVK)}
+		Expect(c.Create(ctx, role)).To(Succeed())
+		Expect(c.Create(ctx, binding)).To(Succeed())
+		Expect(altered()).To(BeEmpty(), "that is how StackGres made it")
+		Expect(db.Status.StackGres).To(HaveKey("Role/pay-main-patroni"))
+		rights := role.Rules
+		widen := func() {
+			GinkgoHelper()
+			role.Rules = append(slices.Clone(rights), rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get", "list"}})
+			Expect(c.Update(ctx, role)).To(Succeed())
+		}
+		widen()
+		Expect(altered()).To(Equal([]string{"Role pay-main-patroni: rules, right again: false"}))
+		Expect(db.Status.Altered[0].Values).To(ConsistOf(HaveField("Is", ContainSubstring(`{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list"]}`))))
+		role.Rules = rights
+		Expect(c.Update(ctx, role)).To(Succeed())
+		altered()
+		Expect(altered()).To(BeEmpty())
+		Expect(c.Delete(ctx, role)).To(Succeed())
+		role.ResourceVersion = ""
+		Expect(altered()).To(BeEmpty(), "without the Role the pods may do less, and StackGres makes it again")
+		role.Rules = nil
+		Expect(c.Create(ctx, role)).To(Succeed())
+		widen()
+		Expect(altered()).To(Equal([]string{"Role pay-main-patroni: rules, right again: false"}), "it doesn't matter who made it again")
+		Expect(c.Delete(ctx, binding)).To(Succeed())
+		Expect(altered()).To(Equal([]string{"Role pay-main-patroni: rules, right again: true"}), "nobody has these rights any more")
+		altered()
+
 		By("a new version of StackGres, which may change it")
 		pooler = get(sgPoolingConfigGVK, "pay-main-default")
 		pooler.SetAnnotations(map[string]string{"stackgres.io/operatorVersion": "1.20.0"})
@@ -277,7 +317,7 @@ var _ = Describe("A database with StackGres", func() {
 			return one
 		}
 		compare := func(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured) {
-			(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), map[string]any{"spec": one.Object["spec"]})
+			(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]})
 		}
 		made := func() map[string]any {
 			return map[string]any{"mode": "session", "size": "1", "ini": map[string]any{"max_client_conn": "100", "auth_type": "md5"}, "users": []any{"a"}}
@@ -688,6 +728,17 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
 			Expect(look().Message).To(ContainSubstring(`SGInstanceProfile pay-main (since `))
 			Expect(firsts()).To(HaveLen(len(seen) + 1))
+
+			By("a Role for the pods of the database that chorister sees for the first time")
+			cluster := &list(w, sgClusterGVK)[0]
+			cluster.SetUID("of-the-cluster")
+			Expect(w.client.Update(ctx, cluster)).To(Succeed())
+			Expect(w.client.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-patroni", CreationTimestamp: metav1.Now()}})).To(Succeed())
+			Expect(w.client.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-patroni",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cluster, sgClusterGVK)}}, RoleRef: rbacv1.RoleRef{Kind: "Role", Name: "pay-main-patroni"}})).To(Succeed())
+			look()
+			Expect(firsts()).To(HaveLen(len(seen) + 2))
+			Expect(firsts()[len(seen)+1]).To(HavePrefix("pay Role/pay-main-patroni, made at 20"))
 		})
 
 		It("doesn't count the backup of a database that had its name before", func() {

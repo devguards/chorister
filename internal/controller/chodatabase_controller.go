@@ -772,10 +772,10 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK}, madeForDatabases...)...)
+	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK, roleKind}, madeForDatabases...)...)
 }
 
-// databaseOf maps an SGCluster, which is made again if it is gone, its configurations, and the
+// databaseOf maps an SGCluster, which is made again if it is gone, its configurations and Roles, and the
 // StatefulSet that StackGres makes from it with its pods to their ChoDatabase.
 func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.Object) []reconcile.Request {
 	list := &choristerv1alpha1.ChoDatabaseList{}

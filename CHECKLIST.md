@@ -43,8 +43,9 @@ Here is only what somebody would notice, the most important first. Finished line
       while somebody has taken them away, before the controller saw it or while the audit log is full. The log has only that the webhooks were off
       then (`WebhooksMissing`, `WebhooksRestored`). It holds for ChoCompute, ChoDatabase, ChoQueue, ChoCache and ChoStorage. No other
       kind has this gap.
-- [ ] **A change of the Role that StackGres makes for the pods of a database isn't in the log** (read in the code). chorister knows its
-      RoleBinding by its owner and doesn't look at the Role. Whoever has the rights of an operator could give the pods of the database more.
+- [ ] **A change of the Role that StackGres makes for one backup isn't in the log** (read in the code). chorister knows its RoleBinding by its
+      owner, an SGBackup, and each backup can have its own. For the pods of a database chorister compares the Role with what it was at first. Not on a cluster yet: whether StackGres
+      puts such a Role back itself, and whether a new version of it changes the Role without changing the version that the SGCluster names.
 - [ ] **A component that somebody deleted and that a finalizer of others keeps is called gone** (by reading). `PromotedComponentMissing` says "is gone" with
       `deletionAskedAt` as soon as the deletion begins, and its pods run until the finalizer goes. For rights and network policies this is right already.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and

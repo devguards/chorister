@@ -216,6 +216,7 @@ func (k *ruleKeeper) endOldOwner(ctx context.Context, sandbox *choristerv1alpha1
 
 // ofDatabase tells whether a binding is one that StackGres makes for the pods of a database.
 // It owns those through an object that chorister made, and removes others that claim that.
+// What their Role allows is for compareRoles.
 func (k *ruleKeeper) ofDatabase(ctx context.Context, binding *rbacv1.RoleBinding) (bool, error) {
 	owner := metav1.GetControllerOf(binding)
 	if owner == nil || binding.RoleRef.Kind != "Role" || slices.ContainsFunc(binding.Subjects, func(s rbacv1.Subject) bool {

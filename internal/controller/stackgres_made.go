@@ -188,7 +188,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	settleAltered(db, kind, own.GetName())
 	setStackGres(db, key, hash)
 	if (kind == sgClusterGVK.Kind || kind == sgPostgresConfigGVK.Kind) && there != nil {
-		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", filledIn(there, declared))
+		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", there.GetAnnotations()[versionAnnotation], filledIn(there, declared))
 	}
 	return nil
 }
@@ -278,16 +278,58 @@ func (r *ChoDatabaseReconciler) compareDefaults(ctx context.Context, db *chorist
 		} else if err != nil {
 			return err
 		}
-		r.compareMade(db, one, one.GetName(), map[string]any{"spec": one.Object["spec"]})
+		r.compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]})
+	}
+	return r.compareRoles(ctx, db)
+}
+
+// compareRoles does the same for what the pods of a database may do: the rules of each Role that a RoleBinding of its
+// SGCluster names. foreignRights takes such a RoleBinding for right by its owner, and it stays as it is when somebody
+// gives its Role more. The one of an SGBackup isn't compared: each backup has its own, only for as long as it is there.
+func (r *ChoDatabaseReconciler) compareRoles(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(sgClusterGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}, cluster); err != nil {
+		if isNoMatchError(err) {
+			return nil
+		}
+		return client.IgnoreNotFound(err)
+	}
+	bindings := &unstructured.UnstructuredList{} // see readRule
+	bindings.SetGroupVersionKind(roleBindingKind)
+	if err := r.List(ctx, bindings, client.InNamespace(db.Namespace)); err != nil {
+		return fmt.Errorf("list the RoleBindings of a database: %w", err)
+	}
+	named := map[string]bool{}
+	for i := range bindings.Items {
+		kind, _, _ := unstructured.NestedString(bindings.Items[i].Object, "roleRef", "kind")
+		name, _, _ := unstructured.NestedString(bindings.Items[i].Object, "roleRef", "name")
+		if !metav1.IsControlledBy(&bindings.Items[i], cluster) || kind != roleKind.Kind || named[name] {
+			continue
+		}
+		role := &unstructured.Unstructured{}
+		role.SetGroupVersionKind(roleKind)
+		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, role); errors.IsNotFound(err) {
+			continue // It gives nothing.
+		} else if err != nil {
+			return err
+		}
+		named[name] = true
+		r.compareMade(db, role, name, cluster.GetAnnotations()[versionAnnotation], map[string]any{rulesField: role.Object[rulesField]})
+	}
+	for _, one := range slices.Clone(db.Status.Altered) {
+		if one.Kind == roleKind.Kind && !named[one.Name] { // Nobody has it any more.
+			settleAltered(db, one.Kind, one.Name)
+		}
 	}
 	return nil
 }
 
 // compareMade notes that something isn't as StackGres made it. A new version of StackGres may change
-// that: this goes on record too, and from then on the new content counts.
-func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name string, content map[string]any) {
+// that: this goes on record too, and from then on the new content counts. version is the one of StackGres that wrote it.
+func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name, version string, content map[string]any) {
 	key := one.GetKind() + "/" + name
-	hash, version := shortHash(content), one.GetAnnotations()["stackgres.io/operatorVersion"]
+	hash := shortHash(content)
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
 	if !known || was == hash {
 		setMade(db, key, hash+" "+version, content)
@@ -337,7 +379,10 @@ func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choris
 		}
 		kind, name, _ := strings.Cut(key, "/")
 		one := &unstructured.Unstructured{}
-		one.SetGroupVersionKind(stackGresKinds[slices.IndexFunc(stackGresKinds, func(k schema.GroupVersionKind) bool { return k.Kind == kind })])
+		one.SetGroupVersionKind(roleKind)
+		if at := slices.IndexFunc(stackGresKinds, func(k schema.GroupVersionKind) bool { return k.Kind == kind }); at >= 0 {
+			one.SetGroupVersionKind(stackGresKinds[at])
+		}
 		object, _, _ := strings.Cut(name, " ")
 		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: object}, one); err != nil {
 			return err
@@ -424,7 +469,10 @@ func changedSince(hashes map[string]string, content map[string]any) (changed []c
 
 const (
 	nameless   = "somebody who left no name"
-	labelsPath = "metadata.labels"
+	rulesField = "rules" // of a Role
+	// versionAnnotation is where StackGres writes its version. Its Roles don't have it, so there the one of the SGCluster counts.
+	versionAnnotation = "stackgres.io/operatorVersion"
+	labelsPath        = "metadata.labels"
 	// maxWriters is how many of those who wrote an object are named. Anybody can make up more.
 	maxWriters = 10
 	// maxWritten is how many bytes the names of the fields of each take.
@@ -452,6 +500,9 @@ func writersOf(one *unstructured.Unstructured) (writers []writer) {
 		w := writer{at: entry.Time.Time, by: redact.Sprintf("who calls itself %q, at %s", entry.Manager, entry.Time.UTC().Format(time.RFC3339))}
 		if spec, ok := content["f:spec"].(map[string]any); ok {
 			w.fields = writtenFields("spec", spec, one.Object["spec"])
+		}
+		if _, ok := content["f:"+rulesField]; ok && one.GetKind() == roleKind.Kind {
+			w.fields = append(w.fields, changedField{path: rulesField, is: one.Object[rulesField], wasUnknown: true})
 		}
 		labels, _, _ := unstructured.NestedMap(content, "f:metadata", "f:labels")
 		for name := range labels {
