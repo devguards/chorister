@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // What chorister wrote last is in status.written of the component, where the admission rules let nobody
@@ -546,6 +547,10 @@ func (m *maker) noteDeleted(ctx context.Context, kind schema.GroupVersionKind, r
 		return err
 	}
 	one := &m.found[len(m.found)-1]
+	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
+		one.By, one.PutBack = redact.Sprintf("%s. chorister made it again", last.whoTrapped(foreign)), true
+		return nil
+	}
 	one.By, one.PutBack = "somebody who deleted it, before "+time.Now().UTC().Format(time.RFC3339)+". Kubernetes doesn't keep who that was. chorister made it again", true
 	return nil
 }

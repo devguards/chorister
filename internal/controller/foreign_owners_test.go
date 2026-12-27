@@ -266,6 +266,96 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			HaveField("By", HavePrefix(`who calls itself "kubectl-edit"`)))))
 	})
 
+	It("is on record with who wrote it when Kubernetes was faster with a part of a database", func() {
+		namespace, db := databaseAtWork()
+		writes := 0
+		cluster := sgClusterName(db)
+		c := withStackGres(&writes, namespace, db)
+		db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{Application: "lent", Domain: "web", User: "lent.web", Access: "read", Since: metav1.Now().Rfc3339Copy()}}
+		db.Status.Owners = map[string][]string{ownersKey("StatefulSet", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: cluster, UID: "set-1"}}): {"cluster-1"}}
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+
+		written := metav1.NewTime(time.Now().Add(-time.Minute))
+		gone := func(kind, namespace, name, uid string, owners ...metav1.OwnerReference) {
+			o := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kind}, ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID(uid), OwnerReferences: owners}}
+			for _, owner := range owners {
+				o.ManagedFields = append(o.ManagedFields, metav1.ManagedFieldsEntry{Manager: "kubectl-edit", Operation: metav1.ManagedFieldsOperationUpdate, Time: &written,
+					FieldsV1: &metav1.FieldsV1{Raw: fmt.Appendf(nil, `{"f:metadata":{"f:ownerReferences":{".":{},"k:{\"uid\":\"%s\"}":{}}}}`, owner.UID)}})
+			}
+			Expect(seesDeletions.Delete(event.DeleteEvent{Object: o})).To(BeTrue())
+		}
+		run := fmt.Sprint(time.Now().UnixNano())
+		mine := metav1.OwnerReference{APIVersion: sgClusterGVK.GroupVersion().String(), Kind: "SGCluster", Name: cluster, UID: "cluster-1"}
+		look := func() map[string]choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			Expect(takeOwnersOff(ctx, c, db)).To(Succeed())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			found := map[string]choristerv1alpha1.AlteredObject{}
+			for _, one := range db.Status.Altered {
+				found[one.Kind+"/"+one.Name] = one
+			}
+			return found
+		}
+
+		By("what goes with its own owner, or without one, or was of another database")
+		gone("StatefulSet", db.Namespace, cluster, "set-1", mine)
+		gone("SGCluster", db.Namespace, cluster, "cluster-0-"+run)
+		gone("SGCluster", db.Namespace, "other", "other-"+run, foreignOwner)
+		gone("Secret", db.Namespace, "of-somebody", "secret-"+run, foreignOwner)
+		Expect(look()).To(BeEmpty())
+
+		By("what goes for an owner that somebody wrote there")
+		login := compiler.LoginSecretName("web", db.Namespace, db.Name)
+		forged := mine
+		forged.UID = "never-there"
+		gone("SGCluster", db.Namespace, cluster, "cluster-1-"+run, foreignOwner)
+		gone("StatefulSet", db.Namespace, cluster, "set-2-"+run, forged)
+		gone("SGBackup", db.Namespace, cluster+"-2026-01-01", "backup-"+run, foreignOwner)
+		gone("Secret", "lent-web", login, "login-"+run, foreignOwner)
+		found := look()
+		Expect(found).To(HaveLen(4))
+		for _, name := range []string{"SGCluster/" + cluster, "StatefulSet/" + cluster, "SGBackup/" + cluster + "-2026-01-01", "Secret/" + login + " (in lent-web)"} {
+			Expect(found).To(HaveKeyWithValue(name, And(HaveField("Fields", []string{ownersPath}),
+				HaveField("By", And(HavePrefix(`who calls itself "kubectl-edit", at `), HaveSuffix(". Kubernetes has deleted it for that owner"))))), name)
+			Expect(describeOne(found[name], "here")).NotTo(ContainSubstring("put right"), "nobody can put a backup right")
+		}
+
+		By("once, and it stays until somebody had the time to read it")
+		version := db.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		Expect(look()).To(Equal(found))
+		Expect(db.ResourceVersion).To(Equal(version))
+		for i := range db.Status.Altered {
+			db.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-uneditedInterval))
+		}
+		Expect(look()).To(BeEmpty())
+
+		By("a backup whose name says nothing of its database")
+		gone("SGBackup", db.Namespace, "by-hand", "by-hand-"+run, foreignOwner)
+		Expect(look()).To(HaveKey("SGBackup/by-hand"))
+	})
+
+	It("is on record when Kubernetes was faster with what chorister makes for a component", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "owners-again"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cluster)).To(Succeed()) })
+		declare := func() *corev1.ConfigMap {
+			return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owners-again", Namespace: "default", Labels: map[string]string{clusterLabelManagedBy: "chocluster"}}, Data: map[string]string{"a": "b"}}
+		}
+		first := newMaker(k8sClient, cluster)
+		Expect(first.put(ctx, declare())).To(Succeed())
+		cluster.Status.Written = first.records
+		made := declare()
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, declare())).To(Succeed()) })
+		trap(k8sClient, made)
+		Expect(k8sClient.Delete(ctx, made)).To(Succeed())
+		seesDeletions.Delete(event.DeleteEvent{Object: made})
+		next := newMaker(k8sClient, cluster)
+		Expect(next.put(ctx, declare())).To(Succeed())
+		Expect(next.found).To(ConsistOf(And(HaveField("Kind", "ConfigMap"), HaveField("PutBack", true),
+			HaveField("By", And(HavePrefix(`who calls itself "kubectl-edit", at `), HaveSuffix(". Kubernetes has deleted it for that owner. chorister made it again"))))))
+	})
+
 	It("isn't what the login of a database goes by when the database is deleted", func() {
 		namespace, db := databaseAtWork()
 		db.UID, db.Finalizers = "of-db", []string{dbFinalizerName, "example.com/later"}

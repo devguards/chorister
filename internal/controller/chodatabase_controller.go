@@ -774,8 +774,14 @@ func generatePassword(length int) (string, error) {
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoDatabase{}).
 		Owns(&corev1.Secret{}).
+		// The login of a consumer is in another namespace, and its programs have none while it is gone.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, secret client.Object) []reconcile.Request {
+			namespace, name, _ := strings.Cut(secret.GetAnnotations()[loginOfAnnotation], "/")
+			return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: namespace, Name: name}}}
+		}), builder.WithPredicates(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return strings.Contains(o.GetAnnotations()[loginOfAnnotation], "/") }))).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf), builder.WithPredicates(postgresGoes)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf), builder.WithPredicates(ownersChanged)).

@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -755,6 +756,16 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(said()).To(ConsistOf(
 				HaveKeyWithValue("changed", "RoleBinding "+inDomain.String()+" was deleted. chorister makes it again"),
 				HaveKeyWithValue("changed", "Role "+promotions.String()+" was deleted. chorister makes it again")))
+
+			By("deleted by Kubernetes for an owner that somebody wrote there")
+			trapped := readBinding(inDomain)
+			trap(own, trapped)
+			Expect(own.Delete(ctx, trapped)).To(Succeed())
+			seesDeletions.Delete(event.DeleteEvent{Object: trapped})
+			settle(member)
+			readBinding(inDomain)
+			Expect(said()).To(ConsistOf(And(HaveKeyWithValue("changed", "RoleBinding "+inDomain.String()+" was deleted. chorister makes it again"),
+				HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), HaveKeyWithValue("altered.RoleBinding."+inDomain.Name, ownersPath))))
 
 			By("changed and changed back, before chorister looked")
 			role = readRole()

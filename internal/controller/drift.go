@@ -1149,12 +1149,12 @@ func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc,
 				// Its metadata is enough to know that something happened.
 				object := &metav1.PartialObjectMetadata{}
 				object.SetGroupVersionKind(kind)
-				var when []predicate.Predicate
+				when := []predicate.Predicate{seesDeletions}
 				if kind.Group == sgClusterGVK.Group { // StackGres writes into the status all the time.
 					when = append(when, predicate.Or(comesOrGoes, ownersChanged, predicate.GenerationChangedPredicate{}))
 				}
 				if kind == sgBackupGVK { // Its other changes are looked at in time anyway.
-					when = []predicate.Predicate{ownersChanged}
+					when = []predicate.Predicate{seesDeletions, predicate.Or(ownersChanged, wentWithOwner)}
 				}
 				if kind == admission.SchemaKind {
 					when = append(when, predicate.NewPredicateFuncs(func(o client.Object) bool {

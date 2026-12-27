@@ -867,6 +867,7 @@ func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj 
 func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	onChange := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord, comesInForce))
 	return ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoDomainMembership{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).

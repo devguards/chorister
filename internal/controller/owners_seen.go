@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/redact"
 )
 
@@ -81,6 +82,88 @@ func (s *ownersSeen) check(ctx context.Context, there client.Object, check func(
 		}
 	}
 	return nil
+}
+
+// lost puts what of the database Kubernetes deleted for an owner that somebody wrote there into altered. The rules were off then, and
+// it was faster than chorister. The caller saves that, and calls told afterwards. What chorister makes with maker.put isn't here, see noteDeleted.
+func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.AlteredObject) (told func()) {
+	var all []lastState
+	namespaces := []string{s.db.Namespace}
+	for i := range s.db.Status.Consumers {
+		if one := &s.db.Status.Consumers[i]; !slices.Contains(namespaces, one.Application+"-"+one.Domain) {
+			namespaces = append(namespaces, one.Application+"-"+one.Domain)
+		}
+	}
+	for _, namespace := range namespaces {
+		for _, one := range deleted.owned(namespace) {
+			may := s.mayOwn(ctx, one.meta)
+			if _, known := one.told.Load(s.db.UID); known || may == nil || one.at.Before(s.db.CreationTimestamp.Time) || isEarlier(s.db, one.meta, s.sandbox) {
+				continue
+			}
+			foreign := foreignOwners(one.meta, may)
+			if len(foreign) == 0 {
+				continue
+			}
+			all = append(all, one)
+			kept := foreignOwners(one.meta, func(o metav1.OwnerReference) bool { return !may(o) })
+			field := []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(one.meta.OwnerReferences)}}
+			now := metav1.Now()
+			found := choristerv1alpha1.AlteredObject{Kind: one.meta.Kind, Name: nameBeside(s.db, one.meta), Fields: namesOf(field), Values: valuesOf(field),
+				By: one.whoTrapped(foreign), Since: now, Written: now, PutBack: true}
+			if by := ownerWriter(one.meta, foreign); by != nil {
+				found.From = by.Time
+			}
+			*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == found.Kind && o.Name == found.Name }), found)
+		}
+	}
+	return func() {
+		for _, one := range all {
+			one.told.Store(s.db.UID, true)
+		}
+	}
+}
+
+// mayOwn says who may own something that is gone, or nil if it wasn't of this database.
+func (s *ownersSeen) mayOwn(ctx context.Context, gone *metav1.PartialObjectMetadata) belongs {
+	cluster := sgClusterName(s.db)
+	made := func(owner metav1.OwnerReference) bool {
+		return s.isNamed(owner, sgClusterGVK) && (slices.Contains(s.db.Status.Owners[ownersKey(gone.Kind, gone)], string(owner.UID)) ||
+			deleted.find(sgClusterGVK.Kind, gone.Namespace, owner.Name, string(owner.UID)) != nil || s.isThere(ctx, sgClusterGVK, owner))
+	}
+	isConsumer := func(one choristerv1alpha1.DatabaseConsumer) bool {
+		return gone.Namespace == one.Application+"-"+one.Domain && gone.Name == compiler.LoginSecretName(one.Domain, s.db.Namespace, s.db.Name)
+	}
+	switch {
+	case gone.Kind == kindSecret && slices.ContainsFunc(s.db.Status.Consumers, isConsumer):
+		return nobody
+	case gone.Namespace != s.db.Namespace:
+		return nil
+	case gone.Kind == kindSecret && (gone.Name == loginSecret(s.db) || gone.Name == compiler.BackupSecretName(s.db)):
+		return only(s.Scheme(), s.db)
+	case gone.Kind == kindStatefulSet && gone.Name == cluster,
+		(gone.Kind == sgPoolingConfigGVK.Kind || gone.Kind == sgScriptGVK.Kind) && gone.Name == cluster+"-default",
+		gone.Kind == sgPostgresConfigGVK.Kind && gone.Name == defaultPostgresConfig(cluster):
+		return made
+	case gone.Name == cluster && slices.ContainsFunc(madeForDatabases, func(kind schema.GroupVersionKind) bool { return kind.Kind == gone.Kind }):
+		return nobody
+	case gone.Kind == sgBackupGVK.Kind:
+		// The metadata doesn't say of which database it was. StackGres and chorister begin the name with that of the SGCluster, but whoever
+		// makes one by hand needn't. Then each database of the namespace says it, as chorister can't ask any more.
+		if strings.HasPrefix(gone.Name, cluster+"-") || !s.isOfAnother(ctx, gone.Name) {
+			return nobody
+		}
+	}
+	return nil
+}
+
+// isOfAnother says whether the name of a backup begins with that of another database in the namespace.
+func (s *ownersSeen) isOfAnother(ctx context.Context, backup string) bool {
+	list := &choristerv1alpha1.ChoDatabaseList{}
+	if err := s.List(ctx, list, client.InNamespace(s.db.Namespace)); err != nil {
+		s.err = fmt.Errorf("list databases: %w", err)
+		return false
+	}
+	return slices.ContainsFunc(list.Items, func(db choristerv1alpha1.ChoDatabase) bool { return strings.HasPrefix(backup, sgClusterName(&db)+"-") })
 }
 
 // isNamed says whether an owner has the kind and the name of the one of the database.

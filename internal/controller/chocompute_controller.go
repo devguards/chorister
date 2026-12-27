@@ -678,6 +678,7 @@ func conditionStatus(ready bool) metav1.ConditionStatus {
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoComputeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoCompute{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).

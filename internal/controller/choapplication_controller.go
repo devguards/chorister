@@ -843,6 +843,7 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return builder.WithPredicates(predicate.Or(append(more, predicate.GenerationChangedPredicate{}, archivedChanges)...))
 	}
 	c, err := ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoApplication{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),

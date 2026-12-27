@@ -248,6 +248,10 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	if err := eachOwned(ctx, c, component, seen, check); err != nil {
 		return err
 	}
+	told := func() {}
+	if isDatabase {
+		told = seen.lost(ctx, altered)
+	}
 	refused = append(refused, seen.err) // The next look can tell.
 	// Whoever makes what a component consists of says itself what is right again.
 	*altered = slices.DeleteFunc(*altered, func(one choristerv1alpha1.AlteredObject) bool {
@@ -259,7 +263,10 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	}
 	if noted || !equality.Semantic.DeepEqual(saved, *altered) {
 		sealRecord(component)
-		refused = append(refused, c.Status().Update(ctx, component))
+		err := c.Status().Update(ctx, component)
+		if refused = append(refused, err); err == nil {
+			told()
+		}
 	}
 	return goerrors.Join(refused...)
 }
@@ -389,7 +396,7 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 	known := knownFact(cluster, sealKeyFact)
 	if vouch.IsKey(secret) && had != nil && had.Reason == "AnotherKey" { // chorister has started again with this one.
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionSealKey)
-	} else if gone || known != "" && known != sealKeyFact+string(secret.UID) || had != nil && had.Status == metav1.ConditionFalse {
+	} else if known != "" && (gone || known != sealKeyFact+string(secret.UID)) || had != nil && had.Status == metav1.ConditionFalse {
 		setCondition(&cluster.Status.Conditions, condition)
 	}
 	err := r.checkOwnPart(ctx, cluster, sealKeyFact, vouch.SecretName, secret, gone, then)
@@ -427,13 +434,13 @@ func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choris
 		look := lookedAt{did: wasDeleted}
 		if len(foreign) > 0 {
 			look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
-			if by := ownerWriter(&last.meta, foreign); by != nil {
+			if by := ownerWriter(last.meta, foreign); by != nil {
 				look.last = *by
 			}
 		}
 		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: name}}
-		event := putRightEvent(cluster, named, named, schema.GroupVersionKind{Kind: kind}, look, how+". "+then)
-		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event})
+		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e },
+			[]audit.Event{putRightEvent(cluster, named, named, schema.GroupVersionKind{Kind: kind}, look, how+". "+then)})
 	}
 	return saveChange(ctx, r.Client, cluster, next, events...)
 }

@@ -205,6 +205,7 @@ func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, made *maker, st
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoStorageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoStorage{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoStorageList{})).

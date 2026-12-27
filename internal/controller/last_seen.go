@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // While the admission rules are off, Kubernetes' garbage collector is faster than chorister: whoever writes an owner that isn't there on an
@@ -39,10 +42,12 @@ import (
 
 // lastState is what a deleted object said about its owners.
 type lastState struct {
-	meta metav1.PartialObjectMetadata
+	meta *metav1.PartialObjectMetadata
 	at   time.Time
 	// guessed says that the watch was interrupted, so this is only the last that chorister saw, and an owner can have come later.
 	guessed bool
+	// told are those that have put on record already for whose owner it was deleted.
+	told *sync.Map
 }
 
 type lastStates struct {
@@ -72,9 +77,9 @@ func (s *lastStates) keep(o client.Object, guessed bool) {
 		return
 	}
 	// Nothing of the content: it can be a Secret.
-	one := lastState{at: time.Now(), guessed: guessed, meta: metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kindNameOf(o)},
+	one := lastState{at: time.Now(), guessed: guessed, told: &sync.Map{}, meta: &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kindNameOf(o)},
 		ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(), OwnerReferences: o.GetOwnerReferences(),
-			DeletionTimestamp: o.GetDeletionTimestamp(), CreationTimestamp: o.GetCreationTimestamp()}}}
+			CreationTimestamp: o.GetCreationTimestamp()}}}
 	for _, entry := range o.GetManagedFields() {
 		var fields struct {
 			Metadata struct {
@@ -85,7 +90,7 @@ func (s *lastStates) keep(o client.Object, guessed bool) {
 			one.meta.ManagedFields = append(one.meta.ManagedFields, *entry.DeepCopy())
 		}
 	}
-	one.meta = *one.meta.DeepCopy()
+	one.meta = one.meta.DeepCopy()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.all == nil {
@@ -122,6 +127,42 @@ func (s *lastStates) of(ctx context.Context, kind, namespace, name, uid string) 
 	}
 }
 
+// owned returns the last states in a namespace of objects that had an owner, the oldest first.
+func (s *lastStates) owned(namespace string) (all []lastState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, one := range s.all {
+		if one.meta.Namespace == namespace && len(one.meta.OwnerReferences) > 0 {
+			all = append(all, one)
+		}
+	}
+	slices.SortFunc(all, func(a, b lastState) int { return a.at.Compare(b.at) })
+	return all
+}
+
+// deletedFor is how it goes on after who wrote an owner there.
+const deletedFor = "Kubernetes has deleted it for that owner"
+
+// whoTrapped names who wrote an owner there that Kubernetes deleted the object for.
+func (s *lastState) whoTrapped(foreign []metav1.OwnerReference) string {
+	by, _ := whoWroteOwners(s.meta, foreign)
+	if s.guessed {
+		by += ", as the last state says that chorister saw"
+	}
+	return redact.Sprintf("%s. %s", by, deletedFor)
+}
+
+// trapped is that for an object that is gone, if somebody had written an owner there that isn't in declared.
+func trapped(kind string, declared client.Object, uid string) (last *lastState, foreign []metav1.OwnerReference) {
+	if last = deleted.find(kind, declared.GetNamespace(), declared.GetName(), uid); last == nil {
+		return nil, nil
+	}
+	return last, undeclaredOwners(declared, last.meta)
+}
+
+// wentWithOwner lets through that something is gone that had an owner.
+var wentWithOwner = predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return len(o.GetOwnerReferences()) > 0 }))
+
 func (s *lastStates) find(kind, namespace, name, uid string) *lastState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -140,7 +181,7 @@ func (s *lastState) goneText(may belongs) (text string, foreign []metav1.OwnerRe
 	if s == nil {
 		return "chorister didn't see it go, so nobody knows whether it had an owner that Kubernetes deleted it for", nil
 	}
-	foreign = foreignOwners(&s.meta, may)
+	foreign = foreignOwners(s.meta, may)
 	switch {
 	case len(foreign) > 0:
 		return "It had an owner that somebody wrote there, and Kubernetes deletes an object when all its owners are gone", foreign

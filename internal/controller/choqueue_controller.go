@@ -525,6 +525,7 @@ func queueSecret(queue *choristerv1alpha1.ChoQueue) string {
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoQueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoQueue{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).

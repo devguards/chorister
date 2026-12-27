@@ -720,6 +720,7 @@ func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err e
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	sandboxes := ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoSandbox{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).

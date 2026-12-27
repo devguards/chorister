@@ -567,6 +567,14 @@ func saysThen(look lookedAt, there client.Object) string {
 
 // putRightEvent is about what somebody did to an object. there is nil if nothing says who wrote it.
 func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) audit.Event {
+	if there == nil && look.did == wasDeleted {
+		if last, foreign := trapped(kind.Kind, declared, ""); len(foreign) > 0 { // Kubernetes was faster than chorister with that owner.
+			look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
+			if by := ownerWriter(last.meta, foreign); by != nil {
+				look.last = *by
+			}
+		}
+	}
 	name := strings.TrimPrefix(declared.GetNamespace()+"/"+declared.GetName(), "/")
 	namespace := declared.GetNamespace()
 	if _, ok := declared.(*corev1.Namespace); ok {
@@ -587,7 +595,7 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 			details[heldDetail] = held
 		}
 	}
-	if there != nil && look.last.Time != nil {
+	if look.last.Time != nil {
 		at := look.last.Time.UTC().Format(time.RFC3339)
 		details["from"], details["client"] = at, redact.Sprintf("%s at %s", look.last.Manager, at)
 		if look.last.Manager == ourName() {

@@ -1035,6 +1035,7 @@ func (r *ChoPromotionRequestReconciler) resolveProductionClient(ctx context.Cont
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoPromotionRequestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoPromotionRequest{}).
 		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(r.requestsOfMember)).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.requestsOfApplication),

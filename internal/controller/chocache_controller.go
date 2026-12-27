@@ -575,6 +575,7 @@ func cacheSecret(cache *choristerv1alpha1.ChoCache) string {
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoCache{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
