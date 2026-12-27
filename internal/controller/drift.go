@@ -258,7 +258,7 @@ func declaredHash(o *unstructured.Unstructured) string {
 }
 
 // stateFormat has to go up when ruleState looks at other fields than before.
-const stateFormat = "4"
+const stateFormat = "5"
 
 // ruleState changes when anybody changes the rule, or deletes and creates it again. A
 // RoleBinding has no generation, but nothing except its subjects can change, and what its Role allows. Pods without a

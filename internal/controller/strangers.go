@@ -113,12 +113,14 @@ var (
 	podFields = []string{"containers", "initContainers", "ephemeralContainers", "volumes", "securityContext", "hostNetwork", "hostPID", "hostIPC",
 		"shareProcessNamespace", "hostUsers", "hostAliases", "dnsPolicy", "dnsConfig", "runtimeClassName", "automountServiceAccountToken"}
 	containerFields = []string{"name", "image", "command", "args", "workingDir", "env", "envFrom", "volumeMounts", "volumeDevices", "securityContext", "lifecycle",
-		"restartPolicy"}
+		"livenessProbe", "readinessProbe", "startupProbe", "ports", "restartPolicy"}
 )
 
 const (
 	accountVolume = "kube-api-access-"
 	accountPath   = "/var/run/secrets/kubernetes.io/serviceaccount"
+	// accountMounted stands in a container for the volume with the token of its account, whose name is another one in each pod.
+	accountMounted = "mountsServiceAccount"
 )
 
 // isAccountVolume tells whether a volume is the one that Kubernetes adds to each pod, with the
@@ -130,21 +132,30 @@ func isAccountVolume(v *corev1.Volume) bool {
 	})
 }
 
-// podContent returns the podFields of a pod or a template, for compareValues.
-func podContent(spec *corev1.PodSpec) (map[string]any, error) {
+// podContent returns the podFields of a pod or a template, for compareValues. withToken adds accountMounted.
+func podContent(spec *corev1.PodSpec, withToken bool) (map[string]any, error) {
 	spec = spec.DeepCopy()
+	reads := map[string]bool{} // the containers with the token of the account
 	for i := range spec.Volumes {
 		if v := &spec.Volumes[i]; isAccountVolume(v) {
 			name := v.Name
 			isMount := func(m corev1.VolumeMount) bool { return m.Name == name && m.MountPath == accountPath }
 			for _, list := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
 				for j := range list {
+					reads[list[j].Name] = reads[list[j].Name] || slices.ContainsFunc(list[j].VolumeMounts, isMount)
 					list[j].VolumeMounts = slices.DeleteFunc(list[j].VolumeMounts, isMount)
 				}
 			}
 		}
 	}
 	spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool { return isAccountVolume(&v) })
+	for _, list := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
+		for i := range list { // Only a port of the node opens something. On the network of the node each one is that, and Kubernetes writes it down.
+			list[i].Ports = slices.DeleteFunc(list[i].Ports, func(p corev1.ContainerPort) bool {
+				return p.HostPort == 0 || spec.HostNetwork && p.HostPort == p.ContainerPort
+			})
+		}
+	}
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(spec)
 	if err != nil {
 		return nil, err
@@ -155,8 +166,12 @@ func podContent(spec *corev1.PodSpec) (map[string]any, error) {
 	only(object, podFields)
 	for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
 		list, _ := object[field].([]any)
-		for _, container := range list {
-			only(container.(map[string]any), containerFields)
+		for _, item := range list {
+			container := item.(map[string]any)
+			only(container, containerFields)
+			if name, _ := container["name"].(string); withToken && reads[name] {
+				container[accountMounted] = true
+			}
 		}
 	}
 	return object, nil
@@ -173,11 +188,13 @@ func addedToPod(pod *corev1.Pod, owner string, template *corev1.PodSpec) ([]chan
 	spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool {
 		return owner == kindStatefulSet && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == v.Name+"-"+pod.Name
 	})
-	want, err := podContent(template)
+	// Without a word about it in the template, the account says whether its pods get the token.
+	noToken := template.AutomountServiceAccountToken != nil && !*template.AutomountServiceAccountToken
+	want, err := podContent(template, noToken)
 	if err != nil {
 		return nil, err
 	}
-	got, err := podContent(spec)
+	got, err := podContent(spec, noToken)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +559,7 @@ var policyLabels = []string{"app", compiler.LabelCluster}
 // kindOfPod returns what a pod runs and may do, and a hash that only pods have in common that are the same in
 // that. One more pod of an owner that is known already is no news, unless it reads the volume of a database.
 func kindOfPod(pod *corev1.Pod) (content map[string]any, kind string) {
-	content, err := podContent(&pod.Spec)
+	content, err := podContent(&pod.Spec, true)
 	if err != nil {
 		content = map[string]any{"unreadable": err.Error()}
 	}
