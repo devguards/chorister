@@ -1006,6 +1006,8 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	case isDeletionFinding(one):
 		state = ". " + beingDeleted(one.Kind, one.Name) + ". Take its finalizer away, and chorister makes it anew"
 	case one.PutBack && isOwnerFinding(one) && strings.Contains(one.By, deletedFor):
+	case one.PutBack && isOwnerFinding(one):
+		state = ". That owner is off again, and those from before are back if chorister knew them and they are still there"
 	case one.Kind == kindSecret && one.PutBack && slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool { return strings.HasPrefix(v.Is, itCounts) }):
 		state = ", put right except for the password: the one that somebody wrote opens the database from now on. If that isn't meant to be, ask for a new one"
 	case one.Kind == kindEachPod:

@@ -159,8 +159,8 @@ func whoWroteOwners(there client.Object, owners []metav1.OwnerReference) (by str
 type ownerGuard struct {
 	client.Client
 	save func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error
-	// own, if there is one, returns the owners that chorister gave the object itself, which are put back.
-	own func(there client.Object) []metav1.OwnerReference
+	// own, if there is one, returns the owners that the object has to have, which are put back.
+	own func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error)
 }
 
 // check looks at one object and returns whether it took something off.
@@ -187,7 +187,11 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 		return false, err
 	}
 	if g.own != nil {
-		kept = withOwners(kept, g.own(now))
+		own, err := g.own(ctx, now)
+		if err != nil {
+			return false, err
+		}
+		kept = withOwners(kept, own)
 	}
 	// Only the owners, and only if they are still these. Else the next look sees the others.
 	patch, err := json.Marshal([]map[string]any{
@@ -210,7 +214,7 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 func withOwners(all, more []metav1.OwnerReference) []metav1.OwnerReference {
 	all = slices.Clone(all)
 	for _, owner := range more {
-		if !slices.ContainsFunc(all, func(o metav1.OwnerReference) bool { return isSameOwner(o, owner) }) {
+		if !slices.ContainsFunc(all, func(o metav1.OwnerReference) bool { return o.UID == owner.UID }) {
 			all = append(all, owner)
 		}
 	}
@@ -224,8 +228,12 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	saved := slices.Clone(*altered)
 	seen := &ownersSeen{Client: c, component: component}
 	guard := &ownerGuard{Client: c, own: seen.own, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
+		own, err := seen.own(ctx, there)
+		if err != nil {
+			return err
+		}
 		now := metav1.Now()
-		field := []changedField{seen.changed(ctx, kind, there, kept)}
+		field := []changedField{seen.changed(kind, there, kept, own)}
 		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
 		one.By, one.From = whoWroteOwners(there, foreign)
 		one.By = seen.explain(kind, there, foreign, one.By)

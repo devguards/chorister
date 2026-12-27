@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -55,6 +56,21 @@ type ownersSeen struct {
 	err     error               // why it couldn't tell. Those owners stay until it can.
 }
 
+// ofController follows the UID in status.owners if that owner is the controller of the object.
+const ofController = " controller"
+
+func ownerEntry(owner metav1.OwnerReference) string {
+	if ptr.Deref(owner.Controller, false) {
+		return string(owner.UID) + ofController
+	}
+	return string(owner.UID)
+}
+
+// hadOwner says whether status.owners has an owner for an object.
+func hadOwner(had []string, uid types.UID) bool {
+	return slices.ContainsFunc(had, func(entry string) bool { return strings.TrimSuffix(entry, ofController) == string(uid) })
+}
+
 func ownersKey(kind string, there client.Object) string {
 	return kind + "/" + there.GetName() + "/" + string(there.GetUID())
 }
@@ -71,7 +87,7 @@ func (s *ownersSeen) check(ctx context.Context, there client.Object, check func(
 	earlier := isEarlier(s.db, there, s.sandbox)
 	may := func(owner metav1.OwnerReference) bool {
 		i := slices.IndexFunc(kinds, func(kind schema.GroupVersionKind) bool { return s.isNamed(owner, kind) })
-		return i >= 0 && (earlier || slices.Contains(had, string(owner.UID)) || s.isThere(ctx, kinds[i], owner))
+		return i >= 0 && (earlier || hadOwner(had, owner.UID) || s.isThere(ctx, kinds[i], owner))
 	}
 	s.now[key] = []string{}
 	if err := check(there, may); err != nil {
@@ -82,8 +98,15 @@ func (s *ownersSeen) check(ctx context.Context, there client.Object, check func(
 		return nil
 	}
 	for _, owner := range there.GetOwnerReferences() {
-		if may(owner) && s.err == nil || slices.Contains(had, string(owner.UID)) {
-			s.now[key] = append(s.now[key], string(owner.UID))
+		if may(owner) && s.err == nil || hadOwner(had, owner.UID) {
+			s.now[key] = append(s.now[key], ownerEntry(owner))
+		}
+	}
+	if len(foreignOwners(there, may)) > 0 { // They couldn't be taken off, and the next look has to know what was there before them.
+		for _, entry := range had {
+			if !hadOwner(s.now[key], types.UID(strings.TrimSuffix(entry, ofController))) {
+				s.now[key] = append(s.now[key], entry)
+			}
 		}
 	}
 	return nil
@@ -111,7 +134,12 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 			}
 			all = append(all, one)
 			kept := foreignOwners(one.meta, func(o metav1.OwnerReference) bool { return !may(o) })
-			field := []changedField{s.changed(ctx, one.meta.Kind, one.meta, kept)}
+			own, err := s.own(ctx, one.meta)
+			if err != nil { // The next look can tell.
+				all = all[:len(all)-1]
+				continue
+			}
+			field := []changedField{s.changed(one.meta.Kind, one.meta, kept, own)}
 			now := metav1.Now()
 			found := choristerv1alpha1.AlteredObject{Kind: one.meta.Kind, Name: nameBeside(s.db, one.meta), Fields: namesOf(field), Values: valuesOf(field),
 				By: one.whoTrapped(foreign), Since: now, Written: now, PutBack: true}
@@ -128,39 +156,63 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 	}
 }
 
-// own returns the owners that chorister itself gives something of the component beside maker.put: a login goes with it. The login of a consumer is
-// in another namespace, where Kubernetes would take that owner for gone.
-func (s *ownersSeen) own(there client.Object) []metav1.OwnerReference {
-	if there.GetNamespace() != s.component.GetNamespace() || kindNameOf(there) != kindSecret {
-		return nil
+// own returns the owners that something of the component had, or has to have, and that are put back if somebody wrote others there. A login goes
+// with the component. The login of a consumer is in another namespace, where Kubernetes would take that owner for gone. What StackGres and
+// Kubernetes gave an owner gets the one that chorister saw on it, if that is still there: with one that isn't, Kubernetes would delete it.
+func (s *ownersSeen) own(ctx context.Context, there client.Object) (owners []metav1.OwnerReference, err error) {
+	name := kindNameOf(there)
+	if there.GetNamespace() != s.component.GetNamespace() {
+		return nil, nil
 	}
-	kind, err := apiutil.GVKForObject(s.component, s.Scheme())
-	if err != nil {
-		return nil
+	if name == kindSecret {
+		kind, err := apiutil.GVKForObject(s.component, s.Scheme())
+		return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}, err
 	}
-	return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}
+	if !s.isOfOthers(name, there.GetName()) {
+		return nil, nil
+	}
+	kinds := []schema.GroupVersionKind{sgClusterGVK}
+	if name == kindClaim {
+		kinds = append(kinds, statefulSetGVK)
+	}
+	for _, entry := range s.db.Status.Owners[ownersKey(name, there)] {
+		uid, controls := strings.CutSuffix(entry, ofController)
+		owner := metav1.OwnerReference{Name: sgClusterName(s.db), UID: types.UID(uid)} // Both have this name.
+		if controls {
+			owner.Controller = ptr.To(true)
+		}
+		for _, kind := range kinds {
+			if owner.APIVersion, owner.Kind = kind.GroupVersion().String(), kind.Kind; s.isThere(ctx, kind, owner) {
+				owners = append(owners, owner)
+				break
+			}
+		}
+	}
+	return owners, s.err // Whoever can't tell whether one is there leaves all as it is, and looks again.
+}
+
+// isOfOthers says whether StackGres or Kubernetes gives this an owner, so that status.owners has it.
+func (s *ownersSeen) isOfOthers(kind, name string) bool {
+	return s.db != nil && (kind == kindClaim || s.isMade(kind, name))
 }
 
 // changed says which owners something had before somebody wrote others there, and which ones it has. Whoever writes the list anew takes the right
-// ones off with it, so those that are left don't say all.
-func (s *ownersSeen) changed(ctx context.Context, kind string, there client.Object, kept []metav1.OwnerReference) changedField {
-	before := withOwners(kept, s.own(there))
+// ones off with it, so those that are left don't say all. own are those that are put back.
+func (s *ownersSeen) changed(kind string, there client.Object, kept, own []metav1.OwnerReference) changedField {
+	before := withOwners(kept, own)
 	field := changedField{path: ownersPath, is: shownOwners(there.GetOwnerReferences())}
-	if s.db != nil && (kind == kindClaim || s.isMade(kind, there.GetName())) {
+	if s.isOfOthers(kind, there.GetName()) {
 		had, known := s.db.Status.Owners[ownersKey(kind, there)]
 		field.wasUnknown = !known && len(kept) == 0
-		for _, uid := range had {
-			if slices.ContainsFunc(before, func(o metav1.OwnerReference) bool { return string(o.UID) == uid }) {
+		for _, entry := range had {
+			uid := types.UID(strings.TrimSuffix(entry, ofController))
+			if slices.ContainsFunc(before, func(o metav1.OwnerReference) bool { return o.UID == uid }) {
 				continue
 			}
-			// It is the SGCluster or the StatefulSet, and both have this name. Only a volume claim can have the second one.
-			owner := metav1.OwnerReference{Name: sgClusterName(s.db), UID: types.UID(uid)}
-			for _, of := range []schema.GroupVersionKind{sgClusterGVK, statefulSetGVK} {
-				owner.APIVersion, owner.Kind = of.GroupVersion().String(), of.Kind
-				if kind != kindClaim || s.isThere(ctx, of, owner) {
-					break
-				}
-				owner.APIVersion, owner.Kind = "", ""
+			// It is gone. Only a volume claim can have had the SGCluster or the StatefulSet.
+			owner := metav1.OwnerReference{Name: sgClusterName(s.db), UID: uid}
+			if kind != kindClaim {
+				owner.APIVersion, owner.Kind = sgClusterGVK.GroupVersion().String(), sgClusterGVK.Kind
 			}
 			before = append(before, owner)
 		}
@@ -180,7 +232,7 @@ func (s *ownersSeen) isMade(kind, name string) bool {
 func (s *ownersSeen) mayOwn(ctx context.Context, gone *metav1.PartialObjectMetadata) belongs {
 	cluster := sgClusterName(s.db)
 	made := func(owner metav1.OwnerReference) bool {
-		return s.isNamed(owner, sgClusterGVK) && (slices.Contains(s.db.Status.Owners[ownersKey(gone.Kind, gone)], string(owner.UID)) ||
+		return s.isNamed(owner, sgClusterGVK) && (hadOwner(s.db.Status.Owners[ownersKey(gone.Kind, gone)], owner.UID) ||
 			deleted.find(sgClusterGVK.Kind, gone.Namespace, owner.Name, string(owner.UID)) != nil || s.isThere(ctx, sgClusterGVK, owner))
 	}
 	isConsumer := func(one choristerv1alpha1.DatabaseConsumer) bool {

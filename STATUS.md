@@ -459,8 +459,9 @@ means:
   consists of, for the component itself in production, and for a database also for its SGCluster, SGScript, SGInstanceProfile, SGObjectStorage, SGPostgresConfig and SGPoolingConfig, its
   SGBackups, its StatefulSet, its volume claims and its Secrets, also while it is archived. The namespaces of chorister and the parts of the monitoring stack, Loki's volume claim too, are covered as well.
   Owners that StackGres and Kubernetes write there accuse nobody.
-  The owners that were there before stand beside it, also if somebody wrote the whole list anew. If chorister hadn't looked at that object before, it doesn't say what was there. A login gets the right owner back; what StackGres made
-  only loses the foreign one, so there the right one is missing until StackGres or Kubernetes writes it again.
+  The owners that were there before stand beside it, also if somebody wrote the whole list anew. If chorister hadn't looked at that object before, it doesn't say what was there. A login gets the right owner back, and so do the
+  volume claims, the StatefulSet and what else StackGres made, if chorister had seen that owner (`status.owners`) and it is still there. If it isn't, only the foreign one goes: with an owner that is
+  gone, Kubernetes would delete the object. `blockOwnerDeletion` isn't put back.
   When the rules are off and the owner is gone already, the garbage collector is faster than that. Then the object is lost, but the last state that the watch gives with the deletion says who wrote the owner. So for the SGCluster and
   the other objects of StackGres, an SGBackup, the StatefulSet, the Secrets of a database, also the login of a consumer, and everything that chorister makes again, `status.altered` and the audit log name the writer, with
   "Kubernetes has deleted it for that owner". `ProductionDatabaseLost` has the actor "unknown", because a writer can call itself anything, and `client` with what it called itself, `owners` and `went`. `uid` is that of the SGCluster that went; if one before it was lost already, that one is `lostBefore`. The name of an SGBackup made by hand need not say of which database it was, so then each

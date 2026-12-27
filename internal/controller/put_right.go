@@ -569,7 +569,7 @@ func saysThen(look lookedAt, there client.Object) string {
 func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) audit.Event {
 	if there == nil && look.did == wasDeleted {
 		if last, foreign := trapped(kind.Kind, declared, ""); len(foreign) > 0 { // Kubernetes was faster than chorister with that owner.
-			look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
+			look.fields = []changedField{{path: ownersPath, was: shownOwners(declared.GetOwnerReferences()), is: shownOwners(last.meta.GetOwnerReferences())}}
 			if by := ownerWriter(last.meta, foreign); by != nil {
 				look.last = *by
 			}
