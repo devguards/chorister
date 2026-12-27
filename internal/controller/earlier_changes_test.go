@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,6 +30,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -56,18 +59,31 @@ func TestEarlierChangesStayUntilTheyAreOnRecord(t *testing.T) {
 	production := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/home/bank"}}}
 	sandbox := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay", Annotations: map[string]string{ownership.Annotation: "ChoSandbox/home/dana"}}}
 	nothing := &choristerv1alpha1.ChoApplication{ObjectMeta: recordedDB.ObjectMeta}
+	broken := func(kind client.Object) interceptor.Funcs { // The API server doesn't answer for this one.
+		return interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+			if reflect.TypeOf(o) == reflect.TypeOf(kind) {
+				return errors.New("overloaded")
+			}
+			return c.Get(ctx, key, o, options...)
+		}}
+	}
 	for name, c := range map[string]struct {
 		component client.Object
 		there     []client.Object
 		stays     bool
+		funcs     interceptor.Funcs
 	}{
-		"a database whose application hasn't looked": {db, []client.Object{production, nothing}, true},
-		"a database whose application has":           {db, []client.Object{production, recordedDB}, false},
-		"a database in a sandbox":                    {db, []client.Object{sandbox, nothing}, false},
-		"the stack, not on record":                   {cluster, nil, true},
-		"the stack, on record":                       {recordedCluster, nil, false},
+		"a database whose namespace can't be read":   {db, []client.Object{production, recordedDB}, true, broken(production)},
+		"a database whose application can't be read": {db, []client.Object{production, recordedDB}, true, broken(recordedDB)},
+		"a database whose namespace is gone":         {component: db},
+		"a database whose application is gone":       {component: db, there: []client.Object{production}},
+		"a database whose application hasn't looked": {component: db, there: []client.Object{production, nothing}, stays: true},
+		"a database whose application has":           {component: db, there: []client.Object{production, recordedDB}},
+		"a database in a sandbox":                    {component: db, there: []client.Object{sandbox, nothing}},
+		"the stack, not on record":                   {component: cluster, stays: true},
+		"the stack, on record":                       {component: recordedCluster},
 	} {
-		reader := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(c.there...).Build()
+		reader := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(c.there...).WithInterceptorFuncs(c.funcs).Build()
 		if got := staysThere(t.Context(), reader, c.component, first); got != c.stays {
 			t.Errorf("%s: it stays although it is right again for long: %t", name, got)
 		}
@@ -85,6 +101,17 @@ func TestEarlierChangesStayUntilTheyAreOnRecord(t *testing.T) {
 		}
 	}
 	reader := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(production, nothing).Build()
+	for name, change := range map[string]func(*choristerv1alpha1.AlteredObject){
+		"somebody else":              func(o *choristerv1alpha1.AlteredObject) { o.By = "eve" },
+		"another field":              func(o *choristerv1alpha1.AlteredObject) { o.Fields = []string{"spec.b"} },
+		"another value of the field": func(o *choristerv1alpha1.AlteredObject) { o.Values = second.Values },
+	} {
+		one := *first.DeepCopy()
+		change(&one)
+		if after := withFinding(t.Context(), reader, db, []choristerv1alpha1.AlteredObject{first}, one)[0]; len(after.Earlier) != 1 {
+			t.Errorf("%s hides the change before, which isn't on record: %+v", name, after)
+		}
+	}
 	loop := []choristerv1alpha1.AlteredObject{first}
 	for range 5 {
 		loop = withFinding(t.Context(), reader, db, withFinding(t.Context(), reader, db, loop, second), first)
