@@ -910,6 +910,8 @@ means:
   requests, and the webhook decides what they may write there and in which. Nothing else
   there, but they can read their own membership and their own sandboxes. RBAC can't tell applications apart, so members see
   the requests of all applications in that namespace.
+  In the namespaces of domains and sandboxes no person can change a Role, but an administrator can change this one, with the admission rules on too. chorister puts it back as soon as it sees that, and `MadeByChoristerChanged` has what was changed and with
+  what. A rule against it would promise more than it holds: administrators have to be able to give each other rights in `cho-system`, so a second RoleBinding beside it would give the same, and the evidence doesn't show who has those.
   Creating sandboxes, applications and memberships stays with platform admins, and so does destroying a sandbox, also
   for its owner. `sandbox destroy` says so.
 - **Editing in the own sandbox**: chorister's component kinds are part of the
