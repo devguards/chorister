@@ -102,6 +102,16 @@ func PartHashes(spec []byte) (map[string]string, error) {
 	return hashes, nil
 }
 
+// HashFormat changes when PartHashes writes the hashes of the same spec in another way. Then those that an earlier
+// version of chorister wrote say nothing about whether a spec changed.
+func HashFormat() string {
+	hashes, err := PartHashes([]byte(`{"plain":"a","object":{"field":1},"list":[{"name":"b","field":2}]}`))
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprint(hashes)
+}
+
 func hash(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return base64.RawURLEncoding.EncodeToString(sum[:16])

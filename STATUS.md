@@ -350,7 +350,7 @@ means:
   it counts as edited, and the event names every field that differs. What it took away closes at once.
   It destroys nothing either: no sandbox is removed for a `maxIdleDays` that nobody wrote (its condition `IdleWarning` says so), and such an
   `auditRetention` neither shortens nor lengthens how long Loki keeps the audit log. After an update of chorister that
-  reads an object differently, the audit log has `ApplicationReadDifferently` once, and the object works on. Limits: an edit before
+  reads an object differently, or writes the hashes in another way, the audit log has `ApplicationReadDifferently` once, and the object works on. Limits: an edit before
   chorister has looked counts for everything that changed until then, and the event shows all of it.
   **A component belongs to the application and domain of its namespace.** Whoever edits a sandbox can write any `spec.application` and `spec.domain`, and with
   the names of another application could ask for the backup of its database. So the webhooks refuse a component of any kind that names others than its

@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,6 +42,7 @@ import (
 	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/diff"
 )
 
 // addDefault does what an administrator can do to a kind: every object reads differently from
@@ -497,6 +500,44 @@ var _ = Describe("Content that changed without an edit", func() {
 		settle(r, cluster)
 		Expect(dns().Servers[0].Namespace).To(Equal("openshift-dns"))
 		Expect(isOurRecord(cluster)).To(BeTrue())
+	})
+
+	It("accuses nobody after an update of chorister that writes the hashes in another way", func() {
+		app := newApp()
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		events()
+
+		By("a record as chorister wrote it until December 2026, with the same kinds")
+		data, err := json.Marshal(specWithDefaults(app))
+		Expect(err).NotTo(HaveOccurred())
+		parts, err := diff.Parts(data)
+		Expect(err).NotTo(HaveOccurred())
+		app.Status.Audited.SpecParts = map[string]string{}
+		for name, value := range parts {
+			app.Status.Audited.SpecParts[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+		}
+		schemas, err := admission.Schemas()
+		Expect(err).NotTo(HaveOccurred())
+		for _, object := range schemas {
+			kind := &apiextensionsv1.CustomResourceDefinition{}
+			Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, kind)).To(Succeed())
+			if kind.Spec.Names.Kind == "ChoApplication" {
+				app.Status.Audited.SpecKind = shortHash(kind.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"], jsonShape(specOf(app).Type()))
+			}
+		}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		names, _ := events()
+		Expect(names).To(Equal([]string{"ApplicationReadDifferently by unknown"}))
+		Expect(ready(app)).To(Equal("True Reconciled"))
+
+		By("and what changes without an edit after it is found again")
+		app.Status.Audited.SpecParts["policy"] = "different"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		names, _ = events()
+		Expect(names).To(Equal([]string{"SpecChangedWithoutEdit by unknown"}))
 	})
 
 	It("goes on after an update of chorister that reads the same differently", func() {

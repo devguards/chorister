@@ -68,7 +68,7 @@ const (
 
 // contentKind is what chorister ships as the kind of an object.
 type contentKind struct {
-	// version changes with everything that decides how an object reads.
+	// version changes with everything that decides how an object reads, and with how its hashes are written.
 	version string
 	schema  *structuralschema.Structural
 }
@@ -97,7 +97,7 @@ var contentKinds = sync.OnceValue(func() map[string]func(spec reflect.Type) cont
 		var once sync.Once
 		var kind contentKind
 		kinds[definition.Spec.Names.Kind] = func(spec reflect.Type) contentKind {
-			once.Do(func() { kind = contentKind{shortHash(props, jsonShape(spec)), structural} })
+			once.Do(func() { kind = contentKind{shortHash(props, jsonShape(spec), diff.HashFormat()), structural} })
 			return kind
 		}
 	}
