@@ -1922,7 +1922,8 @@ var _ = Describe("Changes by others", func() {
 			held := &rbacv1.RoleBinding{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "membership-" + member.Name + "-prod"}, held)).To(Succeed())
 			held.Finalizers = []string{"mine.example.com/keep"}
-			Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			// Under the name of chorister's program and in another second, this would be a change of what chorister wrote.
+			Expect(k8sClient.Update(ctx, held, client.FieldOwner("kubectl-edit"))).To(Succeed())
 			log.Events = nil
 			mayRead := func() bool {
 				review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: "bo@example.com",
