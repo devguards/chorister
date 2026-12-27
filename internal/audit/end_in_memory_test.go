@@ -22,12 +22,16 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 func endOf(t *testing.T, c client.Client) *corev1.ConfigMap {
@@ -224,5 +228,57 @@ func TestWhatAnotherChoristerWroteCounts(t *testing.T) {
 	}
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 {
 		t.Errorf("got %+v", r)
+	}
+}
+
+// The key of the seals was lost, so the chorister that leads next has another one. What the one before it wrote has no good seal then. That is no reason
+// to lose what waits for Loki, to number again or to say that somebody changed the end of the log.
+func TestALeaderWithAnotherKeyGoesOnWithTheLog(t *testing.T) {
+	for _, withChoCluster := range []bool{true, false} {
+		vouch.Use([]byte("the key of the tests"))
+		t.Cleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		loki, cluster := lokitest.New(t), newCluster("prod")
+		first := started(t, "auto", cluster, loki)
+		mustLog(t, first, audit.Event{Action: "a"})
+		if withChoCluster {
+			choCluster(t, cluster, func(c *choristerv1alpha1.ChoCluster) {
+				c.Status.AuditLogSince = &metav1.Time{Time: time.Now()}
+				c.Status.Seal = vouch.Seal(audit.ClusterRecordParts(c))
+			})
+		}
+		shop := audit.Application{Name: "shop", Namespace: "default", UID: "1"}
+		if err := compareApplications(t, first, shop); err != nil {
+			t.Fatal(err)
+		}
+		loki.Refuse(503)
+		if err := first.Log(t.Context(), audit.Event{Action: "b"}); err == nil {
+			t.Fatal("Loki refused it")
+		}
+		loki.Refuse(0)
+
+		vouch.Use([]byte("another key, made up for this test"))
+		second := started(t, "auto", cluster, loki)
+		mustLog(t, second, audit.Event{Action: "c"})
+		for range 2 { // The application went in between, and only the list that has no good seal says that there was one.
+			if err := second.(audit.ApplicationRecord).CheckApplications(t.Context(), func(context.Context) ([]audit.Application, error) { return nil, nil },
+				func(a audit.Application) audit.Event { return audit.Event{Action: "gone " + a.Name} },
+				func(claimed []audit.Application, reason string) audit.Event {
+					if len(claimed) != 1 || claimed[0].Name != "shop" || !strings.Contains(reason, "key for the seals was lost") {
+						t.Errorf("claims %+v, because %s", claimed, reason)
+					}
+					return audit.Event{Action: "refused"}
+				}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustLog(t, second, audit.Event{Action: "d"})
+		changeEnd(t, cluster, func(h map[string]any) { h["seq"] = 9 })
+		mustLog(t, second, audit.Event{Action: "e"})
+		if got := actions(t, loki); got != "a b c refused d AuditLogEndPutBack e" {
+			t.Errorf("with a ChoCluster: %v, got %q", withChoCluster, got)
+		}
+		if r := verify(t, cluster, loki); len(r.Problems) != 0 {
+			t.Errorf("with a ChoCluster: %v, got %+v", withChoCluster, r)
+		}
 	}
 }

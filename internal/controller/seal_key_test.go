@@ -302,7 +302,7 @@ var _ = Describe("What the ChoCluster says of the key of the seals", func() {
 		Expect(condition()).To(said)
 	})
 
-	It("is that it is another one if chorister ended before it could replace the Secret without a good key", func() {
+	DescribeTable("after chorister ended before it could replace the Secret without a good key", func(ranAlready bool) {
 		without(map[string][]byte{"key": short})
 		look := func() {
 			GinkgoHelper()
@@ -316,9 +316,48 @@ var _ = Describe("What the ChoCluster says of the key of the seals", func() {
 		time.Sleep(1100 * time.Millisecond)
 		look()
 		Expect(cluster.ResourceVersion).To(Equal(version))
+		if ranAlready { // This one has the key in memory.
+			Expect(aboutKey()).To(HaveLen(1), "it is on record already")
+			Expect(condition()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "PutBack"), HaveField("Message", ContainSubstring("so chorister deleted it at "))))
+			isThere()
+			return
+		}
 		start()
 		Expect(aboutKey()).To(ConsistOf(And(ContainSubstring("Another key is there than before"), ContainSubstring(`calls itself "mallory"`))))
 		Expect(condition()).To(HaveField("Reason", "AnotherKey"))
+	},
+		Entry("is that it is the same one if another chorister that ran already leads then", true),
+		Entry("is that it is another one if one starts", false),
+	)
+
+	It("is that there is one key if two choristers do the same at once", func() {
+		without(map[string][]byte{"key": short})
+		useless := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, place, useless)).To(Succeed())
+
+		By("two that run")
+		slower := fasterDelete{k8sClient, func() {
+			_, err := vouch.PutInPlaceOf(ctx, k8sClient, useless.DeepCopy())
+			Expect(err).NotTo(HaveOccurred())
+		}}
+		_, err := vouch.PutInPlaceOf(ctx, slower, useless.DeepCopy())
+		Expect(err).NotTo(HaveOccurred())
+		isThere()
+
+		By("two that start")
+		without(map[string][]byte{"key": short})
+		start()
+		without(map[string][]byte{"key": short})
+		var first *corev1.Secret
+		Expect(vouch.Load(ctx, fasterDelete{k8sClient, func() {
+			start()
+			first = &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, place, first)).To(Succeed())
+		}}, Namespace())).To(Succeed())
+		there := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, place, there)).To(Succeed())
+		Expect(there.UID).To(Equal(first.UID), "the one that was slower deleted the key of the other one")
+		Expect(vouch.IsKey(there)).To(BeTrue())
 	})
 })
 
@@ -327,4 +366,15 @@ type withoutDelete struct{ client.Client }
 
 func (withoutDelete) Delete(context.Context, client.Object, ...client.DeleteOption) error {
 	return errors.New("may not")
+}
+
+// fasterDelete is a client on which something else happens just before it deletes.
+type fasterDelete struct {
+	client.Client
+	before func()
+}
+
+func (f fasterDelete) Delete(ctx context.Context, o client.Object, opts ...client.DeleteOption) error {
+	f.before()
+	return f.Client.Delete(ctx, o, opts...)
 }

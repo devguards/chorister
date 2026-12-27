@@ -359,3 +359,27 @@ func TestOnlyTheUselessKeyIsDeleted(t *testing.T) {
 		}
 	}
 }
+
+// Without a ChoCluster nobody but the two choristers puts the key back. Both do it, and neither may end or undo what the other one did.
+func TestTwoChoristersPutTheSameKeyBack(t *testing.T) {
+	for name, there := range map[string][]client.Object{"deleted": nil, "too short": {useless("short")}} {
+		Use([]byte("made up for this test, 32 bytes long"))
+		c := fake.NewClientBuilder().WithObjects(there...).Build()
+		second := &Watch{Client: c, Namespace: "home"}
+		look := func(w *Watch) {
+			t.Helper()
+			if err := w.check(t.Context()); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		first := &Watch{Client: changes{c, func() { look(second) }}, Namespace: "home"} // The second one is faster by a hair.
+		for range 3 {
+			look(first)
+			look(second)
+		}
+		key := &corev1.Secret{}
+		if err := c.Get(t.Context(), client.ObjectKey{Namespace: "home", Name: SecretName}, key); err != nil || !IsKey(key) || first.gone || second.gone {
+			t.Errorf("%s: %v, still missing for one of them: %v, %v", name, err, first.gone, second.gone)
+		}
+	}
+}
