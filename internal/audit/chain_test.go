@@ -268,7 +268,7 @@ func TestReadHead_Incomplete(t *testing.T) {
 	}
 }
 
-// The head is deleted, and chorister starts again at 1.
+// The head is deleted while chorister isn't running, and chorister starts again at 1.
 func TestVerifyChain_LostHead(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")
 	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
@@ -280,6 +280,7 @@ func TestVerifyChain_LostHead(t *testing.T) {
 	if r := verify(t, cluster, loki); kinds(r) != missing {
 		t.Errorf("a log without a head must not pass, got %+v", r)
 	}
+	logger = audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)) // One that was running would still know the end.
 	stateOf(logger, 0)
 	if r := verify(t, cluster, loki); kinds(r) != missing {
 		t.Errorf("a check must not put an empty head in its place, got %+v", r)

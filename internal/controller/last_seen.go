@@ -1,0 +1,151 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"sync"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+)
+
+// While the admission rules are off, Kubernetes' garbage collector is faster than chorister: whoever writes an owner that isn't there on an
+// object has it deleted within a tenth of a second, so there is nothing left to take the owner off. But a watch gives the last state
+// of an object with its deletion, and that has the owner, and who wrote it. So chorister keeps it for a while, for whoever
+// misses the object.
+//
+// This is only in memory. What was deleted while chorister wasn't running, or while the watch was interrupted, isn't here.
+
+// lastState is what a deleted object said about its owners.
+type lastState struct {
+	meta metav1.PartialObjectMetadata
+	at   time.Time
+	// guessed says that the watch was interrupted, so this is only the last that chorister saw, and an owner can have come later.
+	guessed bool
+}
+
+type lastStates struct {
+	mu  sync.Mutex
+	all map[types.UID]lastState
+}
+
+const (
+	lastStateKept = time.Hour
+	// lastStateRoom is from how many on those that are too old are thrown away.
+	lastStateRoom = 1000
+	// lastStateWait is how long to wait for the deletion of an object that is gone already: the cache knows it a moment before.
+	lastStateWait = 500 * time.Millisecond
+)
+
+// deleted is one for all controllers, because each of them can be the one that hears of it.
+var deleted lastStates
+
+// seesDeletions lets everything through. As the first predicate it keeps the last state before anybody is woken.
+var seesDeletions = predicate.Funcs{DeleteFunc: func(e event.DeleteEvent) bool {
+	deleted.keep(e.Object, e.DeleteStateUnknown)
+	return true
+}}
+
+func (s *lastStates) keep(o client.Object, guessed bool) {
+	if o.GetUID() == "" {
+		return
+	}
+	// Nothing of the content: it can be a Secret.
+	one := lastState{at: time.Now(), guessed: guessed, meta: metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kindNameOf(o)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(), OwnerReferences: o.GetOwnerReferences(),
+			DeletionTimestamp: o.GetDeletionTimestamp(), CreationTimestamp: o.GetCreationTimestamp()}}}
+	for _, entry := range o.GetManagedFields() {
+		var fields struct {
+			Metadata struct {
+				Owners json.RawMessage `json:"f:ownerReferences"`
+			} `json:"f:metadata"`
+		}
+		if entry.FieldsV1 != nil && json.Unmarshal(entry.FieldsV1.Raw, &fields) == nil && fields.Metadata.Owners != nil {
+			one.meta.ManagedFields = append(one.meta.ManagedFields, *entry.DeepCopy())
+		}
+	}
+	one.meta = *one.meta.DeepCopy()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.all == nil {
+		s.all = map[types.UID]lastState{}
+	}
+	if len(s.all) >= lastStateRoom {
+		for uid, old := range s.all {
+			if time.Since(old.at) > lastStateKept {
+				delete(s.all, uid)
+			}
+		}
+	}
+	s.all[one.meta.UID] = one
+}
+
+func kindNameOf(o client.Object) string {
+	if kind := o.GetObjectKind().GroupVersionKind().Kind; kind != "" {
+		return kind
+	}
+	return reflect.TypeOf(o).Elem().Name() // Typed objects from the cache don't say it.
+}
+
+// of returns the last state of the object with this UID, or without one of the last object with that kind and name.
+func (s *lastStates) of(ctx context.Context, kind, namespace, name, uid string) *lastState {
+	for end := time.Now().Add(lastStateWait); ; {
+		if one := s.find(kind, namespace, name, uid); one != nil || time.Now().After(end) {
+			return one
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(lastStateWait / 10):
+		}
+	}
+}
+
+func (s *lastStates) find(kind, namespace, name, uid string) *lastState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var last *lastState
+	for _, one := range s.all {
+		if one.meta.Kind == kind && one.meta.Namespace == namespace && one.meta.Name == name && (uid == "" || string(one.meta.UID) == uid) &&
+			(last == nil || one.at.After(last.at)) {
+			last = &one
+		}
+	}
+	return last
+}
+
+// goneText says how an object went that chorister misses, as far as it knows, and which owners somebody had written there.
+func (s *lastState) goneText(may belongs) (text string, foreign []metav1.OwnerReference) {
+	if s == nil {
+		return "chorister didn't see it go, so nobody knows whether it had an owner that Kubernetes deleted it for", nil
+	}
+	foreign = foreignOwners(&s.meta, may)
+	switch {
+	case len(foreign) > 0:
+		return "It had an owner that somebody wrote there, and Kubernetes deletes an object when all its owners are gone", foreign
+	case s.guessed:
+		return "The watch was interrupted then, so nobody knows whether it had an owner at the end that Kubernetes deleted it for", nil
+	}
+	return "It had no owner that Kubernetes would have deleted it for. So somebody deleted it who left no name", nil
+}

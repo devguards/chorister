@@ -108,6 +108,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
+- [ ] **The end of the audit log and the key of the seals, deleted while chorister runs.** The binding of `chorister-own-namespace` away, an owner that isn't there on each: is `MadeByChoristerChanged` there with
+      who wrote it, is the key the same as before (`SealKeyKept`), and does `chorister audit verify` find nothing? Then the same with two pods of chorister and without a ChoCluster.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a

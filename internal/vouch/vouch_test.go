@@ -24,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -80,6 +81,51 @@ func TestWatch(t *testing.T) {
 	Use(mine)
 	if err := w.check(ctx); err == nil {
 		t.Error("goes on sealing with a key that the other controller doesn't have")
+	}
+}
+
+// A new key would make all that was approved count as forged.
+func TestTheSameKeyIsPutBack(t *testing.T) {
+	ctx := context.Background()
+	secret := &corev1.Secret{Data: map[string][]byte{secretKey: []byte("made up for this test, 32 bytes long")},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName, CreationTimestamp: metav1.NewTime(time.Now().Add(-48 * time.Hour))}}
+	c := fake.NewClientBuilder().WithObjects(secret).Build()
+	if err := Load(ctx, c, "home"); err != nil {
+		t.Fatal(err)
+	}
+	seal, since := Seal(Parts{{"x"}}), NoSeal(time.Now(), "", nil)
+	if err := c.Delete(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	w := &Watch{Client: c, Namespace: "home"}
+	for range 3 {
+		if err := w.check(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	Use(nil)
+	if err := Load(ctx, c, "home"); err != nil { // chorister starts again
+		t.Fatal(err)
+	}
+	if !Good(seal, Parts{{"x"}}) {
+		t.Error("what was sealed before counts as forged")
+	}
+	if got := NoSeal(time.Now(), "", nil); got != since {
+		t.Errorf("the key isn't new: %q, before %q", got, since)
+	}
+	back := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(secret), back); err != nil || back.Immutable == nil || !*back.Immutable || !IsKey(back) {
+		t.Errorf("got %v, %v", back.Annotations, err)
+	}
+	back.Annotations[madeAnnotation] = "2020-01-01T00:00:00Z v1:x"
+	if err := c.Update(ctx, back); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(ctx, c, "home"); err != nil {
+		t.Fatal(err)
+	}
+	if got := NoSeal(time.Now(), "", nil); strings.Contains(got, "2020") {
+		t.Errorf("believes a date that somebody wrote: %q", got)
 	}
 }
 

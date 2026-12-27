@@ -43,6 +43,9 @@ const (
 	ActionLogOff = "AuditLogOff"
 	// ActionLogBegunAgain says that there was a log before this one, whose end is gone.
 	ActionLogBegunAgain = "AuditLogBegunAgain"
+	// ActionLogEndPutBack says that somebody took the end of this log out of the cluster or replaced it, and that chorister had it in
+	// memory. So the log goes on, and nothing is missing.
+	ActionLogEndPutBack = "AuditLogEndPutBack"
 
 	// ActionLogMoved says that the events before are in another Loki.
 	ActionLogMoved = "AuditLogMoved"
@@ -133,6 +136,12 @@ func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *H
 	changed := head.Without.IsZero()
 	if changed {
 		head.Without = time.Now().UTC()
+	}
+	for _, event := range head.aboutLoss() {
+		if _, err := head.add(write(&event), 0); err != nil {
+			return err
+		}
+		changed = true
 	}
 	for _, w := range all {
 		for ; w.added < len(w.events) && w.refused == nil; w.added++ {
@@ -267,7 +276,7 @@ func aboutLog(action string, details map[string]string) Event {
 
 // withGaps puts before the events those that say what isn't in the log. more says that others follow.
 func (l *ChainLogger) withGaps(ctx context.Context, head *Head, events []Event, more bool) ([]Event, error) {
-	var gaps []Event
+	gaps := head.aboutLoss()
 	if head.Seq == 0 && (more || !head.Without.IsZero()) {
 		log, err := l.earlier(ctx)
 		if err != nil {

@@ -48,6 +48,8 @@ const (
 	HeadName = "chorister-audit-head"
 	headKey  = "head"
 
+	headObject = "ConfigMap " + headNamespace + "/" + HeadName
+
 	// retryPause is the time between attempts to find a first Loki, so that a
 	// missing one doesn't slow every reconciliation down to its timeout.
 	retryPause = 30 * time.Second
@@ -114,6 +116,8 @@ type Head struct {
 	Seal         string        `json:"seal,omitempty"`
 	// forged says that the seal didn't fit when this was read. It stays so until it is on record.
 	forged bool
+	// lost says what somebody did to the end in the cluster, if this is the one from memory instead.
+	lost map[string]string
 }
 
 // ChainLogger numbers the events and ties each to the one before by hash, so
@@ -147,6 +151,8 @@ type ChainLogger struct {
 	mu      sync.Mutex
 	nextTry time.Time
 	hangs   atomic.Pointer[hang]
+	// last is the end of the chain as it was in the ConfigMap when this process last read or saved it, if it had a good seal.
+	last string
 
 	// The outcome of the last contact with Loki, see Check.
 	state     State
@@ -563,10 +569,24 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 	err := l.client.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: HeadName}, cm)
 	if err == nil {
 		head, err := parseHead(cm)
-		return cm, head, err
+		if err != nil {
+			return cm, head, err
+		}
+		if last := l.lastHead(); last != nil && last.Chain == head.Chain && (head.Seq < last.Seq || head.Seq == last.Seq && head.Hash != last.Hash) {
+			last.lost = map[string]string{"changed": fmt.Sprintf("%s was replaced by one that ends at event %d, such as an old copy", headObject, head.Seq)}
+			return cm, last, nil
+		}
+		if !head.forged {
+			l.last = cm.Data[headKey]
+		}
+		return cm, head, nil
 	}
 	if !apierrors.IsNotFound(err) {
 		return nil, nil, fmt.Errorf("read end of audit chain: %w", err)
+	}
+	if last := l.lastHead(); last != nil {
+		last.lost = map[string]string{"changed": headObject + " was deleted"}
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: headNamespace, Name: HeadName}}, last, nil
 	}
 
 	// The UID of kube-system identifies a cluster. A cluster that lost its head
@@ -579,7 +599,39 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 		&Head{Chain: string(system.UID)}, nil
 }
 
+// lastHead returns the end of the chain from memory, or nil. Only the leader writes the log, and a controller that isn't the leader
+// any more ends. So nobody has added anything after this one if the cluster has an older one or none, and going on from there
+// leaves no second event with the same number.
+func (l *ChainLogger) lastHead() *Head {
+	if l.last == "" {
+		return nil
+	}
+	head, err := parseHead(&corev1.ConfigMap{Data: map[string]string{headKey: l.last}})
+	if err != nil || head.forged {
+		return nil
+	}
+	return head
+}
+
+// aboutLoss makes the event that says that this end of the chain is from memory, and why. Who took the one in the cluster away
+// is in an event about the ChoCluster, because this only sees that it isn't there.
+func (h *Head) aboutLoss() []Event {
+	if h.lost == nil {
+		return nil
+	}
+	h.lost["changed"] += fmt.Sprintf(". chorister had the end in memory, so the log goes on after event %d, and nothing of it is missing", h.Seq)
+	return []Event{aboutLog(ActionLogEndPutBack, h.lost)}
+}
+
 func (l *ChainLogger) save(ctx context.Context, cm *corev1.ConfigMap, head *Head) error {
+	err := l.write(ctx, cm, head)
+	if err == nil && !head.forged {
+		l.last = cm.Data[headKey]
+	}
+	return err
+}
+
+func (l *ChainLogger) write(ctx context.Context, cm *corev1.ConfigMap, head *Head) error {
 	if !head.forged {
 		head.Seal = vouch.Seal(head.sealParts())
 	}

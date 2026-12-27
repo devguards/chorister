@@ -279,3 +279,66 @@ func askedOfMovedLog(t *testing.T, last time.Time) (periods []time.Duration) {
 	}
 	return periods
 }
+
+// The garbage collector deletes the end of the log at once for an owner that somebody wrote there. chorister knows it from the last event.
+func TestTheLogGoesOnWhenItsEndIsDeleted(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	log := started(t, "auto", cluster, loki)
+	mustLog(t, log, audit.Event{ID: "1", Action: "a"}, audit.Event{ID: "2", Action: "b"})
+	dropHead(t, cluster)
+	mustLog(t, log, audit.Event{ID: "2", Action: "b"}, audit.Event{ID: "3", Action: "c"})
+	if got := actions(t, loki); got != "a b AuditLogEndPutBack c" {
+		t.Errorf("got %q", got)
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 {
+		t.Errorf("nothing was added or cut off, got %+v", r)
+	}
+	// Without an event, the next check does it.
+	dropHead(t, cluster)
+	stateOf(log, 0)
+	if head, err := audit.ReadHead(t.Context(), cluster); err != nil || head == nil || head.Seq != 5 {
+		t.Errorf("got %+v, %v", head, err)
+	}
+	// Another start knows nothing of it.
+	dropHead(t, cluster)
+	mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "d"})
+	if head, err := audit.ReadHead(t.Context(), cluster); err != nil || head == nil || head.Seq != 1 {
+		t.Errorf("got %+v, %v", head, err)
+	}
+}
+
+// Whoever puts an old copy of the end back would have chorister number two events alike.
+func TestTheLogGoesOnWhenAnOldCopyOfItsEndIsPutBack(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	log := started(t, "auto", cluster, loki)
+	mustLog(t, log, audit.Event{Action: "a"})
+	key := client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}
+	old := &corev1.ConfigMap{}
+	if err := cluster.Get(t.Context(), key, old); err != nil {
+		t.Fatal(err)
+	}
+	mustLog(t, log, audit.Event{Action: "b"}, audit.Event{Action: "c"})
+	now := &corev1.ConfigMap{}
+	if err := cluster.Get(t.Context(), key, now); err != nil {
+		t.Fatal(err)
+	}
+	now.Data = old.Data
+	if err := cluster.Update(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	mustLog(t, log, audit.Event{Action: "d"})
+	if got := actions(t, loki); got != "a b c AuditLogEndPutBack d" {
+		t.Errorf("got %q", got)
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 {
+		t.Errorf("got %+v", r)
+	}
+	var lines []lokitest.Line
+	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+		lines = stored
+		return stored
+	})
+	if last := lines[len(lines)-2].Text; !strings.Contains(last, "ends at event 1,") || !strings.Contains(last, "goes on after event 3,") {
+		t.Errorf("got %s", last)
+	}
+}

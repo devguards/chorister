@@ -49,6 +49,9 @@ const (
 	SecretName = "chorister-seal-key"
 	secretKey  = "key"
 	keyLength  = 32
+
+	// madeAnnotation says since when chorister has the key, with a seal, on a Secret that was put back. Its own age is less.
+	madeAnnotation = "chorister.dev/key-made"
 )
 
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create
@@ -88,17 +91,54 @@ func Load(ctx context.Context, c client.Client, namespace string) error {
 		return fmt.Errorf("secret %s/%s has no key of %d bytes in %q; delete it and chorister makes a new one", namespace, SecretName, keyLength, secretKey)
 	}
 	Use(secret.Data[secretKey])
-	made.Store(&secret.CreationTimestamp.Time)
+	since := secret.CreationTimestamp.Time
+	if text, seal, _ := strings.Cut(secret.Annotations[madeAnnotation], " "); Good(seal, madeParts(text)) {
+		if at, err := time.Parse(time.RFC3339, text); err == nil {
+			since = at
+		}
+	}
+	made.Store(&since)
 	return nil
+}
+
+func madeParts(at string) Parts { return Parts{{"since when there is this key", at}} }
+
+// PutBack makes the Secret again with the key that this process has. With a new key, all that was approved would count as forged.
+// If there is a Secret meanwhile, it stays.
+func PutBack(ctx context.Context, c client.Client, namespace string) error {
+	k := key.Load()
+	if k == nil || len(*k) == 0 {
+		return fmt.Errorf("there is no key for the Secret %s/%s in memory", namespace, SecretName)
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretName},
+		Data: map[string][]byte{secretKey: slices.Clone(*k)}, Immutable: ptr.To(true)}
+	if since := made.Load(); since != nil && !since.IsZero() {
+		at := since.UTC().Format(time.RFC3339)
+		secret.Annotations = map[string]string{madeAnnotation: at + " " + Seal(madeParts(at))}
+	}
+	if err := c.Create(ctx, secret); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("put the key that approvals are sealed with back: %w", err)
+	}
+	return nil
+}
+
+// IsKey tells whether secret has the key that this process seals with.
+func IsKey(secret *corev1.Secret) bool {
+	k := key.Load()
+	return k != nil && hmac.Equal(*k, secret.Data[secretKey])
 }
 
 // Watch ends a controller whose key isn't the one in the Secret any more. Two controllers run, and
 // only a start makes a key: if the Secret is lost and one of them starts again, the other one would
 // go on sealing with the old key, and each would refuse what the other one sealed.
+//
+// The controller of the ChoCluster puts a Secret that is gone back at once, and says so in the audit log. If there is no
+// ChoCluster, or nobody leads for a while, this does it at the second look without the Secret.
 type Watch struct {
 	// Client must not read from a cache.
 	Client    client.Client
 	Namespace string
+	gone      bool
 }
 
 // NeedLeaderElection says that every controller does this, because the webhooks of each seal too.
@@ -122,15 +162,29 @@ func (w *Watch) Start(ctx context.Context) error {
 
 // check returns an error if the Secret has another key. If it can't be read or is gone, the
 // key in memory stays the right one.
+//
+// Whoever wants another key stops chorister first, then deletes the Secret.
 func (w *Watch) check(ctx context.Context) error {
 	secret := &corev1.Secret{}
 	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: SecretName}, secret); err != nil {
 		if !errors.IsNotFound(err) {
 			logf.FromContext(ctx).Error(err, "Failed to look at the key that approvals are sealed with")
+			return nil
 		}
+		if !w.gone {
+			w.gone = true
+			return nil
+		}
+		if err := PutBack(ctx, w.Client, w.Namespace); err != nil {
+			logf.FromContext(ctx).Error(err, "Failed to put the Secret with the key that approvals are sealed with back")
+			return nil
+		}
+		logf.FromContext(ctx).Info("Put the Secret with the key that approvals are sealed with back", "namespace", w.Namespace, "name", SecretName)
+		w.gone = false
 		return nil
 	}
-	if k := key.Load(); k == nil || !hmac.Equal(*k, secret.Data[secretKey]) {
+	w.gone = false
+	if !IsKey(secret) {
 		return fmt.Errorf("secret %s/%s has another key than at the start, so chorister starts again with that one",
 			w.Namespace, SecretName)
 	}

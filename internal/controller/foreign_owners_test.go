@@ -28,13 +28,16 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -500,6 +503,110 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		}
 		Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
 		Expect(cluster.Status.Audited.Pending).To(HaveLen(2), "one event for each")
+	})
+
+	It("is on record with who wrote it when Kubernetes was faster with the key of the seals and the end of the log, and the same key is put back", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "owners-gone"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cluster)).To(Succeed()) })
+		cluster.Status.Audited = &choristerv1alpha1.AuditedState{}
+		_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace()}}) // Another test may have made it.
+		head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: audit.HeadName}, Data: map[string]string{"head": "x"}}
+		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: vouch.SecretName}}
+		drop := func() {
+			for _, o := range []client.Object{head, key} {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o.DeepCopyObject().(client.Object)))).To(Succeed())
+			}
+		}
+		drop()
+		DeferCleanup(drop)
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		Expect(k8sClient.Create(ctx, head.DeepCopy())).To(Succeed())
+		Expect(vouch.PutBack(ctx, k8sClient, Namespace())).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(key), key)).To(Succeed())
+		seal := vouch.Seal(vouch.Parts{{"x"}})
+		sealRecord(cluster)
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+
+		By("a watch as the controllers have it")
+		watched, err := cache.New(cfg, cache.Options{DefaultNamespaces: map[string]cache.Config{Namespace(): {}}})
+		Expect(err).NotTo(HaveOccurred())
+		running, stop := context.WithCancel(ctx)
+		defer stop()
+		for _, o := range []client.Object{head, key} {
+			informer, err := watched.GetInformer(ctx, o, cache.BlockUntilSynced(false))
+			Expect(err).NotTo(HaveOccurred())
+			_, err = informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{DeleteFunc: func(o any) {
+				seesDeletions.Delete(event.DeleteEvent{Object: o.(client.Object)})
+			}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ownPartsTrapped.Delete(event.DeleteEvent{Object: o})).To(BeTrue())
+		}
+		go func() { _ = watched.Start(running) }()
+		Expect(watched.WaitForCacheSync(ctx)).To(BeTrue())
+
+		r := &ChoClusterReconciler{Client: k8sClient}
+		pending := func() (events []audit.Event) {
+			GinkgoHelper()
+			Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			for _, line := range cluster.Status.Audited.Pending {
+				events = append(events, eventIn(line))
+			}
+			return events
+		}
+		Expect(pending()).To(BeEmpty(), "nobody did anything")
+		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(BeNil())
+
+		for i, o := range []client.Object{head, key} {
+			trap(k8sClient, o)
+			Expect(k8sClient.Delete(ctx, o)).To(Succeed()) // as the garbage collector does
+			events := pending()
+			Expect(events).To(HaveLen(i + 1))
+			e, what := events[i], []string{"ConfigMap", "Secret"}[i]
+			Expect(e.Action).To(Equal("MadeByChoristerChanged"))
+			Expect(e.Details["changed"]).To(HavePrefix(what + " " + Namespace() + "/" + o.GetName() + " was deleted. It had an owner that somebody wrote there"))
+			Expect(e.Details["values."+what+"."+o.GetName()]).To(ContainSubstring(`\"name\":\"trap\"`))
+			Expect(e.Details["client"]).To(HavePrefix("kubectl-edit at "), "not who wrote a label later")
+		}
+		back := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(key), back)).To(Succeed())
+		Expect(back.UID).NotTo(Equal(key.UID))
+		Expect(vouch.IsKey(back)).To(BeTrue())
+		Expect(vouch.Load(ctx, k8sClient, Namespace())).To(Succeed()) // as at a start
+		Expect(vouch.Good(seal, vouch.Parts{{"x"}})).To(BeTrue(), "what was approved would count as forged")
+		Expect(meta.IsStatusConditionFalse(cluster.Status.Conditions, "SealKeyKept")).To(BeTrue())
+
+		time.Sleep(1100 * time.Millisecond)
+		Expect(pending()).To(HaveLen(2), "one event for each")
+		Expect(meta.IsStatusConditionTrue(cluster.Status.Conditions, "SealKeyKept")).To(BeTrue())
+		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		Expect(pending()).To(HaveLen(2))
+		Expect(cluster.ResourceVersion).To(Equal(version))
+
+		By("somebody who deletes it by themselves")
+		Expect(k8sClient.Delete(ctx, back)).To(Succeed())
+		events := pending()
+		Expect(events).To(HaveLen(3))
+		Expect(events[2].Details["changed"]).To(ContainSubstring("It had no owner that Kubernetes would have deleted it for"))
+		Expect(events[2].Details).NotTo(HaveKey("client"))
+
+		By("another key in its place")
+		Expect(pending()).To(HaveLen(3))
+		Expect(k8sClient.Delete(ctx, back)).To(Succeed())
+		other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: vouch.SecretName}, Data: map[string][]byte{"key": []byte("another one, made up for this test")}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		events = pending()
+		Expect(events).To(HaveLen(4))
+		Expect(events[3].Details["changed"]).To(ContainSubstring("Another key is there"))
+		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(HaveField("Reason", "AnotherKey"))
+		vouch.Use(other.Data["key"]) // It starts again.
+		sealRecord(cluster)
+		Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
+		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(BeNil(), "or it would say that this is the same key")
 	})
 
 	It("is taken off what people declare beside components, and the log says who wrote it", func() {

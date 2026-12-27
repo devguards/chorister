@@ -328,23 +328,118 @@ func (r *ChoApplicationReconciler) freeOpenings(ctx context.Context, app *choris
 }
 
 // freeOwnParts does that for what chorister can't go on without: if the end of the audit log is lost, nothing shows any more what was cut off
-// there, and without the key of the seals the next start takes all that was approved for forged.
+// there, and without the key of the seals the next start takes all that was approved for forged. It also says if one of them was deleted.
 func (r *ChoClusterReconciler) freeOwnParts(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	for name, there := range map[string]client.Object{audit.HeadName: &corev1.ConfigMap{}, vouch.SecretName: &corev1.Secret{}} {
-		if err := r.Get(ctx, client.ObjectKey{Namespace: Namespace(), Name: name}, there); errors.IsNotFound(err) {
-			continue
-		} else if err != nil {
-			return fmt.Errorf("read who owns %s: %w", name, err)
+	secret := &corev1.Secret{}
+	for _, part := range []struct {
+		fact, name string
+		there      client.Object
+	}{{headFact, audit.HeadName, &corev1.ConfigMap{}}, {sealKeyFact, vouch.SecretName, secret}} {
+		err := r.Get(ctx, client.ObjectKey{Namespace: Namespace(), Name: part.name}, part.there)
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("read who owns %s: %w", part.name, err)
 		}
-		if err := freeOf(ctx, r.Client, cluster, there, nobody); err != nil {
+		gone := err != nil
+		if part.there == client.Object(secret) {
+			err = r.keepSealKey(ctx, cluster, secret, gone)
+		} else {
+			err = r.checkOwnPart(ctx, cluster, part.fact, audit.HeadName, part.there, gone,
+				"If chorister ran on, it goes on with the end that it has in memory, which is AuditLogEndPutBack in the log. After a start it has none and numbers from 1 again, which is AuditLogBegunAgain")
+		}
+		if err != nil {
+			return err
+		}
+		if gone {
+			continue
+		}
+		if err := freeOf(ctx, r.Client, cluster, part.there, nobody); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ownPartsTrapped lets through that somebody wrote an owner on one of these.
-var ownPartsTrapped = predicate.And(ownersChanged, predicate.NewPredicateFuncs(func(o client.Object) bool {
+const (
+	// headFact and sealKeyFact mark in the facts of the ChoCluster which objects these are. Another UID says that one was deleted, also if
+	// that was while chorister wasn't running.
+	headFact    = "auditHead="
+	sealKeyFact = "sealKey="
+
+	// conditionSealKey says what became of the key of the seals after somebody deleted it. Before that, there is none.
+	conditionSealKey = "SealKeyKept"
+)
+
+// keepSealKey puts the key back that this process has in memory. The event comes first, as nothing shows it later. But the key comes back also
+// if that can't be saved: this process can end at any time, and the next one would make a new key.
+func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, secret *corev1.Secret, gone bool) error {
+	had := meta.FindStatusCondition(cluster.Status.Conditions, conditionSealKey)
+	then, condition := "The same key is there again, so all that chorister sealed still counts", metav1.Condition{Type: conditionSealKey, Status: metav1.ConditionTrue, Reason: "PutBack",
+		Message: fmt.Sprintf("Secret %s/%s was deleted. The same key is there again, so all that chorister sealed still counts. MadeByChoristerChanged in the audit log says what is known of who did it", Namespace(), vouch.SecretName)}
+	switch {
+	case gone:
+		then = "chorister puts the same key back from its memory, so that all that it sealed still counts"
+		condition.Status, condition.Reason = metav1.ConditionFalse, "Deleted"
+		condition.Message = fmt.Sprintf("Secret %s/%s was deleted, and chorister has its key only in memory. It puts the same one back. As long as this is False, don't start chorister again: "+
+			"it would make another key, and all that was approved would count as forged. MadeByChoristerChanged in the audit log says what is known of who did it", Namespace(), vouch.SecretName)
+	case !vouch.IsKey(secret):
+		then = "Another key is there. chorister starts again with that one, and what it approved and wrote before counts as forged"
+		condition.Status, condition.Reason = metav1.ConditionFalse, "AnotherKey"
+		condition.Message = fmt.Sprintf("Secret %s/%s was deleted, and another key is there. What chorister approved and wrote before counts as forged. If you have the Secret from before, put it back", Namespace(), vouch.SecretName)
+	}
+	known := knownFact(cluster, sealKeyFact)
+	if vouch.IsKey(secret) && had != nil && had.Reason == "AnotherKey" { // chorister has started again with this one.
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionSealKey)
+	} else if gone || known != "" && known != sealKeyFact+string(secret.UID) || had != nil && had.Status == metav1.ConditionFalse {
+		setCondition(&cluster.Status.Conditions, condition)
+	}
+	err := r.checkOwnPart(ctx, cluster, sealKeyFact, vouch.SecretName, secret, gone, then)
+	if !gone {
+		return err
+	}
+	return goerrors.Join(err, vouch.PutBack(ctx, r.Client, Namespace()))
+}
+
+func knownFact(cluster *choristerv1alpha1.ChoCluster, prefix string) string {
+	facts := auditedFacts(cluster.Status.Audited)
+	if i := slices.IndexFunc(facts, func(fact string) bool { return strings.HasPrefix(fact, prefix) }); i >= 0 {
+		return facts[i]
+	}
+	return ""
+}
+
+// checkOwnPart puts on record that one of these isn't the one from before, and who had written an owner on that.
+func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, prefix, name string, there client.Object, gone bool, then string) error {
+	known, now := knownFact(cluster, prefix), prefix+string(there.GetUID())
+	if cluster.Status.Audited == nil || !gone && known == now || gone && known == "" {
+		return nil
+	}
+	next := *cluster.Status.Audited.DeepCopy()
+	next.Facts = slices.DeleteFunc(next.Facts, func(fact string) bool { return fact == known })
+	if !gone {
+		next.Facts = append(next.Facts, now)
+		slices.Sort(next.Facts)
+	}
+	var events []audit.Event
+	if known != "" { // The first one is no news.
+		kind := kindNameOf(there)
+		last := deleted.of(ctx, kind, Namespace(), name, strings.TrimPrefix(known, prefix))
+		how, foreign := last.goneText(nobody)
+		look := lookedAt{did: wasDeleted}
+		if len(foreign) > 0 {
+			look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
+			if by := ownerWriter(&last.meta, foreign); by != nil {
+				look.last = *by
+			}
+		}
+		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: name}}
+		event := putRightEvent(cluster, named, named, schema.GroupVersionKind{Kind: kind}, look, how+". "+then)
+		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event})
+	}
+	return saveChange(ctx, r.Client, cluster, next, events...)
+}
+
+// ownPartsTrapped lets through that somebody wrote an owner on one of these, and that one is gone.
+var ownPartsTrapped = predicate.And(predicate.Or(ownersChanged, goes), predicate.NewPredicateFuncs(func(o client.Object) bool {
 	return o.GetNamespace() == Namespace() && (o.GetName() == audit.HeadName || o.GetName() == vouch.SecretName)
 }))
 

@@ -185,6 +185,6 @@ Anybody who may write a status can write the number of a later version into a se
 
 ### When the key is lost
 
-The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.
+The key is in the Secret `chorister-seal-key` in `cho-system`. If somebody deletes the Secret while chorister runs, chorister puts the same key back from its memory, and `MadeByChoristerChanged` in the audit log says so. If that happens while chorister isn't running, put the same Secret back before it starts, if you have a copy. For a new key, stop chorister, delete the Secret and start chorister. Whoever has that copy can forge approvals.
 
 If chorister starts without the Secret, it makes a new key. Then no old seal is good, and all this happens **in all applications**. Only one that nobody changed since it was made keeps the rules that it declares. chorister also doesn't know any more who wrote the memberships. So first delete the ChoDomainMemberships of the approvers and make them again, with an `expiresAt`.

@@ -1338,6 +1338,7 @@ func (s *summary) findForeign(f *findings) {
 	}
 	s.findChanges(f, events, "NetworkRulesChanged", "The network rules of chorister were changed")
 	s.findChanges(f, events, "MadeByChoristerChanged", "What chorister made was changed")
+	s.findChanges(f, events, audit.ActionLogEndPutBack, "Somebody took the end of the audit log away")
 	s.findChanges(f, events, "ForeignOwnerFound", "Kubernetes would have deleted what people declared")
 	s.findRefused(f, events)
 }
@@ -2050,7 +2051,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		}
 		for change := range strings.SplitSeq(e.Details["changed"], "; ") {
 			what, then, _ := strings.Cut(change, ". ")
-			for _, verb := range []string{" was changed", " was deleted", " was added", " was not as declared", " is gone", " was there"} {
+			for _, verb := range []string{" was changed", " was deleted", " was added", " was not as declared", " is gone", " was there", " was replaced"} {
 				what, _, _ = strings.Cut(what, verb)
 			}
 			if strings.Contains(then, "changed it back") {
@@ -2060,7 +2061,8 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 			if e.Details["altered."+kind+"."+name[strings.Index(name, "/")+1:]] == "metadata.ownerReferences" {
 				what += " (somebody wrote an owner there, and Kubernetes deletes it when all its owners are gone)"
 			}
-			if strings.Contains(then, "could not") || strings.Contains(then, "changed it again") || strings.Contains(then, "chorister leaves it") {
+			if strings.Contains(then, "could not") || strings.Contains(then, "changed it again") || strings.Contains(then, "chorister leaves it") ||
+				strings.Contains(then, "Another key is there") {
 				repaired = false
 			}
 			changed = append(changed, what)

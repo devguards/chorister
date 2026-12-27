@@ -866,6 +866,7 @@ func (r *ChoClusterReconciler) allClusters(ctx context.Context, _ client.Object)
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
+		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoCluster{}).
 		// Loki has to keep audit events as long as the applications ask for.
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
