@@ -187,6 +187,18 @@ type declared struct {
 	Application choristerv1alpha1.ChoApplication `json:"application"`
 	Sandboxes   []choristerv1alpha1.ChoSandbox   `json:"sandboxes"`
 	Networks    []choristerv1alpha1.ChoNetwork   `json:"networks"`
+	Cluster     *clusterNow                      `json:"cluster,omitempty"`
+}
+
+// clusterNow is what the ChoClusters say now of what their events are about, each as "kind namespace/name". What is null is not
+// known, and bundles of older versions have none of it.
+type clusterNow struct {
+	// Guests are in the namespace of the audit log and the metrics, and not from chorister.
+	Guests []string `json:"guests"`
+	// Policies are those of chorister in there that are not as it wrote them.
+	Policies []string `json:"policies"`
+	// Unedited are the ChoClusters with content that changed although nobody edited it.
+	Unedited []string `json:"unedited"`
 }
 
 // content is what the files say. What is missing is nil.

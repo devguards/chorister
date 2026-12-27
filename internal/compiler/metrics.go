@@ -42,6 +42,9 @@ const (
 	MonitoringComponent = "monitoring"
 )
 
+// GuestFact begins a fact in the status.audited of the ChoCluster: this is in the namespace of the monitoring stack, and not from chorister.
+const GuestFact = "monitoringGuest="
+
 // MetricsService is the name of the Service that says where the pods of a component with metrics are.
 func MetricsService(compute string) string { return compute + "--metrics" }
 

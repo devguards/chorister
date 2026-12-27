@@ -48,7 +48,7 @@ import (
 const (
 	conditionMonitoringClosed = "MonitoringClosed"
 	// guestFact marks in status.audited of the ChoCluster what is on record.
-	guestFact = "monitoringGuest="
+	guestFact = compiler.GuestFact
 	// loginFact marks there which Secret has the login of Grafana.
 	loginFact = "grafanaLogin="
 )

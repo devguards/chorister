@@ -22,8 +22,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +36,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/redact"
@@ -195,6 +198,44 @@ func (b *Bundle) entry(name, about string) File {
 	return File{Name: name, SHA256: checksum(b.Files[name]), Size: len(b.Files[name]), About: about}
 }
 
+// collectCluster returns what the ChoClusters say about what their events are about, or nil if there is none to read. The log
+// can lack the event that something is over, and then only this shows it.
+func collectCluster(ctx context.Context, c client.Client) *clusterNow {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := c.List(ctx, clusters); err != nil || len(clusters.Items) == 0 {
+		return nil
+	}
+	now := &clusterNow{Guests: []string{}, Policies: []string{}, Unedited: []string{}}
+	named := func(key string) string {
+		kind, name, _ := strings.Cut(key, "/")
+		return kind + " " + strings.TrimPrefix(name, "/")
+	}
+	for i := range clusters.Items {
+		cluster := &clusters.Items[i]
+		audited := cluster.Status.Audited
+		if audited == nil {
+			return nil // chorister lost what it knew, or hasn't looked yet.
+		}
+		for _, fact := range audited.Facts {
+			if guest, ok := strings.CutPrefix(fact, compiler.GuestFact); ok {
+				key, _, _ := strings.Cut(guest, " ")
+				now.Guests = append(now.Guests, named(key))
+			}
+		}
+		if rules := cluster.Status.Rules; rules == nil {
+			now.Policies = nil
+		} else if now.Policies != nil {
+			for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
+				now.Policies = append(now.Policies, named(key))
+			}
+		}
+		if len(audited.Unedited) > 0 {
+			now.Unedited = append(now.Unedited, "ChoCluster "+cluster.Name)
+		}
+	}
+	return now
+}
+
 func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) (*declared, error) {
 	sandboxes := &choristerv1alpha1.ChoSandboxList{}
 	if err := c.List(ctx, sandboxes, client.InNamespace(app.Namespace)); err != nil {
@@ -232,6 +273,7 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	}
 	return &declared{
 		Application: *app,
+		Cluster:     collectCluster(ctx, c),
 		Sandboxes: own(sandboxes.Items, app.Name, func(s *choristerv1alpha1.ChoSandbox) (client.Object, string) {
 			return s, s.Spec.Application
 		}),

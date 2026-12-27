@@ -1158,6 +1158,23 @@ func (s *summary) passed(check string) bool {
 	})
 }
 
+// clusterHas returns what the ChoCluster says is there now, for the kinds of things that an event of the ChoCluster can be about. nil
+// says that the bundle doesn't have it.
+func (s *summary) clusterHas(detail string) []string {
+	if s.c.declared == nil || s.c.declared.Cluster == nil {
+		return nil
+	}
+	switch detail {
+	case ofGuest:
+		return s.c.declared.Cluster.Guests
+	case ofPolicy:
+		return s.c.declared.Cluster.Policies
+	case ofObject:
+		return s.c.declared.Cluster.Unedited
+	}
+	return nil
+}
+
 // episodesOf returns what the log and the cluster together say about one kind of
 // remarkable things: the log can lack how something began, or that it is over.
 func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, now map[string][]string) []*episode {
@@ -1166,10 +1183,16 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 	for _, name := range now[detail] {
 		there[inLog(name)] = append(there[inLog(name)], name)
 	}
+	inCluster := s.clusterHas(detail)
+	if detail == ofGuest {
+		for _, name := range inCluster {
+			there[inLog(name)] = append(there[inLog(name)], name)
+		}
+	}
 	isGone := func(e *episode) bool {
 		name := e.name
 		if e.ofTheCluster() && (detail == ofPolicy || detail == ofGuest || detail == ofObject) {
-			return false // The bundle doesn't have it.
+			return inCluster != nil && !slices.ContainsFunc(inCluster, func(there string) bool { return inLog(there) == name })
 		}
 		switch detail {
 		case "":
