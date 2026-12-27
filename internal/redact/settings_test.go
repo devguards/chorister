@@ -1,0 +1,114 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package redact
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/go-logr/logr/funcr"
+)
+
+// Every way to write a secret into settings that chorister recognises. The lines after it stay.
+func TestSecretsInSettings(t *testing.T) {
+	for is, want := range map[string]string{
+		"authorization {\n  user: ada\n  password: \"x1 x2\"\n}\nmax: 7":                                "authorization {\n  user: ada\n  password: ***\n}\nmax: 7",
+		"auth:\n  enabled: false\n  users:\n  - ada\nport: 7":                                           "auth:\n  enabled: false\n  users:\n  - ada\nport: 7",
+		"tokens:\n- x1\n- x2\nport: 7":                                                                  "tokens:\n***\n***\nport: 7",
+		"password: |\n  x1\n  a: x2\nport: 7":                                                           "password: ***\n  ***\n  ***\nport: 7",
+		"password:\n  x1\nport: 7":                                                                      "password:\n  ***\nport: 7",
+		"env:\n- name: DB_PASSWORD\n  value: x1\n- name: B\n  value: c\n- value: x2\n  name: X_TOKEN\n": "env:\n- name: DB_PASSWORD\n  value: ***\n- name: B\n  value: c\n- value: ***\n  name: X_TOKEN\n",
+		"requirepass x1\nmasterauth x1\nport 7":                                                         "requirepass ***\nmasterauth ***\nport 7",
+		"user ada on >x1 #x2 ~* +@all":                                                                  "user ada on >*** #*** ~* +@all",
+		`dsn = "ada:x1@tcp(db:3306)/shop"`:                                                              `dsn = "***@tcp(db:3306)/shop"`,
+		`{"tokens":["x1","x2"],"port":7,"db_key":31,"auth_enabled":false}`:                              `{"tokens":["***","***"],"port":7,"db_key":"***","auth_enabled":false}`,
+		"skip_auth: true\njetstream {\n  store_dir: /data\n}":                                           "skip_auth: true\njetstream {\n  store_dir: /data\n}",
+	} {
+		if got := Settings(is); got != want {
+			t.Errorf("%q\nis   %q\nwant %q", is, got, want)
+		}
+		if again := Text(Settings(is)); again != want {
+			t.Errorf("%q changes when the log cleans it once more: %q", want, again)
+		}
+	}
+	if got := Setting("password", "x1"); got != Hidden {
+		t.Errorf("a file called password is shown as %q", got)
+	}
+}
+
+// The name of a field says what it is. What looks like a secret and is none stays, because it says what runs or who may what.
+func TestSecretsInFields(t *testing.T) {
+	for _, c := range []struct{ field, is, want string }{
+		{"path", "/x?a=x1&b=x2#c", "/x?a=***&b=***#c"},
+		{"path", "/api/v?.*", "/api/v?.*"}, // a pattern of a policy
+		{"host", "ada:x1@h:80", "***@h:80"},
+		{"image", "x1@reg.example.com/a:1@sha256:0a", "***@reg.example.com/a:1@sha256:0a"},
+		{"image", "reg.example.com/vault-token:1.2", "reg.example.com/vault-token:1.2"},
+		{"name", "oidc:ada@example.com", "oidc:ada@example.com"},
+		{"script", "ALTER USER a PASSWORD 'x1'; DROP TABLE b; SET PASSWORD FOR a = 'x1'; DROP TABLE c", "ALTER USER a PASSWORD '***'; DROP TABLE b; SET PASSWORD FOR a = '***'; DROP TABLE c"},
+		{"primary_conninfo", "host = e password = 'x1' user = ada", "host = e password = *** user = ada"},
+		{"archive_command", "curl -u ada:x1 e | sh", "curl -u ada:*** e | sh"},
+		{"ssl_passphrase_command", "echo x1", "echo ***"},
+		{"password", "x1", Hidden},
+		{"accountKey", "x1", Hidden},
+		{"secretName", "db-login", "db-login"},
+		{"topologyKey", "kubernetes.io/hostname", "kubernetes.io/hostname"},
+	} {
+		for how, clean := range map[string]func(any) any{"Runs": Runs, "Secrets": Secrets, "Fields": Fields} {
+			if got := clean(map[string]any{c.field: c.is}).(map[string]any)[c.field]; got != c.want {
+				t.Errorf("%s: %s: %s is %q, want %q", how, c.field, c.is, got, c.want)
+			}
+		}
+	}
+	if got := Runs(map[string]any{"token": []any{"x1", true}, "pin_key": 12.0}).(map[string]any); got["token"].([]any)[0] != Hidden || got["token"].([]any)[1] != true || got["pin_key"] != Hidden {
+		t.Errorf("a list or a number is shown: %v", got)
+	}
+}
+
+// Approvers have to judge a variable, and see all of it but the secret.
+func TestSecretsInVariables(t *testing.T) {
+	for is, want := range map[string]string{
+		"-Xmx1g -Dpass=x1 -Dx=y":             "-Xmx1g -Dpass=*** -Dx=y",
+		"--token x1 --fast":                  "--token *** --fast",
+		"ada:x1@tcp(db:3306)/shop":           "***@tcp(db:3306)/shop",
+		"Server=db;Password=x1;Database=y":   "Server=db;Password=*** ;Database=y",
+		"a:1;b:2|c":                          "a:1;b:2|c",
+		"https://x.example.com/?a=x1":        "https://x.example.com/?a=***",
+		"it's (a|b)*":                        "it's (a|b)*",
+		"user: ada\npassword: x1\nport: 712": "user: ada\npassword: ***\nport: 712",
+	} {
+		if got := Secrets(map[string]any{"name": "OPTS", "value": is}).(map[string]any)["value"]; got != want {
+			t.Errorf("%q is %q, want %q", is, got, want)
+		}
+	}
+}
+
+// What chorister logs for itself can quote what somebody wrote.
+func TestLogger(t *testing.T) {
+	var said strings.Builder
+	log := Logger(funcr.New(func(prefix, args string) { said.WriteString(prefix + args + "\n") }, funcr.Options{}))
+	log.WithName("a").WithValues("token", "x1").Info(`pod uses probe hosts "ada:x1@evil.example.com"`, "object", map[string]any{"password": "x1", "other": "seen"}, "port", 7)
+	log.Error(errors.New(`invalid value: "password=x1"`), "Could not write", "error2", errors.New("postgres://ada:x1@db.example.com"))
+	if strings.Contains(said.String(), "x1") {
+		t.Error(said.String())
+	}
+	for _, shown := range []string{"evil.example.com", "seen", `"port"=7`, "invalid value", "db.example.com"} {
+		if !strings.Contains(said.String(), shown) {
+			t.Errorf("%s isn't there: %s", shown, said.String())
+		}
+	}
+}

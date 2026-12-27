@@ -380,8 +380,9 @@ func lastEdit(one *unstructured.Unstructured) (fields []changedField, by string)
 
 // writtenFields lists the ends of a set of fields as Kubernetes keeps it, with what they say in object.
 func writtenFields(path string, set map[string]any, object any) (fields []changedField) {
-	for name, value := range set {
-		inner, _ := value.(map[string]any)
+	entries := map[string]int{} // how many entries of a list are shown with this name
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		inner, _ := set[name].(map[string]any)
 		child, isField := strings.CutPrefix(name, "f:")
 		if name == "." {
 			continue
@@ -391,12 +392,36 @@ func writtenFields(path string, set map[string]any, object any) (fields []change
 			under = path + "[" + name + "]"
 		}
 		if !isField || len(inner) == 0 || len(inner) == 1 && inner["."] != nil {
-			fields = append(fields, changedField{path: under, is: says, wasUnknown: true})
+			one := changedField{path: under, is: says, wasUnknown: true}
+			if !isField {
+				one.shown = path + "[" + entryName(path, name) + "]"
+				if entries[one.shown]++; entries[one.shown] > 1 { // They differ only in what isn't shown.
+					one.shown += fmt.Sprintf(" (%d)", entries[one.shown])
+				}
+			}
+			fields = append(fields, one)
 			continue
 		}
 		fields = append(fields, writtenFields(under, inner, says)...)
 	}
 	return fields
+}
+
+// entryName returns the name of an entry of the list in path, such as v:VALUE, without what may be a secret: the
+// value is in there, or fields of it.
+func entryName(path, name string) string {
+	how, rest, _ := strings.Cut(name, ":")
+	var is any
+	if how != "k" && how != "v" || json.Unmarshal([]byte(rest), &is) != nil {
+		return name
+	}
+	same, err := json.Marshal(is)
+	if shown, ok := loggedValue(path, is); !ok || err != nil {
+		return how + ":" + redact.Hidden
+	} else if shown != string(same) {
+		return how + ":" + shown
+	}
+	return name
 }
 
 // writtenIn returns what a set of fields calls name in object: a field f:NAME, or the entry of a list

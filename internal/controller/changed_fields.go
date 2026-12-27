@@ -54,11 +54,16 @@ const (
 
 // changedField is one field that somebody else changed. A value is nil if the field wasn't or isn't there.
 type changedField struct {
-	path    string
+	path string
+	// shown is the path for people, if a value is in the path. Else it is empty.
+	shown   string
 	was, is any
 	// wasUnknown says that chorister doesn't know what it was.
 	wasUnknown bool
 }
+
+// name is the path without what may be a secret.
+func (f changedField) name() string { return redact.Path(cmp.Or(f.shown, f.path)) }
 
 // arguments are those of a container with its command, which says what they mean: after sh -c they are a script.
 type arguments struct{ command, are any }
@@ -134,7 +139,7 @@ func namesOf(changed []changedField) []string {
 		if room -= len(field.path); room < 0 && i > 0 {
 			return append(names, others(changed[i:]))
 		}
-		names = append(names, redact.Path(field.path))
+		names = append(names, field.name())
 	}
 	return names
 }
@@ -195,12 +200,12 @@ func loggedValue(path string, value any) (string, bool) {
 	case parts[0] == "binaryData":
 		return "", false
 	case len(parts) == 1 && strings.HasPrefix(path, last+"[") && isText: // an entry of a ConfigMap
-		value = redact.Settings(text)
+		value = redact.Setting(strings.Trim(strings.TrimPrefix(path, last), `["]`), text)
 	case path == configData: // all of them
 		entries, _ := value.(map[string]any)
 		clean := make(map[string]any, len(entries))
 		for name, entry := range entries {
-			clean[name] = redact.Settings(fmt.Sprint(entry))
+			clean[name] = redact.Setting(name, fmt.Sprint(entry))
 		}
 		value = clean
 	default:
@@ -226,7 +231,7 @@ func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 		if !shown || !alsoShown {
 			continue
 		}
-		all = append(all, choristerv1alpha1.AlteredValue{Field: redact.Path(field.path), Was: was, Is: is})
+		all = append(all, choristerv1alpha1.AlteredValue{Field: field.name(), Was: was, Is: is})
 		// Without what stays the same. The names take room too.
 		was, is = diff.Brief(was, is, maxValues)
 		lengths = append(lengths, len(was)+len(field.path), len(is))
@@ -234,7 +239,7 @@ func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 	most, room := max(share(lengths, maxValues), leastValue), maxValues
 	unknown := map[string]bool{}
 	for _, field := range changed {
-		unknown[redact.Path(field.path)] = field.wasUnknown
+		unknown[field.name()] = field.wasUnknown
 	}
 	for i := range all {
 		one := &all[i]

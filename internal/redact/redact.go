@@ -32,33 +32,36 @@ import (
 const Hidden = "***"
 
 // Fields returns a copy of a decoded JSON value without the values of fields that often
-// hold a secret, and with Text applied to all others and to the names of all fields.
+// hold a secret, and with what looks like one taken out of all others, see inField, and to the names of all fields.
 func Fields(value any) any {
-	return fields(value, Text, func(any, any) any { return Hidden })
+	return fields("", value, func(any, any) any { return Hidden })
 }
 
 // Runs is Fields for something that somebody changed or made past chorister. Its commands and arguments
 // stay, like in Secrets: they are what it did.
 func Runs(value any) any {
-	return fields(value, func(text string) string { return Text(sqlSecret.ReplaceAllString(text, "${1}'"+Hidden+"'")) }, Command)
+	return fields("", value, Command)
 }
 
-// fields is Fields, with each for all texts. command returns what stands for a command, or for arguments after their command.
-func fields(value any, each func(string) string, command func(before, value any) any) any {
+// fields is Fields for the value of the field of. command returns what stands for a command, or for arguments after their command.
+func fields(of string, value any, command func(before, value any) any) any {
 	switch v := value.(type) {
 	case string:
-		return each(v)
+		return inField(of, v)
 	case []any:
 		all := make([]any, len(v))
 		for i := range v {
-			all[i] = fields(v[i], each, command)
+			all[i] = fields(of, v[i], command)
 		}
 		return all
 	case map[string]any:
 		clean, names := make(map[string]any, len(v)), make(taken, len(v))
 		for _, key := range slices.Sorted(maps.Keys(v)) {
 			field, name := v[key], names.add(Text(key))
-			clean[name] = fields(field, each, command)
+			clean[name] = fields(key, field, command)
+			if namesSecret(key) {
+				clean[name] = hideNamed(field, clean[name])
+			}
 			switch key {
 			case "command":
 				clean[name] = command(nil, field)
@@ -101,14 +104,17 @@ func Details(details map[string]string) map[string]string {
 
 // Secrets returns a copy of a decoded JSON value without what looks like a secret. Unlike
 // Fields it keeps the rest of commands and variables: it is for people who have to judge them.
-func Secrets(value any) any {
+func Secrets(value any) any { return secretsOf("", value) }
+
+// secretsOf is Secrets for the value of the field of.
+func secretsOf(of string, value any) any {
 	switch v := value.(type) {
 	case string:
-		return Text(v)
+		return inField(of, v)
 	case []any:
 		all := make([]any, len(v))
 		for i := range v {
-			all[i] = Secrets(v[i])
+			all[i] = secretsOf(of, v[i])
 			if text, ok := v[i].(string); ok && i > 0 && !strings.HasPrefix(text, "-") {
 				if before, ok := v[i-1].(string); ok && secretOption.MatchString(before) {
 					all[i] = Hidden
@@ -125,12 +131,20 @@ func Secrets(value any) any {
 			case "args":
 				field = Command(v["command"], field)
 			default:
-				field = Secrets(field)
+				field = secretsOf(key, field)
+				if namesSecret(key) {
+					field = hideNamed(v[key], field)
+				}
 			}
 			fields[key] = field
 			// A switch such as SKIP_AUTH=true is no secret, and matters.
-			if name, _ := v["name"].(string); key == "value" && secretName.MatchString(name) && field != "" && field != "true" && field != "false" {
-				fields[key] = Hidden
+			if name, _ := v["name"].(string); key == "value" && name != "" {
+				if text, ok := v[key].(string); ok {
+					fields[key] = variable(text)
+				}
+				if secretName.MatchString(name) && field != "" && field != "true" && field != "false" {
+					fields[key] = Hidden
+				}
 			}
 		}
 		return fields
@@ -141,12 +155,6 @@ func Secrets(value any) any {
 // Path is an Item for the path of a field, such as env["token:"].valueFrom. A name in brackets hides nothing of the path either.
 func Path(path string) string {
 	return Item(inBrackets.ReplaceAllStringFunc(path, func(name string) string { return "[" + Item(name[1:len(name)-1]) + "]" }))
-}
-
-// Settings is Text for the settings of a program. In each line, what comes after a word like password goes:
-// every program has its own way to write one.
-func Settings(text string) string {
-	return secretSetting.ReplaceAllString(Text(text), "${1}"+Hidden)
 }
 
 // taken are the names of the fields in one object so far.
@@ -262,7 +270,7 @@ type pattern struct {
 // that takes away the ones after it, and an audit log wouldn't say what they were.
 func Text(text string) string {
 	if isJSON(text) {
-		return jsonText(text, Text, false)
+		return jsonText(text, Text, nil)
 	}
 	return plain(text)
 }
@@ -275,7 +283,7 @@ func Item(text string) string { return item(text, whatFollows) }
 func item(text string, whatFollows []string) string {
 	clean := ""
 	if isJSON(text) {
-		clean = jsonText(text, func(text string) string { return item(text, whatFollowsInJSON) }, false)
+		clean = jsonText(text, func(text string) string { return item(text, whatFollowsInJSON) }, nil)
 	} else {
 		clean = plain(text)
 	}
@@ -397,29 +405,32 @@ func plain(text string) string {
 }
 
 // jsonText is Text for a JSON text, with each for its strings. All but the strings stays as it is, also the order of the
-// fields. In a command more names are those of a secret, which can be a number there, and {"name": "PASSWORD", "value": ...} counts.
-func jsonText(text string, each func(string) string, inCommand bool) string {
-	isSecret, called := secretField, ""
+// fields. isSecret says which names are those of a secret. With one of its own, a secret can be a number, and
+// {"name": "PASSWORD", "value": ...} counts.
+func jsonText(text string, each func(string) string, isSecret func(string) bool) string {
+	called, more := "", isSecret != nil
 	var clean strings.Builder
 	var names []taken // those of the fields so far, for each object and list that is open
-	if inCommand {
-		isSecret = secretArgument
+	var hides []bool  // for each of them, whether it is a list of secrets
+	if !more {
+		isSecret = secretField.MatchString
 	}
 	secret, isName := false, false
 	for at := 0; at < len(text); at++ {
 		switch text[at] {
 		case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-			if secret && inCommand {
+			if secret && more {
 				clean.WriteString(`"` + Hidden + `"`)
 				at += len(text[at:]) - len(strings.TrimLeft(text[at:], "0123456789+-.eE")) - 1
 				continue
 			}
 		case '{', '[':
-			names, secret, called = append(names, nil), false, ""
+			secret = secret && text[at] == '['
+			names, hides, called = append(names, nil), append(hides, secret), ""
 		case '}', ']':
-			names = names[:len(names)-1]
+			names, hides, secret = names[:len(names)-1], hides[:len(hides)-1], false
 		case ',':
-			secret = false
+			secret = hides[len(hides)-1]
 		case '"':
 			end := at + 1
 			for ; text[end] != '"'; end++ {
@@ -433,7 +444,7 @@ func jsonText(text string, each func(string) string, inCommand bool) string {
 			_ = json.Unmarshal([]byte(quoted), &is) // It is valid.
 			shown := each(is)
 			if strings.HasPrefix(strings.TrimLeft(text[end+1:], " \t\r\n"), ":") {
-				secret, isName = isSecret.MatchString(is) || inCommand && is == "value" && isSecret.MatchString(called), is == "name"
+				secret, isName = isSecret(is) || more && is == "value" && secretArgument.MatchString(called), is == "name"
 				in := &names[len(names)-1]
 				if *in == nil {
 					*in = taken{}

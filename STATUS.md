@@ -430,7 +430,8 @@ means:
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. What decides what runs
   and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
   16 KiB at most and the values 24 KiB: what has no room is counted by what it is (`5000 spec.template.metadata.labels`), and a long value is cut and says by how
-  much. Not there: the values of variables, labels, annotations and headers, and what looks like a password. A condition names 20 fields and says where all are. chorister puts it
+  much. Not there: the values of variables, labels, annotations and headers, and what looks like a password in any other field
+  (docs/evidence.md says what that is). A condition names 20 fields and says where all are. chorister puts it
   right at once, and then once a minute until it stays that way. In between, what others made of it runs. After that, `AlteredObjectGone` waits until
   no pod of a Deployment or StatefulSet runs what others made of it (`status.altered.left` names them). Kubernetes stops replacing the pods of a
   StatefulSet at one that isn't ready; if that one still runs the altered version, chorister deletes it, one at a time. One that is ready while another pod

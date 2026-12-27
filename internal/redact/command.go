@@ -51,7 +51,7 @@ var (
 	loginWithSpace = regexp.MustCompile(`(://)[^/?#\s@:]*:[^/@]*@`)
 	knownToken     = regexp.MustCompile(`\b(?:[sr]k_(?:live|test)_|sk-|npm_|dckr_pat_|AIza|hvs\.|SG\.|AGE-SECRET-KEY-)[\w.-]{10,}`)
 	sqlFunction    = regexp.MustCompile(`(?i)(\bpassword\s*\(\s*)[^)]+`)
-	sqlSecret      = regexp.MustCompile(`(?i)(\b(?:password|identified(?:\s+with\s+\S+)?\s+(?:by|as))(?:\s+password)?\s*[=(]?\s*E?)(?:'(?:[^'\\]|''|\\.)*'|\$\$.*?\$\$)`)
+	sqlSecret      = regexp.MustCompile(`(?i)(\b(?:password(?:\s+for\s+\S+)?|identified(?:\s+with\s+\S+)?\s+(?:by|as))(?:\s+password)?\s*[=(]?\s*E?)(?:'(?:[^'\\]|''|\\.)*'|\$\$.*?\$\$)`)
 
 	option       = regexp.MustCompile(`^--?[A-Za-z][\w.-]*$`)
 	looksLikeOne = regexp.MustCompile(`^--?$|^--[A-Za-z]|^-.$`)
@@ -215,7 +215,11 @@ func (r *reader) plainWord(before, is string) string {
 	case r.isLanguage && r.runs == "" && strings.ContainsAny(is, " \t\n"):
 		return r.inside(is)
 	}
-	return word(is)
+	clean := word(is)
+	if clean == is && !isJSON(is) && strings.ContainsAny(is, " \t\n") {
+		return r.inside(is) // It can be a whole command, and what it is given to is the program of the image.
+	}
+	return clean
 }
 
 // option returns an option, and says what the next word is.
@@ -320,20 +324,10 @@ func header(is string) string {
 // word returns one word without secrets. What comes after the name of one goes up to the end.
 func word(is string) string {
 	if isJSON(is) {
-		return jsonText(is, word, true)
+		return jsonText(is, word, secretArgument.MatchString)
 	}
 	is = address.ReplaceAllStringFunc(loginWithSpace.ReplaceAllString(is, "${1}"+Hidden+"@"), cleanAddress)
-	if !strings.Contains(is, "@sha256:") { // of an image, see imageLogin
-		var clean strings.Builder
-		from := 0
-		for _, at := range loginAt.FindAllStringIndex(is, -1) {
-			if !strings.HasSuffix(is[:at[0]], "://") {
-				clean.WriteString(is[from:at[0]] + Hidden + "@")
-				from = at[1]
-			}
-		}
-		is = clean.String() + is[from:]
-	}
+	is = hideLogins(is)
 	is = sqlFunction.ReplaceAllString(is, "${1}"+Hidden)
 	is = knownToken.ReplaceAllString(sqlSecret.ReplaceAllString(is, "${1}'"+Hidden+"'"), Hidden)
 	for from := 0; ; {
@@ -350,6 +344,22 @@ func word(is string) string {
 		from += at[1]
 	}
 	return plain(is)
+}
+
+// hideLogins hides name:secret in name:secret@host.
+func hideLogins(is string) string {
+	if strings.Contains(is, "@sha256:") { // of an image, see imageLogin
+		return is
+	}
+	var clean strings.Builder
+	from := 0
+	for _, at := range loginAt.FindAllStringIndex(is, -1) {
+		if !strings.HasSuffix(is[:at[0]], "://") {
+			clean.WriteString(is[from:at[0]] + Hidden + "@")
+			from = at[1]
+		}
+	}
+	return clean.String() + is[from:]
 }
 
 // piece is a word of a script, or what stands between two.
@@ -412,7 +422,7 @@ func script(text string, depth int, makesSecret bool) string {
 			}
 			redirect = ""
 		case isComment:
-			one.clean = lines(one.raw)
+			one.clean = Settings(one.raw)
 		case isBody:
 			if len(waiting) > 0 {
 				waiting[0].bodies, waiting = append(waiting[0].bodies, one), waiting[1:]
@@ -488,7 +498,7 @@ func (c *simpleCommand) hide(depth int, makesSecret bool) {
 		case reads:
 			body.clean = Hidden + "\n"
 		default:
-			body.clean = lines(body.raw)
+			body.clean = Settings(body.raw)
 		}
 	}
 }
@@ -504,16 +514,6 @@ func (c *simpleCommand) hideEcho() {
 			one.clean = Hidden
 		}
 	}
-}
-
-// lines is for a text that isn't a command, such as the settings that a script writes into a file.
-func lines(text string) string {
-	all := strings.SplitAfter(plain(text), "\n")
-	for i, line := range all {
-		content := strings.TrimSuffix(line, "\n")
-		all[i] = Settings(word(content)) + line[len(content):]
-	}
-	return strings.Join(all, "")
 }
 
 // write returns the piece for the clean script. A word that nobody had to change stays as it was written.
