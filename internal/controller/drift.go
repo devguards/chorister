@@ -213,12 +213,17 @@ func newRuleChange(key, what, then string, found *unstructured.Unstructured) rul
 	change := ruleChange{key: key, What: what, Then: then}
 	if found != nil {
 		change.State, change.Spec = ruleState(found), cutTo(foundSpec(found), maxFound)
-		change.Client = writtenWith(found)
-		if last := lastWrite(found); last.Time != nil {
-			change.From = last.Time.UTC().Format(time.RFC3339)
-		}
+		change.wroteBy(found, nil)
 	}
 	return change
+}
+
+// wroteBy says who wrote these fields of the rule, or if none is known, what is in it.
+func (c *ruleChange) wroteBy(found *unstructured.Unstructured, changed []changedField) {
+	c.From, c.Client = "", ""
+	if by, from := clientsOf(found, changed, lastWriteOf(found, noteOfFields.hasState)); by != "" {
+		c.From, c.Client = from.UTC().Format(time.RFC3339), by
+	}
 }
 
 func (k *ruleKeeper) rules() *choristerv1alpha1.NetworkRules { return networkRulesOf(k.obj) }
@@ -579,6 +584,7 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			if found != nil {
 				if changed, err := alteredValues(object, found); err == nil && len(changed) > 0 {
 					change.Fields, change.Values = redact.Join(namesOf(changed), ", "), valuesText(changed)
+					change.wroteBy(found, changed)
 				}
 			}
 			object = object.DeepCopy()
@@ -1037,14 +1043,22 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		if isAltered {
 			details["altered"], details["values"] = redact.Join(namesOf(rule.changed), ", "), valuesText(rule.changed)
 			from = metav1.Time{}
-		} else if with := writtenWith(found[key]); with != "" {
-			details["client"] = with
+		}
+		// Whoever made it is who wrote what it says, and not who labelled it later. A label is a change too.
+		last := lastWrite(found[key])
+		if rules.Foreign[key] != "" {
+			last = lastWriteOf(found[key], noteOfFields.hasState)
+		}
+		if !isAltered && (last.Manager != ourName() || !k.held[key]) { // chorister wrote such a one, and deleted it.
+			if by, _ := clientsOf(found[key], nil, last); by != "" {
+				details["client"] = by
+			}
 		}
 		if rules.Foreign[key] != "" {
 			details["changed"] = strconv.FormatBool(true)
 			hasNoRole := found[key].Object[roleMadeField] == "" // Nothing says when somebody deleted it.
-			if from = (metav1.Time{}); !isAltered && !hasNoRole && lastWrite(found[key]).Time != nil {
-				from = *lastWrite(found[key]).Time
+			if from = (metav1.Time{}); !isAltered && !hasNoRole && last.Time != nil {
+				from = *last.Time
 			}
 		}
 		if !from.IsZero() {

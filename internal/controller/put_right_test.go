@@ -291,6 +291,24 @@ var _ = Describe("What chorister puts right", func() {
 				HaveKeyWithValue("namespace", namespace), HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")),
 				HaveKeyWithValue("values.ResourceQuota."+domainQuotaName, And(ContainSubstring("limits.cpu"), ContainSubstring(`\"200\"`), ContainSubstring(`\"2\"`)))))
 
+			By("two who change different things, and somebody who only labels it")
+			q = quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			first := lastWrite(q).Time.UTC().Format(time.RFC3339)
+			aPast()
+			q = quota()
+			q.Spec.Hard[corev1.ResourcePods] = resource.MustParse("3")
+			Expect(own.Update(ctx, q, client.FieldOwner("eve"))).To(Succeed())
+			aPast()
+			q = quota()
+			q.Labels["note"] = harmless
+			Expect(own.Update(ctx, q, client.FieldOwner("innocent"))).To(Succeed())
+			settle(app)
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(And(HaveKeyWithValue("from", first), HaveKeyWithValue("client", And(HavePrefix("kubectl-edit at "+first+" (spec.hard.limits.cpu); eve at "), HaveSuffix(" (spec.hard.pods)")))))
+
 			By("no limit at all for the memory: nothing says who took that out, and the last note is chorister's")
 			q = quota()
 			delete(q.Spec.Hard, corev1.ResourceLimitsMemory)

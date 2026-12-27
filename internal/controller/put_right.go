@@ -595,11 +595,18 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 			details[heldDetail] = held
 		}
 	}
-	if look.last.Time != nil {
-		at := look.last.Time.UTC().Format(time.RFC3339)
-		details["from"], details["client"] = at, redact.Sprintf("%s at %s", look.last.Manager, at)
+	if there != nil {
+		fields := look.fields
+		if len(fields) == 1 && fields[0].path == ownersPath {
+			fields = nil // Who wrote the owner that doesn't belong there is known already.
+		}
+		if by, from := clientsOf(there, fields, look.last); by != "" {
+			details["from"], details["client"] = from.UTC().Format(time.RFC3339), by
+		}
+	} else if at := look.last.Time; at != nil { // Kubernetes deleted it for an owner, and this one wrote that.
+		details["from"], details["client"] = at.UTC().Format(time.RFC3339), clientOf(look.last)
 		if look.last.Manager == ourName() {
-			details["client"] = "somebody " + underOurName + " at " + at
+			details["client"] = "somebody " + underOurName + " at " + details["from"]
 		}
 	}
 	event := newAuditEvent(obj, actionPutRight, auditActorUnknown, auditResultSuccess, details)

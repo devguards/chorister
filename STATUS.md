@@ -518,11 +518,12 @@ means:
   `LimitsFromChorister` names quotas, LimitRanges, autoscalers and PodDisruptionBudgets in production that chorister didn't make, from
   before the rules or while they were off (audit log: `ForeignLimitFound` with the content, `ForeignLimitGone`; part 1 of the evidence).
   If somebody changes or deletes the quota or the LimitRange that chorister made for a domain, it is back within seconds, and `MadeByChoristerChanged`
-  says what was changed, with which program and when, also if the quota isn't declared any more a moment later. A program isn't named for
+  says what was changed, with which program and when (each for its own fields if they were several, and not who only put a label on it later), also if the quota isn't declared any more a moment later. A program isn't named for
   something that was only taken out, because the API server doesn't note that. The same amount written in another way (1000m and 1, 250000000 and
   250M, or less than a thousandth of a CPU, which the API server rounds up) is no change. One that somebody deleted and that a finalizer keeps still
   limits, so it is put right like before, and if it isn't declared any more, chorister takes out what it limits. Whoever writes under the name of
-  chorister's program is on record too, as somebody whom nobody knows: chorister goes by the time of its own last write, which it keeps in its status. Only
+  chorister's program is on record too, as somebody whom nobody knows: chorister goes by the time of its own last write, which it keeps in its status. The events about network rules
+  and about what others made say it in the same way instead of naming chorister's program. Only
   a Role or a RoleBinding that is changed and changed back under that name isn't noticed. Tested with an API server, not on a cluster.
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
   `DatabasesFromChorister` does the same for objects of StackGres that are there for no ChoDatabase, such as an SGStream, which copies a

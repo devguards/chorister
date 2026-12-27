@@ -179,6 +179,41 @@ func (a authorship) text(unknown string, onlyNamed bool) string {
 	return redact.Join(texts, "; ")
 }
 
+// clientsOf says it for the details of an event, with when the first of them did it: which programs wrote these fields, and if no field is
+// known, or nobody else wrote one, whoever wrote last. That can have been somebody who took the name of chorister's program: chorister asks
+// this only about what it has no record of. Nothing is known if somebody else wrote last, but none of these fields.
+func clientsOf(object client.Object, changed []changedField, last metav1.ManagedFieldsEntry) (by string, from *metav1.Time) {
+	if last.Time == nil {
+		return "", nil
+	}
+	fields := slices.Clone(changed)
+	for i := range fields {
+		if label, ok := strings.CutPrefix(fields[i].path, "label["); ok { // See changedLabel.
+			fields[i].path = labelsPath + "[" + label
+		}
+	}
+	wrote := authorsOf(object, fields)
+	switch {
+	case len(wrote.named) == 0 && last.Manager == ourName():
+		return "somebody " + underOurName + " at " + last.Time.UTC().Format(time.RFC3339), last.Time
+	case len(wrote.named) == 0 && len(changed) > 0:
+		return "", nil
+	case len(wrote.named) == 0:
+		return clientOf(last), last.Time
+	case len(wrote.named) == 1:
+		return clientOf(wrote.named[0].entry), wrote.from()
+	}
+	texts := make([]string, 0, len(wrote.named))
+	for _, one := range wrote.named[max(0, len(wrote.named)-maxWriters):] {
+		texts = append(texts, redact.Sprintf("%s (%s)", clientOf(one.entry), shownFields(one.fields)))
+	}
+	return redact.Join(texts, "; "), wrote.from()
+}
+
+func clientOf(entry metav1.ManagedFieldsEntry) string {
+	return redact.Sprintf("%s at %s", entry.Manager, entry.Time.UTC().Format(time.RFC3339))
+}
+
 func shownFields(fields []changedField) string {
 	return cutTo(redact.Join(shorten(namesOf(inOrder(fields)), "in fields"), ", "), maxWritten)
 }
@@ -206,6 +241,12 @@ func (n noteOfFields) hasContent() bool {
 		}
 	}
 	return false
+}
+
+// hasState says whether that is something that ruleState goes by.
+func (n noteOfFields) hasState() bool {
+	metadata, _ := n.fields["f:metadata"].(map[string]any)
+	return n.hasContent() || metadata["f:labels"] != nil || metadata["f:ownerReferences"] != nil
 }
 
 // heldField is a field of an object, or an entry of a map or a list, with the places of the notes that have it. An object can have thousands of
@@ -272,7 +313,7 @@ func (h *heldField) find(name string) (step string, says any, ok bool) {
 		if how == "v" {
 			names = nil
 		}
-		by := how + strings.Join(names, "\x00")
+		by := fmt.Sprintf("%s%q", how, names)
 		says := func(entry any) string {
 			if how == "v" {
 				return fmt.Sprint(entry)
@@ -280,9 +321,9 @@ func (h *heldField) find(name string) (step string, says any, ok bool) {
 			fields, _ := entry.(map[string]any)
 			values := make([]string, len(names))
 			for i, name := range names {
-				values[i] = fmt.Sprintf("%q", fmt.Sprint(fields[name]))
+				values[i] = fmt.Sprint(fields[name])
 			}
-			return strings.Join(values, ",")
+			return fmt.Sprintf("%q", values)
 		}
 		if h.byKey[by] == nil {
 			if h.byKey == nil {

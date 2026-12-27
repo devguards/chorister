@@ -210,6 +210,9 @@ var _ = Describe("Changes by others", func() {
 	said := func() []string {
 		out := []string{}
 		for _, e := range log.GetEvents() {
+			if strings.HasPrefix(e.Details[heldDetail], byChorister) {
+				ExpectWithOffset(1, e.Details).NotTo(HaveKey("client"), "chorister wrote that one, and accuses nobody of it")
+			}
 			switch e.Action {
 			case actionRulesChanged:
 				Expect(e.Actor).To(Equal(auditActorUnknown))
@@ -290,13 +293,27 @@ var _ = Describe("Changes by others", func() {
 			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("found.NetworkPolicy.default-deny", ContainSubstring(`"egress":[{}]`)))
 			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("altered.NetworkPolicy.default-deny", "spec.egress"),
 				HaveKeyWithValue("values.NetworkPolicy.default-deny", `[{"field":"spec.egress","is":"[{}]","was":"not there"}]`)))
-			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", MatchRegexp(`^\S+ at 20\S+Z$`)), HaveKeyWithValue("from", MatchRegexp(`^20\S+Z$`))))
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", HavePrefix("somebody "+underOurName)), HaveKeyWithValue("from", MatchRegexp(`^20\S+Z$`))),
+				"these tests write under the name of chorister's program, and it has no record of that")
 			settle(obj)
 			Expect(said()).To(Equal([]string{fmt.Sprintf("pay: CiliumNetworkPolicy %[1]s/allow-dns was deleted. chorister put it back; "+
 				"NetworkPolicy %[1]s/default-deny was changed. chorister put it back", namespace)}))
 
-			By("the same again is another event, also if only the labels change")
+			By("one that somebody else opens, and that somebody only labels after that")
 			policy := deny(namespace)
+			policy.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
+			Expect(k8sClient.Update(ctx, policy, client.FieldOwner("mallory"))).To(Succeed())
+			aPast()
+			policy = deny(namespace)
+			policy.Labels["note"] = harmless
+			Expect(k8sClient.Update(ctx, policy, client.FieldOwner("innocent"))).To(Succeed())
+			Expect(reconcileOnce(obj)).To(Succeed())
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("client", MatchRegexp(`^mallory at 20\S+Z$`)))
+			settle(obj)
+			Expect(said()).To(HaveLen(1))
+
+			By("the same again is another event, also if only the labels change")
+			policy = deny(namespace)
 			policy.Labels = nil
 			Expect(k8sClient.Update(ctx, policy)).To(Succeed())
 			settle(obj)
@@ -693,7 +710,7 @@ var _ = Describe("Changes by others", func() {
 			HaveField("Message", HaveSuffix("CiliumClusterwideNetworkPolicy "+app.Name+"; CiliumNetworkPolicy "+namespace+"/mine"))))
 		log.broken = false
 		settle(app)
-		Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", MatchRegexp(`^\S+ at 20\S+Z$`)),
+		Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", HavePrefix("somebody "+underOurName)),
 			HaveKeyWithValue("from", mine.GetCreationTimestamp().UTC().Format(time.RFC3339))), "the time when it was made, not when chorister looked")
 		Expect(said()).To(Equal([]string{": ForeignNetworkPolicyFound CiliumClusterwideNetworkPolicy " + app.Name,
 			"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + namespace + "/mine"}))

@@ -18,6 +18,7 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -318,14 +319,21 @@ func writtenWith(object client.Object) string {
 	if last.Time == nil {
 		return ""
 	}
-	return redact.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return clientOf(last)
 }
 
-// lastWrite is the last change of the content of an object, without a time if the object doesn't say.
-func lastWrite(object client.Object) (last metav1.ManagedFieldsEntry) {
-	for _, field := range object.GetManagedFields() {
-		if field.Time != nil && field.Subresource == "" && (last.Time == nil || field.Time.After(last.Time.Time)) {
-			last = field
+// lastWrite is the last change of the content of an object, without a time if the object doesn't say. Whoever wrote only metadata, such as a
+// label, changed none of that.
+func lastWrite(object client.Object) metav1.ManagedFieldsEntry {
+	return lastWriteOf(object, noteOfFields.hasContent)
+}
+
+func lastWriteOf(object client.Object, counts func(noteOfFields) bool) (last metav1.ManagedFieldsEntry) {
+	for _, entry := range object.GetManagedFields() {
+		note := noteOfFields{entry: entry}
+		isKnown := entry.FieldsV1 != nil && json.Unmarshal(entry.FieldsV1.Raw, &note.fields) == nil
+		if entry.Time != nil && entry.Subresource == "" && (!isKnown || counts(note)) && (last.Time == nil || entry.Time.After(last.Time.Time)) {
+			last = entry
 		}
 	}
 	return last
