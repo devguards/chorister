@@ -390,6 +390,16 @@ var _ = Describe("A secret that somebody writes past chorister", func() {
 		look()
 		reconcileApp()
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
-		says(db, []string{"DROP TABLE t", "@evil.example.com/x", "archive.example.com", "spec.patroni.superuser.password", `spec.options[v:"--token=***"]`, `spec.options[v:"--token=***"] (2)`, `spec.options[v:"--mine"]`, `"login":"x"`, "seen"})
+		says(db, []string{"DROP TABLE t", "@evil.example.com/x", "archive.example.com", "spec.patroni.superuser.password", "spec.options", `["--token=***","--token=***","--mine"]`, `"login":"x"`, "seen"})
+
+		By("the same if chorister doesn't know what each field said, so that the names come from who wrote them")
+		db.Status.StackGresFields = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Expect(unstructured.SetNestedField(cluster.Object, "again", "spec", "mine")).To(Succeed())
+		Expect(made.Update(ctx, cluster)).To(Succeed())
+		look()
+		reconcileApp()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		says(db, []string{`spec.options[v:"--token=***"]`, `spec.options[v:"--token=***"] (2)`, `spec.options[v:"--mine"]`})
 	})
 })
