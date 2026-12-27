@@ -389,6 +389,9 @@ func itemNames(list []any) []string {
 	return names
 }
 
+// leftAlone are the fields that setContent leaves as they are although somebody can change them.
+var leftAlone = []string{"spec.revisionHistoryLimit"}
+
 // setContent makes existing say what declared says. It returns false for what nobody can
 // change once it is there.
 func setContent(existing, declared client.Object) bool {
@@ -704,7 +707,7 @@ func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, decla
 			return err
 		}
 	}
-	if err := m.keep(kind, declared, written, hash); err != nil {
+	if err := m.keepWritten(kind, declared, written, hash); err != nil {
 		return err
 	}
 	altered, err := m.compareWritten(ctx, declared, written)
@@ -755,7 +758,7 @@ func (m *maker) makeNew(ctx context.Context, kind schema.GroupVersionKind, decla
 			return err
 		}
 	}
-	if err := m.keep(kind, declared, there, hash); err != nil {
+	if err := m.keepWritten(kind, declared, there, hash); err != nil {
 		return err
 	}
 	altered, err := m.compareWritten(ctx, declared, there)
@@ -871,7 +874,7 @@ func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
 func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []changedField, there client.Object, written metav1.Time, says doubt) error {
 	wrote := authorship{left: fields}
 	if there != nil {
-		wrote = authorsOf(there, fields)
+		wrote = authorsOf(there, fields).since(there, says.since)
 	}
 	if says.unknown == "" && says.by == "" && len(wrote.left) > 0 {
 		plural, _ := meta.UnsafeGuessKindToResource(kind)
@@ -885,12 +888,12 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 	if says.by != "" {
 		by, from = says.by, nil
 	} else if len(says.owners) > 0 {
-		by, from = whoWroteOwners(there, says.owners)
+		by, from = whoWroteOwners(there, says.owners, says.since)
 	}
 	by += says.after
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, From: from, Since: metav1.Now(), Written: written}
 	if kind.Kind == kindSecret {
-		one.Values = secretValues(fields, there)
+		one.Values = secretValues(fields, there, says.since)
 	}
 	if last := m.last(kind.Kind, name); last != nil {
 		addSecretChange(&one, last)

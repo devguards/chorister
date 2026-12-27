@@ -49,7 +49,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
-	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -145,8 +144,8 @@ func ownerWriter(there client.Object, owners []metav1.OwnerReference) *metav1.Ma
 	return last
 }
 
-// whoWroteOwners names that one, and says when it was.
-func whoWroteOwners(there client.Object, owners []metav1.OwnerReference) (by string, at *metav1.Time) {
+// whoWroteOwners names that one, and says when it was, if that can be true. since is for doubtful.
+func whoWroteOwners(there client.Object, owners []metav1.OwnerReference, since *metav1.Time) (by string, at *metav1.Time) {
 	last := ownerWriter(there, owners)
 	switch {
 	case last == nil:
@@ -154,7 +153,8 @@ func whoWroteOwners(there client.Object, owners []metav1.OwnerReference) (by str
 	case last.Manager == ourName(): // Something added it to what chorister wrote.
 		return onTheWay(nil), nil
 	}
-	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339)), last.Time
+	one := writerOf(there, *last, since)
+	return one.String(), authorship{named: []author{one}}.from()
 }
 
 // ownerGuard takes foreign owners off, for whoever keeps the finding with save. That comes first: afterwards nothing shows it.
@@ -351,7 +351,7 @@ func (s *ownersSeen) finding(kind string, there client.Object, foreign, kept, ow
 	one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(s.component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
 	switch {
 	case len(foreign) > 0:
-		one.By, one.From = whoWroteOwners(there, foreign)
+		one.By, one.From = whoWroteOwners(there, foreign, nil)
 		one.By = s.explain(kind, there, foreign, one.By)
 	case s.db != nil:
 		one.By = ownerTakenOff
@@ -688,6 +688,7 @@ func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choris
 	if known != "" && known != now || part.did != "" {
 		kind := kindNameOf(part.there)
 		look, how := lookedAt{did: cmp.Or(part.did, wasDeleted)}, ""
+		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: part.name}}
 		if look.did == wasDeleted {
 			last := deleted.of(ctx, kind, Namespace(), part.name, strings.TrimPrefix(known, part.prefix))
 			text, foreign := last.goneText(nobody)
@@ -695,11 +696,10 @@ func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choris
 			if len(foreign) > 0 {
 				look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
 				if by := ownerWriter(last.meta, foreign); by != nil {
-					look.last = *by
+					look.last, named.CreationTimestamp = *by, last.meta.CreationTimestamp
 				}
 			}
 		}
-		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: part.name}}
 		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e },
 			[]audit.Event{putRightEvent(cluster, named, named, schema.GroupVersionKind{Kind: kind}, look, how+part.then)})
 	}

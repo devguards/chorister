@@ -171,12 +171,28 @@ func (m *maker) keep(kind schema.GroupVersionKind, declared, there client.Object
 	}
 	if old := m.record(record.Kind, record.Name); old != nil {
 		record.Repaired = old.Repaired
+		if old.UID == record.UID {
+			record.At = old.At
+		}
 	}
 	// Some kinds get another resourceVersion all the time, and that alone is no reason to save.
 	if old := m.record(record.Kind, record.Name); old != nil && there.GetGeneration() == 0 && old.UID == record.UID && old.Content == record.Content {
 		record.Version = old.Version
 	}
 	m.setRecord(record)
+	return nil
+}
+
+// keepWritten is keep for what chorister has just written itself, all of it.
+func (m *maker) keepWritten(kind schema.GroupVersionKind, declared, answer client.Object, hash string) error {
+	if err := m.keep(kind, declared, answer, hash); err != nil {
+		return err
+	}
+	if last := lastWriteOf(answer, func(n noteOfFields) bool { return n.entry.Manager == ourName() }); last.Manager == ourName() {
+		record := *m.anyRecord(kind.Kind, declared.GetName()) // Without an UID, as in some tests, it looks like a plan.
+		record.At = last.Time
+		m.setRecord(record)
+	}
 	return nil
 }
 
@@ -514,10 +530,16 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	}
 	says := doubt{unknown: found.by, onlyNamed: found.meanwhile}
 	if record != nil && found.by == "" {
-		if left, err := m.asLeft(record, there); err != nil {
+		left, err := m.asLeft(record, there)
+		if err != nil {
 			return err
-		} else if !left || len(relabeled(record, there)) > 0 { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
+		}
+		if !left || len(relabeled(record, there)) > 0 { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
 			says.unknown = somebodyUnknown
+		}
+		// What is as chorister left it, or also differs because something else is declared, can be from before.
+		if !found.deleted && !found.meanwhile && (!left || !found.content) {
+			says.since = record.At
 		}
 	}
 	if len(found.fields) == 1 && found.fields[0].path == ownersPath {

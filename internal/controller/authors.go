@@ -49,10 +49,42 @@ const (
 type author struct {
 	entry  metav1.ManagedFieldsEntry
 	fields []changedField
+	// doubt says why that can't be true, see doubtful.
+	doubt string
 }
 
 func (a author) String() string {
-	return redact.Sprintf("who calls itself %q, at %s", a.entry.Manager, a.entry.Time.UTC().Format(time.RFC3339))
+	return redact.Sprintf("who calls itself %q, at %s%s", a.entry.Manager, a.entry.Time.UTC().Format(time.RFC3339), a.doubt)
+}
+
+// writerOf is who a note of the API server on an object names. since is for doubtful.
+func writerOf(object client.Object, note metav1.ManagedFieldsEntry, since *metav1.Time) author {
+	return author{entry: note, doubt: doubtful(object, note.Time, since)}
+}
+
+// clocksDiffer is how much later one machine can say that it is than another.
+var clocksDiffer = time.Minute
+
+// doubtful says why nobody can have written at that time what an object says now, or nothing if somebody can. Whoever writes an object can also
+// write there who wrote it and when, and only what chorister knows itself shows that. since is when chorister last wrote all that this is
+// about, nil if it doesn't know. It doesn't say who chose that name and time: a backup that was restored can have them too.
+func doubtful(object client.Object, at, since *metav1.Time) string {
+	made := object.GetCreationTimestamp()
+	isBefore := func(other *metav1.Time) bool { return !other.IsZero() && at.Add(clocksDiffer).Before(other.Time) }
+	why := ""
+	switch {
+	case at == nil:
+		return ""
+	case at.After(time.Now().Add(clocksDiffer)):
+		why = "that is still to come"
+	case isBefore(&made):
+		why = "before this object was made, at " + made.UTC().Format(time.RFC3339)
+	case isBefore(since) && !since.After(time.Now().Add(clocksDiffer)): // Somebody can have forged that one instead.
+		why = "before chorister itself wrote this, at " + since.UTC().Format(time.RFC3339)
+	default:
+		return ""
+	}
+	return " (" + why + ", so neither the name nor the time can be relied on)"
 }
 
 // authorship is who wrote the fields that differ, the last one at the end. left are those that nobody else is noted for.
@@ -86,7 +118,7 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 	add := func(note noteOfFields, field changedField) {
 		at, there := places[note.at]
 		if !there {
-			at, all.named = len(all.named), append(all.named, author{entry: note.entry})
+			at, all.named = len(all.named), append(all.named, writerOf(object, note.entry, nil))
 			places[note.at] = at
 		}
 		all.named[at].fields = append(all.named[at].fields, field)
@@ -128,6 +160,16 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 	}
 	slices.SortStableFunc(all.named, func(a, b author) int { return a.entry.Time.Compare(b.entry.Time.Time) })
 	return all
+}
+
+// since says for whom it can't be true, if chorister wrote all of the object at that time. nil says that it doesn't know.
+func (a authorship) since(object client.Object, at *metav1.Time) authorship {
+	for i, one := range a.named {
+		if slices.ContainsFunc(one.fields, func(f changedField) bool { return !slices.Contains(leftAlone, f.path) }) {
+			a.named[i].doubt = doubtful(object, one.entry.Time, at)
+		}
+	}
+	return a
 }
 
 // makerOf returns who else made an object, or nothing if that isn't sure.
@@ -182,8 +224,8 @@ func (a authorship) text(unknown string, onlyNamed bool) string {
 // clientsOf says it for the details of an event, with when the first of them did it: which programs wrote these fields, and if no field is
 // known, or nobody else wrote one, whoever wrote last. That can have been somebody who took the name of chorister's program: chorister asks
 // this only about what it has no record of. Nothing is known if somebody else wrote last, but none of these fields.
-// isPerhapsOurs says that chorister stopped before it could save what it wrote.
-func clientsOf(object client.Object, changed []changedField, last metav1.ManagedFieldsEntry, isPerhapsOurs bool) (by string, from *metav1.Time) {
+// isPerhapsOurs says that chorister stopped before it could save what it wrote. since is for doubtful. from is nil if no time can be relied on.
+func clientsOf(object client.Object, changed []changedField, last metav1.ManagedFieldsEntry, isPerhapsOurs bool, since *metav1.Time) (by string, from *metav1.Time) {
 	if last.Time == nil {
 		return "", nil
 	}
@@ -193,40 +235,45 @@ func clientsOf(object client.Object, changed []changedField, last metav1.Managed
 			fields[i].path = labelsPath + "[" + label
 		}
 	}
-	wrote := authorsOf(object, fields)
+	wrote, doubt := authorsOf(object, fields).since(object, since), doubtful(object, last.Time, since)
+	if from = last.Time; doubt != "" {
+		from = nil
+	}
 	switch {
 	case len(wrote.named) == 0 && last.Manager == ourName() && isPerhapsOurs:
-		return perhapsOurs + " at " + last.Time.UTC().Format(time.RFC3339), last.Time
+		return perhapsOurs + " at " + last.Time.UTC().Format(time.RFC3339) + doubt, from
 	case len(wrote.named) == 0 && last.Manager == ourName():
-		return "somebody " + underOurName + " at " + last.Time.UTC().Format(time.RFC3339), last.Time
+		return "somebody " + underOurName + " at " + last.Time.UTC().Format(time.RFC3339) + doubt, from
 	case len(wrote.named) == 0 && len(changed) > 0:
 		return "", nil
 	case len(wrote.named) == 0:
-		return clientOf(last), last.Time
+		return clientOf(last, doubt), from
 	case len(wrote.named) == 1:
-		return clientOf(wrote.named[0].entry), wrote.from()
+		return clientOf(wrote.named[0].entry, wrote.named[0].doubt), wrote.from()
 	}
 	texts := make([]string, 0, len(wrote.named))
 	for _, one := range wrote.named[max(0, len(wrote.named)-maxWriters):] {
-		texts = append(texts, redact.Sprintf("%s (%s)", clientOf(one.entry), shownFields(one.fields)))
+		texts = append(texts, redact.Sprintf("%s (%s)", clientOf(one.entry, one.doubt), shownFields(one.fields)))
 	}
 	return redact.Join(texts, "; "), wrote.from()
 }
 
-func clientOf(entry metav1.ManagedFieldsEntry) string {
-	return redact.Sprintf("%s at %s", entry.Manager, entry.Time.UTC().Format(time.RFC3339))
+func clientOf(entry metav1.ManagedFieldsEntry, doubt string) string {
+	return redact.Sprintf("%s at %s%s", entry.Manager, entry.Time.UTC().Format(time.RFC3339), doubt)
 }
 
 func shownFields(fields []changedField) string {
 	return cutTo(redact.Join(shorten(namesOf(inOrder(fields)), "in fields"), ", "), maxWritten)
 }
 
-// from is when the first of those who are named wrote it.
+// from is when the first of those who are named wrote it, of whom that can be true.
 func (a authorship) from() *metav1.Time {
-	if len(a.named) == 0 {
-		return nil
+	for _, one := range a.named {
+		if one.doubt == "" {
+			return one.entry.Time
+		}
 	}
-	return a.named[0].entry.Time
+	return nil
 }
 
 // noteOfFields is what the API server notes of one who wrote an object.
@@ -440,6 +487,8 @@ type doubt struct {
 	after string
 	// onlyNamed says that what nobody is noted for needs no other explanation, if there is somebody.
 	onlyNamed bool
+	// since is when chorister last wrote all of the object, nil if that says nothing about what was found.
+	since *metav1.Time
 }
 
 // joinBy puts who is known already before who was found now. Each look finds the last one again.

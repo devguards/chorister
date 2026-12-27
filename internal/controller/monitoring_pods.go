@@ -474,7 +474,7 @@ func podWriter(pod *corev1.Pod) (string, metav1.Time) {
 	if last.Manager == podsController && last.Time.Equal(&pod.CreationTimestamp) {
 		return somebodyUnknown, *last.Time
 	}
-	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339)), *last.Time
+	return writerOf(pod, last, nil).String(), *last.Time
 }
 
 // endPods ends pods of Loki that aren't what they should be, unless its Deployment isn't right either: then the

@@ -154,7 +154,7 @@ const deletedFor = "Kubernetes has deleted it for that owner"
 
 // whoTrapped names who wrote an owner there that Kubernetes deleted the object for.
 func (s *lastState) whoTrapped(foreign []metav1.OwnerReference) string {
-	by, _ := whoWroteOwners(s.meta, foreign)
+	by, _ := whoWroteOwners(s.meta, foreign, nil)
 	if s.guessed {
 		by += ", as the last state says that chorister saw"
 	}

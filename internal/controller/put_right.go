@@ -105,6 +105,15 @@ func (r objectRecord) isOurTime(now string) bool {
 	return r.isFromBefore() || was == is
 }
 
+// at is when chorister wrote it last, nil if the record doesn't say.
+func (r objectRecord) at() *metav1.Time {
+	_, at, _ := strings.Cut(r.state, "@")
+	if last, err := time.Parse(oursAtFormat, at); err == nil {
+		return &metav1.Time{Time: last}
+	}
+	return nil
+}
+
 func recordedObject(obj client.Object, key string) (r objectRecord, known bool) {
 	entry, known := (*auditSubjectOf(obj).audited).Objects[key]
 	r.declared, r.state, _ = strings.Cut(entry, "/")
@@ -283,8 +292,10 @@ func oursAt(notes []any) string {
 	if last == nil {
 		return ""
 	}
-	return last.UTC().Format("20060102T150405Z")
+	return last.UTC().Format(oursAtFormat)
 }
+
+const oursAtFormat = "20060102T150405Z"
 
 // isAccess is for what put_right_access.go looks after. It saves not each time that it is about to write.
 func isAccess(o client.Object) bool {
@@ -383,6 +394,8 @@ type lookedAt struct {
 	meanwhile bool
 	// perhapsOurs says that chorister can have written it itself.
 	perhapsOurs bool
+	// since is when chorister last wrote all of it, nil if that says nothing about who changed it. See doubtful.
+	since *metav1.Time
 }
 
 func lookAtObject(declared, there client.Object, r objectRecord, known bool, hash string) (look lookedAt, err error) {
@@ -409,6 +422,9 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 	case ours && (r.mark != "" || isAccess(declared)) && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
 	default:
 		look.did, look.perhapsOurs = "was changed", ours && r.mark != "" // Something can have changed it on its way in before chorister stopped.
+	}
+	if known && r.mark == "" && !look.meanwhile {
+		look.since = r.at()
 	}
 	if isTakenAway(look.fields, there) {
 		look.last = metav1.ManagedFieldsEntry{}
@@ -572,11 +588,12 @@ func saysThen(look lookedAt, there client.Object) string {
 
 // putRightEvent is about what somebody did to an object. there is nil if nothing says who wrote it.
 func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) audit.Event {
+	doubt := ""
 	if there == nil && look.did == wasDeleted {
 		if last, foreign := trapped(kind.Kind, declared, ""); len(foreign) > 0 { // Kubernetes was faster than chorister with that owner.
 			look.fields = []changedField{{path: ownersPath, was: shownOwners(declared.GetOwnerReferences()), is: shownOwners(last.meta.GetOwnerReferences())}}
 			if by := ownerWriter(last.meta, foreign); by != nil {
-				look.last = *by
+				look.last, doubt = *by, doubtful(last.meta, by.Time, nil)
 			}
 		}
 	}
@@ -605,13 +622,18 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 		if len(fields) == 1 && fields[0].path == ownersPath {
 			fields = nil // Who wrote the owner that doesn't belong there is known already.
 		}
-		if by, from := clientsOf(there, fields, look.last, look.perhapsOurs); by != "" {
-			details["from"], details["client"] = from.UTC().Format(time.RFC3339), by
+		if by, from := clientsOf(there, fields, look.last, look.perhapsOurs, look.since); by != "" {
+			if details["client"] = by; from != nil {
+				details["from"] = from.UTC().Format(time.RFC3339)
+			}
 		}
 	} else if at := look.last.Time; at != nil { // Kubernetes deleted it for an owner, and this one wrote that.
-		details["from"], details["client"] = at.UTC().Format(time.RFC3339), clientOf(look.last)
-		if look.last.Manager == ourName() {
-			details["client"] = "somebody " + underOurName + " at " + details["from"]
+		written := at.UTC().Format(time.RFC3339)
+		if details["client"] = clientOf(look.last, doubt); look.last.Manager == ourName() {
+			details["client"] = "somebody " + underOurName + " at " + written + doubt
+		}
+		if doubt == "" {
+			details["from"] = written
 		}
 	}
 	event := newAuditEvent(obj, actionPutRight, auditActorUnknown, auditResultSuccess, details)

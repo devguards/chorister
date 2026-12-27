@@ -93,6 +93,86 @@ func TestNobodyIsNamedForAnotherOrder(t *testing.T) {
 	}
 }
 
+// forged has the notes of the API server on an object say that somebody else wrote what this one did, and at another time.
+func forged(object client.Object, manager string, at time.Time) {
+	notes := object.GetManagedFields()
+	for i := range notes {
+		if notes[i].Manager == manager {
+			notes[i].Manager, notes[i].Time = "innocent", ptr.To(metav1.NewTime(at))
+		}
+	}
+	object.SetManagedFields(notes)
+}
+
+// exactClocks has a second make a difference: tests can't wait until what they made is older than clocksDiffer.
+func exactClocks() {
+	before := clocksDiffer
+	clocksDiffer = 0
+	DeferCleanup(func() { clocksDiffer = before })
+}
+
+// The time in a note of the API server is what whoever wrote the object last wanted it to be.
+func TestWhichTimesAreInDoubt(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	at := func(ago time.Duration) *metav1.Time { return ptr.To(metav1.NewTime(now.Add(-ago))) }
+	object := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: *at(48 * time.Hour)}}
+	for name, one := range map[string]struct {
+		at, since *metav1.Time
+		want      string
+	}{
+		"no time":                               {nil, at(time.Hour), ""},
+		"nothing to compare with":               {at(24 * time.Hour), nil, ""},
+		"after chorister":                       {at(time.Minute), at(time.Hour), ""},
+		"before chorister":                      {at(24 * time.Hour), at(time.Hour), "before chorister itself wrote this, at " + at(time.Hour).UTC().Format(time.RFC3339)},
+		"before chorister by another clock":     {at(time.Hour + 50*time.Second), at(time.Hour), ""},
+		"before the object":                     {at(72 * time.Hour), nil, "before this object was made, at " + object.CreationTimestamp.UTC().Format(time.RFC3339)},
+		"before the object, by another clock":   {at(48*time.Hour + 50*time.Second), nil, ""},
+		"tomorrow":                              {at(-24 * time.Hour), at(time.Hour), "that is still to come"},
+		"now, by a clock that is a bit ahead":   {at(-50 * time.Second), at(time.Hour), ""},
+		"the one of chorister is what is wrong": {at(24 * time.Hour), at(-24 * time.Hour), ""},
+	} {
+		want := one.want
+		if want != "" {
+			want = " (" + want + ", so neither the name nor the time can be relied on)"
+		}
+		if got := doubtful(object, one.at, one.since); got != want {
+			t.Errorf("%s: %q instead of %q", name, got, want)
+		}
+	}
+	if got := doubtful(&appsv1.Deployment{}, at(time.Hour), &metav1.Time{}); got != "" {
+		t.Errorf("without any time to compare with: %q", got)
+	}
+}
+
+// An owner and what else somebody wrote are told of in the same way, and a time that nobody can rely on isn't the one from which it counts.
+func TestWhoWroteOwnersAtATimeThatCantBe(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	owner := []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "trap", UID: "u-1"}}
+	object := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner, CreationTimestamp: metav1.NewTime(now.Add(-48 * time.Hour)),
+		ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "innocent", Operation: metav1.ManagedFieldsOperationUpdate, Time: ptr.To(metav1.NewTime(now.Add(-24 * time.Hour))),
+			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"u-1\"}":{}}}}`)}}}}}
+	if by, at := whoWroteOwners(object, owner, nil); at == nil || strings.Contains(by, "relied") {
+		t.Errorf("%q at %v, although that can be", by, at)
+	}
+	if by, at := whoWroteOwners(object, owner, ptr.To(metav1.NewTime(now.Add(-time.Hour)))); at != nil || !strings.Contains(by, `"innocent", at `) || !strings.Contains(by, "before chorister itself wrote this") {
+		t.Errorf("%q at %v, although chorister wrote it after that", by, at)
+	}
+}
+
+// What is hashed of a Secret can't have a doubt in it: that goes when a time to come has come, and an earlier version of chorister had none. Either
+// would look like a change by whoever is named there.
+func TestNoDoubtInWhatIsHashedOfASecret(t *testing.T) {
+	secret := &corev1.Secret{Data: map[string][]byte{"host": []byte("x")}}
+	secret.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "innocent", Operation: metav1.ManagedFieldsOperationUpdate,
+		Time: ptr.To(metav1.NewTime(time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))), FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:data":{"f:host":{}}}`)}}}
+	if got := secretContent(secret)["host"]; got != `who calls itself "innocent", at 9999-01-01T00:00:00Z` {
+		t.Errorf("it is %q", got)
+	}
+	if by := strangerOf(secret, "data", "host", nil); !strings.Contains(by, "still to come") {
+		t.Errorf("no doubt about %q", by)
+	}
+}
+
 var _ = Describe("Who changed something", func() {
 	ctx := context.Background()
 	homes := 0
@@ -156,6 +236,71 @@ var _ = Describe("Who changed something", func() {
 				return []string{names("mallory"), "(spec.template.spec.containers[web].image)", somebodyUnknown + " (spec.template.spec.containers[web].env)"}
 			}),
 	)
+
+	Describe("with a name and a time that whoever did it chose", func() {
+		var made, wrote time.Time
+		const doubt = ", so neither the name nor the time can be relied on)"
+		changes := func(says func() time.Time) {
+			GinkgoHelper()
+			aPast()
+			edit("mallory", func(d *appsv1.Deployment) { container(d).Image = miner })
+			edit("mallory2", func(d *appsv1.Deployment) { forged(d, "mallory", says()) })
+		}
+		innocent := func(at time.Time) string { return names("innocent") + at.UTC().Format(time.RFC3339) }
+		BeforeEach(func() {
+			exactClocks()
+			aPast()
+			aPast()
+			web.Spec.Env[0].Value = "fancy" // So chorister writes it once more.
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+			Expect(look()).To(BeEmpty())
+			d := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), d)).To(Succeed())
+			made, wrote = d.CreationTimestamp.Time, lastWrite(d).Time.Time
+			Expect(wrote).To(BeTemporally(">", made.Add(time.Second)))
+		})
+
+		DescribeTable("says so if it can't be true, and doesn't count from then", func(says func() time.Time, why func() string) {
+			changes(says)
+			found := look()
+			Expect(found).To(ConsistOf(And(HaveField("By", innocent(says())+" ("+why()+doubt), HaveField("From", BeNil()), HaveField("Fields", ConsistOf("spec.template.spec.containers[web].image")))))
+			version := web.ResourceVersion
+			for range 2 {
+				aPast()
+				Expect(look()).To(Equal(found))
+			}
+			Expect(web.ResourceVersion).To(Equal(version))
+		},
+			Entry("before the object was there", func() time.Time { return made.Add(-48 * time.Hour) }, func() string { return "before this object was made, at " + made.UTC().Format(time.RFC3339) }),
+			Entry("before chorister wrote it", func() time.Time { return wrote.Add(-time.Second) }, func() string { return "before chorister itself wrote this, at " + wrote.UTC().Format(time.RFC3339) }),
+			Entry("in the year 9999", func() time.Time { return time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC) }, func() string { return "that is still to come" }),
+		)
+
+		It("doubts nothing without a record of when chorister wrote it, as from an earlier version", func() {
+			Expect((*recordsIn(web))[0].At).NotTo(BeNil())
+			(*recordsIn(web))[0].At = nil
+			Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
+			before := wrote.Add(-time.Second)
+			changes(func() time.Time { return before })
+			Expect(look()).To(ConsistOf(And(HaveField("By", innocent(before)), HaveField("From.Time", BeTemporally("==", before)))))
+		})
+
+		It("doubts nothing because chorister has taken an owner off after that", func() {
+			aPast()
+			edit("mallory", func(d *appsv1.Deployment) { container(d).Image = miner })
+			at := time.Now()
+			aPast()
+			edit("eve", func(d *appsv1.Deployment) {
+				d.OwnerReferences = append(d.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "trap", UID: "u-1"})
+			})
+			aPast()
+			edit(client.FieldOwner(ourName()), func(d *appsv1.Deployment) { d.OwnerReferences = d.OwnerReferences[:1] }) // as ownerGuard does it
+			found := look()
+			Expect(found).To(HaveLen(1))
+			Expect(found[0].By).To(And(HavePrefix(names("mallory")), Not(ContainSubstring("relied"))))
+			Expect(found[0].From.Time).To(BeTemporally("~", at, 2*time.Second))
+		})
+	})
 
 	It("is each of them for what they wrote", func() {
 		edit("mallory", func(d *appsv1.Deployment) { container(d).Image = miner })

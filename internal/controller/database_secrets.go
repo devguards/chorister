@@ -172,7 +172,7 @@ func foreignInSecret(declared, there *corev1.Secret, noted string, kept []choris
 		last.at = ""
 	}
 	add := func(part, path, name string, was, is any) {
-		if is == nil && known || is != nil && !last.isFrom(there, part, name) && (known || strangerOf(there, part, name) != "") {
+		if is == nil && known || is != nil && !last.isFrom(there, part, name) && (known || strangerOf(there, part, name, nil) != "") {
 			fields = append(fields, changedField{path: path + itemName(name), was: was, is: is})
 		}
 	}
@@ -226,14 +226,14 @@ func foreignInSecret(declared, there *corev1.Secret, noted string, kept []choris
 
 // alteredSecret says that for status.altered.
 func alteredSecret(db *choristerv1alpha1.ChoDatabase, there *corev1.Secret, fields []changedField) choristerv1alpha1.AlteredObject {
-	one := choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: secretName(db, there), Written: metav1.Now(), Fields: namesOf(fields), Values: secretValues(fields, there)}
+	one := choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: secretName(db, there), Written: metav1.Now(), Fields: namesOf(fields), Values: secretValues(fields, there, nil)}
 	var by []string
 	for _, field := range fields {
 		who := ""
 		if part, name, ok := partOf(field.path); ok {
-			who = strangerOf(there, part, name)
+			who = strangerOf(there, part, name, nil)
 		} else if part, name, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(field.path, "metadata."), "]"), "["); ok {
-			who = strangerOf(there, "metadata/"+part, name)
+			who = strangerOf(there, "metadata/"+part, name, nil)
 		}
 		if who != "" && !slices.Contains(by, who) {
 			by = append(by, who)
@@ -394,7 +394,7 @@ func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv
 		return err
 	}
 	return r.noteSecret(ctx, db, choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: secretName(db, declared), Written: metav1.Now(),
-		Fields: namesOf(fields), Values: secretValues(fields, nil), By: onTheWay(webhooks)})
+		Fields: namesOf(fields), Values: secretValues(fields, nil, nil), By: onTheWay(webhooks)})
 }
 
 // dropSecret deletes a Secret that nobody shall have any more, and puts on record what somebody else did to it before.

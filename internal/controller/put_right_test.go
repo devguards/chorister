@@ -401,6 +401,28 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(said()).To(BeEmpty())
 		}
 
+		It("say that a name and a time can't be relied on if chorister itself wrote them after that", func() {
+			exactClocks()
+			made := quota().CreationTimestamp.Time
+			aPast()
+			aPast()
+			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("3"), Memory: resource.MustParse("2Gi"), Storage: resource.MustParse("10")}})
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			wrote := lastWrite(quota()).Time.Time
+			says := wrote.Add(-time.Second)
+			Expect(says).To(BeTemporally(">=", made))
+			aPast()
+			q := quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			forged(q, string(kubectl), says)
+			Expect(own.Update(ctx, q, client.FieldOwner("mallory"))).To(Succeed())
+			settle(app)
+			Expect(said()).To(ConsistOf(And(Not(HaveKey("from")), HaveKeyWithValue("client", "innocent at "+says.UTC().Format(time.RFC3339)+
+				" (before chorister itself wrote this, at "+wrote.UTC().Format(time.RFC3339)+", so neither the name nor the time can be relied on)"))))
+		})
+
 		It("name nobody for what changes them on their way into the cluster", func() {
 			between()
 			webhook = true

@@ -342,7 +342,7 @@ func writtenWith(object client.Object) string {
 	if last.Time == nil {
 		return ""
 	}
-	return clientOf(last)
+	return clientOf(last, doubtful(object, last.Time, nil))
 }
 
 // lastWrite is the last change of the content of an object, without a time if the object doesn't say. Whoever wrote only metadata, such as a

@@ -208,7 +208,8 @@ type ruleChange struct {
 	// Look is the same for all rules that one look put back. They share an event.
 	Look string `json:",omitempty"`
 
-	perhapsOurs bool // See clientsOf.
+	perhapsOurs bool         // See clientsOf.
+	since       *metav1.Time // When chorister wrote the rule, if that says something. See doubtful.
 }
 
 func newRuleChange(key, what, then string, found *unstructured.Unstructured) ruleChange {
@@ -223,8 +224,10 @@ func newRuleChange(key, what, then string, found *unstructured.Unstructured) rul
 // wroteBy says who wrote these fields of the rule, or if none is known, what is in it.
 func (c *ruleChange) wroteBy(found *unstructured.Unstructured, changed []changedField) {
 	c.From, c.Client = "", ""
-	if by, from := clientsOf(found, changed, lastWriteOf(found, noteOfFields.hasState), c.perhapsOurs); by != "" {
-		c.From, c.Client = from.UTC().Format(time.RFC3339), by
+	if by, from := clientsOf(found, changed, lastWriteOf(found, noteOfFields.hasState), c.perhapsOurs, c.since); by != "" {
+		if c.Client = by; from != nil {
+			c.From = from.UTC().Format(time.RFC3339)
+		}
 	}
 }
 
@@ -593,6 +596,9 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			if found != nil {
 				if changed, err := alteredValues(object, found); err == nil && len(changed) > 0 {
 					change.Fields, change.Values = redact.Join(namesOf(changed), ", "), valuesText(changed)
+					if len(earlier) == 0 { // chorister writes all of a rule or nothing.
+						change.since = oursLast(found).Time
+					}
 					change.wroteBy(found, changed)
 				}
 			}
@@ -620,8 +626,13 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 // isOursLast says whether nobody wrote something that counts into a rule after chorister.
 func isOursLast(rule *unstructured.Unstructured) bool {
 	last := lastWriteOf(rule, noteOfFields.hasState)
-	ours := lastWriteOf(rule, func(n noteOfFields) bool { return n.entry.Manager == ourName() && n.hasState() })
+	ours := oursLast(rule)
 	return ours.Manager == ourName() && !ours.Time.Before(last.Time)
+}
+
+// oursLast is what the API server notes of chorister's last write of a rule, without a time if it notes none.
+func oursLast(rule *unstructured.Unstructured) metav1.ManagedFieldsEntry {
+	return lastWriteOf(rule, func(n noteOfFields) bool { return n.entry.Manager == ourName() && n.hasState() })
 }
 
 // namespaceGoes tells that a rule couldn't be written because its whole namespace goes.
@@ -1066,14 +1077,14 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 			last = lastWriteOf(found[key], noteOfFields.hasState)
 		}
 		if !isAltered && (last.Manager != ourName() || !k.held[key]) { // chorister wrote such a one, and deleted it.
-			if by, _ := clientsOf(found[key], nil, last, false); by != "" {
+			if by, _ := clientsOf(found[key], nil, last, false, nil); by != "" {
 				details["client"] = by
 			}
 		}
 		if rules.Foreign[key] != "" {
 			details["changed"] = strconv.FormatBool(true)
 			hasNoRole := found[key].Object[roleMadeField] == "" // Nothing says when somebody deleted it.
-			if from = (metav1.Time{}); !isAltered && !hasNoRole && last.Time != nil {
+			if from = (metav1.Time{}); !isAltered && !hasNoRole && last.Time != nil && doubtful(found[key], last.Time, nil) == "" {
 				from = *last.Time
 			}
 		}

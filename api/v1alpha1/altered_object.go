@@ -118,4 +118,9 @@ type WrittenObject struct {
 	// generation. While writing is, those that chorister was about to change aren't here.
 	// +optional
 	Labels map[string]string `json:"labels,omitempty"`
+
+	// at is when chorister last wrote all of it, by the clock of the API server. Whoever has changed it since then
+	// did that later, whatever the object says. Without it, chorister doesn't doubt what the object says.
+	// +optional
+	At *metav1.Time `json:"at,omitempty"`
 }

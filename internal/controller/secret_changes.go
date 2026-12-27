@@ -24,7 +24,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,25 +95,30 @@ func isClaimed(object client.Object, at, part, name string) bool {
 }
 
 // strangerOf is lastWriterOf, also for somebody who took chorister's name.
-func strangerOf(object client.Object, part, name string) string {
-	if by := lastWriterOf(object, part, name); by != "" || !isWrittenByUs(object, part, name) {
+func strangerOf(object client.Object, part, name string, since *metav1.Time) string {
+	if by := lastWriterOf(object, part, name, since); by != "" || !isWrittenByUs(object, part, name) {
 		return by
 	}
 	return underOurName + redact.Sprintf(" before version %s of the Secret", object.GetResourceVersion())
 }
 
-// lastWriterOf names who else wrote this last and when, or returns nothing.
-func lastWriterOf(object client.Object, part, name string) string {
+// lastWriterOf names who else wrote this last and when, or returns nothing. since is for doubtful.
+func lastWriterOf(object client.Object, part, name string, since *metav1.Time) string {
+	if last := lastStranger(object, part, name); last.Time != nil {
+		return writerOf(object, last, since).String()
+	}
+	return ""
+}
+
+// lastStranger is the note of the API server about who else wrote this last, without a time if there is none.
+func lastStranger(object client.Object, part, name string) metav1.ManagedFieldsEntry {
 	var last metav1.ManagedFieldsEntry
 	for _, e := range object.GetManagedFields() {
 		if e.Manager != ourName() && e.Time != nil && (last.Time == nil || !e.Time.Before(last.Time)) && hasWritten(e, part, name) {
 			last = e
 		}
 	}
-	if last.Time == nil {
-		return ""
-	}
-	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return last
 }
 
 // secretContent stands for what is in a Secret, in a hash: the names of its entries, and who wrote them if that isn't chorister.
@@ -123,7 +127,10 @@ func secretContent(secret *corev1.Secret) map[string]any {
 	for name := range secret.Data {
 		entries[name] = "chorister"
 		if !isWrittenByUs(secret, "data", name) {
-			entries[name] = lastWriterOf(secret, "data", name)
+			entries[name] = ""
+			if last := lastStranger(secret, "data", name); last.Time != nil { // Without any doubt about it: this has to stay the same.
+				entries[name] = author{entry: last}.String()
+			}
 		}
 	}
 	return entries
@@ -199,7 +206,7 @@ func secretEntry(field string) (string, bool) {
 
 // secretValues is valuesOf for a Secret. Who wrote it and when is in there too: two changes of the same entry would look the
 // same without that, and the second one would be nothing new for the log. there is nil if chorister has just written it.
-func secretValues(changed []changedField, there client.Object) []choristerv1alpha1.AlteredValue {
+func secretValues(changed []changedField, there client.Object, since *metav1.Time) []choristerv1alpha1.AlteredValue {
 	var all []choristerv1alpha1.AlteredValue
 	for _, field := range changed {
 		part, name, known := partOf(field.path)
@@ -215,12 +222,12 @@ func secretValues(changed []changedField, there client.Object) []choristerv1alph
 		}
 		one := choristerv1alpha1.AlteredValue{Field: shownNames([]changedField{field})[0], Was: says(field.was), Is: says(field.is)}
 		if _, taken := field.is.(isTaken); taken {
-			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(strangerOf(there, part, name), "without a name"))
+			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(strangerOf(there, part, name, since), "without a name"))
 		} else if _, back := field.is.(isChangedBack); back {
-			by := strangerOf(there, part, name)
+			by := strangerOf(there, part, name, since)
 			one.Is += redact.Sprintf(" (what chorister wrote, so whoever wrote there changed it back: somebody %s)", cmp.Or(by, "without a name"))
 		} else if there != nil {
-			if by := strangerOf(there, part, name); by != "" {
+			if by := strangerOf(there, part, name, since); by != "" {
 				one.Is += redact.Sprintf(" (another value, but not shown, from somebody %s)", by)
 			} else {
 				one.Is += redact.Sprintf(" (seen in version %s of the Secret)", there.GetResourceVersion())

@@ -150,9 +150,7 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 			now := metav1.Now()
 			found := choristerv1alpha1.AlteredObject{Kind: one.meta.Kind, Name: nameBeside(s.db, one.meta), Fields: namesOf(field), Values: valuesOf(field),
 				By: one.whoTrapped(foreign), Since: now, Written: now, PutBack: true}
-			if by := ownerWriter(one.meta, foreign); by != nil {
-				found.From = by.Time
-			}
+			_, found.From = whoWroteOwners(one.meta, foreign, nil)
 			*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == found.Kind && o.Name == found.Name }), found)
 		}
 	}

@@ -408,6 +408,47 @@ var _ = Describe("Changes by others", func() {
 			"old: "+fmt.Sprintf(again, name(closing[3]))))
 	})
 
+	It("have no time and a doubtful name if chorister wrote the rule after the time that it says, or nobody had made it yet", func() {
+		exactClocks()
+		app := newApp()
+		settle(app)
+		namespace := app.Name + "-pay"
+		changed := func(policy client.Object, change func(), says func() time.Time) (by string, details map[string]string) {
+			aPast()
+			change()
+			Expect(k8sClient.Update(ctx, policy, client.FieldOwner("mallory"))).To(Succeed())
+			at := says()
+			forged(policy, "mallory", at)
+			Expect(k8sClient.Update(ctx, policy, client.FieldOwner("mallory2"))).To(Succeed())
+			settle(app)
+			details = log.GetEvents()[len(log.GetEvents())-1].Details
+			Expect(said()).To(HaveLen(1))
+			return "innocent at " + at.UTC().Format(time.RFC3339), details
+		}
+		By("a rule of chorister, which it has put back since it made it")
+		aPast()
+		aPast()
+		open(deny(namespace))
+		settle(app)
+		said()
+		policy := deny(namespace)
+		wrote := lastWrite(policy).Time.Time
+		Expect(wrote).To(BeTemporally(">", policy.CreationTimestamp.Add(time.Second)))
+		by, details := changed(policy, func() { policy.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}} }, func() time.Time { return wrote.Add(-time.Second) })
+		Expect(details).To(And(Not(HaveKey("from")),
+			HaveKeyWithValue("client", by+" (before chorister itself wrote this, at "+wrote.UTC().Format(time.RFC3339)+", so neither the name nor the time can be relied on)")))
+
+		By("one of somebody else")
+		mine := cilium("CiliumNetworkPolicy", namespace, "mine")
+		Expect(k8sClient.Create(ctx, mine, client.FieldOwner("mallory"))).To(Succeed())
+		settle(app)
+		said()
+		made := mine.GetCreationTimestamp()
+		by, details = changed(mine, func() { mine.SetLabels(map[string]string{"note": harmless}) }, func() time.Time { return made.Add(-48 * time.Hour) })
+		Expect(details).To(And(Not(HaveKey("from")),
+			HaveKeyWithValue("client", by+" (before this object was made, at "+made.UTC().Format(time.RFC3339)+", so neither the name nor the time can be relied on)")))
+	})
+
 	It("are not blamed on anybody when another version of chorister looks at more of a rule", func() {
 		app := newApp()
 		settle(app)
