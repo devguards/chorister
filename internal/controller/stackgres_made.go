@@ -374,7 +374,7 @@ func setMade(db *choristerv1alpha1.ChoDatabase, key, value string, content map[s
 	setStackGres(db, key, value)
 	hashes, size := map[string]string{}, 0
 	for field, value := range endsOf("", content) {
-		hashes[field] = fieldHash(value)
+		hashes[field] = shortHash(value)
 		size += len(field) + len(hashes[field])
 	}
 	if size > maxFieldHashes {
@@ -386,8 +386,6 @@ func setMade(db *choristerv1alpha1.ChoDatabase, key, value string, content map[s
 	}
 	db.Status.StackGresFields[key] = hashes
 }
-
-func fieldHash(value any) string { return shortHash(value)[:8] }
 
 // endsOf returns the fields of an object that have no fields of their own, by their path.
 func endsOf(path string, object map[string]any) map[string]any {
@@ -411,7 +409,7 @@ func changedSince(hashes map[string]string, content map[string]any) (changed []c
 	}
 	ends := endsOf("", content)
 	for field, value := range ends {
-		if was, known := hashes[field]; was != fieldHash(value) {
+		if was, known := hashes[field]; was != shortHash(value) {
 			changed = append(changed, changedField{path: field, is: value, wasUnknown: known})
 		}
 	}
