@@ -111,7 +111,7 @@ func (k *ruleKeeper) foreignDatabaseParts(ctx context.Context, namespaces []stri
 		if err := k.target.List(ctx, databases, client.InNamespace(namespace)); err != nil {
 			return nil, err
 		}
-		names, clusters := map[string]bool{}, map[string]bool{}
+		names, clusters, going := map[string]bool{}, map[string]bool{}, map[string]*unstructured.Unstructured{}
 		for i := range databases.Items {
 			names[sgClusterName(&databases.Items[i])] = true
 		}
@@ -126,6 +126,9 @@ func (k *ruleKeeper) foreignDatabaseParts(ctx context.Context, namespaces []stri
 		for i := range all {
 			if all[i].GetKind() == sgClusterGVK.Kind {
 				clusters[string(all[i].GetUID())] = true
+				if app, _ := k.obj.(*choristerv1alpha1.ChoApplication); goesWithDatabase(app, &all[i]) {
+					going[string(all[i].GetUID())] = &all[i]
+				}
 			}
 		}
 		for i := range all {
@@ -134,6 +137,7 @@ func (k *ruleKeeper) foreignDatabaseParts(ctx context.Context, namespaces []stri
 			switch {
 			case names[o.GetName()] && slices.ContainsFunc(madeForDatabases, func(kind schema.GroupVersionKind) bool { return kind.Kind == o.GetKind() }):
 			case owner != nil && (names[owner.Name] || !clusters[string(owner.UID)]): // Without its owner, Kubernetes deletes it.
+			case owner != nil && going[string(owner.UID)] != nil && madeBefore(o, going[string(owner.UID)]), going[string(o.GetUID())] != nil:
 			case o.GetKind() == sgBackupGVK.Kind && o.GetLabels()[labelManagedBy] == databaseManager:
 			case o.GetDeletionTimestamp() != nil && isRecent(o.GetDeletionTimestamp().Time, leftOverTime) && o.GetLabels()[labelManagedBy] == databaseManager && k.rules().Foreign[ruleKey(o)] == "":
 				// The ChoDatabase is gone already. If this doesn't go, somebody keeps it, or only says that it is from chorister.

@@ -467,6 +467,54 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(ruleState(restart)).NotTo(Equal(state))
 	})
 
+	DescribeTable("has what StackGres made for it for as long as Kubernetes takes its SGCluster away in the foreground", func(uid types.UID, deleted, made time.Duration, foreign []string) {
+		namespace, _ := databaseAtWork() // Its ChoDatabase is gone.
+		mapper := meta.NewDefaultRESTMapper(nil)
+		for _, kind := range stackGresKinds {
+			mapper.Add(kind, meta.RESTScopeNamespace)
+		}
+		now := time.Now()
+		cluster := &unstructured.Unstructured{Object: map[string]any{}}
+		cluster.SetGroupVersionKind(sgClusterGVK)
+		cluster.SetNamespace("bank-pay")
+		cluster.SetName("pay-main")
+		cluster.SetUID("cluster")
+		cluster.SetFinalizers([]string{"foregroundDeletion"})
+		cluster.SetDeletionTimestamp(ptr.To(metav1.NewTime(now.Add(-deleted))))
+		objects := append(make([]client.Object, 0, 5), namespace, cluster)
+		for _, kind := range []schema.GroupVersionKind{sgPoolingConfigGVK, sgPostgresConfigGVK, sgScriptGVK} {
+			one := &unstructured.Unstructured{Object: map[string]any{}}
+			one.SetGroupVersionKind(kind)
+			one.SetNamespace("bank-pay")
+			one.SetName("pay-main-default")
+			if kind == sgPostgresConfigGVK {
+				one.SetName(defaultPostgresConfig("pay-main"))
+			}
+			one.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "stackgres.io/v1", Kind: "SGCluster", Name: "pay-main", UID: "cluster", Controller: ptr.To(true)}})
+			one.SetCreationTimestamp(metav1.NewTime(now.Add(-made)))
+			objects = append(objects, one)
+		}
+		app := &choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{
+			Volumes: map[string]choristerv1alpha1.PromotedVolume{"SGCluster/bank-pay/pay-main": {UID: string(uid), Component: "ChoDatabase/bank-pay/main"}}}}
+		if uid == "" { // The deletion of the database is on record already.
+			app.Status = choristerv1alpha1.ChoApplicationStatus{GoneDatabases: []choristerv1alpha1.GoneDatabase{{Database: "ChoDatabase/bank-pay/main", UIDs: []types.UID{"cluster"}}}}
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithRESTMapper(mapper).WithObjects(objects...).Build()
+		found, err := (&ruleKeeper{target: c, obj: app}).foreignDatabaseParts(ctx, []string{"bank-pay"})
+		Expect(err).NotTo(HaveOccurred())
+		kinds := make([]string, 0, len(found))
+		for _, o := range found {
+			kinds = append(kinds, o.GetKind())
+		}
+		Expect(kinds).To(ConsistOf(foreign))
+	},
+		Entry("that of the database", types.UID("cluster"), time.Minute, time.Hour, nil),
+		Entry("that of a database whose deletion is on record", types.UID(""), time.Minute, time.Hour, nil),
+		Entry("another one that has its name", types.UID("other"), time.Minute, time.Hour, []string{"SGCluster", "SGPoolingConfig", "SGPostgresConfig", "SGScript"}),
+		Entry("that of the database, which stays", types.UID("cluster"), 2*leftOverTime, time.Hour, []string{"SGCluster", "SGPoolingConfig", "SGPostgresConfig", "SGScript"}),
+		Entry("what is made after that", types.UID("cluster"), time.Minute, time.Second, []string{"SGPoolingConfig", "SGPostgresConfig", "SGScript"}),
+	)
+
 	It("opens with the Secret, in which nobody else writes SQL or an address", func() {
 		namespace, db := databaseAtWork()
 		writes := 0

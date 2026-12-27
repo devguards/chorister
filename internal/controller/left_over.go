@@ -98,6 +98,23 @@ func (r *ChoApplicationReconciler) clusterEvent(app *choristerv1alpha1.ChoApplic
 	return event
 }
 
+// goesWithDatabase tells whether an SGCluster is still there only because Kubernetes takes away first what belongs to it: whoever deletes a
+// database in the foreground asks for that. Its database can be gone by then. chorister knows it by its UID from the time when it had
+// one, so nobody can say this of another SGCluster. If it doesn't go, it is reported like any other.
+func goesWithDatabase(app *choristerv1alpha1.ChoApplication, cluster *unstructured.Unstructured) bool {
+	if app == nil || cluster.GetDeletionTimestamp().IsZero() || time.Since(cluster.GetDeletionTimestamp().Time) >= leftOverTime {
+		return false
+	}
+	return app.Status.Volumes[sgClusterGVK.Kind+"/"+cluster.GetNamespace()+"/"+cluster.GetName()].UID == string(cluster.GetUID()) ||
+		slices.ContainsFunc(app.Status.GoneDatabases, func(g choristerv1alpha1.GoneDatabase) bool { return slices.Contains(g.UIDs, cluster.GetUID()) })
+}
+
+// madeBefore tells whether an object was there when somebody deleted the other one. A later one isn't from StackGres: that makes nothing
+// for what is being deleted.
+func madeBefore(object, deleted client.Object) bool {
+	return !object.GetCreationTimestamp().After(deleted.GetDeletionTimestamp().Time)
+}
+
 // noteGone puts the database at key on record as gone, with what is left of it, and says in the
 // details of its event if its SGCluster went with it.
 func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv1alpha1.ChoApplication, lost *componentsLost, key string, one *loss, details map[string]string) error {

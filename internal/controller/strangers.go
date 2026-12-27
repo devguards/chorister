@@ -247,6 +247,8 @@ type podOrigins struct {
 	// ending are the SGClusters of the databases whose time in the archive is over. A database can go
 	// between checkComplete, which would write that down in gone, and this look. The next round does it.
 	ending []string
+	// goes tells whether an SGCluster goes with its database, see goesWithDatabase.
+	goes func(cluster *unstructured.Unstructured) bool
 }
 
 // podOrigin is what was found out about a pod, see unexplained.
@@ -377,7 +379,7 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 				return "", nil, nil
 			}
 			explained, note := o.leftOver(pod, owner.UID)
-			if explained {
+			if explained || maker == sgClusterGVK && o.goes != nil && o.goes(next) && madeBefore(pod, next) {
 				return "", nil, nil
 			}
 			return "no ChoDatabase belongs to " + named + note, from, nil
@@ -462,7 +464,7 @@ func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.R
 		if err := c.List(ctx, pods, client.InNamespace(namespace)); err != nil {
 			return nil, fmt.Errorf("list pods: %w", err)
 		}
-		origins := &podOrigins{before: before, gone: app.Status.GoneDatabases, lists: map[string][]unstructured.Unstructured{},
+		origins := &podOrigins{before: before, gone: app.Status.GoneDatabases, goes: func(cluster *unstructured.Unstructured) bool { return goesWithDatabase(app, cluster) }, lists: map[string][]unstructured.Unstructured{},
 			list: func(ctx context.Context, kind schema.GroupVersionKind) ([]unstructured.Unstructured, error) {
 				return r.keeper(app).list(ctx, kind, namespace)
 			}}

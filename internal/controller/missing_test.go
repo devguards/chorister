@@ -353,6 +353,78 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(noticed.Time).To(BeTemporally("~", time.Now(), 20*time.Second), "that is another time")
 	})
 
+	DescribeTable("raises no alarm about the pods of a database that somebody deletes in the foreground, but about others there", func(change func(cluster *unstructured.Unstructured), madeLater, isFound bool) {
+		cluster := &unstructured.Unstructured{Object: map[string]any{}} // There is no StackGres here.
+		cluster.SetGroupVersionKind(sgClusterGVK)
+		cluster.SetNamespace(production)
+		cluster.SetName("api-main")
+		cluster.SetUID("cluster")
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if u, ok := o.(*unstructured.Unstructured); ok && u.GroupVersionKind() == sgClusterGVK && key == client.ObjectKeyFromObject(cluster) {
+					cluster.DeepCopyInto(u)
+					return nil
+				}
+				return c.Get(ctx, key, o, options...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				u, ok := list.(*unstructured.UnstructuredList)
+				switch kind := strings.TrimSuffix(list.GetObjectKind().GroupVersionKind().Kind, "List"); {
+				case !ok || kind != "SGBackup" && kind != sgClusterGVK.Kind:
+					return c.List(ctx, list, options...)
+				case kind == sgClusterGVK.Kind:
+					u.Items = append(u.Items, *cluster.DeepCopy())
+				}
+				return nil
+			}})
+		pod := func(name string) {
+			GinkgoHelper()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production, OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: cluster.GetAPIVersion(), Kind: cluster.GetKind(), Name: cluster.GetName(), UID: "cluster", Controller: ptr.To(true)}}},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "x:1"}}}}
+			restrictPod(&p.Spec, ptr.To(int64(1000)))
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		}
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		promote()
+		pod("api-main-0")
+		reconcileApp()
+		log.Events = nil
+
+		By("somebody deletes the database in the foreground")
+		database := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "main"}}
+		Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+		cluster.SetDeletionTimestamp(ptr.To(metav1.Now()))
+		cluster.SetFinalizers([]string{"foregroundDeletion"})
+		change(cluster)
+		if madeLater {
+			time.Sleep(1100 * time.Millisecond)
+			pod("api-main-1")
+		}
+		apps.origins.Delete(app.UID) // as after a restart
+		reconcileApp()
+		said := make([]string, 0, len(log.GetEvents()))
+		for _, e := range log.GetEvents() {
+			said = append(said, e.Action)
+		}
+		Expect(said).To(ContainElement(actionMissing))
+		if isFound {
+			Expect(said).To(ContainElement(onlyComponents.found))
+		} else {
+			Expect(said).NotTo(ContainElement(onlyComponents.found))
+		}
+	},
+		Entry("its own", func(*unstructured.Unstructured) {}, false, false),
+		Entry("one that was made after that", func(*unstructured.Unstructured) {}, true, true),
+		Entry("its own, but the SGCluster doesn't go", func(o *unstructured.Unstructured) {
+			o.SetDeletionTimestamp(ptr.To(metav1.NewTime(time.Now().Add(-2 * leftOverTime))))
+		}, false, true),
+		Entry("its own, but nobody deletes the SGCluster", func(o *unstructured.Unstructured) { o.SetDeletionTimestamp(nil) }, false, true),
+	)
+
 	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs, byHand bool) {
 		// There is no StackGres here, so this says which of its objects there are.
 		there := map[string]*unstructured.Unstructured{}
