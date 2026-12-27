@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	goerrors "errors"
@@ -36,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -382,8 +384,7 @@ func (r *ChoClusterReconciler) freeOwnParts(ctx context.Context, cluster *choris
 		if part.there == client.Object(secret) {
 			err = r.keepSealKey(ctx, cluster, secret, gone)
 		} else {
-			err = r.checkOwnPart(ctx, cluster, part.fact, audit.HeadName, part.there, gone,
-				"If chorister ran on, it goes on with the end that it has in memory, which is AuditLogEndPutBack in the log. After a start it has none and numbers from 1 again, which is AuditLogBegunAgain")
+			err = r.checkOwnPart(ctx, cluster, ownPart{prefix: part.fact, name: part.name, there: part.there, gone: gone, then: "If chorister ran on, it goes on with the end that it has in memory, which is AuditLogEndPutBack in the log. After a start it has none and numbers from 1 again, which is AuditLogBegunAgain"})
 		}
 		if err != nil {
 			return err
@@ -403,35 +404,76 @@ const (
 	// that was while chorister wasn't running.
 	headFact    = "auditHead="
 	sealKeyFact = "sealKey="
+	// sealKeyMark comes before what says which key it was, see vouch.Mark, or markUnknown. It isn't in sealKeyFact, because an older
+	// version would take that for another Secret.
+	sealKeyMark = "sealKeyMark="
+	markUnknown = "unknown"
 
 	// conditionSealKey says what became of the key of the seals after somebody deleted it. Before that, there is none.
 	conditionSealKey = "SealKeyKept"
+	keyIsAnother     = "AnotherKey"
 )
 
 // keepSealKey puts the key back that this process has in memory. The event comes first, as nothing shows it later. But the key comes back also
 // if that can't be saved: this process can end at any time, and the next one would make a new key.
+//
+// Whether a key is the same as before, only the mark on record says. That this process has it says nothing: a start makes a new key if there is none.
 func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, secret *corev1.Secret, gone bool) error {
-	had := meta.FindStatusCondition(cluster.Status.Conditions, conditionSealKey)
-	then, condition := "The same key is there again, so all that chorister sealed still counts", metav1.Condition{Type: conditionSealKey, Status: metav1.ConditionTrue, Reason: "PutBack",
-		Message: fmt.Sprintf("Secret %s/%s was deleted. The same key is there again, so all that chorister sealed still counts. MadeByChoristerChanged in the audit log says what is known of who did it", Namespace(), vouch.SecretName)}
-	switch {
+	had := ptr.Deref(meta.FindStatusCondition(cluster.Status.Conditions, conditionSealKey), metav1.Condition{})
+	known, now := knownFact(cluster, sealKeyFact), sealKeyFact+string(secret.UID)
+	mark, before := sealKeyMark+vouch.Mark(), knownFact(cluster, sealKeyMark)
+	part := ownPart{prefix: sealKeyFact, name: vouch.SecretName, there: secret, gone: gone}
+	replaced, isOurs := known != "" && (gone || known != now), !gone && vouch.IsKey(secret)
+	// The data of an immutable Secret stays as it is. So if it is the one on record and nobody said that there is another key, a mark that doesn't fit isn't chorister's.
+	changeable := !gone && known == now && !ptr.Deref(secret.Immutable, false) && had.Reason != keyIsAnother
+
+	var condition metav1.Condition
+	switch another := before != "" && before != mark && before != sealKeyMark+markUnknown; {
+	case gone && (replaced || had.Status == metav1.ConditionFalse):
+		part.then = "chorister puts the key that it has in its memory back"
+		condition = keyCondition(metav1.ConditionFalse, "Deleted", "Secret %s/%s was deleted, and chorister has its key only in memory. It puts that one back. As long as this is False, don't start chorister again: "+
+			"it would make another key, and all that was approved would count as forged. "+whoDeletedKey)
 	case gone:
-		then = "chorister puts the same key back from its memory, so that all that it sealed still counts"
-		condition.Status, condition.Reason = metav1.ConditionFalse, "Deleted"
-		condition.Message = fmt.Sprintf("Secret %s/%s was deleted, and chorister has its key only in memory. It puts the same one back. As long as this is False, don't start chorister again: "+
-			"it would make another key, and all that was approved would count as forged. MadeByChoristerChanged in the audit log says what is known of who did it", Namespace(), vouch.SecretName)
-	case !vouch.IsKey(secret):
-		then = "Another key is there. chorister starts again with that one, and what it approved and wrote before counts as forged"
-		condition.Status, condition.Reason = metav1.ConditionFalse, "AnotherKey"
-		condition.Message = fmt.Sprintf("Secret %s/%s was deleted, and another key is there. What chorister approved and wrote before counts as forged. If you have the Secret from before, put it back", Namespace(), vouch.SecretName)
+	case !isOurs && (replaced || changeable):
+		part.then = "Another key is there. chorister starts again with that one, and what it approved and wrote before counts as forged"
+		if changeable {
+			part.did = "was changed"
+		}
+		condition = keyCondition(metav1.ConditionFalse, keyIsAnother, "Another key is in Secret %s/%s than before. chorister starts again with that one. What it approved and wrote before counts as forged. "+
+			"If you have the Secret from before, put it back. "+whoDeletedKey)
+	case !isOurs:
+	case another && (known != now || changeable || had.Reason == keyIsAnother):
+		part.then = "Another key is there than before. " + keySince() + ", and what it approved and wrote with the one before counts as forged. " +
+			"That there was another one comes from a record without a seal of this key, so ClusterRecordRefused is in the log too"
+		switch {
+		case known != now:
+			part.did = wasDeleted
+		case changeable:
+			part.did = "was changed"
+		default: // It is on record what happened, but not since when chorister has this key.
+			part.did = "isn't the one from before"
+		}
+		condition = anotherKey()
+	case had.Reason == keyIsAnother && known == now:
+		condition = anotherKey()
+	case before == sealKeyMark+markUnknown && replaced:
+		part.then = "Nobody knows whether the key there is the one from before, because the record doesn't say which that was. " + keySince() + ". If it is another one, what chorister approved and wrote before counts as forged"
+		condition = keyNotCompared()
+	case before == sealKeyMark+markUnknown && had.Status == metav1.ConditionFalse,
+		// An older version said this about each key that it had at the start. Only what chorister puts back is younger than its key.
+		(before == "" || before == sealKeyMark+markUnknown) && had.Status == metav1.ConditionTrue && known == now && !vouch.Since().Before(secret.CreationTimestamp.Time):
+		condition = keyNotCompared()
+	case replaced || had.Status == metav1.ConditionFalse:
+		part.then = "The same key is there again, so all that chorister sealed with it still counts"
+		condition = keyCondition(metav1.ConditionTrue, "PutBack", "Secret %s/%s was deleted. The same key is there again, so all that chorister sealed with it still counts. "+whoDeletedKey)
 	}
-	known := knownFact(cluster, sealKeyFact)
-	if vouch.IsKey(secret) && had != nil && had.Reason == "AnotherKey" { // chorister has started again with this one.
-		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionSealKey)
-	} else if known != "" && (gone || known != sealKeyFact+string(secret.UID)) || had != nil && had.Status == metav1.ConditionFalse {
+	if condition.Type != "" {
 		setCondition(&cluster.Status.Conditions, condition)
 	}
-	err := r.checkOwnPart(ctx, cluster, sealKeyFact, vouch.SecretName, secret, gone, then)
+	if isOurs || before == "" { // Without a mark, the seal of the record is what says that it was this key.
+		part.mark = mark
+	}
+	err := r.checkOwnPart(ctx, cluster, part)
 	if !gone {
 		return err
 	}
@@ -442,6 +484,44 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 	return r.keepSealKey(ctx, cluster, back, false) // So that it is known from now on. The cache can take a moment.
 }
 
+const whoDeletedKey = "MadeByChoristerChanged in the audit log says what is known of who did it"
+
+// keyCondition takes a message that has a place for the namespace and the name of the Secret.
+func keyCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {
+	return metav1.Condition{Type: conditionSealKey, Status: status, Reason: reason, Message: fmt.Sprintf(message, Namespace(), vouch.SecretName)}
+}
+
+func anotherKey() metav1.Condition {
+	return keyCondition(metav1.ConditionFalse, keyIsAnother, "Another key is in Secret %s/%s than before. "+keySince()+". What it approved and wrote with the one before counts as forged. "+
+		"If you have the Secret from before, put it back. "+whoDeletedKey)
+}
+
+func keyNotCompared() metav1.Condition {
+	return keyCondition(metav1.ConditionUnknown, "NotCompared", "Secret %s/%s was deleted at some time. Nobody knows whether the key there is the one from before, because the record doesn't say which that was. "+
+		keySince()+". If it is another one, what chorister approved and wrote before counts as forged. "+whoDeletedKey)
+}
+
+func keySince() string {
+	if since := vouch.Since(); !since.IsZero() {
+		return "chorister has this one since " + since.UTC().Format("2006-01-02 15:04:05 UTC")
+	}
+	return "Nobody knows since when chorister has this one"
+}
+
+// keyFacts are what a record says about the key. It can be without a good seal: then it is only good to compare, and nobody
+// can write the mark of a key without having that key.
+func keyFacts(audited *choristerv1alpha1.AuditedState) (facts []string) {
+	mark := sealKeyMark + markUnknown
+	for _, fact := range auditedFacts(audited) {
+		if strings.HasPrefix(fact, sealKeyFact) && len(facts) == 0 {
+			facts = append(facts, fact)
+		} else if strings.HasPrefix(fact, sealKeyMark) {
+			mark = fact
+		}
+	}
+	return append(facts, mark)
+}
+
 func knownFact(cluster *choristerv1alpha1.ChoCluster, prefix string) string {
 	facts := auditedFacts(cluster.Status.Audited)
 	if i := slices.IndexFunc(facts, func(fact string) bool { return strings.HasPrefix(fact, prefix) }); i >= 0 {
@@ -450,33 +530,58 @@ func knownFact(cluster *choristerv1alpha1.ChoCluster, prefix string) string {
 	return ""
 }
 
+// ownPart is what is known of one of these.
+type ownPart struct {
+	prefix, name string
+	there        client.Object
+	gone         bool
+	// then says in the event what comes of it.
+	then string
+	// did says what happened, if there is an event also with the same one on record, or none. Otherwise the first one is no news.
+	did string
+	// mark is the fact that says which key it is, or "" to leave that as it is.
+	mark string
+}
+
 // checkOwnPart puts on record that one of these isn't the one from before, and who had written an owner on that.
-func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, prefix, name string, there client.Object, gone bool, then string) error {
-	known, now := knownFact(cluster, prefix), prefix+string(there.GetUID())
-	if cluster.Status.Audited == nil || !gone && known == now || gone && known == "" {
+func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, part ownPart) error {
+	known, now := knownFact(cluster, part.prefix), part.prefix+string(part.there.GetUID())
+	if part.gone {
+		now = ""
+	}
+	mark := knownFact(cluster, sealKeyMark)
+	if part.mark == "" {
+		part.mark = mark
+	}
+	if cluster.Status.Audited == nil || known == now && mark == part.mark && part.did == "" {
 		return nil
 	}
 	next := *cluster.Status.Audited.DeepCopy()
-	next.Facts = slices.DeleteFunc(next.Facts, func(fact string) bool { return fact == known })
-	if !gone {
-		next.Facts = append(next.Facts, now)
-		slices.Sort(next.Facts)
+	next.Facts = slices.DeleteFunc(next.Facts, func(fact string) bool { return fact == known || fact == mark })
+	for _, fact := range []string{now, part.mark} {
+		if fact != "" {
+			next.Facts = append(next.Facts, fact)
+		}
 	}
+	slices.Sort(next.Facts)
 	var events []audit.Event
-	if known != "" { // The first one is no news.
-		kind := kindNameOf(there)
-		last := deleted.of(ctx, kind, Namespace(), name, strings.TrimPrefix(known, prefix))
-		how, foreign := last.goneText(nobody)
-		look := lookedAt{did: wasDeleted}
-		if len(foreign) > 0 {
-			look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
-			if by := ownerWriter(last.meta, foreign); by != nil {
-				look.last = *by
+	if known != "" && known != now || part.did != "" {
+		kind := kindNameOf(part.there)
+		look, how := lookedAt{did: cmp.Or(part.did, wasDeleted)}, ""
+		if look.did == wasDeleted {
+			last := deleted.of(ctx, kind, Namespace(), part.name, strings.TrimPrefix(known, part.prefix))
+			text, foreign := last.goneText(nobody)
+			how = text + ". "
+			if len(foreign) > 0 {
+				look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
+				if by := ownerWriter(last.meta, foreign); by != nil {
+					look.last = *by
+				}
 			}
 		}
-		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: name}}
+		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: part.name}}
 		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e },
-			[]audit.Event{putRightEvent(cluster, named, named, schema.GroupVersionKind{Kind: kind}, look, how+". "+then)})
+			[]audit.Event{putRightEvent(cluster, named, named, schema.GroupVersionKind{Kind: kind}, look, how+part.then)})
 	}
 	return saveChange(ctx, r.Client, cluster, next, events...)
 }

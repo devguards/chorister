@@ -485,8 +485,10 @@ means:
   chorister puts the same key back from its memory, at once if there is a ChoCluster and otherwise within two minutes, with the condition `SealKeyKept` of the ChoCluster,
   and the log goes on after its last event, with `AuditLogEndPutBack`. That also holds if somebody puts an old copy of the end of the log back, also one with a higher number from before chorister began to number again. To get a new key on purpose, stop chorister, delete the Secret and start it.
   What stays: chorister knows the last state, the key and the end of the log only in memory. If it wasn't running when somebody deleted them, it makes a new key, refuses what the old one sealed, begins
-  the log again (`AuditLogBegunAgain`), and nobody is named. If the watch was interrupted just then, the key and the log go on, and the event says that nobody knows whether there was an owner.
-  If somebody puts another key in place of the deleted one, chorister starts again with that one, `SealKeyKept` is False until then, and what it approved counts as forged. Not tried on a cluster yet.
+  the log again (`AuditLogBegunAgain`), and nobody is named. `SealKeyKept` is False then (`AnotherKey`) for as long as that key is there, and it and `MadeByChoristerChanged` say since when.
+  Which key it was is on record as a checksum that takes the key to make (`sealKeyMark=` in `status.audited.facts`), so nobody can write there that it is the same. A record from an older version
+  doesn't have it: if its seal doesn't fit either, `SealKeyKept` is Unknown (`NotCompared`). If the watch was interrupted just then, the key and the log go on, and the event says that nobody knows whether there was an owner.
+  If somebody puts another key in place of the deleted one, chorister starts again with that one, `SealKeyKept` is False, and what it approved counts as forged. Not tried on a cluster yet.
   The Secret with the address of a cache or a queue is one of these objects. Of it there are only the names of its entries (`data[host]`), who wrote each one and when, and
   never a value or a hash of one: whoever writes there can put a password into it. There, a change that was changed back is on record too, and two changes within a minute are both in
   `values`. A pod that started in between goes on with the address it got: start it again. If somebody writes `immutable: true` into a Secret or ConfigMap, chorister deletes it and makes it anew.

@@ -92,6 +92,9 @@ func Load(ctx context.Context, c client.Client, namespace string) error {
 	}
 	Use(secret.Data[secretKey])
 	since := secret.CreationTimestamp.Time
+	if !ptr.Deref(secret.Immutable, false) { // Somebody else made this Secret, and can have changed the key in it since.
+		since = time.Time{}
+	}
 	if text, seal, _ := strings.Cut(secret.Annotations[madeAnnotation], " "); Good(seal, madeParts(text)) {
 		if at, err := time.Parse(time.RFC3339, text); err == nil {
 			since = at
@@ -128,6 +131,18 @@ func PutBack(ctx context.Context, c client.Client, namespace string) (*corev1.Se
 func IsKey(secret *corev1.Secret) bool {
 	k := key.Load()
 	return k != nil && hmac.Equal(*k, secret.Data[secretKey])
+}
+
+// Mark tells this key from another one, and gives nothing away about it. Nobody can make it without the key, so if it is on record,
+// the key was the same one then. It is "" without a key.
+func Mark() string { return Checksum("which key chorister seals with") }
+
+// Since returns since when chorister has its key, or the zero time if nobody knows.
+func Since() time.Time {
+	if since := made.Load(); since != nil {
+		return *since
+	}
+	return time.Time{}
 }
 
 // Watch ends a controller whose key isn't the one in the Secret any more. Two controllers run, and

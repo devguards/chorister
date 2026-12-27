@@ -53,6 +53,8 @@ const (
 	// DetailFrom and DetailUntil are the time that an ActionLogOff is about.
 	DetailFrom  = "from"
 	DetailUntil = "until"
+	// DetailUnproven is in an ActionLogBegunAgain if nothing shows that its time is right, and says why.
+	DetailUnproven = "unproven"
 
 	clusterKind = "ChoCluster/"
 )
@@ -94,6 +96,7 @@ func IsClusterRecord(cluster *choristerv1alpha1.ChoCluster) bool {
 type earlierLog struct {
 	was   bool
 	since string // when it began
+	began time.Time
 	// allowed names the ChoCluster that lets chorister go on without it.
 	allowed string
 }
@@ -107,7 +110,7 @@ func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
 		if since := cluster.Status.AuditLogSince; since != nil {
-			log.was, log.since = true, stamp(since.Time)
+			log.was, log.since, log.began = true, stamp(since.Time), since.Time
 		}
 		// Whoever wrote there may have taken it out.
 		log.was = log.was || !IsClusterRecord(cluster)
@@ -283,7 +286,11 @@ func (l *ChainLogger) withGaps(ctx context.Context, head *Head, events []Event, 
 			return nil, err
 		}
 		if log.was {
-			gaps = append(gaps, aboutLog(ActionLogBegunAgain, map[string]string{"since": log.since}))
+			details := map[string]string{"since": log.since}
+			if key := vouch.Since(); !log.began.IsZero() && key.After(log.began) {
+				details[DetailUnproven] = fmt.Sprintf("the ChoCluster says so, but chorister has another key for its seals since %s, so nothing shows that this is what chorister wrote there", stamp(key))
+			}
+			gaps = append(gaps, aboutLog(ActionLogBegunAgain, details))
 		}
 	}
 	if !head.Without.IsZero() {

@@ -77,7 +77,7 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 		reason += ". So chorister doesn't know any more what it wrote of the monitoring stack, and what somebody changed there before can be missing in the log"
 		cluster.Status.Written, cluster.Status.Altered, cluster.Status.Monitoring = nil, nil, nil
 	}
-	next := &choristerv1alpha1.AuditedState{Generation: generation}
+	next := &choristerv1alpha1.AuditedState{Generation: generation, Facts: keyFacts(cluster.Status.Audited)} // See keepSealKey.
 	if old := cluster.Status.Audited; old != nil {
 		next.Pending, next.PendingSeals = old.Pending, old.PendingSeals // each has a seal of its own
 	}

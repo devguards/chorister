@@ -852,7 +852,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		vouch.Use(other.Data["key"]) // It starts again.
 		sealRecord(cluster)
 		Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
-		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(BeNil(), "or it would say that this is the same key")
+		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "AnotherKey")), "or it would say that this is the same key")
 	})
 
 	It("is taken off what people declare beside components, and the log says who wrote it", func() {

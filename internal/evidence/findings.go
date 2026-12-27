@@ -2736,8 +2736,12 @@ func (s *summary) discarded() (gaps []hole) {
 			until, _ := time.Parse(time.RFC3339, r.Details[audit.DetailUntil])
 			gaps = append(gaps, hole{remark{"Nobody recorded what happened " + gap, unseen + see}, until})
 		case audit.ActionLogBegunAgain:
+			since := r.Details["since"]
+			if why := r.Details[audit.DetailUnproven]; why != "" {
+				since += " (" + why + ")"
+			}
 			gaps = append(gaps, hole{remark{"The audit log was begun again", fmt.Sprintf("there was one since %s, and chorister lost its end in the cluster. "+
-				"What was in it is not shown here", r.Details["since"]) + see}, r.Timestamp})
+				"What was in it is not shown here", since) + see}, r.Timestamp})
 		case audit.ActionLogMoved:
 			gaps = append(gaps, hole{remark{"The audit log goes on in another Loki", fmt.Sprintf("what happened before %s is in the one at %s, and is not shown here",
 				at(r.Timestamp), r.Details[audit.DetailFrom]) + see}, r.Timestamp})

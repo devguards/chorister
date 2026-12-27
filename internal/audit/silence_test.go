@@ -28,7 +28,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -138,6 +140,38 @@ func TestNone_WaitsAlsoWithoutTheEndOfTheLog(t *testing.T) {
 		mustLog(t, started(t, "auto", cluster, empty), audit.Event{Action: "after"})
 		if got := actions(t, empty); got != "AuditLogBegunAgain after" {
 			t.Errorf("%s: got %q", name, got)
+		}
+	}
+}
+
+// The time is from a record that the key of now can't have sealed. The controller puts its seal on that record when it starts a new one.
+func TestBegunAgainSaysThatAnotherKeyProvesNoTime(t *testing.T) {
+	t.Cleanup(func() { vouch.Use([]byte("the key of the tests")) })
+	began := time.Now().Add(-48 * time.Hour)
+	for name, one := range map[string]struct {
+		made     time.Time
+		unproven bool
+	}{"the same key": {began.Add(-time.Second), false}, "a new one": {began.Add(47 * time.Hour), true}} {
+		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: vouch.SecretName, CreationTimestamp: metav1.NewTime(one.made)},
+			Data: map[string][]byte{"key": []byte("made up for this test, 32 bytes long")}, Immutable: ptr.To(true)}
+		if err := vouch.Load(t.Context(), fake.NewClientBuilder().WithObjects(key).Build(), "home"); err != nil {
+			t.Fatal(err)
+		}
+		loki, cluster := lokitest.New(t), newCluster("prod")
+		choCluster(t, cluster, func(c *choristerv1alpha1.ChoCluster) {
+			c.Status.AuditLogSince = &metav1.Time{Time: began}
+			c.Status.Seal = vouch.Seal(audit.ClusterRecordParts(c))
+		})
+		mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "a"})
+		var first audit.Event
+		loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+			if err := json.Unmarshal([]byte(stored[0].Text), &first); err != nil {
+				t.Error(err)
+			}
+			return stored
+		})
+		if why := first.Details[audit.DetailUnproven]; first.Action != audit.ActionLogBegunAgain || strings.Contains(why, "another key for its seals since "+one.made.UTC().Format(time.RFC3339)) != one.unproven || (why != "") != one.unproven {
+			t.Errorf("%s: got %s %v", name, first.Action, first.Details)
 		}
 	}
 }

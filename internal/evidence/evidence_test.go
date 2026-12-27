@@ -301,6 +301,10 @@ func TestFindings(t *testing.T) {
 		"another log before": {func(c *content) {
 			c.log = events(began, audit.Event{Action: audit.ActionLogBegunAgain, Resource: "ConfigMap/x", Details: map[string]string{"since": "2025-01-01T00:00:00Z"}})
 		}, unknown, "The audit log was begun again"},
+		"another log before, of which only an unproven record says when it began": {func(c *content) {
+			c.log = events(began, audit.Event{Action: audit.ActionLogBegunAgain, Resource: "ConfigMap/x", Details: map[string]string{
+				"since": "2025-01-01T00:00:00Z", audit.DetailUnproven: "chorister has another key since then"}})
+		}, unknown, "there was one since 2025-01-01T00:00:00Z (chorister has another key since then), and"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := start()

@@ -24,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -87,7 +88,7 @@ func TestWatch(t *testing.T) {
 // A new key would make all that was approved count as forged.
 func TestTheSameKeyIsPutBack(t *testing.T) {
 	ctx := context.Background()
-	secret := &corev1.Secret{Data: map[string][]byte{secretKey: []byte("made up for this test, 32 bytes long")},
+	secret := &corev1.Secret{Data: map[string][]byte{secretKey: []byte("made up for this test, 32 bytes long")}, Immutable: ptr.To(true),
 		ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName, CreationTimestamp: metav1.NewTime(time.Now().Add(-48 * time.Hour))}}
 	c := fake.NewClientBuilder().WithObjects(secret).Build()
 	if err := Load(ctx, c, "home"); err != nil {
@@ -140,7 +141,7 @@ func TestNoSeal(t *testing.T) {
 		"an old key": {now.Add(-2 * time.Hour), "but chorister has had this one since 2026-03-02 10:00:00 UTC"},
 		"no date":    {time.Time{}, "If the key for the seals was lost, it looks the same"},
 	} {
-		secret := &corev1.Secret{Data: map[string][]byte{secretKey: make([]byte, keyLength)},
+		secret := &corev1.Secret{Data: map[string][]byte{secretKey: make([]byte, keyLength)}, Immutable: ptr.To(true),
 			ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName, CreationTimestamp: metav1.NewTime(c.made)}}
 		if err := Load(ctx, fake.NewClientBuilder().WithObjects(secret).Build(), "home"); err != nil {
 			t.Fatal(err)
@@ -218,5 +219,30 @@ func TestVersions(t *testing.T) {
 	// A version can change what is in a part, and add none.
 	if known := append(Parts{}, before[0], []string{}); !Good(old, known) || Seal(known) == old || Good("v2:"+sum(old), known) {
 		t.Error("a new version without a new part can't be told from the old one")
+	}
+}
+
+// In a Secret that isn't immutable, somebody can have changed the key long after it was made.
+func TestAKeyThatCanBeChangedHasNoAge(t *testing.T) {
+	secret := &corev1.Secret{Data: map[string][]byte{secretKey: []byte("made up for this test, 32 bytes long")},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName, CreationTimestamp: metav1.NewTime(time.Now().Add(-48 * time.Hour))}}
+	if err := Load(t.Context(), fake.NewClientBuilder().WithObjects(secret).Build(), "home"); err != nil || !Since().IsZero() {
+		t.Errorf("chorister has the key since %s, %v", Since(), err)
+	}
+	if got := NoSeal(time.Now(), "", nil); strings.Contains(got, "chorister has had this one since") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestMark(t *testing.T) {
+	Use([]byte("made up for this test, 32 bytes long"))
+	first := Mark()
+	Use([]byte("another one, made up for this test"))
+	if second := Mark(); first == "" || first == second || strings.Contains(first, "made up") {
+		t.Errorf("got %q and %q", first, second)
+	}
+	Use(nil)
+	if got := Mark(); got != "" {
+		t.Errorf("without a key, got %q", got)
 	}
 }
