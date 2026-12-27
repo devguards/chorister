@@ -1094,6 +1094,11 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 		state = ". chorister writes nothing to it and ends it, and Kubernetes starts another one"
 	case one.Kind == kindPods:
 		state = ". Delete it, and Kubernetes starts another one"
+	case strings.HasSuffix(one.Name, pausedKey) && one.PutBack:
+		state = ". It is over"
+	case strings.HasSuffix(one.Name, pausedKey):
+		state = ". This tells StackGres to leave the database alone: what somebody changes in what it made stays so, and what chorister changes can have no effect. " +
+			"chorister doesn't take it off, because somebody may be repairing the database. Take it off when that is done"
 	case one.Kept && one.PutBack:
 		state = ", and it is what counts for chorister again"
 	case one.Kept:

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -121,6 +122,90 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(err).NotTo(HaveOccurred())
 		_, has, _ := unstructured.NestedSlice(sg.Object, "spec", "configurations", "backups")
 		Expect(has).To(BeFalse())
+	})
+
+	It("says who told StackGres to leave a database alone, and which labels are gone, but accuses nobody for what an earlier version didn't keep", func() {
+		touch := func(who string, kind schema.GroupVersionKind, change func(*unstructured.Unstructured)) {
+			GinkgoHelper()
+			object, err := read(kind)
+			Expect(err).NotTo(HaveOccurred())
+			change(object)
+			Expect(c.Update(ctx, object, client.FieldOwner(who))).To(Succeed())
+		}
+		pause := func(value string) func(*unstructured.Unstructured) {
+			return func(o *unstructured.Unstructured) {
+				o.SetAnnotations(map[string]string{pauseAnnotation: value, "example.com/note": value})
+			}
+		}
+		const isOff = "It is over"
+		paused := func(putBack bool) OmegaMatcher {
+			return And(HaveField("Kind", "SGCluster"), HaveField("Name", sgClusterName(db)+pausedKey), HaveField("Fields", ConsistOf(ContainSubstring(pauseAnnotation))),
+				HaveField("Values", ConsistOf(HaveField("Is", `"true"`))), HaveField("By", ContainSubstring(`"dora"`)), HaveField("PutBack", putBack))
+		}
+		isSame := func() { // Nothing is written at the next look.
+			GinkgoHelper()
+			before := db.Status.DeepCopy()
+			aPast()
+			look()
+			Expect(&db.Status).To(Equal(before))
+		}
+
+		By("in the archive")
+		touch("dora", sgClusterGVK, pause("true"))
+		Expect(look()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(ContainSubstring("dora"), ContainSubstring("Take it off when that is done")))))
+		Expect(db.Status.Altered).To(ConsistOf(paused(false)))
+		isSame()
+		touch("dora", sgClusterGVK, func(o *unstructured.Unstructured) { o.SetAnnotations(map[string]string{pauseAnnotation: "true"}) })
+		isSame()
+		touch("emil", sgClusterGVK, func(o *unstructured.Unstructured) { o.SetLabels(map[string]string{"example.com/mine": "x"}) })
+		Expect(look().Status).To(Equal(metav1.ConditionFalse))
+		labels := func() choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			one := alteredEntry(db, "SGCluster", sgClusterName(db))
+			Expect(one).NotTo(BeNil())
+			return *one
+		}
+		Expect(labels()).To(And(HaveField("Fields", And(ContainElement(ContainSubstring(labelDomain)), HaveEach(HavePrefix(labelsPath)), Not(ContainElement(ContainSubstring("mine"))))),
+			HaveField("By", nameless), HaveField("PutBack", false)), "nobody is noted for what is taken away")
+		isSame()
+		touch("frida", sgClusterGVK, pause("false"))
+		Expect(look().Message).To(ContainSubstring(isOff))
+		Expect(db.Status.Altered).To(ConsistOf(paused(true), labels()))
+		touch("frida", sgInstanceProfileGVK, pause("true")) // StackGres doesn't look for it there.
+		look()
+		Expect(db.Status.Altered).To(HaveLen(2))
+
+		By("with a status from an earlier version, which kept no labels")
+		for key := range db.Status.StackGresFields {
+			if strings.HasSuffix(key, labelsKey) {
+				delete(db.Status.StackGresFields, key)
+			}
+		}
+		db.Status.Altered = nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		Expect(look().Status).To(Equal(metav1.ConditionTrue))
+		Expect(db.Status.Altered).To(BeEmpty())
+
+		By("while chorister runs the database")
+		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		look()
+		db.Status.Altered = nil // the labels
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		touch("dora", sgClusterGVK, func(o *unstructured.Unstructured) {
+			pause("true")(o)
+			Expect(unstructured.SetNestedField(o.Object, int64(7), "spec", "instances")).To(Succeed())
+		})
+		for range 2 {
+			look()
+			Expect(db.Status.Altered).To(ConsistOf(paused(false), And(HaveField("Name", sgClusterName(db)), HaveField("Fields", ConsistOf("spec.instances")), HaveField("PutBack", true))))
+			aPast()
+		}
+		there, err := read(sgClusterGVK)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(there.GetAnnotations()).To(HaveKeyWithValue(pauseAnnotation, "true"), "somebody may be repairing the database")
+		touch("dora", sgClusterGVK, pause("no"))
+		Expect(look().Message).To(ContainSubstring(isOff))
 	})
 
 	It("keeps what somebody else changed there before", func() {

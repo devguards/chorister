@@ -262,6 +262,7 @@ type ChoDatabaseStatus struct {
 
 	// stackGresFields has, for each of these that StackGres made, a hash of what each field said then. So
 	// chorister can name what somebody changes or takes away. It is missing if the fields need too much room.
+	// For each object that chorister made it also has a hash of each label that chorister wrote there.
 	// +optional
 	StackGresFields map[string]map[string]string `json:"stackGresFields,omitempty"`
 

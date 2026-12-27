@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -199,11 +200,44 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	setStackGres(db, key, hash)
 	if there != nil {
 		setLeft(db, key, there)
+		setLabels(db, key, own.GetLabels())
+		notePause(ctx, r.Client, db, there)
 	}
 	if (kind == sgClusterGVK.Kind || kind == sgPostgresConfigGVK.Kind) && there != nil {
 		r.compareMade(ctx, db, there, there.GetName()+filledInKey, there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
 	}
 	return nil
+}
+
+const (
+	// pauseAnnotation, if it says true, has StackGres leave alone what it made for an object, see notePause.
+	pauseAnnotation = "stackgres.io/reconciliation-pause"
+	// pausedKey is what notePause adds to the name of the object: whatever else somebody changes there has a finding of its own, and is put right.
+	pausedKey = " (whether StackGres looks after it)"
+)
+
+// notePause notes that somebody told StackGres to leave a database alone. chorister never does that. It doesn't take the annotation off either: the
+// runbook of StackGres for a volume that has to be repaired begins with it, and if StackGres went on in the middle of that, it could start the
+// database on this volume. So it only says it, for as long as it is so. StackGres looks for it only on what it goes through itself.
+func notePause(ctx context.Context, c client.Reader, db *choristerv1alpha1.ChoDatabase, there *unstructured.Unstructured) {
+	kind, name := there.GetKind(), there.GetName()+pausedKey
+	if kind != sgClusterGVK.Kind && kind != sgScriptGVK.Kind {
+		return
+	}
+	if !strings.EqualFold(there.GetAnnotations()[pauseAnnotation], "true") {
+		settleAltered(ctx, c, db, kind, name)
+		return
+	}
+	field := "metadata.annotations" + itemName(pauseAnnotation)
+	one := choristerv1alpha1.AlteredObject{Kind: kind, Name: name, Fields: []string{field}, Values: []choristerv1alpha1.AlteredValue{{Field: field, Is: `"true"`}}, Kept: true, Written: metav1.Now(),
+		By: cmp.Or(lastWriterOf(there, "metadata/annotations", pauseAnnotation, nil), nameless)}
+	if last := alteredEntry(db, kind, name); last != nil && !last.PutBack {
+		who, _, _ := strings.Cut(one.By, ", at ")
+		if before, _, _ := strings.Cut(last.By, ", at "); before == who { // Its time is a later one if this program writes another annotation.
+			return
+		}
+	}
+	noteAltered(ctx, c, db, one)
 }
 
 // noteAltered keeps in the status of db that somebody else changed something of StackGres.

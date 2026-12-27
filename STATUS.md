@@ -592,6 +592,9 @@ means:
   else later. It has a hash of each field only (`status.stackGresFields`), so it can't say what it said before. chorister can't put that right, so `AsPromoted=False` names it until it
   says again what it did when chorister first saw it. That first look is in the audit log with who wrote what (`DatabaseFirstSeen`): it can't
   tell what somebody changed before. If StackGres has a new version, chorister takes the new content for right after one report.
+  If somebody writes the annotation `stackgres.io/reconciliation-pause: "true"` on the SGCluster or an SGScript that chorister made, StackGres leaves the database alone: what somebody changes in what it made
+  stays so. chorister names who wrote it, in the same event and in `AsWritten`, for as long as it is there, and leaves it: StackGres' runbook for repairing a volume begins with it, and going on in the middle of that could cost the data.
+  It looks at these labels and at this annotation also while it changes nothing of the database. It doesn't look for the annotation on what StackGres made, such as the StatefulSet. Tested with a fake StackGres only.
   A pod on the network of its node reaches every pod there, whatever the policies say. chorister doesn't refuse those,
   because every cluster has some: `chorister admin access` and the evidence list them (part 1 has how many, and which are new in the period), and the ChoCluster puts each new one on record
   (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, volumes, variables and rights, not for each pod or node, and with what they run and may do.

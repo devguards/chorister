@@ -241,6 +241,7 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 		delete(db.Status.StackGres, key)
 		delete(db.Status.StackGres, key+leftKey)
 		delete(db.Status.StackGresFields, key+leftKey)
+		delete(db.Status.StackGresFields, key+labelsKey)
 		if err := r.Status().Update(ctx, db); err != nil {
 			return err
 		}

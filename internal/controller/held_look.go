@@ -524,6 +524,36 @@ func setLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.
 	}
 }
 
+// labelsKey is the key of status.stackGresFields for the labels that chorister wrote on such an object. Others can put more of them there.
+const labelsKey = " (its labels)"
+
+func setLabels(db *choristerv1alpha1.ChoDatabase, key string, labels map[string]string) {
+	hashes := map[string]string{}
+	for name, value := range labels {
+		hashes[name] = shortHash(value)
+	}
+	if db.Status.StackGresFields == nil {
+		db.Status.StackGresFields = map[string]map[string]string{}
+	}
+	db.Status.StackGresFields[key+labelsKey] = hashes
+}
+
+// changedLabels returns which of these labels say something else now, or are gone. An earlier version of chorister didn't keep them.
+func changedLabels(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) (changed []changedField) {
+	for name, hash := range db.Status.StackGresFields[key+labelsKey] {
+		value, has := there.GetLabels()[name]
+		if has && shortHash(value) == hash {
+			continue
+		}
+		field := changedField{path: labelsPath + itemName(name), wasUnknown: true}
+		if has {
+			field.is = value
+		}
+		changed = append(changed, field)
+	}
+	return changed
+}
+
 // writeSettings writes a part of an SGCluster as ensureOwnFields does, for what isn't part of what ensureMade declares.
 func (r *ChoDatabaseReconciler) writeSettings(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured)) error {
 	return r.noteOwnWrite(ctx, db, own, func(first func(before, after *unstructured.Unstructured) error) (*unstructured.Unstructured, error) {
@@ -626,16 +656,16 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 				continue
 			}
 			_, known := db.Status.StackGres[key+leftKey]
-			if compared = compared && known; !known {
-				continue // An earlier version of chorister didn't keep that.
-			}
-			some = true
+			compared, some = compared && known, some || known // An earlier version of chorister didn't keep that.
 			there := &unstructured.Unstructured{}
 			there.SetGroupVersionKind(kind)
 			if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, there); isNoMatchError(err) {
 				compared = false // StackGres itself is away.
 				continue
 			} else if errors.IsNotFound(err) {
+				if settleAltered(ctx, r.Client, db, kind.Kind, name+pausedKey); !known {
+					continue
+				}
 				if err := r.noteMadeGone(ctx, db, kind.Kind, name); err != nil {
 					return false, err
 				}
@@ -643,7 +673,9 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 			} else if err != nil {
 				return false, err
 			}
-			r.lookAtMade(ctx, db, kind, there)
+			if notePause(ctx, r.Client, db, there); known {
+				r.lookAtMade(ctx, db, kind, there)
+			}
 		}
 	}
 	return compared && some, r.compareDefaults(ctx, db)
@@ -653,18 +685,21 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, there *unstructured.Unstructured) {
 	key := kind.Kind + "/" + there.GetName()
 	isPending := strings.Contains(db.Status.StackGres[key+leftKey], orLeft) && !strings.HasPrefix(db.Status.StackGres[key+leftKey], byFields)
+	labels := changedLabels(db, key, there)
+	var changed []changedField
 	if isLeft(db, key, there) {
 		if isPending {
 			setLeft(db, key, there)
+			isPending = false
 		}
-		settleAltered(ctx, r.Client, db, kind.Kind, there.GetName())
-		return
-	}
-	changed := changedSince(db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]})
-	if len(changed) == 0 {
+		if len(labels) == 0 {
+			settleAltered(ctx, r.Client, db, kind.Kind, there.GetName())
+			return
+		}
+	} else if changed = changedSince(db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]}); len(changed) == 0 {
 		changed = []changedField{{path: "spec", is: there.Object["spec"], wasUnknown: true}}
 	}
-	changed = inOrder(changed)
+	changed = inOrder(append(changed, labels...))
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: there.GetName(), Fields: namesOf(changed), Values: valuesOf(changed), By: whoWrote(there, changed), Written: metav1.Now()}
 	if isPending && one.By == nameless {
 		one.By = writtenOrNot
