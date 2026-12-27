@@ -508,7 +508,7 @@ func writersOf(one *unstructured.Unstructured) (writers []writer) {
 		if json.Unmarshal(entry.FieldsV1.Raw, &content) != nil {
 			continue
 		}
-		w := writer{at: entry.Time.Time, by: redact.Sprintf("who calls itself %q, at %s", entry.Manager, entry.Time.UTC().Format(time.RFC3339))}
+		w := writer{at: entry.Time.Time, by: writerOf(one, entry, nil).String()}
 		if spec, ok := content["f:spec"].(map[string]any); ok {
 			w.fields = writtenFields("spec", spec, one.Object["spec"])
 		}

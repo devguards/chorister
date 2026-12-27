@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 const (
@@ -156,6 +157,29 @@ func TestWhoWroteOwnersAtATimeThatCantBe(t *testing.T) {
 	}
 	if by, at := whoWroteOwners(object, owner, ptr.To(metav1.NewTime(now.Add(-time.Hour)))); at != nil || !strings.Contains(by, `"innocent", at `) || !strings.Contains(by, "before chorister itself wrote this") {
 		t.Errorf("%q at %v, although chorister wrote it after that", by, at)
+	}
+}
+
+// Both have their own way to say who it was: what StackGres made, and the volume that went for an owner.
+func TestAForgedTimeIsInDoubtAlsoForADatabaseAndALostVolume(t *testing.T) {
+	made, before := time.Now().Truncate(time.Second).Add(-48*time.Hour), metav1.NewTime(time.Now().Truncate(time.Second).Add(-96*time.Hour))
+	note := func(fields string) []metav1.ManagedFieldsEntry {
+		return []metav1.ManagedFieldsEntry{{Manager: "innocent", Operation: metav1.ManagedFieldsOperationUpdate, Time: &before, FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}}
+	}
+	cluster := &unstructured.Unstructured{Object: map[string]any{"kind": "SGCluster", "spec": map[string]any{"instances": int64(1)}}}
+	cluster.SetCreationTimestamp(metav1.NewTime(made))
+	cluster.SetManagedFields(note(`{"f:spec":{"f:instances":{}}}`))
+	if by := whoWrote(cluster, []changedField{{path: "spec.instances"}}); !strings.Contains(by, "innocent") || !strings.Contains(by, notRelied) {
+		t.Errorf("no doubt about %q", by)
+	}
+
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "files", UID: "u-2", CreationTimestamp: metav1.NewTime(made),
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "trap", UID: "u-1"}},
+		ManagedFields:   note(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"u-1\"}":{}}}}`)}}
+	event := audit.Event{Actor: auditActorUnknown, Details: map[string]string{"uid": "u-2"}}
+	noteWent(t.Context(), &event, kindClaim+"/shop/files", &loss{there: claim})
+	if by := event.Details["client"]; !strings.Contains(by, "innocent") || !strings.Contains(by, notRelied) {
+		t.Errorf("no doubt about %q: %v", by, event.Details)
 	}
 }
 

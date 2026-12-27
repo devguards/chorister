@@ -516,7 +516,7 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 	shown, _ := json.Marshal(shownOwners(foreign)) // plain values can't fail
 	details["owners"] = string(shown)
 	if by := ownerWriter(last.meta, foreign); by != nil {
-		details["client"] = redact.Sprintf("%s at %s", by.Manager, by.Time.UTC().Format(time.RFC3339))
+		details["client"] = clientOf(*by, doubtful(last.meta, by.Time, nil))
 	}
 }
 
