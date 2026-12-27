@@ -241,7 +241,7 @@ var _ = Describe("A database with StackGres", func() {
 		cluster := get(sgClusterGVK, "pay-main")
 		change(cluster, "x", "spec", "replicateFrom", "users")
 		const filled = "SGCluster pay-main (what StackGres filled in): "
-		Expect(altered()).To(Equal([]string{filled + "spec, right again: false"}))
+		Expect(altered()).To(Equal([]string{filled + "spec.replicateFrom.users, right again: false"}))
 		Expect(meta.FindStatusCondition(db.Status.Conditions, conditionAsWritten).Message).To(ContainSubstring("chorister can't put it right"))
 		cluster = get(sgClusterGVK, "pay-main")
 		unstructured.RemoveNestedField(cluster.Object, "spec", "replicateFrom")
@@ -250,7 +250,7 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(altered()).To(BeEmpty())
 
 		change(get(sgPoolingConfigGVK, "pay-main-default"), "transaction", "spec", "mode")
-		Expect(altered()).To(Equal([]string{"SGPoolingConfig pay-main-default: spec, right again: false"}))
+		Expect(altered()).To(Equal([]string{"SGPoolingConfig pay-main-default: spec.mode, right again: false"}))
 		Expect(altered()).To(HaveLen(1), "it still is")
 		change(get(sgPoolingConfigGVK, "pay-main-default"), "session", "spec", "mode")
 		altered()
@@ -265,20 +265,95 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(altered()).To(BeEmpty())
 	})
 
-	It("names the last who changed the content of an object, and what", func() {
+	Describe("when somebody changes what StackGres made", func() {
+		entry := func(manager string, after time.Duration, fields string) metav1.ManagedFieldsEntry {
+			return metav1.ManagedFieldsEntry{Manager: manager, Time: ptr.To(metav1.NewTime(time.Unix(0, 0).Add(after))), FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
+		}
+		config := func(spec map[string]any, written ...metav1.ManagedFieldsEntry) *unstructured.Unstructured {
+			one := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+			one.SetGroupVersionKind(sgPoolingConfigGVK)
+			one.SetName("pay-main-default")
+			one.SetManagedFields(written)
+			return one
+		}
+		compare := func(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured) {
+			(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), map[string]any{"spec": one.Object["spec"]})
+		}
+		made := func() map[string]any {
+			return map[string]any{"mode": "session", "size": "1", "ini": map[string]any{"max_client_conn": "100", "auth_type": "md5"}, "users": []any{"a"}}
+		}
+
+		It("names every field and who wrote it, also if StackGres wrote after that", func() {
+			db := &choristerv1alpha1.ChoDatabase{}
+			compare(db, config(made(), entry("SGCluster", 0, `{"f:spec":{"f:mode":{},"f:size":{},"f:ini":{"f:max_client_conn":{},"f:auth_type":{}},"f:users":{}}}`)))
+			Expect(db.Status.Altered).To(BeEmpty())
+			now := made()
+			now["mode"], now["users"], now["extra"] = "transaction", []any{"a", "eve"}, "x"
+			delete(now["ini"].(map[string]any), "auth_type")
+			later := config(now,
+				entry("kubectl-edit", time.Hour, `{"f:spec":{"f:mode":{}}}`),
+				entry("curl", 2*time.Hour, `{"f:spec":{"f:extra":{},"f:users":{".":{},"v:\"eve\"":{}}}}`),
+				entry("SGCluster", 3*time.Hour, `{"f:spec":{"f:size":{},"f:ini":{"f:max_client_conn":{}}}}`))
+			compare(db, later)
+			Expect(db.Status.Altered).To(HaveLen(1))
+			one := db.Status.Altered[0]
+			Expect(one.Fields).To(ConsistOf("spec.mode", "spec.users", "spec.extra", "spec.ini.auth_type"))
+			Expect(one.Values).To(ConsistOf(
+				choristerv1alpha1.AlteredValue{Field: "spec.mode", Is: `"transaction"`},
+				choristerv1alpha1.AlteredValue{Field: "spec.users", Is: `["a","eve"]`},
+				choristerv1alpha1.AlteredValue{Field: "spec.extra", Was: notThere, Is: `"x"`},
+				choristerv1alpha1.AlteredValue{Field: "spec.ini.auth_type", Is: notThere}))
+			Expect(one.By).To(Equal(`who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z (spec.mode); ` +
+				`who calls itself "curl", at 1970-01-01T02:00:00Z (spec.extra, spec.users); somebody who left no name (spec.ini.auth_type)`))
+
+			By("the same is no news, and one more field is")
+			compare(db, later)
+			Expect(db.Status.Altered).To(Equal([]choristerv1alpha1.AlteredObject{one}))
+			now["size"] = "9"
+			compare(db, later)
+			Expect(db.Status.Altered[0].Fields).To(ContainElement("spec.size"))
+			Expect(db.Status.Altered[0].By).To(ContainSubstring(`who calls itself "SGCluster", at 1970-01-01T03:00:00Z (spec.size)`))
+		})
+
+		It("names the fields of all who wrote, if it doesn't know what the object said", func() {
+			db := &choristerv1alpha1.ChoDatabase{}
+			large := made()
+			for i := range 2000 {
+				large[fmt.Sprint("field-", i)] = "x"
+			}
+			compare(db, config(large))
+			Expect(db.Status.StackGresFields).To(BeEmpty(), "that has no room in the status")
+			compare(db, config(made(), entry("kubectl-edit", time.Hour, `{"f:spec":{"f:mode":{}}}`), entry("SGCluster", 2*time.Hour, `{"f:spec":{"f:size":{}}}`)))
+			Expect(db.Status.Altered[0].Fields).To(Equal([]string{"spec.mode", "spec.size"}))
+			db.Status.Altered = nil
+			compare(db, config(made()))
+			Expect(db.Status.Altered[0]).To(And(HaveField("Fields", []string{"spec"}), HaveField("By", nameless)))
+		})
+	})
+
+	It("names who wrote the fields of an object, without chorister itself", func() {
 		entry := func(manager string, after time.Duration, fields string) metav1.ManagedFieldsEntry {
 			return metav1.ManagedFieldsEntry{Manager: manager, Time: ptr.To(metav1.NewTime(time.Unix(0, 0).Add(after))), FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
 		}
 		one := &unstructured.Unstructured{Object: map[string]any{}}
-		fields, by := lastEdit(one)
-		Expect(append(namesOf(fields), by)).To(Equal([]string{"spec", nameless}))
+		Expect(writersOf(one)).To(BeEmpty())
 		one.SetManagedFields([]metav1.ManagedFieldsEntry{
-			entry("SGCluster", 0, `{"f:spec":{"f:x":{}}}`),
 			entry("kubectl-edit", time.Hour, `{"f:spec":{"f:replicateFrom":{".":{},"f:users":{}},"f:list":{"k:{\"id\":0}":{".":{},"f:script":{}}}}}`),
+			entry("SGCluster", 0, `{"f:spec":{"f:x":{}}}`),
 			entry(filepath.Base(os.Args[0]), 2*time.Hour, `{"f:spec":{"f:y":{}}}`),
-			entry("operator", 3*time.Hour, `{"f:metadata":{}}`)})
-		fields, by = lastEdit(one)
-		Expect(append(namesOf(fields), by)).To(Equal([]string{`spec.list[k:{"id":0}]`, "spec.replicateFrom.users", `who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z`}))
+			entry("operator", 3*time.Hour, `{"f:metadata":{"f:annotations":{}}}`),
+			entry("kubectl-label", 4*time.Hour, `{"f:metadata":{"f:labels":{"f:app":{}}}}`)})
+		writers := writersOf(one)
+		said := make([]string, 0, len(writers))
+		for _, w := range writers {
+			said = append(said, w.by+": "+strings.Join(namesOf(inOrder(w.fields)), " "))
+		}
+		Expect(said).To(Equal([]string{`who calls itself "SGCluster", at 1970-01-01T00:00:00Z: spec.x`,
+			`who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z: spec.list[k:{"id":0}] spec.replicateFrom.users`,
+			`who calls itself "kubectl-label", at 1970-01-01T04:00:00Z: metadata.labels[app]`}))
+		Expect(whoWrote(one, []changedField{{path: "spec.list[main].script"}})).To(Equal(`who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z`))
+		Expect(whoWrote(one, []changedField{{path: "metadata.labels[app]"}})).To(Equal(`who calls itself "kubectl-label", at 1970-01-01T04:00:00Z`))
+		Expect(whoWrote(one, []changedField{{path: "spec.xy"}})).To(Equal(nameless))
 	})
 
 	It("is copied, restarted and changed only by chorister and StackGres, and anything else is named", func() {

@@ -1137,6 +1137,24 @@ func (in *ChoDatabaseStatus) DeepCopyInto(out *ChoDatabaseStatus) {
 			(*out)[key] = val
 		}
 	}
+	if in.StackGresFields != nil {
+		in, out := &in.StackGresFields, &out.StackGresFields
+		*out = make(map[string]map[string]string, len(*in))
+		for key, val := range *in {
+			var outVal map[string]string
+			if val == nil {
+				(*out)[key] = nil
+			} else {
+				inVal := (*in)[key]
+				in, out := &inVal, &outVal
+				*out = make(map[string]string, len(*in))
+				for key, val := range *in {
+					(*out)[key] = val
+				}
+			}
+			(*out)[key] = outVal
+		}
+	}
 	if in.ArchivedAt != nil {
 		in, out := &in.ArchivedAt, &out.ArchivedAt
 		*out = (*in).DeepCopy()

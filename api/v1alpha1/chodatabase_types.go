@@ -239,6 +239,11 @@ type ChoDatabaseStatus struct {
 	// +optional
 	StackGres map[string]string `json:"stackGres,omitempty"`
 
+	// stackGresFields has, for each of these that StackGres made, a hash of what each field said then. So
+	// chorister can name what somebody changes or takes away. It is missing if the fields need too much room.
+	// +optional
+	StackGresFields map[string]map[string]string `json:"stackGresFields,omitempty"`
+
 	// instances is the number of instances StackGres was asked for.
 	// +optional
 	Instances int32 `json:"instances,omitempty"`

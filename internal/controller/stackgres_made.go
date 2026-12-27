@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -163,12 +164,14 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 			if len(changed) == 0 && !equality.Semantic.DeepEqual(after.Object["spec"], before.Object["spec"]) {
 				changed = []changedField{{path: "spec", was: after.Object["spec"], is: before.Object["spec"]}}
 			}
-			if !maps.Equal(before.GetLabels(), after.GetLabels()) {
-				changed = append(changed, changedField{path: "metadata.labels"})
+			for _, name := range slices.Sorted(maps.Keys(after.GetLabels())) {
+				if was, is := after.GetLabels()[name], before.GetLabels()[name]; was != is {
+					changed = append(changed, changedField{path: labelsPath + itemName(name), was: was, is: is})
+				}
 			}
 			changed = inOrder(changed)
 			one.Fields, one.Values = namesOf(changed), valuesOf(changed)
-			if _, one.By = lastEdit(before); wrote == "" && one.By == nameless {
+			if one.By = whoWrote(before, changed); wrote == "" && one.By == nameless {
 				one.Fields, one.Values = nil, nil
 			}
 		}
@@ -286,16 +289,25 @@ func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, o
 	hash, version := shortHash(content), one.GetAnnotations()["stackgres.io/operatorVersion"]
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
 	if !known || was == hash {
-		setStackGres(db, key, hash+" "+version)
+		setMade(db, key, hash+" "+version, content)
 		settleAltered(db, one.GetKind(), name)
 		return
 	}
 	altered := choristerv1alpha1.AlteredObject{Kind: one.GetKind(), Name: name, Kept: true, Written: metav1.Now()}
-	changed, by := lastEdit(one)
-	altered.Fields, altered.Values, altered.By = namesOf(changed), valuesOf(changed), by
+	changed := changedSince(db.Status.StackGresFields[key], content)
+	if len(changed) == 0 { // chorister doesn't know what the fields said.
+		for _, w := range writersOf(one) {
+			changed = append(changed, w.fields...)
+		}
+		if len(changed) == 0 {
+			changed = []changedField{{path: "spec", is: one.Object["spec"], wasUnknown: true}}
+		}
+	}
+	changed = inOrder(changed)
+	altered.Fields, altered.Values, altered.By = namesOf(changed), valuesOf(changed), whoWrote(one, changed)
 	if version != wasVersion {
 		altered.By += ". It may have been StackGres, which has version " + version + " since and had " + wasVersion
-		setStackGres(db, key, hash+" "+version)
+		setMade(db, key, hash+" "+version, content)
 	}
 	noteAltered(db, altered)
 }
@@ -329,11 +341,12 @@ func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choris
 		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: object}, one); err != nil {
 			return err
 		}
-		says := key + ", made at " + one.GetCreationTimestamp().UTC().Format(time.RFC3339)
-		if fields, by := lastEdit(one); by != nameless {
-			says += ", " + redact.Join(namesOf(fields), " ") + " last written by somebody " + redact.Item(by)
+		says := []string{key, "made at " + one.GetCreationTimestamp().UTC().Format(time.RFC3339)}
+		writers := writersOf(one)
+		for _, w := range writers[max(len(writers)-maxWriters, 0):] {
+			says = append(says, redact.Join(namesOf(inOrder(w.fields)), " ")+" last written by somebody "+redact.Item(w.by))
 		}
-		first, id = append(first, says), append(id, key, value)
+		first, id = append(first, redact.Join(says, ", ")), append(id, key, value)
 	}
 	if len(first) == 0 || app == nil {
 		return nil
@@ -353,29 +366,150 @@ func setStackGres(db *choristerv1alpha1.ChoDatabase, key, value string) {
 	db.Status.StackGres[key] = value
 }
 
-const nameless = "somebody who left no name"
+// maxFieldHashes is how many bytes the hashes of the fields of one object take in the status, see maxNames.
+const maxFieldHashes = 16 << 10
 
-// lastEdit names the fields that somebody else than chorister wrote last into the spec of an object,
-// with what they say, and who that says it was. A field that was taken away has no writer.
-func lastEdit(one *unstructured.Unstructured) (fields []changedField, by string) {
-	var last metav1.ManagedFieldsEntry
+// setMade notes what StackGres made: from now on that counts.
+func setMade(db *choristerv1alpha1.ChoDatabase, key, value string, content map[string]any) {
+	setStackGres(db, key, value)
+	hashes, size := map[string]string{}, 0
+	for field, value := range endsOf("", content) {
+		hashes[field] = fieldHash(value)
+		size += len(field) + len(hashes[field])
+	}
+	if size > maxFieldHashes {
+		delete(db.Status.StackGresFields, key)
+		return
+	}
+	if db.Status.StackGresFields == nil {
+		db.Status.StackGresFields = map[string]map[string]string{}
+	}
+	db.Status.StackGresFields[key] = hashes
+}
+
+func fieldHash(value any) string { return shortHash(value)[:8] }
+
+// endsOf returns the fields of an object that have no fields of their own, by their path.
+func endsOf(path string, object map[string]any) map[string]any {
+	ends := map[string]any{}
+	for name, value := range object {
+		child := strings.TrimPrefix(path+"."+name, ".")
+		if inner, _ := value.(map[string]any); len(inner) > 0 {
+			maps.Copy(ends, endsOf(child, inner))
+			continue
+		}
+		ends[child] = value
+	}
+	return ends
+}
+
+// changedSince returns the fields of content that differ from what they said when their hashes were noted, or
+// are gone since.
+func changedSince(hashes map[string]string, content map[string]any) (changed []changedField) {
+	if hashes == nil {
+		return nil
+	}
+	ends := endsOf("", content)
+	for field, value := range ends {
+		if was, known := hashes[field]; was != fieldHash(value) {
+			changed = append(changed, changedField{path: field, is: value, wasUnknown: known})
+		}
+	}
+	for field := range hashes {
+		if _, there := ends[field]; !there {
+			changed = append(changed, changedField{path: field, wasUnknown: true})
+		}
+	}
+	return changed
+}
+
+const (
+	nameless   = "somebody who left no name"
+	labelsPath = "metadata.labels"
+	// maxWriters is how many of those who wrote an object are named. Anybody can make up more.
+	maxWriters = 10
+	// maxWritten is how many bytes the names of the fields of each take.
+	maxWritten = 1000
+)
+
+// writer is somebody else than chorister who wrote fields that an object still has.
+type writer struct {
+	by     string
+	at     time.Time
+	fields []changedField
+}
+
+// writersOf names who wrote the spec and the labels of an object, the last one at the end, and which fields. It is
+// only a claim: everybody chooses the name themselves. A field that was taken away has no writer.
+func writersOf(one *unstructured.Unstructured) (writers []writer) {
 	for _, entry := range one.GetManagedFields() {
-		if entry.Subresource != "" || entry.Time == nil || entry.FieldsV1 == nil || entry.Manager == filepath.Base(os.Args[0]) ||
-			last.Time != nil && !last.Time.Before(entry.Time) {
+		if entry.Subresource != "" || entry.Time == nil || entry.FieldsV1 == nil || entry.Manager == filepath.Base(os.Args[0]) {
 			continue
 		}
 		var content map[string]any
 		if json.Unmarshal(entry.FieldsV1.Raw, &content) != nil {
 			continue
 		}
+		w := writer{at: entry.Time.Time, by: redact.Sprintf("who calls itself %q, at %s", entry.Manager, entry.Time.UTC().Format(time.RFC3339))}
 		if spec, ok := content["f:spec"].(map[string]any); ok {
-			last, fields = entry, writtenFields("spec", spec, one.Object["spec"])
+			w.fields = writtenFields("spec", spec, one.Object["spec"])
+		}
+		labels, _, _ := unstructured.NestedMap(content, "f:metadata", "f:labels")
+		for name := range labels {
+			if label, ok := strings.CutPrefix(name, "f:"); ok {
+				w.fields = append(w.fields, changedField{path: labelsPath + itemName(label), is: one.GetLabels()[label], wasUnknown: true})
+			}
+		}
+		if len(w.fields) > 0 {
+			writers = append(writers, w)
 		}
 	}
-	if last.Time == nil {
-		return []changedField{{path: "spec", is: one.Object["spec"], wasUnknown: true}}, nameless
+	slices.SortStableFunc(writers, func(a, b writer) int { return a.at.Compare(b.at) })
+	return writers
+}
+
+// whoWrote names who wrote these fields of an object. If that isn't one alone, it says who wrote which. Whoever writes
+// something else later isn't meant, and takes nobody's place.
+func whoWrote(one *unstructured.Unstructured, changed []changedField) string {
+	type part struct {
+		by     string
+		fields []changedField
 	}
-	return inOrder(fields), redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	var parts []part
+	left := slices.Clone(changed)
+	for _, w := range writersOf(one) {
+		wrote := func(field changedField) bool {
+			return slices.ContainsFunc(w.fields, func(f changedField) bool { return isPartOf(field.path, f.path) || isPartOf(f.path, field.path) })
+		}
+		if fields := slices.DeleteFunc(slices.Clone(changed), func(f changedField) bool { return !wrote(f) }); len(fields) > 0 {
+			parts = append(parts, part{w.by, fields})
+			left = slices.DeleteFunc(left, wrote)
+		}
+	}
+	var texts []string
+	if more := len(parts) - maxWriters; more > 0 {
+		texts, parts = append(texts, fmt.Sprintf("%d who wrote before these", more)), parts[more:]
+	}
+	if len(left) > 0 || len(parts) == 0 {
+		parts = append(parts, part{nameless, left})
+	}
+	if len(parts) == 1 {
+		return parts[0].by
+	}
+	for _, p := range parts {
+		texts = append(texts, redact.Sprintf("%s (%s)", p.by, cutTo(redact.Join(shorten(namesOf(p.fields), "in fields"), ", "), maxWritten)))
+	}
+	return redact.Join(texts, "; ")
+}
+
+var listEntry = regexp.MustCompile(`\[[kvi]:.*`)
+
+// isPartOf tells whether a field is another one or in it. For an entry of a list, managedFields and
+// compareValues have other names, so the whole list counts.
+func isPartOf(field, of string) bool {
+	field, of = listEntry.ReplaceAllString(field, ""), listEntry.ReplaceAllString(of, "")
+	rest, ok := strings.CutPrefix(field, of)
+	return ok && (rest == "" || rest[0] == '.' || rest[0] == '[')
 }
 
 // writtenFields lists the ends of a set of fields as Kubernetes keeps it, with what they say in object.

@@ -735,6 +735,15 @@ spec:
                   stackGres has, for each object of StackGres that the database runs from, a hash of what
                   chorister wrote, or of what StackGres made at first and its version then.
                 type: object
+              stackGresFields:
+                additionalProperties:
+                  additionalProperties:
+                    type: string
+                  type: object
+                description: |-
+                  stackGresFields has, for each of these that StackGres made, a hash of what each field said then. So
+                  chorister can name what somebody changes or takes away. It is missing if the fields need too much room.
+                type: object
             type: object
         type: object
     served: true

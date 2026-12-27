@@ -292,11 +292,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Update status
-	consumers, altered, stackGres := db.Status.Consumers, db.Status.Altered, db.Status.StackGres // Not all of that is saved yet.
+	consumers, altered, stackGres, fields := db.Status.Consumers, db.Status.Altered, db.Status.StackGres, db.Status.StackGresFields // Not all of that is saved yet.
 	if err := r.readPastCache(ctx, req.NamespacedName, db); err != nil {
 		return ctrl.Result{}, err
 	}
-	db.Status.Consumers, db.Status.Altered, db.Status.StackGres = consumers, altered, stackGres
+	db.Status.Consumers, db.Status.Altered, db.Status.StackGres, db.Status.StackGresFields = consumers, altered, stackGres, fields
 	db.Status.Instances = instances
 	db.Status.CredentialsSecretRef = secretName
 	if db.Status.Lifecycle == "" {
