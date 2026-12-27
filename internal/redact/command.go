@@ -63,14 +63,19 @@ var (
 	// longP are options that begin with -p and are no password behind it.
 	longP = regexp.MustCompile(`^-(?:pass|passwd|password|passphrase|private|port|path|profile|print0?|prune|perm|pid|plugin|prefix|project|param|proto|protocol|policy|prod|pod|provider|peer|proxy|publish|process|period|parallel|page|platform|package|priority)(?:s|file)?(?:[-_.=].*)?$`)
 
-	scriptOption = regexp.MustCompile(`^(?:-c|--?(?:command|eval|execute|exec))$`)
+	scriptOption = regexp.MustCompile(`^(?:-c|--?(?:command|eval|execute|exec|split-string))$`)
 	shellOptions = regexp.MustCompile(`^(?:--?[\w-]*|\+[A-Za-z]+)$`)
 	shellOption  = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
 
 	// readsSecret is a word of a program that reads a password from what is piped to it.
-	readsSecret = regexp.MustCompile(`(?i)^-.*(?:pass|secret|token|key).*(?:stdin|fd)|^--with-token$|^(?:\S*/)?(?:ch)?g?passwd$|^stdin$`)
-	sudoReads   = regexp.MustCompile(`^(?:-[A-Za-z]*S[A-Za-z]*|--stdin)$`)
-	secretFile  = regexp.MustCompile(`(?i)(?:pass|secret|token|cred|netrc|key)[^/]*$`)
+	readsSecret  = regexp.MustCompile(`(?i)^-.*(?:pass|secret|token|key).*(?:stdin|fd)|^--with-token$|^(?:\S*/)?(?:ch)?g?passwd$|^stdin$`)
+	shortOptions = regexp.MustCompile(`^-[A-Za-z]+$`)
+	readsScript  = regexp.MustCompile(`^-[A-Za-z]*s[A-Za-z]*$`) // of a shell
+	caseWord     = regexp.MustCompile(`^case[ \t\n]`)
+	esacWord     = regexp.MustCompile(`^esac(?:$|[ \t\n;&|)])`)
+	afterKeyword = regexp.MustCompile(`(?:^|[\s;&|(){])(?:then|do|else|elif|if|while|until|in|!)$`)
+	sudoReads    = regexp.MustCompile(`^(?:-[A-Za-z]*S[A-Za-z]*|--stdin)$`)
+	secretFile   = regexp.MustCompile(`(?i)(?:pass|secret|token|cred|netrc|key)[^/]*$`)
 )
 
 // flags are the letters after which a program gets a secret. Without any it is p, unless the program is here.
@@ -86,13 +91,18 @@ var flags = programs(map[string]string{
 	"b":   "curl",
 	"": "bash sh ash dash zsh ksh mkdir rmdir cp mv install tar ssh sshd scp sftp psql pg_dump pg_dumpall pg_restore pg_isready pg_basebackup createdb dropdb vacuumdb postgres " +
 		"redis-server valkey-server nats-server docker podman nerdctl crictl ctr ps top lsof netstat ss nc ncat netcat nmap iptables ip6tables nsenter unshare strace gdb perf taskset " +
-		"renice ionice chrt prlimit time command type trap set export declare test make patch sudo su doas python python3 perl ruby node java nginx kubectl oc helm wget openssl",
+		"renice ionice chrt prlimit time command type trap set export declare test make patch sudo su doas python python3 perl ruby node java nginx kubectl oc helm wget openssl " +
+		"env nohup stdbuf watch xargs parallel npx bunx npm pnpm yarn nix-shell awk gawk mawk nawk",
 })
 
 // languages are programs that get a text to run after these letters. A shell gets it after any that has a c in it.
 var languages = programs(map[string]string{
-	"c": "bash sh ash dash zsh ksh python python3 psql", "e": "ruby lua mysql mariadb", "eE": "perl", "ep": "node", "r": "php", "": "mongosh mongo eval trap ssh watch",
+	"c": "bash sh ash dash zsh ksh python python3 psql", "e": "ruby lua mysql mariadb", "eE": "perl", "ep": "node nodejs bun", "r": "php", "S": "env",
+	"": "mongosh mongo eval trap ssh watch parallel awk gawk mawk nawk",
 })
+
+// readsData are those of languages for which what is piped to them is no text to run.
+var readsData = programs(map[string]string{"": "env parallel awk gawk mawk nawk"})
 
 func programs(by map[string]string) map[string]string {
 	all := map[string]string{}
@@ -197,6 +207,18 @@ func hide(string) string { return Hidden }
 
 func (r *reader) inside(text string) string { return script(text, r.depth+1, false) }
 
+// afterPassword knows SET PASSWORD FOR name = 'x'.
+func (r *reader) afterPassword(is string) string {
+	if !strings.EqualFold(is, "for") {
+		return Hidden
+	}
+	r.next = func(user string) string {
+		r.next = hide
+		return word(user)
+	}
+	return is
+}
+
 // plainWord returns a word that is no option. before is the one before it.
 func (r *reader) plainWord(before, is string) string {
 	program := path.Base(is)
@@ -207,7 +229,9 @@ func (r *reader) plainWord(before, is string) string {
 		r.runs, r.isLanguage, r.shell = its, true, isShell(program)
 	}
 	switch lower := strings.ToLower(is); {
-	case lower == "password", r.identified && (lower == "by" || lower == "as"): // SQL
+	case lower == "password":
+		r.next = r.afterPassword
+	case r.identified && (lower == "by" || lower == "as"): // SQL
 		r.next = hide
 	case lower == "identified":
 		r.identified = true
@@ -234,6 +258,9 @@ func (r *reader) option(is string) string {
 			r.next = hide // It could also be -pgToken x.
 		}
 		return is[:2] + Hidden
+	}
+	if r.isLanguage && len(is) > 2 && isLetter(is, r.runs) && strings.ContainsAny(is, " \t\n;") { // env -S'A=1 run'
+		return is[:2] + r.inside(is[2:])
 	}
 	if name, value, found := strings.Cut(is, "="); found {
 		switch {
@@ -271,7 +298,7 @@ func (r *reader) after(is string) func(string) string {
 	switch {
 	case len(is) == 2 && isLetter(is, r.letters), r.openssl && is == "-k":
 		return hide
-	case r.shell && shellOption.MatchString(is), scriptOption.MatchString(is), r.isLanguage && len(is) == 2 && isLetter(is, r.runs):
+	case r.shell && shellOption.MatchString(is), scriptOption.MatchString(is), r.isLanguage && endsWithLetter(is, r.runs):
 		r.isScript = true
 	case r.isScript && is == "-o":
 		return word // of a shell: -o pipefail
@@ -297,6 +324,11 @@ func (r *reader) after(is string) func(string) string {
 
 func isLetter(is, letters string) bool {
 	return len(is) > 1 && is[0] == '-' && strings.IndexByte(letters, is[1]) >= 0
+}
+
+// endsWithLetter says whether the last of some flags in one word is one of letters: python3 -uc, perl -we.
+func endsWithLetter(is, letters string) bool {
+	return shortOptions.MatchString(is) && strings.IndexByte(letters, is[len(is)-1]) >= 0
 }
 
 func isPath(is string) bool { return strings.HasPrefix(is, "/") || strings.HasPrefix(is, "./") }
@@ -405,7 +437,7 @@ const nextLine = "\\\n"
 
 // one command of a script.
 type simpleCommand struct {
-	words, files, fed, bodies []*piece // fed is what comes after <<<
+	words, files, fed, bodies []*piece         // fed is what comes after <<<
 	from                      []*simpleCommand // what is piped to it
 	group                     []*simpleCommand // what is in the parentheses before it
 }
@@ -497,8 +529,14 @@ func script(text string, depth int, makesSecret bool) string {
 			}
 		}
 	}
+	ran := map[string]bool{}
 	for _, one := range all {
-		one.hide(depth, makesSecret)
+		if file := one.runsFile(); file != "" {
+			ran[file] = true
+		}
+	}
+	for _, one := range all {
+		one.hide(depth, makesSecret, ran)
 	}
 	var clean strings.Builder
 	stuck := false
@@ -521,7 +559,8 @@ func script(text string, depth int, makesSecret bool) string {
 	return clean.String()
 }
 
-func (c *simpleCommand) hide(depth int, makesSecret bool) {
+// hide leaves the secrets out of a command. ran are the files that the script runs.
+func (c *simpleCommand) hide(depth int, makesSecret bool, ran map[string]bool) {
 	is := make([]string, len(c.words))
 	for i := range is {
 		is[i] = c.words[i].value
@@ -532,9 +571,13 @@ func (c *simpleCommand) hide(depth int, makesSecret bool) {
 	intoFile := false
 	for _, file := range c.files {
 		file.clean = word(file.value)
-		intoFile = intoFile || secretFile.MatchString(file.value)
+		intoFile = intoFile || secretFile.MatchString(file.value) && !ran[file.value]
+		if ran[file.value] {
+			c.readAsScript(depth)
+		}
 	}
-	reads := slices.ContainsFunc(is, readsSecret.MatchString) || readsForSudo(is)
+	readsCode := len(is) > 0 && isShell(path.Base(is[0])) && slices.ContainsFunc(is, readsScript.MatchString)
+	reads := !readsCode && slices.ContainsFunc(is, readsSecret.MatchString) || readsForSudo(is)
 	for _, text := range c.fed {
 		if text.clean = word(text.value); reads {
 			text.clean = Hidden
@@ -557,14 +600,53 @@ func (c *simpleCommand) hide(depth int, makesSecret bool) {
 	if intoFile {
 		c.hideEcho()
 	}
-	if reads {
+	switch {
+	case reads:
 		hidePiped(c.from, 0)
+	case runs:
+		for _, from := range c.from {
+			if !from.runs() {
+				from.readAsScript(depth)
+			}
+		}
 	}
+}
+
+// readAsScript is for a command such as echo or cat if a shell runs what it writes. Then only the secrets in it go.
+func (c *simpleCommand) readAsScript(depth int) {
+	for _, one := range c.echoed() {
+		one.clean = script(one.value, depth+1, false)
+	}
+	for _, text := range c.fed {
+		text.clean = script(text.value, depth+1, false)
+	}
+	for _, body := range c.bodies {
+		body.clean = script(body.raw, depth+1, false)
+	}
+}
+
+// runsFile returns the file that a command runs or makes a program of, or nothing.
+func (c *simpleCommand) runsFile() string {
+	program := c.first()
+	if !isShell(path.Base(program)) && program != "." && program != "source" && program != "chmod" {
+		return program
+	}
+	for _, one := range c.words[1:] {
+		if !shellOptions.MatchString(one.value) && (program != "chmod" || isPath(one.value)) {
+			return one.value
+		}
+	}
+	return ""
 }
 
 // runs says whether what a command reads is for a shell or the like.
 func (c *simpleCommand) runs() bool {
-	return slices.ContainsFunc(c.words, func(one *piece) bool { _, ok := languages[path.Base(one.value)]; return ok })
+	return slices.ContainsFunc(c.words, func(one *piece) bool {
+		program := path.Base(one.value)
+		_, ok := languages[program]
+		_, data := readsData[program]
+		return ok && !data
+	})
 }
 
 // readsForSudo says whether sudo reads a password from what is piped to it: sudo -S.
@@ -603,15 +685,23 @@ func (c *simpleCommand) hideWritten() {
 
 // hideEcho hides what a command such as echo writes.
 func (c *simpleCommand) hideEcho() {
+	for _, one := range c.echoed() {
+		one.clean = Hidden
+	}
+}
+
+// echoed returns the words that a command such as echo writes.
+func (c *simpleCommand) echoed() (words []*piece) {
 	echo := slices.IndexFunc(c.words, func(one *piece) bool { return path.Base(one.value) == "echo" || path.Base(one.value) == "printf" })
 	if echo < 0 {
-		return
+		return nil
 	}
 	for _, one := range c.words[echo+1:] {
 		if !looksLikeOne.MatchString(one.value) {
-			one.clean = Hidden
+			words = append(words, one)
 		}
 	}
+	return words
 }
 
 // write returns the piece for the clean script. A word that nobody had to change stays as it was written.
@@ -791,6 +881,42 @@ const withEscapes = 1
 
 // closing returns where the text from there on has the end of what began before it, or -1.
 func closing(text string, from int, end byte) int {
+	if strings.Contains(text[from:], "case") {
+		if at := closingOf(text, from, end, true); at >= 0 {
+			return at
+		}
+	}
+	return closingOf(text, from, end, false)
+}
+
+// inCase stands for a case in $(...). A ) there is of a pattern, up to esac.
+const inCase = 'c'
+
+// maxCases is how much can be open in each other before a case is no longer looked for.
+const maxCases = 60
+
+// maxBefore is how much startsCommand looks at, so that a long text takes no longer for each word in it.
+const maxBefore = 40
+
+// startsCommand says whether a word after this begins a command.
+func startsCommand(before string) bool {
+	before = strings.TrimRight(before[max(0, len(before)-maxBefore):], " \t")
+	return before == "" || strings.IndexByte(";&|(){\n`", before[len(before)-1]) >= 0 || afterKeyword.MatchString(before)
+}
+
+// startsWith says whether a command begins at a place, and with this word.
+func startsWith(text string, from, at int, word *regexp.Regexp) bool {
+	return word.MatchString(text[at:]) && startsCommand(text[from:at])
+}
+
+func startsComment(text string, at int) bool {
+	return text[at] == '#' && strings.IndexByte(" \t\n;(|&", text[max(at-1, 0)]) >= 0
+}
+
+func inScript(in byte) bool { return in == ')' || in == inCase }
+
+// closingOf is closing. With cases it knows that a pattern of case ends with a ) of its own.
+func closingOf(text string, from int, end byte, cases bool) int {
 	open := []byte{end}
 	for at := from; at < len(text); at++ {
 		c, in := text[at], open[len(open)-1]
@@ -801,7 +927,7 @@ func closing(text string, from int, end byte) int {
 			}
 		case c == '\\':
 			at++
-		case c == in, in == withEscapes && c == '\'':
+		case c == in && in != inCase, in == withEscapes && c == '\'':
 			open = open[:len(open)-1]
 		case in == withEscapes:
 		case in != '"' && strings.HasPrefix(text[at:], "$'"):
@@ -818,9 +944,15 @@ func closing(text string, from int, end byte) int {
 		case in == '"':
 		case c == '"', c == '\'':
 			open = append(open, c)
-		case c == '(' && in == ')':
+		case cases && in == ')' && startsWith(text, from, at, caseWord):
+			open = append(open, inCase)
+			at += len("case") - 1
+		case in == inCase && startsWith(text, from, at, esacWord):
+			open = open[:len(open)-1]
+			at += len("esac") - 1
+		case c == '(' && inScript(in):
 			open = append(open, ')')
-		case c == '#' && in == ')' && strings.IndexByte(" \t\n;(|&", text[max(at-1, 0)]) >= 0:
+		case inScript(in) && startsComment(text, at):
 			line := strings.IndexByte(text[at:], '\n')
 			if line < 0 {
 				return -1
@@ -829,6 +961,9 @@ func closing(text string, from int, end byte) int {
 		}
 		if len(open) == 0 {
 			return at
+		}
+		if cases && len(open) > maxCases { // Or each of many that have no end would be read up to the last one.
+			break
 		}
 	}
 	return -1

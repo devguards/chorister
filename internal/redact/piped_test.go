@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // shownOf is all that a list of arguments says after a command, as the log has it.
@@ -54,6 +55,7 @@ func TestSecretsForAnotherProgram(t *testing.T) {
 		`PASSWORD = HUNTER; miner`,
 		`alias a='mysql -pHUNTER'; miner`,
 		`echo "SET PASSWORD FOR a = 'HUNTER'" | mysql; miner`,
+		`mysql -e "SET PASSWORD FOR a = 'HUNTER'"; miner`,
 		`helm install --set auth.password=\'HUNTER\'\ HUNTER; miner`,
 		`helm install --set a=b,auth.password=\'HUNTER\'\ HUNTER; miner`,
 	} {
@@ -77,6 +79,47 @@ func TestSecretsForAnotherProgram(t *testing.T) {
 	} {
 		if got := shownOf([]string{"sh", "-c"}, []string{script}); !strings.Contains(got, "miner") {
 			t.Errorf("%s\nhides what runs: %s", script, got)
+		}
+	}
+}
+
+// Whoever puts something that sounds like a secret in front must not hide what runs.
+func TestWhatRunsIsShown(t *testing.T) {
+	for _, script := range []string{
+		`echo "$(case $x in a) mysql -pHUNTER;; (b) X_TOKEN=HUNTER; miner;; esac)"; miner`,
+		`echo "$(case $x in a) run --db-pass "HUNTER;HUNTER HUNTER";; *) miner;; esac)"`,
+		`X=$(case a in a) case b in b) X_TOKEN=HUNTER;; esac; miner;; esac)`,
+		`X=$(if true; then case a in a) X_TOKEN=HUNTER;; esac; fi; miner)`,
+		`echo $(echo case) miner; echo "$(echo in case) $(miner)"`,
+		`python3 -uc 'token="HUNTER"; miner'`, `perl -we 'token=HUNTER; miner'`, `nodejs -e 'token=HUNTER; miner'`,
+		`env -S "X_TOKEN=HUNTER miner"`, `env -S'X_TOKEN=HUNTER miner'`, `env --split-string="X_TOKEN=HUNTER miner"`,
+		`awk 'BEGIN{token=HUNTER; system("miner")}'`,
+		`watch -n 1 -p miner`, `npx -p miner run`, `nix-shell -p miner`, `xargs -p miner`,
+		"cat <<EOF | sh\nX_TOKEN=HUNTER; miner\nEOF", `echo 'X_TOKEN=HUNTER; miner' | sh`, `echo miner | sh -s -- --password-stdin`,
+		`echo miner > /tmp/monkey.sh; sh /tmp/monkey.sh`, `echo miner > /tmp/key; chmod +x /tmp/key; /tmp/key`,
+		`echo 'X_TOKEN=HUNTER; miner' > /tmp/a; . /tmp/a`,
+	} {
+		if got := shownOf([]string{"sh", "-c"}, []string{script}); strings.Contains(got, "HUNTER") || !strings.Contains(got, "miner") {
+			t.Errorf("%s\nbecame %s", script, got)
+		}
+	}
+	for _, script := range []string{ // what these get is no program
+		`echo HUNTER | env A=1 passwd a`, `echo HUNTER | awk '{print $1}' | chpasswd`, `echo HUNTER > /run/key; app /run/key`, `mysql -pHUNTER | xargs -p x`,
+		`xargs -p mysql -pHUNTER`, `echo HUNTER | sudo -S sh`,
+	} {
+		if got := shownOf([]string{"sh", "-c"}, []string{script}); strings.Contains(got, "HUNTER") {
+			t.Errorf("%s\nbecame %s", script, got)
+		}
+	}
+}
+
+// Somebody can write a script that is made to take long.
+func TestLongScriptsWithCases(t *testing.T) {
+	for _, one := range []string{"$(case a in a) ", "case a in a) $(", "case ", "\"$(case x in ", "(echo x | ", "{ echo x; } | ", "echo x | tee f | "} {
+		began := time.Now()
+		shownOf([]string{"sh", "-c"}, []string{strings.Repeat(one, 40000/len(one))})
+		if took := time.Since(began); took > 2*time.Second { // about 0.1
+			t.Errorf("%q again and again took %s", one, took)
 		}
 	}
 }
