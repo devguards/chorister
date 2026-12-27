@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -41,6 +42,9 @@ import (
 //   - While something comes and goes, the log says that it is there, and never that it is over
 //     when it may not be.
 //   - What waits is saved with the object, and goes to the log when the object is deleted.
+//   - What is remembered has a limit, because somebody can write something new each second. What was quiet
+//     for longest is forgotten first, and goes to the log before that if it waits. So the log can get more lines
+//     than it needs, but nothing is lost.
 
 const (
 	// maxRepeats is how many events that say the same are for the log as they come.
@@ -50,6 +54,9 @@ const (
 	repeatInterval = 10 * time.Minute
 	// maxSeen is how many contents are remembered for each thing.
 	maxSeen = 20
+	// maxRemembered is how many bytes all of it can have for one object. The API server takes about 1.5 MB, and an object that doesn't
+	// fit any more has no record of anything.
+	maxRemembered = 256 << 10
 
 	repeatedDetail = "repeated"
 )
@@ -143,7 +150,35 @@ func calm(obj client.Object, repeated *map[string]choristerv1alpha1.RepeatedChan
 		}
 		(*repeated)[thing] = r
 	}
-	return out
+	return append(forgotten(obj, *repeated), out...)
+}
+
+// forgotten takes the oldest out of repeated until the others have room, and returns the events of those that waited.
+func forgotten(obj client.Object, repeated map[string]choristerv1alpha1.RepeatedChange) (events []audit.Event) {
+	size, sizes := 0, map[string]int{}
+	for thing, r := range repeated {
+		sizes[thing] = 150 + len(thing) + len(r.Held) + len(r.Seal) // 150 for the names of the fields
+		for _, content := range r.Seen {
+			sizes[thing] += 3 + len(content)
+		}
+		size += sizes[thing]
+	}
+	if size <= maxRemembered {
+		return nil
+	}
+	for _, thing := range slices.SortedFunc(maps.Keys(repeated), func(a, b string) int {
+		return cmp.Or(repeated[a].Last.Compare(repeated[b].Last.Time), cmp.Compare(a, b))
+	}) {
+		if size <= maxRemembered {
+			break
+		}
+		if r := repeated[thing]; r.Held != "" {
+			events = append(events, release(obj, &r))
+		}
+		size -= sizes[thing]
+		delete(repeated, thing)
+	}
+	return events
 }
 
 // hold keeps the event in place of an earlier one, with how often it came since the last one
