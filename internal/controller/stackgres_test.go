@@ -327,11 +327,47 @@ var _ = Describe("A database with StackGres", func() {
 			return one
 		}
 		compare := func(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured) {
-			(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]})
+			(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]}, nil)
 		}
 		made := func() map[string]any {
 			return map[string]any{"mode": "session", "size": "1", "ini": map[string]any{"max_client_conn": "100", "auth_type": "md5"}, "users": []any{"a"}}
 		}
+
+		It("accuses nobody for what a new version of chorister declares itself, and still says what somebody else did", func() {
+			said := func(resources any, more ...string) *unstructured.Unstructured {
+				pods := map[string]any{"managementPolicy": "OrderedReady"}
+				if resources != nil {
+					pods["resources"] = resources
+				}
+				for _, field := range more {
+					pods[field] = "x"
+				}
+				one := config(map[string]any{"pods": pods, "instances": int64(1)})
+				one.SetGroupVersionKind(sgClusterGVK)
+				return one
+			}
+			declared := func(pods map[string]any) map[string]any {
+				return map[string]any{"spec": map[string]any{"instances": int64(1), "pods": pods}}
+			}
+			limits := map[string]any{"enableClusterLimitsRequirements": true}
+			before, now := declared(map[string]any{}), declared(map[string]any{"resources": limits})
+			for what, was := range map[string]any{
+				"nothing there": nil, "something empty there": map[string]any{}, "StackGres had filled it in": map[string]any{"enableClusterLimitsRequirements": false},
+			} {
+				db := &choristerv1alpha1.ChoDatabase{}
+				look := func(one *unstructured.Unstructured, declared map[string]any) {
+					(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), "1.19.8", filledIn(one, declared), declared)
+				}
+				look(said(was), before)
+				look(said(limits), now)
+				look(said(limits), now)
+				Expect(db.Status.Altered).To(BeEmpty(), what)
+
+				look(said(limits, "eve"), now)
+				Expect(db.Status.Altered).To(HaveLen(1), what)
+				Expect(db.Status.Altered[0].Fields).To(Equal([]string{"spec.pods.eve"}), what)
+			}
+		})
 
 		It("names every field and who wrote it, also if StackGres wrote after that", func() {
 			db := &choristerv1alpha1.ChoDatabase{}

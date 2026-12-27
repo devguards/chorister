@@ -192,7 +192,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	settleAltered(db, kind, own.GetName())
 	setStackGres(db, key, hash)
 	if (kind == sgClusterGVK.Kind || kind == sgPostgresConfigGVK.Kind) && there != nil {
-		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", there.GetAnnotations()[versionAnnotation], filledIn(there, declared))
+		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
 	}
 	return nil
 }
@@ -262,12 +262,15 @@ func filledIn(cluster *unstructured.Unstructured, declared map[string]any) map[s
 	return rest
 }
 
-// removeFields removes from object the fields that own has.
+// removeFields removes from object the fields that own has, and what holds nothing else: otherwise the first field that a new version
+// of chorister declares there would leave something empty that wasn't there before, as if somebody had written that.
 func removeFields(object, own map[string]any) {
 	for key, value := range own {
 		inner, isMap := value.(map[string]any)
 		if there, ok := object[key].(map[string]any); ok && isMap {
-			removeFields(there, inner)
+			if removeFields(there, inner); len(there) == 0 {
+				delete(object, key)
+			}
 			continue
 		}
 		delete(object, key)
@@ -290,7 +293,7 @@ func (r *ChoDatabaseReconciler) compareDefaults(ctx context.Context, db *chorist
 		} else if err != nil {
 			return err
 		}
-		r.compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]})
+		r.compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]}, nil)
 	}
 	return r.compareRoles(ctx, db)
 }
@@ -327,7 +330,7 @@ func (r *ChoDatabaseReconciler) compareRoles(ctx context.Context, db *choristerv
 			return err
 		}
 		named[name] = true
-		r.compareMade(db, role, name, cluster.GetAnnotations()[versionAnnotation], map[string]any{rulesField: role.Object[rulesField]})
+		r.compareMade(db, role, name, cluster.GetAnnotations()[versionAnnotation], map[string]any{rulesField: role.Object[rulesField]}, nil)
 	}
 	for _, one := range slices.Clone(db.Status.Altered) {
 		if one.Kind == roleKind.Kind && !named[one.Name] { // Nobody has it any more.
@@ -339,7 +342,7 @@ func (r *ChoDatabaseReconciler) compareRoles(ctx context.Context, db *choristerv
 
 // compareMade notes that something isn't as StackGres made it. A new version of StackGres may change
 // that: this goes on record too, and from then on the new content counts. version is the one of StackGres that wrote it.
-func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name, version string, content map[string]any) {
+func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name, version string, content, declared map[string]any) {
 	key := one.GetKind() + "/" + name
 	hash := shortHash(content)
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
@@ -350,6 +353,13 @@ func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, o
 	}
 	altered := choristerv1alpha1.AlteredObject{Kind: one.GetKind(), Name: name, Kept: true, Written: metav1.Now()}
 	changed := changedSince(db.Status.StackGresFields[key], content)
+	others := slices.DeleteFunc(slices.Clone(changed), func(field changedField) bool { return field.is == nil && declares(declared, field.path) })
+	if len(changed) > 0 && len(others) == 0 { // It is chorister that says these now, since an update of its own.
+		setMade(db, key, hash+" "+version, content)
+		settleAltered(db, one.GetKind(), name)
+		return
+	}
+	changed = others
 	if len(changed) == 0 { // chorister doesn't know what the fields said.
 		for _, w := range writersOf(one) {
 			changed = append(changed, w.fields...)
@@ -457,6 +467,16 @@ func endsOf(path string, object map[string]any) map[string]any {
 		ends[child] = value
 	}
 	return ends
+}
+
+// declares says whether declared has the field with this path (see endsOf), or a field in it.
+func declares(declared map[string]any, path string) bool {
+	for field := range endsOf("", declared) {
+		if field == path || strings.HasPrefix(field, path+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // changedSince returns the fields of content that differ from what they said when their hashes were noted, or
