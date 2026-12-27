@@ -104,11 +104,11 @@ func Load(ctx context.Context, c client.Client, namespace string) error {
 func madeParts(at string) Parts { return Parts{{"since when there is this key", at}} }
 
 // PutBack makes the Secret again with the key that this process has. With a new key, all that was approved would count as forged.
-// If there is a Secret meanwhile, it stays.
-func PutBack(ctx context.Context, c client.Client, namespace string) error {
+// If there is a Secret meanwhile, it stays, and PutBack returns none.
+func PutBack(ctx context.Context, c client.Client, namespace string) (*corev1.Secret, error) {
 	k := key.Load()
 	if k == nil || len(*k) == 0 {
-		return fmt.Errorf("there is no key for the Secret %s/%s in memory", namespace, SecretName)
+		return nil, fmt.Errorf("there is no key for the Secret %s/%s in memory", namespace, SecretName)
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretName},
 		Data: map[string][]byte{secretKey: slices.Clone(*k)}, Immutable: ptr.To(true)}
@@ -116,10 +116,12 @@ func PutBack(ctx context.Context, c client.Client, namespace string) error {
 		at := since.UTC().Format(time.RFC3339)
 		secret.Annotations = map[string]string{madeAnnotation: at + " " + Seal(madeParts(at))}
 	}
-	if err := c.Create(ctx, secret); err != nil && !errors.IsAlreadyExists(err) {
-		return fmt.Errorf("put the key that approvals are sealed with back: %w", err)
+	if err := c.Create(ctx, secret); errors.IsAlreadyExists(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("put the key that approvals are sealed with back: %w", err)
 	}
-	return nil
+	return secret, nil
 }
 
 // IsKey tells whether secret has the key that this process seals with.
@@ -175,7 +177,7 @@ func (w *Watch) check(ctx context.Context) error {
 			w.gone = true
 			return nil
 		}
-		if err := PutBack(ctx, w.Client, w.Namespace); err != nil {
+		if _, err := PutBack(ctx, w.Client, w.Namespace); err != nil {
 			logf.FromContext(ctx).Error(err, "Failed to put the Secret with the key that approvals are sealed with back")
 			return nil
 		}

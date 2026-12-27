@@ -65,6 +65,13 @@ func trap(c client.Client, o client.Object) {
 	Expect(c.Patch(ctx, o, client.MergeFrom(before), client.FieldOwner("innocent"))).To(Succeed())
 }
 
+// withoutCreate is an API server that takes nothing new.
+type withoutCreate struct{ client.Client }
+
+func (withoutCreate) Create(context.Context, client.Object, ...client.CreateOption) error {
+	return errors.New("no room")
+}
+
 var _ = Describe("An owner that doesn't belong there", func() {
 	It("is taken off all that a database would be lost with, and who wrote it is named", func() {
 		namespace, db := databaseAtWork()
@@ -613,7 +620,8 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		vouch.Use([]byte("made up for this test, 32 bytes long"))
 		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
 		Expect(k8sClient.Create(ctx, head.DeepCopy())).To(Succeed())
-		Expect(vouch.PutBack(ctx, k8sClient, Namespace())).To(Succeed())
+		_, err := vouch.PutBack(ctx, k8sClient, Namespace())
+		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(key), key)).To(Succeed())
 		seal := vouch.Seal(vouch.Parts{{"x"}})
 		sealRecord(cluster)
@@ -667,7 +675,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(vouch.IsKey(back)).To(BeTrue())
 		Expect(vouch.Load(ctx, k8sClient, Namespace())).To(Succeed()) // as at a start
 		Expect(vouch.Good(seal, vouch.Parts{{"x"}})).To(BeTrue(), "what was approved would count as forged")
-		Expect(meta.IsStatusConditionFalse(cluster.Status.Conditions, "SealKeyKept")).To(BeTrue())
+		Expect(meta.IsStatusConditionTrue(cluster.Status.Conditions, "SealKeyKept")).To(BeTrue())
 
 		time.Sleep(1100 * time.Millisecond)
 		Expect(pending()).To(HaveLen(2), "one event for each")
@@ -684,14 +692,23 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(events[2].Details["changed"]).To(ContainSubstring("It had no owner that Kubernetes would have deleted it for"))
 		Expect(events[2].Details).NotTo(HaveKey("client"))
 
+		By("while it can't be put back")
+		Expect(k8sClient.Delete(ctx, back)).To(Succeed())
+		Expect((&ChoClusterReconciler{Client: withoutCreate{k8sClient}}).freeOwnParts(ctx, cluster)).To(MatchError(ContainSubstring("no room")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		Expect(cluster.Status.Audited.Pending).To(HaveLen(4), "the event comes first")
+		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "Deleted")))
+		Expect(pending()).To(HaveLen(4))
+		Expect(meta.IsStatusConditionTrue(cluster.Status.Conditions, "SealKeyKept")).To(BeTrue())
+
 		By("another key in its place")
-		Expect(pending()).To(HaveLen(3))
+		Expect(pending()).To(HaveLen(4))
 		Expect(k8sClient.Delete(ctx, back)).To(Succeed())
 		other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: vouch.SecretName}, Data: map[string][]byte{"key": []byte("another one, made up for this test")}}
 		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		events = pending()
-		Expect(events).To(HaveLen(4))
-		Expect(events[3].Details["changed"]).To(ContainSubstring("Another key is there"))
+		Expect(events).To(HaveLen(5))
+		Expect(events[4].Details["changed"]).To(ContainSubstring("Another key is there"))
 		Expect(meta.FindStatusCondition(cluster.Status.Conditions, "SealKeyKept")).To(HaveField("Reason", "AnotherKey"))
 		vouch.Use(other.Data["key"]) // It starts again.
 		sealRecord(cluster)

@@ -403,7 +403,11 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 	if !gone {
 		return err
 	}
-	return goerrors.Join(err, vouch.PutBack(ctx, r.Client, Namespace()))
+	back, failed := vouch.PutBack(ctx, r.Client, Namespace())
+	if err = goerrors.Join(err, failed); err != nil || back == nil {
+		return err
+	}
+	return r.keepSealKey(ctx, cluster, back, false) // So that it is known from now on. The cache can take a moment.
 }
 
 func knownFact(cluster *choristerv1alpha1.ChoCluster, prefix string) string {
