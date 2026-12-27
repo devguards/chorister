@@ -58,7 +58,11 @@ const (
 func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) vouch.Parts {
 	audited, _ := json.Marshal(cluster.Status.Audited) // plain values can't fail
 	since, _ := json.Marshal(cluster.Status.AuditLogSince)
-	return vouch.Parts{{"record of the cluster", string(cluster.UID), string(audited), string(since)}, {monitoringRecord(&cluster.Status)}}
+	return vouch.Parts{
+		{"record of the cluster", string(cluster.UID), string(audited), string(since)},
+		{monitoringRecord(&cluster.Status)},
+		{}, // status.audited.objects and status.written[].next
+	}
 }
 
 // monitoringRecord is what the ChoCluster says about the monitoring stack, or nothing.
