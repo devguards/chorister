@@ -115,6 +115,7 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The end of the audit log and the key of the seals, deleted while chorister runs.** The binding of `chorister-own-namespace` away, an owner that isn't there on each: is `MadeByChoristerChanged` there with
       who wrote it, is the key the same as before (`SealKeyKept`), and does `chorister audit verify` find nothing? Then the same with two pods of chorister and without a ChoCluster.
       Then scale chorister to 0, delete the Secret and scale it up: is `SealKeyKept` False with `AnotherKey` and the time of the new Secret, and does no sentence say that the key is the same?
+      And while chorister runs, empty the ConfigMap, then change a number in it: is there one `AuditLogEndPutBack` for each within about a minute, with no gap in `chorister audit verify`?
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and
       a RoleBinding: does `AlteredObjectFound` or `MadeByChoristerChanged` name who wrote it, once? Then restore a database and let an old backup go: nobody may be accused.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the

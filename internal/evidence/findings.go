@@ -1358,7 +1358,7 @@ func (s *summary) findForeign(f *findings) {
 	}
 	s.findChanges(f, events, "NetworkRulesChanged", "The network rules of chorister were changed")
 	s.findChanges(f, events, "MadeByChoristerChanged", "What chorister made was changed")
-	s.findChanges(f, events, audit.ActionLogEndPutBack, "Somebody took the end of the audit log away")
+	s.findChanges(f, events, audit.ActionLogEndPutBack, "Somebody took the end of the audit log away or changed it")
 	s.findChanges(f, events, "ForeignOwnerFound", "Kubernetes would have deleted what people declared")
 	s.findRefused(f, events)
 }

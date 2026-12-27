@@ -265,6 +265,7 @@ func TestChangedListOfApplications(t *testing.T) {
 	if read, err := audit.ReadHead(t.Context(), g.Client); err != nil || read.Applications != nil || read.Seal != "" {
 		t.Errorf("the list is nobody else's business, and evidence has what this returns: %+v, %v", read, err)
 	}
+	g.restart()                                      // One that runs has the list in memory, and goes by that.
 	g.log(audit.Event{ID: "other", Action: "Other"}) // must not put a seal on it
 	g.check()
 	g.takeAway(app)

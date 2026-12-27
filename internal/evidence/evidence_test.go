@@ -536,7 +536,7 @@ func TestFindingsFromEvents(t *testing.T) {
 				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"the end of the audit log taken away": {events: []audit.Event{{Action: audit.ActionLogEndPutBack, Actor: "system:chorister-controller", Resource: "ConfigMap/chorister-audit-head", Namespace: "cho-system",
 			Result: "success", Details: map[string]string{"changed": "ConfigMap cho-system/chorister-audit-head was replaced by one that ends at event 1, such as an old copy. chorister had the end in memory"}}}, ended: []string{
-			"At 2026-01-01 01:00:00: **Somebody took the end of the audit log away**: ConfigMap cho-system/chorister-audit-head. chorister put this right at once (see event 1)"}},
+			"At 2026-01-01 01:00:00: **Somebody took the end of the audit log away or changed it**: ConfigMap cho-system/chorister-audit-head. chorister put this right at once (see event 1)"}},
 		"another key for the seals": {events: []audit.Event{event("MadeByChoristerChanged", "changed",
 			"Secret cho-system/chorister-seal-key was deleted. It had no owner. Another key is there. chorister starts again with that one")}, ended: []string{
 			"At 2026-01-01 01:00:00: **What chorister made was changed**: Secret cho-system/chorister-seal-key in domain web. chorister put this right, but not all of it at once (see event 1)"}},

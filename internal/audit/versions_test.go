@@ -30,5 +30,5 @@ func TestSealsFromBefore(t *testing.T) {
 		func(c *v1.ChoCluster) string { c.Status.Seal = vouch.Seal(ClusterRecordParts(c)); return c.Status.Seal }, IsClusterRecord)
 	vouchtest.Keeps(t, "end-of-log", Head{},
 		func(h *Head) string { h.Seal = vouch.Seal(h.sealParts()); return h.Seal },
-		func(h *Head) bool { return vouch.Good(h.Seal, h.sealParts()) })
+		(*Head).isSealed)
 }

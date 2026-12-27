@@ -114,6 +114,8 @@ type Head struct {
 	// shows that chorister wrote this.
 	Applications []Application `json:"applications,omitempty"`
 	Seal         string        `json:"seal,omitempty"`
+	// Saved counts how often this was saved, so that of two with the same last event it is known which one is newer.
+	Saved uint64 `json:"saved,omitempty"`
 	// forged says that the seal didn't fit when this was read. It stays so until it is on record.
 	forged bool
 	// lost says what somebody did to the end in the cluster, if this is the one from memory instead.
@@ -551,7 +553,7 @@ func parseHead(cm *corev1.ConfigMap) (*Head, error) {
 	if err := json.Unmarshal([]byte(cm.Data[headKey]), head); err != nil {
 		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: %w", headNamespace, HeadName, err)
 	}
-	head.forged = !vouch.Good(head.Seal, head.sealParts())
+	head.forged = !head.isSealed()
 	if head.Chain != "" && head.Seq == 0 && !head.Without.IsZero() && !head.forged {
 		return head, nil // No event yet, because they are discarded.
 	}
@@ -569,18 +571,14 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 	err := l.client.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: HeadName}, cm)
 	if err == nil {
 		head, err := parseHead(cm)
+		if last := l.lastHead(); last != nil {
+			if why := head.whyNot(last, err); why != "" {
+				last.lost = map[string]string{"changed": headObject + " " + why}
+				return cm, last, nil
+			}
+		}
 		if err != nil {
 			return cm, head, err
-		}
-		if last := l.lastHead(); last != nil && last.Chain == head.Chain && (head.Seq < last.Seq || head.Seq == last.Seq && head.Hash != last.Hash) {
-			last.lost = map[string]string{"changed": fmt.Sprintf("%s was replaced by one that ends at event %d, such as an old copy", headObject, head.Seq)}
-			return cm, last, nil
-		}
-		// If chorister had begun again after the end was lost, one from before has a higher number, and a good seal too.
-		if last := l.lastHead(); last != nil && last.Chain == head.Chain && head.Began.Before(last.Began) {
-			last.lost = map[string]string{"changed": fmt.Sprintf("%s was replaced by an old copy, which ends at event %d of the log before the one that began at %s",
-				headObject, head.Seq, last.Began.UTC().Format(time.RFC3339))}
-			return cm, last, nil
 		}
 		if !head.forged {
 			l.last = cm.Data[headKey]
@@ -603,6 +601,25 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 	}
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: headNamespace, Name: HeadName}},
 		&Head{Chain: string(system.UID)}, nil
+}
+
+// whyNot says why the end in the cluster doesn't count beside last, the good one from memory, or nothing if it does. damaged is the error
+// from reading it. Another chorister that led meanwhile has put its own seal there, and counted on from this one.
+func (h *Head) whyNot(last *Head, damaged error) string {
+	switch {
+	case damaged != nil:
+		return "was emptied or damaged"
+	case h.forged: // What it says may be anything, so nothing of it is repeated here.
+		return "was changed, and not by chorister, as its seal doesn't fit"
+	case h.Chain != last.Chain:
+		return "was replaced by the one of another cluster"
+	// If chorister had begun again after the end was lost, one from before can have a higher number, and a good seal too.
+	case h.Began.Before(last.Began):
+		return fmt.Sprintf("was replaced by an old copy, which ends at event %d of the log before the one that began at %s", h.Seq, last.Began.UTC().Format(time.RFC3339))
+	case h.Seq < last.Seq || h.Seq == last.Seq && (h.Hash != last.Hash || h.Saved < last.Saved):
+		return fmt.Sprintf("was replaced by one that ends at event %d, such as an old copy", h.Seq)
+	}
+	return ""
 }
 
 // lastHead returns the end of the chain from memory, or nil. Only the leader writes the log, and a controller that isn't the leader
@@ -638,6 +655,7 @@ func (l *ChainLogger) save(ctx context.Context, cm *corev1.ConfigMap, head *Head
 }
 
 func (l *ChainLogger) write(ctx context.Context, cm *corev1.ConfigMap, head *Head) error {
+	head.Saved++
 	if !head.forged {
 		head.Seal = vouch.Seal(head.sealParts())
 	}

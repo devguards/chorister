@@ -367,6 +367,7 @@ func TestLogFromBeforeBigEvents(t *testing.T) {
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 2 {
 		t.Errorf("the old log doesn't pass: %+v", r)
 	}
+	logger = audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)) // the update
 	mustLog(t, logger, padded(200<<10), audit.Event{Action: "after"})
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 4 {
 		t.Errorf("the log that goes on doesn't pass: %+v", r)

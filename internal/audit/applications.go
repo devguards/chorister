@@ -19,11 +19,14 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -76,7 +79,7 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, head, err := l.load(ctx)
+	_, head, err := l.loadKnown(ctx)
 	if err != nil {
 		return err
 	}
@@ -105,7 +108,7 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 		}
 	}
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		cm, head, err := l.load(ctx)
+		cm, head, err := l.loadKnown(ctx)
 		if err != nil {
 			return err
 		}
@@ -125,6 +128,22 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 		}
 		return l.save(ctx, cm, head)
 	})
+}
+
+// loadKnown is load for whoever saves the end of the log without adding an event. If somebody changed it, that gets into the log first:
+// after the next save nothing shows it any more.
+func (l *ChainLogger) loadKnown(ctx context.Context) (*corev1.ConfigMap, *Head, error) {
+	cm, head, err := l.load(ctx)
+	if err != nil || head.lost == nil {
+		return cm, head, err
+	}
+	if err := l.run(ctx, nil); err != nil {
+		return nil, nil, err
+	}
+	if cm, head, err = l.load(ctx); err == nil && head.lost != nil {
+		err = apierrors.NewConflict(corev1.Resource("configmaps"), HeadName, errors.New("somebody keeps changing the end of the audit log"))
+	}
+	return cm, head, err
 }
 
 // endsWith says whether the event is the end of the application.
@@ -153,5 +172,26 @@ func (h *Head) sealParts() vouch.Parts {
 	}
 	applications, _ := json.Marshal(list) // plain values can't fail
 	return vouch.Parts{{"applications on record", h.Chain, strconv.FormatUint(h.Seq, 10), h.Hash, string(applications),
-		strconv.FormatBool(h.Delivered), h.Without.UTC().Format(time.RFC3339Nano), h.Loki}}
+		strconv.FormatBool(h.Delivered), h.Without.UTC().Format(time.RFC3339Nano), h.Loki}, {h.rest()}}
+}
+
+// rest is what the first version of the seal doesn't have, such as the events that wait for Loki.
+func (h *Head) rest() string {
+	rest := *h
+	rest.Applications, rest.Seal = nil, ""
+	text, _ := json.Marshal(&rest)
+	rest = Head{}
+	_ = json.Unmarshal(text, &rest) // As it is when it is read again, also with text that isn't UTF-8.
+	text, _ = json.Marshal(&rest)
+	return string(text)
+}
+
+// isSealed says whether chorister wrote this. The first version of the seal says nothing about the rest, which was there all the same. The
+// next save seals that too.
+func (h *Head) isSealed() bool {
+	parts := h.sealParts()
+	if vouch.Version(h.Seal) == 1 {
+		parts = parts[:1]
+	}
+	return vouch.Good(h.Seal, parts)
 }

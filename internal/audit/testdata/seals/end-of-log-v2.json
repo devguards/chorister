@@ -1,0 +1,51 @@
+{
+ "bare": {
+  "chain": "",
+  "seq": 0,
+  "hash": "",
+  "time": "0001-01-01T00:00:00Z",
+  "began": "0001-01-01T00:00:00Z",
+  "seal": "v2:576594b665e0328078af6d606e1d1ab0acae68f56e4ac790acb3afa9ae958a6e"
+ },
+ "filled": {
+  "chain": "Chain",
+  "seq": 1,
+  "hash": "Hash",
+  "time": "2026-03-02T12:00:00Z",
+  "checked": "2026-03-02T12:00:00Z",
+  "began": "2026-03-02T12:00:00Z",
+  "recentIDs": [
+   "RecentIDs"
+  ],
+  "pending": [
+   "Pending"
+  ],
+  "unfinished": {
+   "event": "Unfinished.Event",
+   "time": "2026-03-02T12:00:00Z",
+   "first": 1,
+   "lines": 1
+  },
+  "delivered": true,
+  "stdoutOnly": 1,
+  "loki": "Loki",
+  "disk": {
+   "started": 1,
+   "failures": 1,
+   "unsaid": true,
+   "since": "2026-03-02T12:00:00Z",
+   "until": 1
+  },
+  "without": "2026-03-02T12:00:00Z",
+  "applications": [
+   {
+    "name": "Applications.Name",
+    "namespace": "Applications.Namespace",
+    "uid": "Applications.UID",
+    "seen": "2026-03-02T12:00:00Z"
+   }
+  ],
+  "seal": "v2:265851094d8c61dcc332e178b512b91dabbed58025b401addb347f45ccf359fc",
+  "saved": 1
+ }
+}

@@ -295,6 +295,7 @@ func TestVerifyChain_LostHead(t *testing.T) {
 	if _, err := audit.ReadHead(context.Background(), cluster); err == nil {
 		t.Error("an empty end of the chain must be an error")
 	}
+	logger = audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)) // One that was running goes on with the end it knows.
 	if err := logger.Log(context.Background(), audit.Event{Action: "d"}); err == nil {
 		t.Error("the chain must not start again from an empty end")
 	}
@@ -875,8 +876,9 @@ func TestAnEventThatIsWrittenTwiceCountsOnce(t *testing.T) {
 	cluster, loki := newCluster("prod"), lokitest.New(t)
 	l := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
 	for i, e := range [][2]string{{"x", "Found"}, {"y", "Found"}, {"x", "Found"}, {"x", "Gone"}, {"x", "Found"}} {
-		if i > 0 { // as if 256 others had come in between
+		if i > 0 { // as if 256 others had come in between. It starts again, as one that runs goes by what it knows.
 			editHead(t, cluster, func(h *audit.Head) { h.RecentIDs = nil })
+			l = audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
 		}
 		mustLog(t, l, audit.Event{ID: e[0], Action: e[1], Resource: "ChoApplication/shop"})
 	}
