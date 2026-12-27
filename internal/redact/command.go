@@ -68,7 +68,8 @@ var (
 	shellOption  = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
 
 	// readsSecret is a word of a program that reads a password from what is piped to it.
-	readsSecret = regexp.MustCompile(`(?i)^-.*(?:pass|secret|token|key).*(?:stdin|fd)|^(?:\S*/)?(?:ch)?g?passwd$|^stdin$`)
+	readsSecret = regexp.MustCompile(`(?i)^-.*(?:pass|secret|token|key).*(?:stdin|fd)|^--with-token$|^(?:\S*/)?(?:ch)?g?passwd$|^stdin$`)
+	sudoReads   = regexp.MustCompile(`^(?:-[A-Za-z]*S[A-Za-z]*|--stdin)$`)
 	secretFile  = regexp.MustCompile(`(?i)(?:pass|secret|token|cred|netrc|key)[^/]*$`)
 )
 
@@ -150,6 +151,10 @@ func listWords(all []string, depth int) []string {
 	for i, is := range all {
 		how := r.next
 		r.next = nil
+		if how != nil && between.MatchString(is) { // PASSWORD = x
+			clean[i], r.next = is, how
+			continue
+		}
 		if how != nil && !looksLikeOne.MatchString(is) {
 			clean[i] = how(is)
 			if isSwitch.MatchString(is) {
@@ -327,23 +332,33 @@ func word(is string) string {
 		return jsonText(is, word, secretArgument.MatchString)
 	}
 	is = address.ReplaceAllStringFunc(loginWithSpace.ReplaceAllString(is, "${1}"+Hidden+"@"), cleanAddress)
+	// Before the others, because the secret goes on after quotation marks in it, and those after this end there.
+	if from := valueOfSecret(is); from >= 0 {
+		is = is[:from] + Hidden
+	}
 	is = hideLogins(is)
 	is = sqlFunction.ReplaceAllString(is, "${1}"+Hidden)
 	is = knownToken.ReplaceAllString(sqlSecret.ReplaceAllString(is, "${1}'"+Hidden+"'"), Hidden)
+	if from := valueOfSecret(is); from >= 0 {
+		is = is[:from] + Hidden
+	}
+	return plain(is)
+}
+
+// valueOfSecret returns where the value of the first secret begins that has a name in front and isn't hidden, or -1.
+func valueOfSecret(is string) int {
 	for from := 0; ; {
 		at := nameOf.FindStringSubmatchIndex(is[from:])
 		if at == nil {
-			break
+			return -1
 		}
 		name, rest := is[from+at[2]:from+at[3]], is[from+at[1]:]
+		from += at[1]
 		if secretArgument.MatchString(name) && rest != "" && !strings.HasPrefix(rest, "//") && !isHidden.MatchString(rest) &&
 			!isSwitch.MatchString(rest) && (!namesAFile.MatchString(name) || !isPath(rest)) {
-			is = is[:from+at[1]] + Hidden
-			break
+			return from
 		}
-		from += at[1]
 	}
-	return plain(is)
 }
 
 // hideLogins hides name:secret in name:secret@host.
@@ -391,7 +406,39 @@ const nextLine = "\\\n"
 // one command of a script.
 type simpleCommand struct {
 	words, files, fed, bodies []*piece // fed is what comes after <<<
-	from                      *simpleCommand
+	from                      []*simpleCommand // what is piped to it
+	group                     []*simpleCommand // what is in the parentheses before it
+}
+
+// groupsBy are the words that begin what others end.
+var groupsBy = map[string]string{"}": "{", "done": "do", "fi": "if", "esac": "case"}
+
+func (c *simpleCommand) first() string {
+	if len(c.words) == 0 {
+		return ""
+	}
+	return c.words[0].value
+}
+
+// pipedBy returns the commands that write into a pipe after the last of these.
+func pipedBy(all []*simpleCommand) []*simpleCommand {
+	last := all[len(all)-1]
+	begins, ok := groupsBy[last.first()]
+	if !ok {
+		return append(slices.Clone(last.group), last)
+	}
+	open := 0
+	for i := len(all) - 1; i >= 0; i-- {
+		switch all[i].first() {
+		case last.first():
+			open++
+		case begins:
+			if open--; open == 0 {
+				return all[i:]
+			}
+		}
+	}
+	return []*simpleCommand{last}
 }
 
 // script returns a text for a shell without secrets. All else in it stays as it is. makesSecret is true if what it
@@ -405,6 +452,7 @@ func script(text string, depth int, makesSecret bool) string {
 	all := []*simpleCommand{now}
 	var waiting []*simpleCommand // for the lines of a heredoc
 	redirect := ""
+	var open []int // which command is the first in each of the parentheses
 	for i := range pieces {
 		one := &pieces[i]
 		one.clean = one.raw
@@ -434,8 +482,15 @@ func script(text string, depth int, makesSecret bool) string {
 				redirect = sign
 			default:
 				next := &simpleCommand{}
-				if sign == "|" || sign == "|&" {
-					next.from = now
+				switch {
+				case sign == "|", sign == "|&":
+					next.from = pipedBy(all)
+				case sign == "(":
+					next.from = now.from // for a subshell
+					open = append(open, len(all))
+				case sign == ")" && len(open) > 0:
+					next.group = all[open[len(open)-1]:]
+					open = open[:len(open)-1]
 				}
 				now, redirect = next, ""
 				all = append(all, now)
@@ -474,23 +529,18 @@ func (c *simpleCommand) hide(depth int, makesSecret bool) {
 	for i, clean := range listWords(is, depth) {
 		c.words[i].clean = clean
 	}
+	intoFile := false
 	for _, file := range c.files {
 		file.clean = word(file.value)
-		makesSecret = makesSecret || secretFile.MatchString(file.value)
+		intoFile = intoFile || secretFile.MatchString(file.value)
 	}
-	if makesSecret {
-		c.hideEcho()
-	}
-	reads := slices.ContainsFunc(is, readsSecret.MatchString)
-	if reads && c.from != nil {
-		c.from.hideEcho()
-	}
+	reads := slices.ContainsFunc(is, readsSecret.MatchString) || readsForSudo(is)
 	for _, text := range c.fed {
 		if text.clean = word(text.value); reads {
 			text.clean = Hidden
 		}
 	}
-	runs := slices.ContainsFunc(is, func(is string) bool { _, ok := languages[path.Base(is)]; return ok })
+	runs := c.runs()
 	for _, body := range c.bodies {
 		switch {
 		case runs:
@@ -500,6 +550,54 @@ func (c *simpleCommand) hide(depth int, makesSecret bool) {
 		default:
 			body.clean = Settings(body.raw)
 		}
+	}
+	if makesSecret {
+		c.hideWritten()
+	}
+	if intoFile {
+		c.hideEcho()
+	}
+	if reads {
+		hidePiped(c.from, 0)
+	}
+}
+
+// runs says whether what a command reads is for a shell or the like.
+func (c *simpleCommand) runs() bool {
+	return slices.ContainsFunc(c.words, func(one *piece) bool { _, ok := languages[path.Base(one.value)]; return ok })
+}
+
+// readsForSudo says whether sudo reads a password from what is piped to it: sudo -S.
+func readsForSudo(words []string) bool {
+	at := slices.IndexFunc(words, func(is string) bool { return path.Base(is) == "sudo" })
+	return at >= 0 && slices.ContainsFunc(words[at+1:], func(is string) bool { return sudoReads.MatchString(is) })
+}
+
+// hidePiped hides what these commands write into a pipe for a program that reads a secret from it, also what
+// comes to them through another pipe: echo x | tee file | chpasswd. What a shell reads there is no secret.
+func hidePiped(from []*simpleCommand, depth int) {
+	for _, c := range from {
+		if slices.ContainsFunc(from, func(other *simpleCommand) bool { return slices.Contains(other.from, c) }) {
+			continue // What it writes goes there, as in (echo x | sh) | passwd.
+		}
+		c.hideWritten()
+		if !c.runs() && depth < maxDepth {
+			hidePiped(c.from, depth+1)
+		}
+	}
+}
+
+// hideWritten hides what a command such as echo or cat writes.
+func (c *simpleCommand) hideWritten() {
+	c.hideEcho()
+	if c.runs() {
+		return
+	}
+	for _, text := range c.fed {
+		text.clean = Hidden
+	}
+	for _, body := range c.bodies {
+		body.clean = Hidden + "\n"
 	}
 }
 
