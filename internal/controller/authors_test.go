@@ -239,6 +239,29 @@ func TestWhoIsKnownAlreadyIsNamedOnce(t *testing.T) {
 	}
 }
 
+func TestWhoeverWritesAStatusDidNotMakeIt(t *testing.T) {
+	const maker = "kubectl-create"
+	made := metav1.NewTime(time.Unix(1000, 0))
+	note := func(manager, fields string, after time.Duration) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Time: ptr.To(metav1.NewTime(made.Add(after))), FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
+	}
+	for _, after := range []time.Duration{0, time.Minute} {
+		backup := &unstructured.Unstructured{Object: map[string]any{}}
+		backup.SetCreationTimestamp(made)
+		backup.SetManagedFields([]metav1.ManagedFieldsEntry{ // as the API server sorts them for an SGBackup, whose status has no subresource
+			note("fabric8-kubernetes-client", `{"f:status":{"f:process":{}}}`, after), note(maker, `{"f:spec":{"f:sgCluster":{}}}`, 0)})
+		if got := lastWrite(backup).Manager; got != maker {
+			t.Errorf("%s later: %s wrote it last", after, got)
+		}
+		if got := lastWriteOf(backup, noteOfFields.hasState).Manager; got != maker {
+			t.Errorf("%s later: %s wrote its state last", after, got)
+		}
+		if by := authorsOf(backup, []changedField{{path: uidPath}}).named; len(by) != 1 || by[0].entry.Manager != maker {
+			t.Errorf("%s later: made by %v", after, by)
+		}
+	}
+}
+
 var _ = Describe("Who changed something", func() {
 	ctx := context.Background()
 	homes := 0

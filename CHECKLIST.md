@@ -53,7 +53,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **`Ready` says "Runs" for a component whose Deployment is being deleted** (seen on a cluster), until the Deployment is gone. STATUS.md promises something else.
 - [ ] **chorister advises something that its own rules refuse** (seen on a cluster). When a finalizer keeps what chorister made and somebody deleted, it says "Take its finalizer away", and an
       administrator who tries that is refused.
-- [ ] **StackGres' program is named for a backup that somebody made with `kubectl create`** (seen on a cluster): `ForeignDatabaseObjectFound` for that SGBackup.
 - [ ] **Two sentences of the evidence say more than is so** (seen on a cluster). What was there before a component reads "Somebody changed what chorister or StackGres made". And an event from before an
       application was made counts as wrong "until now" for that application too.
 - [ ] **Many different changes of one thing within ten minutes can fill the record of an application** (tried on an earlier version). chorister keeps about 200 bytes for each, for instance for each other value of a

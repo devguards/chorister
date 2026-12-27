@@ -152,7 +152,7 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 			wrote = makerOf(object, ours, others)
 		} else if field.path == generationPath { // It says the same as before, so it isn't known which field it was.
 			for _, note := range others {
-				if note.hasContent() {
+				if note.hasContent() || note.fields["f:status"] != nil { // Without a subresource, a status counts here as well.
 					wrote = []noteOfFields{note}
 				}
 			}
@@ -304,10 +304,11 @@ type noteOfFields struct {
 	fields map[string]any
 }
 
-// hasContent says whether that is more than metadata.
+// hasContent says whether that is more than metadata and how it is going. Whoever writes a status says nothing about what it is, and
+// not each kind has a subresource for that: the API server notes StackGres' program for an SGBackup like whoever made it.
 func (n noteOfFields) hasContent() bool {
 	for name := range n.fields {
-		if name != "f:metadata" {
+		if name != "f:metadata" && name != "f:status" {
 			return true
 		}
 	}
