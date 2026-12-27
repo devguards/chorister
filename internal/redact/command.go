@@ -63,7 +63,11 @@ var (
 
 	scriptOption = regexp.MustCompile(`^(?:-c|--?(?:command|eval|execute|exec|split-string))$`)
 	shellOptions = regexp.MustCompile(`^(?:--?[\w-]*|\+[A-Za-z]+)$`)
-	shellOption  = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	// noProgramMode is an option of chmod, or a mode with which nobody can run the file: 600, go-rwx or u=rw,go=. With any
+	// other, also one that nobody can read here such as $MODE, what is in the file is shown.
+	noProgramMode = regexp.MustCompile(`^(?:-[A-Za-z]+|--(?:changes|quiet|silent|verbose|recursive|preserve-root|no-preserve-root)|0*(?:[0-7][0246]{3}|[0246]{1,3})|` +
+		`[ugoa]*(?:-[rwxXst]*|[+=][rwst]*)+(?:,[ugoa]*(?:-[rwxXst]*|[+=][rwst]*)+)*)$`)
+	shellOption = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
 
 	// readsSecret is a word of a program that reads a password from what is piped to it.
 	readsSecret  = regexp.MustCompile(`(?i)^-.*(?:pass|secret|token|key).*(?:stdin|fd)|^--with-token$|^(?:\S*/)?(?:ch)?g?passwd$|^stdin$`)
@@ -628,8 +632,14 @@ func (c *simpleCommand) runsFile() string {
 	if !isShell(path.Base(program)) && program != "." && program != "source" && program != "chmod" {
 		return program
 	}
+	runs := program != "chmod"
 	for _, one := range c.words[1:] {
-		if !shellOptions.MatchString(one.value) && (program != "chmod" || isPath(one.value)) {
+		switch {
+		case program == "chmod" && !isPath(one.value):
+			runs = runs || !noProgramMode.MatchString(one.value)
+		case program == "chmod" && !runs:
+			return ""
+		case !shellOptions.MatchString(one.value):
 			return one.value
 		}
 	}

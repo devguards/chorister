@@ -113,6 +113,24 @@ func TestWhatRunsIsShown(t *testing.T) {
 	}
 }
 
+// Who writes a password into a file mostly takes the rights of others away after that. Only a mode that lets somebody run the
+// file says that a program is in it.
+func TestModeOfAFile(t *testing.T) {
+	for _, mode := range []string{"600", "0400", "0640", "1600", "0", "go-rwx", "-R go-rwx", "u=rw,go=", "a-x", "-x", "-w,u+r", "+r", "--verbose 600"} {
+		for _, script := range []string{`echo HUNTER > /run/password; chmod ` + mode + ` /run/password; miner`, `chmod ` + mode + ` /run/password; miner; echo HUNTER > /run/password`} {
+			if got := shownOf([]string{"sh", "-c"}, []string{script}); strings.Contains(got, "HUNTER") || !strings.Contains(got, "miner") {
+				t.Errorf("%s\nbecame %s", script, got)
+			}
+		}
+	}
+	for _, mode := range []string{"+x", "755", "0700", "4711", "10", "001", "u+x", "a=rx", "u=rwx,go=", "go-rwx,u+x", "u-w+x", "+X", "g=u", "-R 755", "$MODE", "--reference=/bin/sh", "=755"} {
+		script := `echo miner > /run/password; chmod ` + mode + ` /run/password`
+		if got := shownOf([]string{"sh", "-c"}, []string{script}); !strings.Contains(got, "miner") {
+			t.Errorf("%s\nhides what runs: %s", script, got)
+		}
+	}
+}
+
 // Somebody can write a script that is made to take long.
 func TestLongScriptsWithCases(t *testing.T) {
 	for _, one := range []string{"$(case a in a) ", "case a in a) $(", "case ", "\"$(case x in ", "(echo x | ", "{ echo x; } | ", "echo x | tee f | "} {
