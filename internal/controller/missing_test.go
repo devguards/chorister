@@ -1330,6 +1330,98 @@ var _ = Describe("What promotions put into production", func() {
 		letGo(claimOf(claim.Name))
 	})
 
+	// The API server of the tests has no garbage collector. Here the test deletes the claim, right after chorister took the owner off, and says what
+	// the watch does: that nobody owned it at the end.
+	It("is reported with who wrote the owner that chorister took off too late", func() {
+		lost := func() audit.Event {
+			GinkgoHelper()
+			log.Events = nil
+			reconcileApp()
+			all := slices.DeleteFunc(log.GetEvents(), func(e audit.Event) bool { return e.Action != actionVolumeLost })
+			Expect(all).To(HaveLen(1))
+			return all[0]
+		}
+		made := func() *corev1.PersistentVolumeClaim {
+			GinkgoHelper()
+			claim := claimOf("data-jobs-0")
+			Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+			bound(claim.Name, corev1.ClaimBound)
+			promote()
+			reconcileApp()
+			Expect(app.Status.Missing).To(BeEmpty())
+			return claim
+		}
+		// freed is the claim after somebody wrote this owner there and the controller of the queue took it off.
+		freed := func(claim *corev1.PersistentVolumeClaim, name string) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			owner := foreignOwner
+			owner.Name, owner.UID = name, types.UID(name+"-uid")
+			claim.OwnerReferences = []metav1.OwnerReference{owner}
+			Expect(k8sClient.Update(ctx, claim, client.FieldOwner("kubectl-"+name))).To(Succeed())
+			_, err := (&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(inProduction("jobs"))})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			Expect(claim.OwnerReferences).To(BeEmpty())
+		}
+		goes := func(claim *corev1.PersistentVolumeClaim) {
+			GinkgoHelper()
+			letGo(claimOf(claim.Name))
+			Expect(seesDeletions.Delete(event.DeleteEvent{Object: claim})).To(BeTrue()) // the watch
+		}
+		before := func(claim *corev1.PersistentVolumeClaim, by time.Duration) {
+			deleted.mu.Lock()
+			defer deleted.mu.Unlock()
+			one := deleted.freed[claim.UID]
+			one.at = one.at.Add(-by)
+			deleted.freed[claim.UID] = one
+		}
+		namesNobody := And(Not(HaveKey("client")), Not(HaveKey("owners")), HaveKeyWithValue("went", ContainSubstring("somebody deleted it who left no name")))
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		promote()
+
+		By("the garbage collector, for the second one of two")
+		claim := made()
+		freed(claim, "first")
+		freed(claim, "second")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: claim.UID, Object: "x", User: garbageCollector, At: metav1.Now()}) // the webhook
+		edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		goes(claim)
+		tookOff := And(HaveKeyWithValue("client", HavePrefix("kubectl-second at ")), HaveKeyWithValue("owners", And(ContainSubstring("second-uid"), Not(ContainSubstring("first")))),
+			HaveKeyWithValue("went", ContainSubstring("chorister took that one off at ")))
+		Expect(lost()).To(And(HaveField("Actor", garbageCollector), HaveField("Details", tookOff)))
+
+		By("nobody knows who asked, and a finalizer still keeps it")
+		claim = made()
+		Expect(k8sClient.Patch(ctx, claim, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":["example.com/pod"]}}`)))).To(Succeed())
+		freed(claim, "second")
+		Expect(k8sClient.Delete(ctx, claimOf(claim.Name))).To(Succeed())
+		Expect(lost()).To(And(HaveField("Actor", auditActorUnknown), HaveField("Details", And(tookOff, HaveKeyWithValue("went", HavePrefix("It is being deleted, and it is still there"))))))
+		letGo(claimOf(claim.Name))
+
+		By("one that had been off for a while, which has nothing to do with it")
+		claim = made()
+		freed(claim, "innocent")
+		before(claim, 2*freedTooLate)
+		goes(claim)
+		Expect(lost().Details).To(namesNobody)
+
+		By("one that was written after somebody had asked to delete it")
+		claim = made()
+		freed(claim, "innocent")
+		last, foreign := deleted.freedLate(string(claim.UID), time.Now().Add(-3*time.Second), nobody)
+		Expect(last).To(BeNil())
+		Expect(foreign).To(BeEmpty())
+
+		By("one that chorister couldn't take off")
+		deleted.takesOff(claim)()
+		last, _ = deleted.freedLate(string(claim.UID), time.Now(), nobody)
+		Expect(last.meta.OwnerReferences).To(HaveLen(1), "what was there before")
+	})
+
 	It("is reported with the very SGCluster that was lost, also the second time, and with who wrote the owner that it went for", func() {
 		clusters, made := map[client.ObjectKey]types.UID{}, metav1.Time{}
 		var keeps *metav1.ObjectMeta // of one that is being deleted

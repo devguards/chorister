@@ -231,7 +231,12 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 	if err != nil {
 		return false, err
 	}
+	undo := func() {}
+	if len(foreign) > 0 {
+		undo = deleted.takesOff(now)
+	}
 	if err := g.Patch(ctx, now, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+		undo()
 		return false, client.IgnoreNotFound(fmt.Errorf("put the owners of %s %s right: %w", kind.Kind, there.GetName(), err))
 	}
 	ctrl.LoggerFrom(ctx).Info("Put the owners of an object right", "taken off", len(foreign), "kind", kind.Kind, "namespace", there.GetNamespace(), "name", there.GetName())

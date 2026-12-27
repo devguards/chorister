@@ -53,6 +53,8 @@ type lastState struct {
 type lastStates struct {
 	mu  sync.Mutex
 	all map[types.UID]lastState
+	// freed are the states before chorister took an owner off, see takesOff.
+	freed map[types.UID]lastState
 }
 
 const (
@@ -61,6 +63,8 @@ const (
 	lastStateRoom = 1000
 	// lastStateWait is how long to wait for the deletion of an object that is gone already: the cache knows it a moment before.
 	lastStateWait = 500 * time.Millisecond
+	// freedTooLate is how long after chorister took an owner off Kubernetes can still delete the object for it: it looks, and deletes at once.
+	freedTooLate = 10 * time.Second
 )
 
 // deleted is one for all controllers, because each of them can be the one that hears of it.
@@ -80,17 +84,56 @@ func (s *lastStates) keep(o client.Object, guessed bool) {
 	one.at, one.guessed = time.Now(), guessed
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.all == nil {
-		s.all = map[types.UID]lastState{}
+	s.all = withState(s.all, one)
+}
+
+func withState(all map[types.UID]lastState, one lastState) map[types.UID]lastState {
+	if all == nil {
+		all = map[types.UID]lastState{}
 	}
-	if len(s.all) >= lastStateRoom {
-		for uid, old := range s.all {
+	if len(all) >= lastStateRoom {
+		for uid, old := range all {
 			if time.Since(old.at) > lastStateKept {
-				delete(s.all, uid)
+				delete(all, uid)
 			}
 		}
 	}
-	s.all[one.meta.UID] = one
+	all[one.meta.UID] = one
+	return all
+}
+
+// takesOff keeps what an object says right before chorister takes an owner off. Kubernetes can have begun to delete it for that one, and then the
+// last state that the watch gives has no owner any more. undo is for when chorister couldn't take it off.
+func (s *lastStates) takesOff(there client.Object) (undo func()) {
+	one := *stateOf(there)
+	one.at = time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before, had := s.freed[one.meta.UID]
+	s.freed = withState(s.freed, one)
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if delete(s.freed, one.meta.UID); had {
+			s.freed[one.meta.UID] = before
+		}
+	}
+}
+
+// freedLate returns the state of an object before chorister took these foreign owners off, if Kubernetes can have deleted it for one of them all
+// the same. going is when somebody asked to delete it. An owner that was written after that has nothing to do with it.
+func (s *lastStates) freedLate(uid string, going time.Time, may belongs) (*lastState, []metav1.OwnerReference) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	one, ok := s.freed[types.UID(uid)]
+	if !ok || going.Sub(one.at) > freedTooLate {
+		return nil, nil
+	}
+	foreign := foreignOwners(one.meta, may)
+	if by := ownerWriter(one.meta, foreign); len(foreign) == 0 || by != nil && by.Time.After(going) && doubtful(one.meta, by.Time, nil) == "" {
+		return nil, nil
+	}
+	return &one, foreign
 }
 
 // stateOf returns what an object says about its owners. Nothing of the content: it can be a Secret.

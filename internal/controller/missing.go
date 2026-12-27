@@ -498,13 +498,22 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 	}
 	object := strings.SplitN(key, "/", 3)
 	var last *lastState
-	if one.there != nil && string(one.there.GetUID()) == details["uid"] {
+	kept := one.there != nil && string(one.there.GetUID()) == details["uid"]
+	if kept {
 		last = stateOf(one.there)
 	} else {
 		last = deleted.of(ctx, object[0], object[1], object[2], details["uid"])
 	}
-	how, foreign := last.goneText(ownersOfLost(object[0], one))
-	if one.there != nil && last != nil && !last.gone() {
+	may := ownersOfLost(object[0], one)
+	how, foreign := last.goneText(may)
+	if len(foreign) == 0 {
+		if before, off := deleted.freedLate(details["uid"], one.goingSince(last, details), may); before != nil {
+			last, foreign = before, off
+			how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, but Kubernetes deletes an object when all its owners are gone, "+
+				"and can have begun with that before", before.at.UTC().Format(time.RFC3339))
+		}
+	}
+	if kept {
 		how = redact.Sprintf("It is being deleted, and it is still there because of the finalizer %s. %s", redact.Join(one.there.GetFinalizers(), ", "), how)
 	}
 	if event.Actor == auditActorUnknown || len(foreign) > 0 {
@@ -518,6 +527,20 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 	if by := ownerWriter(last.meta, foreign); by != nil {
 		details["client"] = clientOf(*by, doubtful(last.meta, by.Time, nil))
 	}
+}
+
+// goingSince returns when somebody asked to delete what is lost, or else when it was gone.
+func (one *loss) goingSince(last *lastState, details map[string]string) time.Time {
+	if asked, err := time.Parse(time.RFC3339, details[askedDetail]); err == nil {
+		return asked
+	}
+	switch {
+	case last == nil:
+		return time.Now()
+	case last.gone():
+		return last.at
+	}
+	return one.there.GetDeletionTimestamp().Time
 }
 
 // ownersOfLost says who may own what a component has lost. An SGCluster and the volume of a queue or a cache have no owner.

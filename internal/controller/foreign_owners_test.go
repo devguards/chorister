@@ -1004,6 +1004,9 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			Expect(look()).To(ConsistOf(And(HaveField("Kind", kindClaim), HaveField("By", HavePrefix(`who calls itself "kubectl-edit"`)), HaveField("PutBack", true),
 				HaveField("Values", ConsistOf(And(HaveField("Was", ContainSubstring(string(storage.UID))), HaveField("Is", ContainSubstring("trap-uid"))))))))
 			isOwned()
+			freed, foreign := deleted.freedLate(string(claim.UID), time.Now(), only(k8sClient.Scheme(), storage))
+			Expect(foreign).To(ConsistOf(HaveField("Name", "trap")), "for the event about a volume that Kubernetes was deleting already")
+			Expect(ownerWriter(freed.meta, foreign).Manager).To(Equal("kubectl-edit"))
 			same()
 			later()
 

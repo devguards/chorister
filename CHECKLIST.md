@@ -149,7 +149,8 @@ Here is only what somebody would notice, the most important first. Finished line
       a queue in the archive.
       Delete the SGCluster of an archived database with the rules off for that moment: the volume claim has to stay, without an owner, and has to go when the database is deleted after its time.
       Lose an SGCluster with a living foreign owner beside its StatefulSet on the claim, in the archive too: when chorister takes that one off, the claim has to stay.
-      Does `ProductionVolumeLost` name who wrote the owner when Kubernetes was faster?
+      Does `ProductionVolumeLost` name who wrote the owner when Kubernetes was faster? It named only the garbage collector for a queue and a cache in a trial, because chorister had taken the owner off by then. That is
+      repaired: `client`, `owners` and `went` have to be there now, also when the same owner was written twice within some seconds.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a

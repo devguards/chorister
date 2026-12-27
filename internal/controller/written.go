@@ -678,7 +678,15 @@ func (m *maker) putRightAsFound(ctx context.Context, kind schema.GroupVersionKin
 			return err
 		}
 	}
-	return m.rewrite(ctx, kind, declared, written, hash)
+	if len(undeclaredOwners(declared, there)) == 0 {
+		return m.rewrite(ctx, kind, declared, written, hash)
+	}
+	undo := deleted.takesOff(there)
+	err := m.rewrite(ctx, kind, declared, written, hash)
+	if written.GetResourceVersion() == there.GetResourceVersion() { // It was refused.
+		undo()
+	}
+	return err
 }
 
 // rewrite makes an object that is there say what it should.
