@@ -128,12 +128,16 @@ func cantComeBack(ctx context.Context, c client.Reader, obj client.Object) error
 		"Give the new one another name, or delete the old one once it is Deletable", l.kind, obj.GetName())
 }
 
-// reconcileArchived leaves what obj runs and stores as it is, and makes it Deletable once
+// reconcileArchived leaves what obj runs and stores as it is, but for what would delete its data, and makes it Deletable once
 // its time is over. After that somebody has to delete it by hand.
 func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) (ctrl.Result, error) {
+	again, err := keepClaims(ctx, c, obj)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	l := lifecycleOf(obj)
 	if *l.state == lifecycleDeletable {
-		return ctrl.Result{}, nil
+		return ctrl.Result{RequeueAfter: again}, nil
 	}
 	*l.ready = false
 	lost, err := lostData(ctx, c, obj)
@@ -169,6 +173,9 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 		}
 		logf.FromContext(ctx).Info("Marked archived resource as deletable", "kind", l.kind, "name", obj.GetName())
 		return ctrl.Result{}, nil
+	}
+	if again > 0 {
+		left = min(left, again)
 	}
 	return ctrl.Result{RequeueAfter: left}, c.Status().Update(ctx, obj)
 }

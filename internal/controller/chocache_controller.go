@@ -154,6 +154,9 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, err
 		}
 		if chosen.refused {
+			if _, err := keepClaims(ctx, r.Client, cache); err != nil {
+				return ctrl.Result{}, err
+			}
 			cache.Status.Ready = false
 			setCondition(&cache.Status.Conditions, chosen.condition)
 			setCondition(&cache.Status.Conditions, chosen.ready())

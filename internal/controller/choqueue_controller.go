@@ -171,6 +171,9 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	if where.refused {
+		if _, err := keepClaims(ctx, r.Client, queue); err != nil {
+			return ctrl.Result{}, err
+		}
 		queue.Status.Ready = false
 		setCondition(&queue.Status.Conditions, where.condition)
 		setCondition(&queue.Status.Conditions, where.ready())

@@ -881,6 +881,78 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		look()
 		read(claims[0])
 		Expect(claims[0].OwnerReferences).To(BeEmpty())
+
+		By("in the archive too, where nothing else of it is put right")
+		inArchive := func(state string) {
+			GinkgoHelper()
+			queue.Status.Lifecycle, queue.Status.DeletableAfter, queue.Status.Altered = state, &metav1.Time{Time: time.Now().Add(time.Hour)}, nil
+			Expect(k8sClient.Status().Update(ctx, queue)).To(Succeed())
+			read(set)
+			set.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted = appsv1.DeletePersistentVolumeClaimRetentionPolicyType
+			set.Spec.Template.Spec.Containers[0].Image = "example.com/nats:other"
+			Expect(k8sClient.Update(ctx, set, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			set.Labels["seen"] = state
+			Expect(k8sClient.Update(ctx, set, client.FieldOwner("innocent"))).To(Succeed())
+			write(claims[0], "kube-controller-manager", ofSet)
+		}
+		sensitive := func(level string) {
+			GinkgoHelper()
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "homes", Name: "owners"}, app)).To(Succeed())
+			app.Spec.Domains[0].Sensitivity = level
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		}
+		sensitive("confidential") // Its disk may not be used any more, so chorister changes nothing of it.
+		inArchive(lifecycleActive)
+		look()
+		look()
+		Expect(meta.FindStatusCondition(queue.Status.Conditions, conditionDiskEncrypted).Message).To(ContainSubstring("What runs was left alone"))
+		read(set)
+		Expect(set.Spec.PersistentVolumeClaimRetentionPolicy).To(Equal(keptClaims()))
+		read(claims[0])
+		Expect(claims[0].OwnerReferences).To(BeEmpty())
+		sensitive("")
+		for _, state := range []string{lifecycleArchived, lifecycleDeletable} {
+			inArchive(state)
+			look() // In the next one the StatefulSet doesn't delete them any more. Its change wakes chorister.
+			look()
+			read(set)
+			Expect(set.Spec.PersistentVolumeClaimRetentionPolicy).To(Equal(keptClaims()), state)
+			Expect(set.Spec.Template.Spec.Containers[0].Image).To(Equal("example.com/nats:other"), state)
+			read(claims[0])
+			Expect(claims[0].OwnerReferences).To(BeEmpty(), state)
+			ofStatefulSet := And(HaveField("Kind", kindStatefulSet), HaveField("Name", "outlived"), HaveField("Fields", []string{"spec.persistentVolumeClaimRetentionPolicy.whenDeleted"}),
+				HaveField("By", And(HavePrefix(`who calls itself "kubectl-edit", at `), Not(ContainSubstring("innocent")))), HaveField("PutBack", true), HaveField("From", Not(BeNil())),
+				HaveField("Values", ConsistOf(And(HaveField("Was", `"Retain"`), HaveField("Is", `"Delete"`)))))
+			Expect(queue.Status.Altered).To(ConsistOf(ofStatefulSet, HaveField("Kind", kindClaim)), state)
+			version, was := queue.ResourceVersion, set.ResourceVersion
+			nextSecond()
+			look()
+			Expect(queue.ResourceVersion).To(Equal(version), state)
+
+			By("something writes it again at once")
+			set.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted = appsv1.DeletePersistentVolumeClaimRetentionPolicyType
+			Expect(k8sClient.Update(ctx, set, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			Expect(set.ResourceVersion).NotTo(Equal(was))
+			version, was = queue.ResourceVersion, set.ResourceVersion
+			look()
+			Expect(queue.ResourceVersion).NotTo(Equal(version), "it is on record")
+			version = queue.ResourceVersion
+			nextSecond()
+			look()
+			Expect(queue.ResourceVersion).To(Equal(version), state)
+			read(set)
+			Expect(set.ResourceVersion).To(Equal(was), "chorister waits a minute")
+			Expect(queue.Status.Altered).To(ContainElement(And(HaveField("Kind", kindStatefulSet), HaveField("PutBack", false))))
+			for i := range queue.Status.Altered {
+				queue.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-uneditedInterval))
+			}
+			Expect(k8sClient.Status().Update(ctx, queue)).To(Succeed())
+			look()
+			read(set)
+			Expect(set.Spec.PersistentVolumeClaimRetentionPolicy).To(Equal(keptClaims()), state)
+			Expect(queue.Status.Altered).To(ConsistOf(ofStatefulSet), state)
+		}
 	})
 
 	It("is taken off the volume of a storage also while chorister changes nothing there, and the right one comes back", func() {
