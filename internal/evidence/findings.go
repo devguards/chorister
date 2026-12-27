@@ -1254,6 +1254,13 @@ func (s *summary) findForeign(f *findings) {
 			case ofPolicy:
 				s.addPolicy(f, e)
 			case ofGuest:
+				if strings.HasPrefix(name, "EndpointSlice ") {
+					found := e.finding(pathOpen, "Who looked for the audit log, the metrics or Grafana could get somewhere else", name+e.leads())
+					found.about = []string{name}
+					found.advice = "chorister itself writes to the pod of its Loki and not there. Whoever read the log at the Service then has to read it again"
+					f.add(found)
+					continue
+				}
 				opened, advice := e.opens(), "It can let others reach them"
 				if opened == access.OpensNothing {
 					opened, advice = map[bool]string{false: "opens nothing now", true: "opened nothing"}[e.ended()], "Rules like this one can let others reach them, so look at who made it"
@@ -2129,6 +2136,21 @@ func (e *episode) rights() string {
 	text := fmt.Sprintf(" gives %s the role %s", some(names, 3), found.Spec.RoleRef.Name)
 	if rules := string(found.Spec.Rules); strings.HasPrefix(rules, "[") {
 		text += ", which allows " + e.start(rules, maxSaid)
+	}
+	return text
+}
+
+// leads says where an EndpointSlice leads, and who wrote it as far as that is known.
+func (e *episode) leads() string {
+	var found struct {
+		Spec struct{ Service, LeadsTo, WrittenWith string }
+	}
+	if json.Unmarshal([]byte(e.detail("found")), &found) != nil || found.Spec.LeadsTo == "" {
+		return ""
+	}
+	text := fmt.Sprintf(" leads a part of what is for Service %s to %s", found.Spec.Service, found.Spec.LeadsTo)
+	if found.Spec.WrittenWith != "" {
+		text += ". It was written with " + found.Spec.WrittenWith
 	}
 	return text
 }

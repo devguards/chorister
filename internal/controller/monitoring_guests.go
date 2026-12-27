@@ -24,26 +24,36 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
+	"github.com/chorister-dev/chorister/internal/selfcheck"
+	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
 // The audit log and the metrics of all applications are in the namespace of the monitoring
 // stack, and only network policies and rights keep others out. chorister gives nobody rights
 // there, and an administrator can add both, for reasons that chorister doesn't know. So it
-// deletes nothing, and says what is there that it didn't make.
+// deletes nothing, and says what is there that it didn't make. The same holds for an EndpointSlice that leads who looks
+// for a part of the stack elsewhere. What chorister itself writes doesn't get there, see LokiPod.
 
 const (
 	conditionMonitoringClosed = "MonitoringClosed"
@@ -53,10 +63,63 @@ const (
 	loginFact = "grafanaLogin="
 )
 
+var sliceKind = discoveryv1.SchemeGroupVersion.WithKind("EndpointSlice")
+
 var monitoringGuests = foreignKind{detail: "guest", found: "MonitoringGuestFound", gone: "MonitoringGuestGone"}
 
+// stackServices are the Services of the monitoring stack.
+var stackServices = []string{"alloy", "grafana", "loki", "mimir"}
+
+// WatchedSlices selects the EndpointSlices of the Services that chorister watches: those of the monitoring stack, and
+// that of the webhooks.
+func WatchedSlices() labels.Selector {
+	named, err := labels.NewRequirement(discoveryv1.LabelServiceName, selection.In, append([]string{webhookcert.WebhookService}, stackServices...))
+	if err != nil {
+		panic(err) // Only for names that can't be labels.
+	}
+	return labels.NewSelector().Add(*named)
+}
+
+// leadsAside says whether somebody else than Kubernetes made an EndpointSlice for a Service of the monitoring stack. One that
+// only says that it is from Kubernetes isn't named: Kubernetes takes such a one for its own, and puts it right
+// within a second. And its own ones are behind for a moment whenever a pod ends.
+func leadsAside(o client.Object) bool {
+	slice, ok := o.(*discoveryv1.EndpointSlice)
+	return ok && slices.Contains(stackServices, slice.Labels[discoveryv1.LabelServiceName]) && !selfcheck.FromKubernetes(slice)
+}
+
+// sliceChanges lets through what happens to those.
+var sliceChanges = predicate.Funcs{
+	CreateFunc:  func(e event.CreateEvent) bool { return leadsAside(e.Object) },
+	UpdateFunc:  func(e event.UpdateEvent) bool { return leadsAside(e.ObjectOld) || leadsAside(e.ObjectNew) },
+	DeleteFunc:  func(e event.DeleteEvent) bool { return leadsAside(e.Object) },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+// addSlices adds those in this namespace to what was found.
+func (r *ChoClusterReconciler) addSlices(ctx context.Context, namespace string, found map[string]*unstructured.Unstructured) error {
+	list := &discoveryv1.EndpointSliceList{}
+	if err := r.List(ctx, list, client.InNamespace(namespace), client.MatchingLabelsSelector{Selector: WatchedSlices()}); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		slice := &list.Items[i]
+		if !leadsAside(slice) {
+			continue
+		}
+		slice.SetGroupVersionKind(sliceKind)
+		o := toUnstructured(slice)
+		o.Object["spec"] = map[string]any{ // for foundSpec
+			"service": slice.Labels[discoveryv1.LabelServiceName], "leadsTo": selfcheck.LeadsTo(slice),
+			"writtenWith": writtenWith(slice), "created": slice.CreationTimestamp.UTC().Format(time.RFC3339),
+		}
+		found[ruleKey(o)] = o
+	}
+	return nil
+}
+
 // findGuests returns the network policies and RoleBindings in the namespace of the monitoring
-// stack that chorister didn't make, and the cluster-wide policies that open something there.
+// stack that chorister didn't make, the cluster-wide policies that open something there, and what leadsAside.
 func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string) (map[string]*unstructured.Unstructured, error) {
 	found := map[string]*unstructured.Unstructured{}
 	ns := &corev1.Namespace{}
@@ -97,7 +160,7 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 			}
 		}
 	}
-	return found, nil
+	return found, r.addSlices(ctx, namespace, found)
 }
 
 // checkGuests names in the status what findGuests finds, and puts on record what is new, was
@@ -139,6 +202,8 @@ func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *chorist
 			}
 			if known[key] != "" {
 				details["changed"] = strconv.FormatBool(true)
+			} else if found[key].GetKind() == sliceKind.Kind {
+				details["from"] = found[key].GetCreationTimestamp().UTC().Format(time.RFC3339)
 			}
 			events = append(events, newAuditEvent(cluster, monitoringGuests.found, auditActorUnknown, auditResultSuccess, details, key, known[key], state))
 		}
@@ -235,18 +300,24 @@ func (r *ChoClusterReconciler) checkGrafanaLogin(ctx context.Context, cluster *c
 
 func guestsCondition(namespace string, found map[string]*unstructured.Unstructured, err error) metav1.Condition {
 	condition := metav1.Condition{Type: conditionMonitoringClosed, Status: metav1.ConditionTrue, Reason: "OnlyChorister",
-		Message: fmt.Sprintf("chorister made every network policy and RoleBinding in %s, where the audit log is", namespace)}
+		Message: fmt.Sprintf("chorister made every network policy and RoleBinding in %s, where the audit log is, and nobody made an EndpointSlice of their own for its Services", namespace)}
 	switch {
 	case err != nil:
 		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonNotChecked
-		condition.Message = fmt.Sprintf("The network policies and RoleBindings in %s could not be read: %s", namespace, stableText(err))
+		condition.Message = fmt.Sprintf("The network policies, RoleBindings and EndpointSlices in %s could not be read: %s", namespace, stableText(err))
 	case len(found) > 0:
 		names := make([]string, 0, len(found))
 		for _, key := range slices.Sorted(maps.Keys(found)) {
-			names = append(names, ruleName(key)+behindName(heldText(found[key], bySomebody)))
+			name := ruleName(key) + behindName(heldText(found[key], bySomebody))
+			if o := found[key]; o.GetKind() == sliceKind.Kind {
+				service, _, _ := unstructured.NestedString(o.Object, "spec", "service")
+				to, _, _ := unstructured.NestedString(o.Object, "spec", "leadsTo")
+				name += redact.Sprintf(", which leads a part of what is for Service %s to %s", service, to)
+			}
+			names = append(names, name)
 		}
 		condition.Status, condition.Reason = metav1.ConditionFalse, "OthersFound"
-		condition.Message = fmt.Sprintf("chorister didn't make these, and they can let others reach the audit log, the metrics or the password of Grafana in %s. "+
+		condition.Message = fmt.Sprintf("chorister didn't make these, and they can let others reach the audit log, the metrics or the password of Grafana in %s, or lead elsewhere who looks for them. "+
 			"It doesn't delete them. Do that if nobody needs them: %s", namespace, joinMessages(names))
 	}
 	return condition

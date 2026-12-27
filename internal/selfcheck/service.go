@@ -71,14 +71,21 @@ func FromKubernetes(slice *discoveryv1.EndpointSlice) bool {
 	return slice.Labels[discoveryv1.LabelManagedBy] == "endpointslice-controller.k8s.io"
 }
 
-// ForeignSlice says where an EndpointSlice leads.
+// ForeignSlice says where an EndpointSlice leads that isn't chorister's.
 func ForeignSlice(slice *discoveryv1.EndpointSlice) string {
+	return "the EndpointSlice " + slice.Name + " led to " + LeadsTo(slice) + ", which isn't chorister"
+}
+
+// LeadsTo names the addresses of an EndpointSlice.
+func LeadsTo(slice *discoveryv1.EndpointSlice) string {
 	var all []string
 	for _, endpoint := range slice.Endpoints {
 		for _, address := range endpoint.Addresses {
 			for _, port := range slice.Ports {
 				if port.Port != nil {
 					all = append(all, net.JoinHostPort(address, strconv.Itoa(int(*port.Port))))
+				} else {
+					all = append(all, address+" on every port")
 				}
 			}
 		}
@@ -87,7 +94,7 @@ func ForeignSlice(slice *discoveryv1.EndpointSlice) string {
 	if len(all) > 5 {
 		all = append(all[:5], fmt.Sprintf("%d more", len(all)-5))
 	}
-	return "the EndpointSlice " + slice.Name + " led to " + strings.Join(append(all, "nothing")[:max(1, len(all))], ", ") + ", which isn't chorister"
+	return strings.Join(append(all, "nothing")[:max(1, len(all))], ", ")
 }
 
 // WrongSlices returns the EndpointSlices of the Service that aren't those of Kubernetes for the pods of chorister.

@@ -175,7 +175,11 @@ func (l *ChainLogger) moved(ctx context.Context, head *Head, locate func() (stri
 	if last == "" {
 		return nil, nil // None was delivered yet.
 	}
-	found, err := NewLokiLogger(address).has(ctx, last, since)
+	loki, err := l.loki(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	found, err := loki.has(ctx, last, since)
 	if err != nil {
 		return nil, fmt.Errorf("find out whether the Loki at %s has the audit log: %w", now, err)
 	}

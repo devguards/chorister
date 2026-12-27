@@ -114,7 +114,10 @@ func (l *ChainLogger) deliver(ctx context.Context, cm *corev1.ConfigMap, head *H
 			return err
 		}
 	}
-	loki := NewLokiLogger(url)
+	loki, err := l.loki(ctx, url)
+	if err != nil {
+		return err
+	}
 	// Another chorister can have seen something else meanwhile, and then the end of the chain says so.
 	known := l.seen.loki == url && l.seen.disk == head.Disk && time.Since(l.seen.at) < lookAgain
 	l.seen = seen{}

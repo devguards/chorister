@@ -102,7 +102,7 @@ func TestAuditMonitor_WakesWhatWaitsWhenNoLogIsAllowed(t *testing.T) {
 	cluster.Status.AuditLogSince = &metav1.Time{Time: time.Now()}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(sandbox, cluster).WithObjects(sandbox, cluster,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
-	logger, err := audit.NewLogger("none", "", c, nil)
+	logger, err := audit.NewLogger("none", "", c, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,8 +53,9 @@ const (
 	SecretName        = "chorister-webhook-cert"
 	validatingWebhook = "chorister-validating-webhook-configuration"
 	MutatingWebhook   = "chorister-mutating-webhook-configuration"
-	webhookService    = "chorister-webhook-service"
-	metricsService    = "chorister-controller-manager-metrics-service"
+	// WebhookService is the name of the Service that leads to the webhooks.
+	WebhookService = "chorister-webhook-service"
+	metricsService = "chorister-controller-manager-metrics-service"
 
 	// CAKey is where the Secret has the certificates to trust: the one in use, and the
 	// one before it for as long as somebody may still answer with that.
@@ -205,7 +206,7 @@ func (k *Keeper) good(secret *corev1.Secret) bool {
 }
 
 func (k *Keeper) hosts() []string {
-	webhooks, metrics := webhookService+"."+k.Namespace+".svc", metricsService+"."+k.Namespace+".svc"
+	webhooks, metrics := WebhookService+"."+k.Namespace+".svc", metricsService+"."+k.Namespace+".svc"
 	return []string{webhooks, webhooks + ".cluster.local", metrics, metrics + ".cluster.local"}
 }
 

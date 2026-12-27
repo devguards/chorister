@@ -220,9 +220,9 @@ func main() {
 		// The next one takes over at once, not after 15 seconds in which nobody does the work.
 		// That is safe because the program ends when the manager does.
 		LeaderElectionReleaseOnCancel: true,
-		// Only those of the webhooks matter. Every start and end of a pod in the cluster changes another one.
+		// Every start and end of a pod in the cluster changes another one of the rest.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&discoveryv1.EndpointSlice{}: {Namespaces: map[string]cache.Config{controller.Namespace(): {}}},
+			&discoveryv1.EndpointSlice{}: {Label: controller.WatchedSlices()},
 		}},
 		NewClient: func(config *rest.Config, options client.Options) (client.Client, error) {
 			c, err := client.New(config, options)
@@ -270,7 +270,7 @@ func main() {
 		os.Exit(1)
 	}
 	room := controller.AuditRoom(directClient, mgr.GetClient(), nil)
-	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient, room)
+	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient, room, controller.LokiPod(directClient))
 	if err != nil {
 		setupLog.Error(err, "Failed to set up the audit log")
 		os.Exit(1)

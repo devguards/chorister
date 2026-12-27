@@ -88,7 +88,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
 - [ ] **A changed Loki, Grafana, Mimir or Alloy** (`MonitoringPartAltered`) is tested with an API server only. On a cluster: change Loki's command, and see that the event
-      about it is in the log once the right Loki runs, that no other event is lost, and how long everything else waits.
+      about it is in the log once the right Loki runs, that no other event is lost, and how long everything else waits. Also add an EndpointSlice for Service `loki`
+      that leads to another pod: each event must still get to Loki, also right after Loki started again, and `MonitoringGuestFound` must name it.
 - [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** the ResourceQuota and LimitRange of a domain, the labels of a namespace with its Pod Security
       level, the Role for promotions of a membership, and Secrets with logins and for backups. chorister puts them right and the log says nothing. `kube-bench` isn't even put right.
 - [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.

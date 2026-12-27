@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -27,7 +28,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -144,6 +147,52 @@ func lokiAlteredAt(ctx context.Context, c client.Reader, lokiURL string) error {
 		}
 	}
 	return nil
+}
+
+// LokiPod returns what says which pod is the Loki at an address, for the audit log, or "" if no ChoCluster runs one there. Its
+// name isn't good enough: an EndpointSlice that somebody adds for Service loki has a part of the events go elsewhere,
+// and so can others who decide where a name leads. The pod has to come from the Deployment of chorister. c must not read from a cache.
+func LokiPod(c client.Reader) func(ctx context.Context, lokiURL string) (string, error) {
+	var known types.UID                                                // The one that was right the last time. A pod can't change to whom it belongs in the end.
+	return func(ctx context.Context, lokiURL string) (string, error) { // The audit log calls it once at a time.
+		clusters := &choristerv1alpha1.ChoClusterList{}
+		if err := c.List(ctx, clusters); err != nil {
+			return "", fmt.Errorf("look for the pod of Loki: %w", err)
+		}
+		i := slices.IndexFunc(clusters.Items, func(cluster choristerv1alpha1.ChoCluster) bool { return audit.ClusterLokiURL(&cluster) == lokiURL })
+		if i < 0 {
+			return "", nil
+		}
+		namespace, ofLoki := client.InNamespace(audit.MonitoringNamespace(&clusters.Items[i])), client.MatchingLabels{"app": "loki"}
+		pods, sets, deployment := &corev1.PodList{}, &appsv1.ReplicaSetList{}, &appsv1.Deployment{}
+		if err := c.List(ctx, pods, namespace, ofLoki); err != nil {
+			return "", fmt.Errorf("look for the pod of Loki: %w", err)
+		}
+		for _, pod := range pods.Items {
+			if !pod.DeletionTimestamp.IsZero() || pod.Status.PodIP == "" ||
+				!slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
+				continue
+			}
+			if pod.UID != known {
+				if deployment.UID == "" {
+					if err := c.Get(ctx, client.ObjectKey{Namespace: string(namespace), Name: "loki"}, deployment); err != nil {
+						return "", fmt.Errorf("look for the pod of Loki: %w", err)
+					}
+					if err := c.List(ctx, sets, namespace, ofLoki); err != nil {
+						return "", fmt.Errorf("look for the pod of Loki: %w", err)
+					}
+				}
+				if !slices.ContainsFunc(sets.Items, func(set appsv1.ReplicaSet) bool {
+					return metav1.IsControlledBy(&pod, &set) && metav1.IsControlledBy(&set, deployment)
+				}) {
+					continue
+				}
+				known = pod.UID
+			}
+			return net.JoinHostPort(pod.Status.PodIP, "3100"), nil // as in ClusterLokiURL
+		}
+		return "", redact.Errorf("no pod of the Loki in %s is ready", string(namespace))
+	}
 }
 
 // lokiAltered returns an error as long as the Loki of a ChoCluster is what somebody else made of it: what is written

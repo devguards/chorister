@@ -136,6 +136,8 @@ type ChainLogger struct {
 	none bool
 	// room is an error if the Loki at this address has too little of it. Without it nobody looks.
 	room func(ctx context.Context, lokiURL string) error
+	// pod is the address of the pod that is this Loki, see loki.
+	pod func(ctx context.Context, lokiURL string) (string, error)
 
 	// waiting are the calls of LogAll without an answer, oldest first. Only the owner of mu gives one, to
 	// itself and to others. Each of them waits for mu, so one of them is always there to go on.

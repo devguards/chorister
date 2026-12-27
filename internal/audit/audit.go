@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -105,19 +106,21 @@ func Check(ctx context.Context, l Logger, maxAge time.Duration) (State, error) {
 }
 
 // NewLogger creates the logger for the --audit-sink flag. The client must not
-// read from a cache. room is an error if the Loki at an address has too little of it, and may be nil.
-func NewLogger(sink, lokiURL string, c client.Client, room func(ctx context.Context, lokiURL string) error) (Logger, error) {
+// read from a cache. room is an error if the Loki at an address has too little of it. pod says which pod is the Loki at
+// an address, or "" if only the name leads there. Both may be nil.
+func NewLogger(sink, lokiURL string, c client.Client, room func(ctx context.Context, lokiURL string) error,
+	pod func(ctx context.Context, lokiURL string) (string, error)) (Logger, error) {
 	switch sink {
 	case "auto":
 		l := NewAutoLogger(c, lokiURL, os.Stdout)
-		l.room = room
+		l.room, l.pod = room, pod
 		return l, nil
 	case "loki":
 		if lokiURL == "" {
 			return nil, errors.New("--loki-url is required when --audit-sink=loki")
 		}
 		l := NewChainLogger(c, NewLokiLogger(lokiURL))
-		l.room = room
+		l.room, l.pod = room, pod
 		return l, nil
 	case "none", "noop":
 		return &ChainLogger{client: c, none: true}, nil
@@ -180,6 +183,26 @@ func NewLokiLogger(endpoint string) *LokiLogger {
 		endpoint: strings.TrimRight(endpoint, "/"),
 		client:   &http.Client{Timeout: lokiTimeout},
 	}
+}
+
+// loki returns what talks to the Loki at this address. To one of a ChoCluster it connects by the address of its pod: who
+// may write EndpointSlices, Services or what the DNS of the cluster answers decides where the name leads.
+func (l *ChainLogger) loki(ctx context.Context, lokiURL string) (*LokiLogger, error) {
+	loki := NewLokiLogger(lokiURL)
+	if l.pod == nil {
+		return loki, nil
+	}
+	pod, err := l.pod(ctx, lokiURL)
+	if err != nil || pod == "" {
+		return loki, err
+	}
+	loki.client.Transport = &http.Transport{
+		DisableKeepAlives: true, // Another pod can have the address later.
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, pod)
+		},
+	}
+	return loki, nil
 }
 
 // Endpoint returns the Loki base URL.

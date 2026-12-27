@@ -1121,6 +1121,11 @@ means:
   policies: it fails if one lets anything but the controller to Loki, and names it. It also asks the Cilium agents whether they enforce them.
   Whoever changes or deletes one of chorister's own two policies there leaves `NetworkRulesChanged` with the content, and chorister
   puts it back within seconds, also while it can't write into the log.
+- **Where the events go**: chorister writes to the address of the pod that its own Deployment of Loki made, and asks that one, not the name `loki`. So an EndpointSlice that somebody adds for the
+  Service, a changed Service or DNS don't take events away. Such an EndpointSlice for a Service of the monitoring stack is still named in `MonitoringClosed` and as `MonitoringGuestFound` (where it
+  leads, since when, which program wrote it), because whoever reads the log at the Service, the metrics and the login of Grafana can get there. It stays, like a network policy of somebody else.
+  **Not noticed:** one that says it is from Kubernetes (Kubernetes puts that right within a second), annotations of a Service that ask Cilium for the pods of other clusters, and what
+  redirects traffic in the network itself, such as a CiliumLocalRedirectPolicy. A Loki given with `--loki-url` is still found by its name. Tested with an API server, not on a cluster.
 - **Who changes the monitoring stack itself** (the Deployments, Services, ConfigMaps and volume claims of Loki, Mimir, Alloy and Grafana) is noticed, whether
   chorister's notes on the object stay or go: what chorister wrote last is in `status.written` of the ChoCluster, under its seal. It is put right, with
   `AsWritten=False` and `MonitoringPartAltered` with the fields, their values and the last writer, later `MonitoringPartRestored`; part 1 of the evidence of every

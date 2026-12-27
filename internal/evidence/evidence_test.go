@@ -547,6 +547,10 @@ func TestFindingsFromEvents(t *testing.T) {
 		"a policy next to the audit log": {events: []audit.Event{event("MonitoringGuestFound", "guest", "NetworkPolicy cho-monitoring/x", "found", everybody)}, holds: []string{
 			"**Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x lets in namespace outside, any port. " +
 				"It can let others reach them. The check audit-log-access says whether the network is open now. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"an EndpointSlice that led elsewhere": {events: []audit.Event{event("MonitoringGuestFound", "guest", "EndpointSlice cho-monitoring/x", "from", "2026-01-01T00:59:00Z", "found",
+			`{"spec":{"created":"2026-01-01T00:59:00Z","leadsTo":"10.9.8.66:3100","service":"loki","writtenWith":"kubectl at 2026-01-01T00:59:00Z"}}`), event("MonitoringGuestGone", "guest", "EndpointSlice cho-monitoring/x")}, ended: []string{
+			"From 2026-01-01 00:59:00 to 02:00:00: **Who looked for the audit log, the metrics or Grafana could get somewhere else**: EndpointSlice cho-monitoring/x leads a part of what is for Service loki to 10.9.8.66:3100. " +
+				"It was written with kubectl at 2026-01-01T00:59:00Z. chorister itself writes to the pod of its Loki and not there. Whoever read the log at the Service then has to read it again (see events 1 and 2)"}},
 		"a policy next to the audit log that opens nothing": {events: []audit.Event{event("MonitoringGuestFound", "guest", "NetworkPolicy cho-monitoring/x", "found", `{"spec":{"podSelector":{},"policyTypes":["Ingress"]}}`)}, holds: []string{
 			"**Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x opens nothing now. " +
 				"Rules like this one can let others reach them, so look at who made it. The check audit-log-access says whether the network is open now. Since 2026-01-01 01:00:00 (see event 1)"}},

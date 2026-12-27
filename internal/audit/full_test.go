@@ -80,6 +80,50 @@ func TestFullLokiLosesNoEvent(t *testing.T) {
 	}
 }
 
+// Others can decide where the name of Loki leads, with an EndpointSlice or in the DNS. So whatever goes there and is asked
+// there takes the address of the pod.
+func TestEventsGoToThePodOfLoki(t *testing.T) {
+	const name = "http://loki.cho-monitoring.svc:3100"
+	loki, elsewhere, cluster := lokitest.New(t), lokitest.New(t), newCluster("prod")
+	pod, missing := strings.TrimPrefix(loki.URL, "http://"), error(nil)
+	at := func(_ context.Context, url string) (string, error) {
+		if url != name {
+			return "", nil
+		}
+		return pod, missing
+	}
+	made, err := audit.NewLogger("loki", name, cluster, nil, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustLog(t, made, audit.Event{ID: "a", Action: "a"})
+	missing = errors.New("no pod")
+	if err := made.Log(t.Context(), audit.Event{ID: "b", Action: "b"}); !errors.Is(err, missing) {
+		t.Errorf("got %v", err)
+	}
+	missing = nil
+	mustLog(t, made, audit.Event{ID: "b", Action: "b"})
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 2 {
+		t.Errorf("want 2 events and no gap, got %+v", r)
+	}
+
+	// Another Loki of the same name isn't asked whether it has the log, nor is this one if it moves.
+	made, err = audit.NewLogger("loki", elsewhere.URL, cluster, nil, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := made.Log(t.Context(), audit.Event{ID: "c", Action: "c"}); err == nil || !strings.Contains(err.Error(), "doesn't have the last audit event") {
+		t.Errorf("got %v", err)
+	}
+	if made, err = audit.NewLogger("loki", name, cluster, nil, at); err != nil {
+		t.Fatal(err)
+	}
+	mustLog(t, made, audit.Event{ID: "c", Action: "c"})
+	if n := len(elsewhere.Texts()); n != 0 {
+		t.Errorf("%d events went elsewhere", n)
+	}
+}
+
 // Before the disk is full nothing is sent any more, and the event is kept.
 func TestNoRoomForEvents(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")
@@ -89,7 +133,7 @@ func TestNoRoomForEvents(t *testing.T) {
 			t.Errorf("asked for the room of %q", url)
 		}
 		return full
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

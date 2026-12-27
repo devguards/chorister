@@ -24,12 +24,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -164,6 +168,42 @@ func TestAuditLogAsksForRoom(t *testing.T) {
 		if err := ask(t.Context(), tt.url); (err != nil) != tt.stops {
 			t.Errorf("%s: after another one, got %v, want an error: %t", name, err, tt.stops)
 		}
+	}
+}
+
+// The audit log goes to the pod of chorister's own Loki, and not to one that only has its label or that ends.
+func TestAuditLogFindsThePodOfLoki(t *testing.T) {
+	const url = "http://loki.cho-monitoring.svc:3100"
+	about := func(name string, uid types.UID, kind string, owner types.UID) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: monitoringNS, UID: uid, Labels: map[string]string{"app": "loki"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: kind, Name: "loki", UID: owner, Controller: ptr.To(true)}}}
+	}
+	pod := func(name, ip string, owner types.UID, ready corev1.ConditionStatus) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: about(name, types.UID(name), "ReplicaSet", owner), Status: corev1.PodStatus{PodIP: ip,
+			Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}}}
+	}
+	ending := pod("a-ending", "10.0.0.2", "rs", corev1.ConditionTrue)
+	ending.DeletionTimestamp, ending.Finalizers = &metav1.Time{Time: time.Now()}, []string{"example.com/x"}
+	r := newLokiReconciler(t, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "loki", Namespace: monitoringNS, UID: "deployment"}},
+		&appsv1.ReplicaSet{ObjectMeta: about("loki-1", "rs", "Deployment", "deployment")},
+		&appsv1.ReplicaSet{ObjectMeta: about("mine", "other", "Deployment", "gone")},
+		pod("a-stranger", "10.0.0.1", "other", corev1.ConditionTrue), ending, pod("b-starting", "10.0.0.3", "rs", corev1.ConditionFalse))
+	at := LokiPod(r.Client)
+	if got, err := at(t.Context(), url); err == nil {
+		t.Errorf("got %s, want none", got)
+	}
+	right := pod("c-right", "fd00::4", "rs", corev1.ConditionTrue)
+	if err := r.Create(t.Context(), right); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got, err := at(t.Context(), url); err != nil || got != "[fd00::4]:3100" {
+			t.Errorf("got %q, %v", got, err)
+		}
+	}
+	if got, err := at(t.Context(), "https://loki.example.com"); err != nil || got != "" {
+		t.Errorf("one elsewhere: got %q, %v", got, err)
 	}
 }
 
