@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,10 +38,46 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
-const miner = "example.com/miner:1"
+const (
+	miner    = "example.com/miner:1"
+	harmless = "harmless"
+)
 
 // aPast is a second that is over, so that the notes of two people have different times.
 func aPast() { time.Sleep(1100 * time.Millisecond) }
+
+// Anybody can write thousands of fields into an object, and all of them can differ.
+func TestWhoWroteThousandsOfFields(t *testing.T) {
+	const many = 5000
+	names, env, changed := map[string]any{}, make([]any, 0, many), make([]changedField, 0, 2*many)
+	labels := map[string]any{}
+	for i := range many {
+		name := fmt.Sprintf("N%d", i)
+		env = append(env, map[string]any{"name": name, "value": "x"})
+		names[fmt.Sprintf(`k:{"name":%q}`, name)] = map[string]any{".": map[string]any{}, "f:name": map[string]any{}, "f:value": map[string]any{}}
+		labels["f:"+name] = map[string]any{}
+		changed = append(changed, changedField{path: "spec.containers[main].env[" + name + "]", is: "x"}, changedField{path: "metadata.labels[" + name + "]", is: "x"})
+	}
+	note := func(manager string, at int64, fields map[string]any) metav1.ManagedFieldsEntry {
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return metav1.ManagedFieldsEntry{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Time: ptr.To(metav1.Unix(at, 0)), FieldsV1: &metav1.FieldsV1{Raw: raw}}
+	}
+	object := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "main", "env": env}}}}}
+	object.SetManagedFields([]metav1.ManagedFieldsEntry{
+		note("mallory", 1, map[string]any{"f:spec": map[string]any{"f:containers": map[string]any{`k:{"name":"main"}`: map[string]any{"f:env": names}}}}),
+		note("eve", 2, map[string]any{"f:metadata": map[string]any{"f:labels": labels}})})
+	began := time.Now()
+	wrote := authorsOf(object, changed)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("it took %s", took)
+	}
+	if len(wrote.named) != 2 || len(wrote.left) != 0 || len(wrote.named[0].fields) != many || wrote.named[0].entry.Manager != "mallory" || len(wrote.named[1].fields) != many {
+		t.Errorf("%d are named, and %d fields are left", len(wrote.named), len(wrote.left))
+	}
+}
 
 var _ = Describe("Who changed something", func() {
 	ctx := context.Background()
@@ -59,7 +97,7 @@ var _ = Describe("Who changed something", func() {
 		change(d)
 		Expect(k8sClient.Update(ctx, d, as)).To(Succeed())
 	}
-	label := func(d *appsv1.Deployment) { d.Labels["note"] = "harmless" }
+	label := func(d *appsv1.Deployment) { d.Labels["note"] = harmless }
 	container := func(d *appsv1.Deployment) *corev1.Container { return &d.Spec.Template.Spec.Containers[0] }
 	names := func(manager string) string { return fmt.Sprintf("who calls itself %q, at ", manager) }
 	BeforeEach(func() {
@@ -120,7 +158,7 @@ var _ = Describe("Who changed something", func() {
 	It("isn't who only applied what was there by then", func() {
 		edit("mallory", func(d *appsv1.Deployment) { container(d).Image = miner })
 		aPast()
-		same := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"labels": map[string]any{"note": "harmless"}},
+		same := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"labels": map[string]any{"note": harmless}},
 			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": miner}}}}}}}
 		same.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind(kindDeployment))
 		same.SetNamespace(web.Namespace)
@@ -181,7 +219,7 @@ var _ = Describe("Who changed something", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: cache.Namespace, Name: cacheSecret(cache)}, secret)).To(Succeed())
 			change(secret)
 			Expect(k8sClient.Update(ctx, secret, as)).To(Succeed())
-			return time.Now().UTC().Format(time.RFC3339)
+			return lastWrite(secret).Time.UTC().Format(time.RFC3339)
 		}
 		Expect(look()).To(BeEmpty())
 		Expect(look()).To(BeEmpty())
@@ -189,7 +227,7 @@ var _ = Describe("Who changed something", func() {
 		first := write("mallory", func(s *corev1.Secret) { s.Data["host"] = []byte("elsewhere") })
 		Expect(look()).To(ConsistOf(HaveField("By", names("mallory")+first)))
 		second := write("eve", func(s *corev1.Secret) { s.Data["host"] = []byte("nowhere") })
-		write("innocent", func(s *corev1.Secret) { s.Labels["note"] = "harmless" })
+		write("innocent", func(s *corev1.Secret) { s.Labels["note"] = harmless })
 		for range 3 {
 			found := look()
 			Expect(found).To(ConsistOf(And(HaveField("By", names("mallory")+first+"; "+names("eve")+second), HaveField("Fields", ConsistOf("data[host]")), HaveField("Values", HaveLen(2)))))

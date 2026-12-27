@@ -19,7 +19,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,9 +67,10 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 	if err != nil {
 		return authorship{left: changed}
 	}
+	tree := &heldField{says: content}
 	var ours, others []noteOfFields
-	for _, entry := range object.GetManagedFields() {
-		note := noteOfFields{entry: entry}
+	for i, entry := range object.GetManagedFields() {
+		note := noteOfFields{at: i, entry: entry}
 		if entry.Subresource == ofStatus || entry.FieldsV1 == nil || json.Unmarshal(entry.FieldsV1.Raw, &note.fields) != nil {
 			continue
 		}
@@ -78,23 +79,28 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 		} else if entry.Time != nil { // Without a time, somebody claimed what was there already and changed nothing.
 			others = append(others, note)
 		}
+		tree.add(i, note.fields)
 	}
 	slices.SortStableFunc(others, func(a, b noteOfFields) int { return a.entry.Time.Compare(b.entry.Time.Time) })
-	notes := slices.Concat(ours, others)
+	places := map[int]int{} // in named, by the place of the note
 	add := func(note noteOfFields, field changedField) {
-		at := slices.IndexFunc(all.named, func(a author) bool { return reflect.DeepEqual(a.entry, note.entry) })
-		if at < 0 {
+		at, there := places[note.at]
+		if !there {
 			at, all.named = len(all.named), append(all.named, author{entry: note.entry})
+			places[note.at] = at
 		}
 		all.named[at].fields = append(all.named[at].fields, field)
 	}
 	isAnother := slices.ContainsFunc(changed, func(f changedField) bool { return f.path == uidPath })
 	for _, field := range changed {
 		var wrote []noteOfFields
-		holds := func(n noteOfFields) holding { return holdsOf(n, notes, content, field) }
-		if !slices.ContainsFunc(ours, func(n noteOfFields) bool { return holds(n) == holdsAll }) {
+		whole, part := tree.holders(field)
+		if isOtherOrder(field) {
+			part = nil
+		}
+		if !slices.ContainsFunc(ours, func(n noteOfFields) bool { return slices.Contains(whole, n.at) }) {
 			for _, note := range others {
-				if has := holds(note); has == holdsAll || has == holdsPart && !isOtherOrder(field) {
+				if slices.Contains(whole, note.at) || slices.Contains(part, note.at) {
 					wrote = append(wrote, note)
 				}
 			}
@@ -159,21 +165,22 @@ func (a authorship) text(unknown string, onlyNamed bool) string {
 	if len(a.named) == 1 && len(a.left) == 0 {
 		return a.named[0].String()
 	}
-	fields := func(some []changedField) string {
-		return cutTo(redact.Join(shorten(namesOf(inOrder(some)), "in fields"), ", "), maxWritten)
-	}
 	var texts []string
 	named := a.named
 	if more := len(named) - maxWriters; more > 0 {
 		texts, named = append(texts, fmt.Sprintf("%d who wrote before these", more)), named[more:]
 	}
 	for _, one := range named {
-		texts = append(texts, redact.Sprintf("%s (%s)", one, fields(one.fields)))
+		texts = append(texts, redact.Sprintf("%s (%s)", one, shownFields(one.fields)))
 	}
 	if len(a.left) > 0 && !onlyNamed {
-		texts = append(texts, redact.Sprintf("%s (%s)", unknown, fields(a.left)))
+		texts = append(texts, redact.Sprintf("%s (%s)", unknown, shownFields(a.left)))
 	}
 	return redact.Join(texts, "; ")
+}
+
+func shownFields(fields []changedField) string {
+	return cutTo(redact.Join(shorten(namesOf(inOrder(fields)), "in fields"), ", "), maxWritten)
 }
 
 // from is when the first of those who are named wrote it.
@@ -186,6 +193,7 @@ func (a authorship) from() *metav1.Time {
 
 // noteOfFields is what the API server notes of one who wrote an object.
 type noteOfFields struct {
+	at     int // its place among all
 	entry  metav1.ManagedFieldsEntry
 	fields map[string]any
 }
@@ -200,86 +208,162 @@ func (n noteOfFields) hasContent() bool {
 	return false
 }
 
-type holding int
-
-const (
-	holdsNothing holding = iota
-	// holdsPart is for somebody who wrote something in the field.
-	holdsPart
-	// holdsAll is for somebody who wrote the field, or something that it is a part of and that nobody can write in parts.
-	holdsAll
-)
-
-// holdsOf says whether that one wrote a field of the object with this content. all are the notes of the object.
-func holdsOf(n noteOfFields, all []noteOfFields, content map[string]any, field changedField) holding {
-	part, whole := holdsIn(n.fields, content, "", field.path)
-	if part {
-		return holdsPart
-	}
-	for _, one := range whole {
-		// The API server writes {} for what nobody can write in parts, and also for a list or a map of which this one has no entry. Those
-		// have entries that somebody has.
-		inParts := one.path != field.path && field.is == nil && isEmpty(one.says) || slices.ContainsFunc(all, func(other noteOfFields) bool {
-			has, _ := holdsIn(other.fields, content, "", one.path)
-			return has
-		})
-		if !inParts {
-			return holdsAll
-		}
-	}
-	return holdsNothing
-}
-
-type heldWhole struct {
-	path string
+// heldField is a field of an object, or an entry of a map or a list, with the places of the notes that have it. An object can have thousands of
+// fields, and all of them can differ, so all notes are read into one tree, and each entry of a list is looked up only once.
+type heldField struct {
 	says any
+	kids map[string]*heldField
+	// whole are those that have it and nothing in it, and part those that have something in it.
+	whole, part []int
+	// byKey are the entries of a list by what the notes call them, and byName by what compareValues calls them.
+	byKey  map[string]map[string]int
+	byName map[string]int
 }
 
-// holdsIn says whether a set of fields has some in this field, and lists those that this field is, or is in.
-func holdsIn(set map[string]any, object any, path, field string) (part bool, whole []heldWhole) {
+// add puts what one note has into the tree.
+func (h *heldField) add(note int, set map[string]any) {
 	for name, value := range set {
-		inner, _ := value.(map[string]any)
-		child, paths := entryIn(object, path, name)
-		for _, p := range paths {
-			switch {
-			case isUnder(field, p) && len(inner) == 0:
-				whole = append(whole, heldWhole{p, child})
-			case isUnder(p, field):
-				part = true
-			case isUnder(field, p):
-				has, more := holdsIn(inner, child, p, field)
-				part, whole = part || has, append(whole, more...)
-			}
-		}
-	}
-	return part, whole
-}
-
-// isUnder says whether a path is another one or goes on after it.
-func isUnder(path, of string) bool {
-	rest, ok := strings.CutPrefix(path, of)
-	return ok && (rest == "" || rest[0] == '.' || rest[0] == '[')
-}
-
-// entryIn returns what the API server calls name in an object, and the paths that compareValues can have for it: f:NAME is a field, or an
-// entry of a map, and k:KEYS, v:VALUE and i:NUMBER are entries of a list.
-func entryIn(object any, path, name string) (child any, paths []string) {
-	how, rest, _ := strings.Cut(name, ":")
-	if how == "f" {
-		return writtenIn(object, name), []string{strings.TrimPrefix(path+"."+rest, "."), path + itemName(rest)}
-	}
-	list, _ := object.([]any)
-	for i, item := range list {
-		if how == "i" && rest != strconv.Itoa(i) || how != "i" && writtenIn([]any{item}, name) == nil {
+		if name == "." {
 			continue
 		}
-		paths = []string{fmt.Sprintf("%s[%d]", path, i)}
-		if names := itemNames(list); names != nil {
-			paths = append(paths, path+itemName(names[i]))
+		step, says, ok := h.find(name)
+		if !ok {
+			continue
 		}
-		return item, paths
+		kid := h.kids[step]
+		if kid == nil {
+			if h.kids == nil {
+				h.kids = map[string]*heldField{}
+			}
+			kid = &heldField{says: says}
+			h.kids[step] = kid
+		}
+		if inner, _ := value.(map[string]any); len(inner) > 0 {
+			kid.part = append(kid.part, note)
+			kid.add(note, inner)
+		} else {
+			kid.whole = append(kid.whole, note)
+		}
 	}
-	return nil, nil
+}
+
+// find returns the step to what the API server calls name, and what is there: f:NAME is a field, or an entry of a map, and k:KEYS, v:VALUE and
+// i:NUMBER are entries of a list, which have their number as their step.
+func (h *heldField) find(name string) (step string, says any, ok bool) {
+	how, rest, _ := strings.Cut(name, ":")
+	if how == "f" {
+		fields, _ := h.says.(map[string]any)
+		return rest, fields[rest], true
+	}
+	list, _ := h.says.([]any)
+	at := -1
+	switch how {
+	case "i":
+		if number, err := strconv.Atoi(rest); err == nil {
+			at = number
+		}
+	case "k", "v":
+		var want any
+		if json.Unmarshal([]byte(rest), &want) != nil {
+			return "", nil, false
+		}
+		keys, _ := want.(map[string]any)
+		names := slices.Sorted(maps.Keys(keys))
+		if how == "v" {
+			names = nil
+		}
+		by := how + strings.Join(names, "\x00")
+		says := func(entry any) string {
+			if how == "v" {
+				return fmt.Sprint(entry)
+			}
+			fields, _ := entry.(map[string]any)
+			values := make([]string, len(names))
+			for i, name := range names {
+				values[i] = fmt.Sprintf("%q", fmt.Sprint(fields[name]))
+			}
+			return strings.Join(values, ",")
+		}
+		if h.byKey[by] == nil {
+			if h.byKey == nil {
+				h.byKey = map[string]map[string]int{}
+			}
+			h.byKey[by] = map[string]int{}
+			for i, entry := range list {
+				if _, there := h.byKey[by][says(entry)]; !there {
+					h.byKey[by][says(entry)] = i
+				}
+			}
+		}
+		if i, there := h.byKey[by][says(want)]; there {
+			at = i
+		}
+	}
+	if at < 0 || at >= len(list) {
+		return "", nil, false
+	}
+	return strconv.Itoa(at), list[at], true
+}
+
+// holders returns the notes that have a field, or what it is in, as a whole, and those that have something in it.
+func (h *heldField) holders(field changedField) (whole, part []int) {
+	steps := stepsOf(field.path)
+	for i := 0; i < len(steps); i++ {
+		step := steps[i]
+		if list, ok := h.says.([]any); ok {
+			if h.byName == nil {
+				h.byName = map[string]int{}
+				for i, name := range itemNames(list) {
+					h.byName[name] = i
+				}
+			}
+			if at, ok := h.byName[step]; ok {
+				step = strconv.Itoa(at)
+			}
+		}
+		// The name of a limit has dots, and a path doesn't show where it ends: spec.hard.limits.cpu.
+		for end := i + 1; h.kids[step] == nil && end < len(steps); end++ {
+			if step += "." + steps[end]; h.kids[step] != nil {
+				i = end
+			}
+		}
+		if h = h.kids[step]; h == nil {
+			return whole, nil
+		}
+		// The API server writes {} for what nobody can write in parts, and also for a list or a map of which this one has no entry. Those have
+		// entries that somebody has.
+		if isAbove := i < len(steps)-1; len(h.part) == 0 && (!isAbove || field.is != nil || !isEmpty(h.says)) {
+			whole = append(whole, h.whole...)
+		}
+	}
+	return whole, h.part
+}
+
+// stepsOf splits a path as compareValues writes it: name.name[entry]["another entry"].
+func stepsOf(path string) (steps []string) {
+	for path != "" {
+		switch {
+		case path[0] == '.':
+			path = path[1:]
+		case strings.HasPrefix(path, `["`):
+			quoted, err := strconv.QuotedPrefix(path[1:])
+			if err != nil {
+				return append(steps, path)
+			}
+			name, _ := strconv.Unquote(quoted)
+			steps, path = append(steps, name), strings.TrimPrefix(path[1+len(quoted):], "]")
+		case path[0] == '[':
+			name, rest, _ := strings.Cut(path[1:], "]")
+			steps, path = append(steps, name), rest
+		default:
+			end := strings.IndexAny(path, ".[")
+			if end < 0 {
+				end = len(path)
+			}
+			steps, path = append(steps, path[:end]), path[end:]
+		}
+	}
+	return steps
 }
 
 // isOtherOrder says whether a list has the same entries as before, in another order.
@@ -289,9 +373,15 @@ func isOtherOrder(field changedField) bool {
 	if !isList || !isToo || len(was) != len(is) {
 		return false
 	}
-	return !slices.ContainsFunc(was, func(one any) bool {
-		return !slices.ContainsFunc(is, func(other any) bool { return reflect.DeepEqual(one, other) })
-	})
+	sorted := func(list []any) []string {
+		texts := make([]string, len(list))
+		for i, one := range list {
+			texts[i] = fmt.Sprint(one)
+		}
+		slices.Sort(texts)
+		return texts
+	}
+	return slices.Equal(sorted(was), sorted(is))
 }
 
 // doubt is what a finding says next to the names of those who wrote the fields.
