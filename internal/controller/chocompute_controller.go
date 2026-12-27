@@ -23,6 +23,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -73,7 +74,7 @@ type ChoComputeReconciler struct {
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster state to match the desired ChoCompute spec.
-func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	compute := &choristerv1alpha1.ChoCompute{}
@@ -94,7 +95,9 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	if err := takeOwnersOff(ctx, r.Client, compute); err != nil {
+	var next time.Duration
+	defer comeBack(&next, &result, &err)
+	if err := goOn(ctx, takeOwnersOff(ctx, r.Client, compute), &next); err != nil {
 		return ctrl.Result{}, err
 	}
 	if wait, err := holdUnpromoted(ctx, r.Client, compute); err != nil || !wait.IsZero() {

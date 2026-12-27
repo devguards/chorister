@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -52,7 +53,7 @@ type ChoStorageReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // Reconcile moves the cluster state to match the desired ChoStorage spec.
-func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	storage := &choristerv1alpha1.ChoStorage{}
@@ -87,7 +88,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
-	if err := takeOwnersOff(ctx, r.Client, storage); err != nil {
+	var next time.Duration
+	defer comeBack(&next, &result, &err)
+	if err := goOn(ctx, takeOwnersOff(ctx, r.Client, storage), &next); err != nil {
 		return ctrl.Result{}, err
 	}
 	if lifecycleOf(storage).archived() {
@@ -96,7 +99,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if wait, err := holdUnpromoted(ctx, r.Client, storage); err != nil {
 		return wait, err
 	} else if !wait.IsZero() {
-		return wait, takeOwnersOffHeld(ctx, r.Client, storage)
+		return wait, goOn(ctx, takeOwnersOffHeld(ctx, r.Client, storage), &next)
 	}
 
 	// ---- Normal Active reconciliation ----
@@ -107,7 +110,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
 		size := ptr.Deref(storage.Spec.Size, resource.Quantity{})
 		if _, err := validation.ParseVolumeSize(size.String()); err != nil {
-			if err := takeOwnersOffHeld(ctx, r.Client, storage); err != nil {
+			if err := goOn(ctx, takeOwnersOffHeld(ctx, r.Client, storage), &next); err != nil {
 				return ctrl.Result{}, err
 			}
 			storage.Status.Ready = false
@@ -119,7 +122,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		if chosen.refused {
-			if err := takeOwnersOffHeld(ctx, r.Client, storage); err != nil {
+			if err := goOn(ctx, takeOwnersOffHeld(ctx, r.Client, storage), &next); err != nil {
 				return ctrl.Result{}, err
 			}
 			storage.Status.Ready = false

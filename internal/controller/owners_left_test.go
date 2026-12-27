@@ -27,6 +27,8 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -100,9 +102,11 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 		owned := func(version, kind string, uid types.UID) metav1.OwnerReference {
 			return metav1.OwnerReference{APIVersion: version, Kind: kind, Name: cluster, UID: uid, Controller: ptr.To(true)}
 		}
+		var next time.Duration
 		look := func() error {
-			_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			result, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			next = result.RequeueAfter
 			return err
 		}
 		write := func(o client.Object, owners ...metav1.OwnerReference) {
@@ -199,6 +203,105 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				Expect(c.Status().Update(ctx, db)).To(Succeed())
 			}),
 		)
+
+		found := func() []choristerv1alpha1.AlteredObject {
+			return slices.DeleteFunc(slices.Clone(db.Status.Altered), func(o choristerv1alpha1.AlteredObject) bool { return o.Kind != kindClaim })
+		}
+
+		It("isn't two controllers, which no API server takes", func() {
+			write(claim, owned("stackgres.io/v1", sgClusterGVK.Kind, "the-cluster")) // It belongs there as well, so nothing is foreign.
+			Expect(look()).To(Succeed())
+			controls := func(kind string, want any) any { return And(HaveField("Kind", kind), HaveField("Controller", want)) }
+			Expect(read(claim).GetOwnerReferences()).To(ConsistOf(controls(sgClusterGVK.Kind, HaveValue(BeTrue())), controls(kindStatefulSet, BeNil())))
+			Expect(found()).To(ConsistOf(And(HaveField("PutBack", true), HaveField("Values", ConsistOf(And(
+				HaveField("Was", And(ContainSubstring(`"controller":true,"kind":"StatefulSet"`), Not(ContainSubstring("SGCluster")))), HaveField("Is", Not(ContainSubstring("StatefulSet")))))))))
+			Expect(db.Status.Owners[ownersKey(kindClaim, claim)]).To(ConsistOf("the-cluster controller", "the-set"))
+			before, was := db.Status.DeepCopy(), claim.ResourceVersion // The fake client gives a new version for each write, also if nothing is new.
+			nextSecond()
+			Expect(look()).To(Succeed())
+			Expect(&db.Status).To(Equal(before))
+			Expect(read(claim).GetResourceVersion()).To(Equal(was))
+
+			By("the one that was no controller stands there alone, as one")
+			write(claim, owned("apps/v1", kindStatefulSet, "the-set"), keeper)
+			Expect(look()).To(Succeed())
+			Expect(read(claim).GetOwnerReferences()).To(ConsistOf(controls(kindStatefulSet, HaveValue(BeTrue())), controls(sgClusterGVK.Kind, BeNil())))
+			Expect(found()[0].Values).To(ContainElement(HaveField("Was", And(MatchRegexp(`"controller":true,"kind":"SGCluster"`), Not(MatchRegexp(`"controller":true,"kind":"StatefulSet"`)), ContainSubstring("StatefulSet")))))
+		})
+
+		It("isn't put right while the API server refuses that, and all the rest is looked at", func() {
+			free, refused := c, true
+			c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if refused && o.GetName() == claim.Name {
+					return errors.New("refused")
+				}
+				return c.Patch(ctx, o, patch, opts...)
+			}})
+			login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: loginSecret(db), Namespace: db.Namespace}}
+			for _, again := range []string{"it is let through", "whoever wrote it takes it off"} {
+				refused = true
+				write(claim, owned("apps/v1", kindStatefulSet, "the-set"), keeper)
+				Expect(free.Delete(ctx, login.DeepCopy())).To(Succeed())
+				Expect(look()).To(Succeed())
+				Expect(free.Get(ctx, client.ObjectKeyFromObject(login), login)).To(Succeed(), "the login is made again")
+				Expect(next).To(And(BeNumerically(">", 0), BeNumerically("<=", uneditedInterval)))
+				Expect(found()).To(ConsistOf(And(HaveField("PutBack", false), HaveField("By", HavePrefix(`who calls itself "eve"`)))))
+				Expect(meta.FindStatusCondition(db.Status.Conditions, conditionAsWritten).Message).To(ContainSubstring("That isn't put right yet"))
+				nextSecond()
+				Expect(look()).To(Succeed()) // The login that is made anew is noted once.
+				before := db.Status.DeepCopy()
+				nextSecond()
+				Expect(look()).To(Succeed())
+				Expect(&db.Status).To(Equal(before))
+
+				By(again)
+				if refused = false; again != "it is let through" {
+					write(claim, owned("apps/v1", kindStatefulSet, "the-set"))
+				}
+				Expect(look()).To(Succeed())
+				Expect(read(claim).GetOwnerReferences()).To(ConsistOf(HaveField("UID", types.UID("the-set"))))
+				Expect(found()).To(ConsistOf(And(HaveField("PutBack", true), HaveField("Written.Time", BeTemporally("~", time.Now(), 2*time.Second)))))
+			}
+		})
+
+		It("isn't written while chorister has an older version of the database", func() {
+			write(claim, owned("apps/v1", kindStatefulSet, "the-set"), keeper)
+			old := db.DeepCopy()
+			db.Status.PasswordNotes = nil
+			Expect(c.Update(ctx, db.DeepCopy())).To(Succeed())
+			old.ResourceVersion = "1"
+			err := takeOwnersOff(ctx, c, old)
+			Expect(apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
+			var next time.Duration
+			Expect(goOn(ctx, err, &next)).To(HaveOccurred(), "the look ends")
+			Expect(read(claim).GetOwnerReferences()).To(HaveLen(2))
+		})
+	})
+
+	It("is the gone one of an earlier database whose time is over, as Kubernetes never collects its data without it", func() {
+		for _, isOver := range []bool{true, false} {
+			namespace, db := databaseAtWork()
+			db.UID, db.CreationTimestamp = "the-next", metav1.Now()
+			cluster := sgClusterName(db)
+			dead := metav1.OwnerReference{APIVersion: "apps/v1", Kind: kindStatefulSet, Name: cluster, UID: "dead"}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: cluster + "-data-0", Namespace: db.Namespace, UID: "claim-0", CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)),
+				Labels: map[string]string{"stackgres.io/cluster-name": cluster}, OwnerReferences: []metav1.OwnerReference{dead, keeper}}}
+			if isOver {
+				claim.Annotations = map[string]string{expiredAnnotation: annotationTrue}
+			} else { // Somebody deleted that database past the rules, and the next one gets its data back. So chorister knew its owner.
+				db.Status.Owners = map[string][]string{ownersKey(kindClaim, claim): {"dead"}}
+			}
+			writes := 0
+			c := withStackGres(&writes, namespace, db, claim)
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			Expect(takeOwnersOff(ctx, c, db)).To(Succeed())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			if isOver {
+				Expect(claim.OwnerReferences).To(ConsistOf(dead))
+			} else {
+				Expect(claim.OwnerReferences).To(BeEmpty())
+			}
+		}
 	})
 
 	It("isn't the storage that had this name before, or a StatefulSet that is going", func() {
@@ -218,10 +321,10 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 		put(other)
 		foreign := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: other.Name, UID: other.UID}
 		size := resource.MustParse("1Gi")
-		meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: namespace} }
-		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: meta("files"), Spec: choristerv1alpha1.ChoStorageSpec{Application: "owners-left", Domain: "pay", Variant: "block", Size: &size, StorageClass: "plain"}}
-		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: meta("events"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "owners-left", Domain: "pay", Type: "nats"}}
-		cache := &choristerv1alpha1.ChoCache{ObjectMeta: meta("hot"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "owners-left", Domain: "pay", Size: "small", Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "1Gi", StorageClass: "plain"}}}
+		called := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: namespace} }
+		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: called("files"), Spec: choristerv1alpha1.ChoStorageSpec{Application: "owners-left", Domain: "pay", Variant: "block", Size: &size, StorageClass: "plain"}}
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: called("events"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "owners-left", Domain: "pay", Type: "nats"}}
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: called("hot"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "owners-left", Domain: "pay", Size: "small", Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "1Gi", StorageClass: "plain"}}}
 		look := func(o client.Object) {
 			GinkgoHelper()
 			var r reconcile.Reconciler
@@ -242,8 +345,8 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			look(o)
 			look(o)
 		}
-		claims := map[client.Object]*corev1.PersistentVolumeClaim{storage: {ObjectMeta: meta("files")}, queue: {ObjectMeta: meta("data-events-0")}, cache: {ObjectMeta: meta("data-hot-0")}}
-		sets := map[client.Object]*appsv1.StatefulSet{queue: {ObjectMeta: meta("events")}, cache: {ObjectMeta: meta("hot")}}
+		claims := map[client.Object]*corev1.PersistentVolumeClaim{storage: {ObjectMeta: called("files")}, queue: {ObjectMeta: called("data-events-0")}, cache: {ObjectMeta: called("data-hot-0")}}
+		sets := map[client.Object]*appsv1.StatefulSet{queue: {ObjectMeta: called("events")}, cache: {ObjectMeta: called("hot")}}
 		for of, set := range sets { // No StatefulSet controller runs here. Somebody has them delete their claims, and deletes them.
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
 			claims[of].Spec = set.Spec.VolumeClaimTemplates[0].Spec

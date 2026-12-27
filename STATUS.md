@@ -475,6 +475,8 @@ means:
   The owners that were there before stand beside it, also if somebody wrote the whole list anew. If chorister hadn't looked at that object before, it doesn't say what was there. A login gets the right owner back, and so do the
   volume claims, the StatefulSet and what else StackGres made, if chorister had seen that owner (`status.owners`) and it is still there. If it isn't, or somebody
   is deleting it, it goes in the same write as the foreign one, also in the archive and before a promotion: with only owners that are gone, Kubernetes would delete the object. `blockOwnerDeletion` isn't put back.
+  Only one owner can be the controller. If another right one is that by now, the one that is put back isn't. If the API server or StackGres refuses the change, the rest of the component is looked at all the same, `AsWritten` says that it
+  isn't put right yet, and chorister tries again within a minute.
   Whoever only takes the right owner off a volume claim, the StatefulSet or what else StackGres made, and writes no other, would keep that running after its database is gone. That owner is put back in the same way, at most once
   a minute, and is on record without a name: the API server doesn't note who takes something out, and it can have been StackGres or Kubernetes itself. chorister leaves it off if Kubernetes takes it off by rule: a
   StatefulSet that keeps its volume claims (`persistentVolumeClaimRetentionPolicy`), or an owner that is being deleted. Not tried on a cluster yet.

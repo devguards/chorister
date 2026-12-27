@@ -106,7 +106,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=list
 
 // Reconcile moves the cluster state to match the desired ChoDatabase spec.
-func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	db := &choristerv1alpha1.ChoDatabase{}
@@ -151,7 +151,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	if err := takeOwnersOff(ctx, r.Client, db); err != nil {
+	var next time.Duration
+	defer comeBack(&next, &result, &err)
+	if err := goOn(ctx, takeOwnersOff(ctx, r.Client, db), &next); err != nil {
 		return ctrl.Result{}, err
 	}
 	if lifecycleOf(db).archived() {
@@ -308,7 +310,6 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	var ready metav1.Condition
-	var result ctrl.Result
 	if clusterErr == nil {
 		problem, lacks, restart, err := databaseProblem(ctx, r.Client, db)
 		if err != nil {

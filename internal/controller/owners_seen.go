@@ -297,9 +297,19 @@ func (s *ownersSeen) changed(kind string, there client.Object, kept, own []metav
 	if s.isOfOthers(kind, there.GetName()) {
 		had, known := s.db.Status.Owners[ownersKey(kind, there)]
 		field.wasUnknown = !known && len(kept) == 0
+		if known { // One that belongs there can have come since, perhaps in place of another one.
+			before = slices.DeleteFunc(before, func(o metav1.OwnerReference) bool { return !hadOwner(had, o.UID) })
+		}
 		for _, entry := range had {
-			uid := types.UID(strings.TrimSuffix(entry, ofController))
-			if slices.ContainsFunc(before, func(o metav1.OwnerReference) bool { return o.UID == uid }) {
+			id, controls := strings.CutSuffix(entry, ofController)
+			uid := types.UID(id)
+			if i := slices.IndexFunc(before, func(o metav1.OwnerReference) bool { return o.UID == uid }); i >= 0 {
+				if controls != ptr.Deref(before[i].Controller, false) {
+					before[i].Controller = nil
+					if controls {
+						before[i].Controller = ptr.To(true)
+					}
+				}
 				continue
 			}
 			// It is gone. Only a volume claim can have had the SGCluster or the StatefulSet.

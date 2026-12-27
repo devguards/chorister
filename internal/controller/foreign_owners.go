@@ -240,19 +240,45 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 	return true, nil
 }
 
-// withOwners returns the owners in all, and those of more that aren't there yet.
+// withOwners returns the owners in all, and those of more that aren't there yet. Only one can be the controller, else the API server refuses all of
+// them. The one that is there stays it: that can have been StackGres or Kubernetes, and for the garbage collector all owners are the same.
 func withOwners(all, more []metav1.OwnerReference) []metav1.OwnerReference {
 	all = slices.Clone(all)
 	for _, owner := range more {
 		if !slices.ContainsFunc(all, func(o metav1.OwnerReference) bool { return o.UID == owner.UID }) {
+			if slices.ContainsFunc(all, func(o metav1.OwnerReference) bool { return ptr.Deref(o.Controller, false) }) {
+				owner.Controller = nil
+			}
 			all = append(all, owner)
 		}
 	}
 	return all
 }
 
+// notPutRight is what takeOwnersOff returns if the owners of something couldn't be put right, but the status has all that was found.
+type notPutRight struct{ error }
+
+// goOn returns an error after which a look at a component can't go on. If only owners couldn't be put right, it can, and has to: whoever wrote an owner
+// that is refused would else also keep the backups, the logins and the status from being looked at. The next look comes within a minute then.
+func goOn(ctx context.Context, err error, next *time.Duration) error {
+	var left notPutRight
+	if !goerrors.As(err, &left) {
+		return err
+	}
+	ctrl.LoggerFrom(ctx).Error(left.error, "Failed to put owners right")
+	*next = uneditedInterval
+	return nil
+}
+
+// comeBack has the next look come after next, if there is one and the result doesn't say sooner.
+func comeBack(next *time.Duration, result *ctrl.Result, err *error) {
+	if *err == nil && *next > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > *next) {
+		result.RequeueAfter = *next
+	}
+}
+
 // takeOwnersOff does that for a component, and keeps in its status what it found. In a sandbox the component itself is somebody
-// else's to give an owner to.
+// else's to give an owner to. See goOn for what it returns.
 func takeOwnersOff(ctx context.Context, c client.Client, component client.Object) error {
 	return takeAllOwnersOff(ctx, c, &ownersSeen{Client: c, component: component})
 }
@@ -277,6 +303,7 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 		}
 		return seen.missing(ctx, there)
 	}
+	var unsaved error
 	guard := &ownerGuard{Client: c, own: seen.own, missing: missing, staying: seen.staying, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
 		own, err := seen.own(ctx, there)
 		if err != nil {
@@ -286,9 +313,13 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 		if before := last(kind, there); before != nil && (len(foreign) == 0 || strings.Contains(before.By, tookOwnerOff)) {
 			one = withEarlier(*before, one)
 		}
+		if before := last(kind, there); before != nil && !before.PutBack && before.By == one.By && slices.Equal(before.Fields, one.Fields) && slices.Equal(before.Values, one.Values) {
+			one = *before // It was refused then, and nothing is new. It is saved all the same: that fails if component isn't what it is now.
+		}
 		*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }), one)
 		sealRecord(component)
 		if err := c.Status().Update(ctx, component); err != nil {
+			unsaved = err
 			return err
 		}
 		saved = slices.Clone(*altered)
@@ -300,12 +331,17 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 		if err != nil { // StackGres can refuse a change for a while, and the others have to be freed all the same.
 			refused = append(refused, err)
 		}
-		if err != nil || !off {
+		one := last(kindNameOf(there), there)
+		if err != nil || one == nil || one.PutBack || !there.GetDeletionTimestamp().IsZero() {
 			return nil
 		}
-		if one := last(kindNameOf(there), there); one != nil {
-			one.PutBack = true
+		if !off { // It was refused before. Perhaps whoever wrote it took it off again.
+			missing, err := seen.missing(ctx, there)
+			if err != nil || len(missing) > 0 || len(foreignOwners(there, may)) > 0 {
+				return nil // Whoever asks for the missing ones next says why that failed.
+			}
 		}
+		one.PutBack, one.Written = true, metav1.Now()
 		return nil
 	}
 	ns := &corev1.Namespace{}
@@ -336,12 +372,15 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 	}
 	if noted || !equality.Semantic.DeepEqual(saved, *altered) {
 		sealRecord(component)
-		err := c.Status().Update(ctx, component)
-		if refused = append(refused, err); err == nil {
+		if unsaved = goerrors.Join(unsaved, c.Status().Update(ctx, component)); unsaved == nil {
 			told()
 		}
 	}
-	return goerrors.Join(refused...)
+	if err := goerrors.Join(refused...); unsaved != nil || err == nil {
+		return goerrors.Join(err, unsaved)
+	} else {
+		return notPutRight{err}
+	}
 }
 
 // ownerFindingOf returns what was found last about the owners of an object, or nil.

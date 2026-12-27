@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -102,7 +103,7 @@ type ChoQueueReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // Reconcile moves the cluster state to match the desired ChoQueue spec.
-func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	queue := &choristerv1alpha1.ChoQueue{}
@@ -137,7 +138,9 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	if err := takeOwnersOff(ctx, r.Client, queue); err != nil {
+	var next time.Duration
+	defer comeBack(&next, &result, &err)
+	if err := goOn(ctx, takeOwnersOff(ctx, r.Client, queue), &next); err != nil {
 		return ctrl.Result{}, err
 	}
 	if lifecycleOf(queue).archived() {
