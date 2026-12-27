@@ -94,6 +94,9 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
+	if err := takeOwnersOff(ctx, r.Client, compute); err != nil {
+		return ctrl.Result{}, err
+	}
 	if wait, err := holdUnpromoted(ctx, r.Client, compute); err != nil || !wait.IsZero() {
 		return wait, err
 	}

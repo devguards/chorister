@@ -87,6 +87,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
+	if err := takeOwnersOff(ctx, r.Client, storage); err != nil {
+		return ctrl.Result{}, err
+	}
 	if lifecycleOf(storage).archived() {
 		return reconcileArchived(ctx, r.Client, storage)
 	}

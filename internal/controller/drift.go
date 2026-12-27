@@ -1141,7 +1141,7 @@ func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc,
 				object.SetGroupVersionKind(kind)
 				var when []predicate.Predicate
 				if kind.Group == sgClusterGVK.Group { // StackGres writes into the status all the time.
-					when = append(when, predicate.Or(comesOrGoes, predicate.GenerationChangedPredicate{}))
+					when = append(when, predicate.Or(comesOrGoes, ownersChanged, predicate.GenerationChangedPredicate{}))
 				}
 				if kind == admission.SchemaKind {
 					when = append(when, predicate.NewPredicateFuncs(func(o client.Object) bool {

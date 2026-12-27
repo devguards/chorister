@@ -362,7 +362,7 @@ func (m *maker) lostMetadata(declared, there client.Object, record *choristerv1a
 			fields = append(fields, changedEntry("annotations", name, value, there.GetAnnotations()))
 		}
 	}
-	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(there, owner) {
+	if hasOtherOwners(declared, there) {
 		fields = append(fields, changedOwner(declared, there))
 	}
 	return fields
@@ -370,21 +370,13 @@ func (m *maker) lostMetadata(declared, there client.Object, record *choristerv1a
 
 // changedOwner says whose an object is, and whose it should be.
 func changedOwner(declared, there client.Object) changedField {
-	owners := func(of client.Object) any {
-		all := make([]any, 0, len(of.GetOwnerReferences()))
-		for _, owner := range of.GetOwnerReferences() {
-			one := map[string]any{"apiVersion": owner.APIVersion, "kind": owner.Kind, "name": owner.Name, "uid": string(owner.UID)}
-			if owner.Controller != nil {
-				one["controller"] = *owner.Controller
-			}
-			all = append(all, one)
-		}
-		if len(all) == 0 {
-			return nil
-		}
-		return all
-	}
-	return changedField{path: "metadata.ownerReferences", was: owners(declared), is: owners(there)}
+	return changedField{path: ownersPath, was: shownOwners(declared.GetOwnerReferences()), is: shownOwners(there.GetOwnerReferences())}
+}
+
+// hasOtherOwners says whether an object lacks the owner that chorister declares, or has one that it doesn't.
+func hasOtherOwners(declared, there client.Object) bool {
+	owner := metav1.GetControllerOf(declared)
+	return owner != nil && !isOwnedBy(there, owner) || len(undeclaredOwners(declared, there)) > 0
 }
 
 // lastDeclared is for an object that nobody can change, so that it stays as an earlier declaration made it.
@@ -458,6 +450,9 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	}
 	if found.by != "" && lastWriter(there) == "" {
 		one.By = found.by
+	}
+	if foreign := foreignOwners(there, only(m.component.GetUID())); isOwnerFinding(*one) && len(foreign) > 0 {
+		one.By, one.From = whoWroteOwners(there, foreign)
 	}
 	if found.deleted {
 		one.By += ". Somebody had deleted the one that chorister made"

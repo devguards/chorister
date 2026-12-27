@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -136,6 +137,9 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
+	if err := takeOwnersOff(ctx, r.Client, queue); err != nil {
+		return ctrl.Result{}, err
+	}
 	if lifecycleOf(queue).archived() {
 		return reconcileArchived(ctx, r.Client, queue)
 	}
@@ -190,7 +194,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Ensure credential secret
-	secretName := fmt.Sprintf("%s--queue--%s-credentials", queue.Spec.Domain, queue.Name)
+	secretName := queueSecret(queue)
 	if err := r.ensureCredentialSecret(ctx, queue, secretName); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -524,6 +528,11 @@ func natsMemory(queue *choristerv1alpha1.ChoQueue) int64 {
 	return max(0, resources.Limits.Memory().Value()/5*4)
 }
 
+// queueSecret is the name of the Secret with the address of a queue.
+func queueSecret(queue *choristerv1alpha1.ChoQueue) string {
+	return fmt.Sprintf("%s--queue--%s-credentials", queue.Spec.Domain, queue.Name)
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoQueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -532,6 +541,7 @@ func (r *ChoQueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ConfigMap{}).
+		Watches(&corev1.PersistentVolumeClaim{}, claimHolder(r.Client, &choristerv1alpha1.ChoQueueList{}), builder.WithPredicates(ownersChanged)).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoQueueList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoQueueList{}), componentWakers).
 		Named("choqueue").

@@ -296,7 +296,7 @@ means:
   (with `chorister.dev/sandbox`, production would count as a sandbox), and `MadeByChoristerChanged` in the audit log says
   what it said, with which program it was written and when, also if it was changed back meanwhile. Who only adds a label of their own, or declares the same with a tool of their own, isn't accused. Not looked at: labels and annotations that other operators go by.
   Only chorister deletes these namespaces, when a sandbox, a domain or an application goes: not an
-  administrator, and not Kubernetes for an owner that somebody wrote on one. The same holds for the volume claims
+  administrator, and not Kubernetes for an owner that somebody wrote on one. The same holds for the components of production and for the volume claims
   in production, until the time of an archived component, or of a claim that a cache left behind, is over. Secrets, ConfigMaps and SGClusters that chorister or
   an operator made for a component there are changed and deleted only by those two; what people put there stays theirs.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
@@ -443,6 +443,14 @@ means:
   `by` says that it was chorister itself or somebody else. What was there before the component, a Job too, is on record whatever its note says; if its owner is an earlier
   component with the same name, `by` says that it can be from that one. A promotion, an edit or a new version of chorister accuses
   nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed.
+  An owner that chorister didn't write (`metadata.ownerReferences`) is taken off at the next look, which such a change starts, and `by` names who wrote the owner, not who wrote something else later.
+  Kubernetes deletes what names only owners that are gone, so whoever writes one deletes the object without being named. That holds for all that a component of any kind
+  consists of, for the component itself in production, and for a database also for its SGCluster, SGScript, SGInstanceProfile, SGObjectStorage, SGPostgresConfig and SGPoolingConfig, its
+  SGBackups, its StatefulSet, its volume claims and its Secrets, also while it is archived. The namespaces of chorister and the parts of the monitoring stack, Loki's volume claim too, are covered as well.
+  Owners that StackGres and Kubernetes write there accuse nobody. Whether that is in time when the rules are off and the owner is gone already isn't sure: the garbage collector may be faster.
+  An owner that says it is the SGCluster or StatefulSet of the same database, with a UID that never was, isn't on record: on a volume claim chorister takes it off without a word.
+  Not looked at: a ChoApplication, the ChoCluster, a ChoNetwork, memberships, sandboxes and requests, for which only the webhook refuses an owner, and in chorister's own namespace the
+  ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`. Not tried on a cluster with a garbage collector yet.
   A label that chorister gave the object itself (`metadata.labels[...]`) is on record like any other field, also if somebody changes it just when something else is
   declared, or before what isn't declared any more goes: `status.written` has these labels, because Kubernetes doesn't count such a change as a new
   version. The values say `not there` only if somebody took it off. Labels that others add to the object stay and aren't on record.

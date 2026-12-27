@@ -802,7 +802,11 @@ var _ = Describe("Admission policies", Ordered, func() {
 			By("an owner that goes")
 			Expect(controller.Patch(ctx, object(production, "owned"), owned)).To(Succeed())
 			Expect(namespaces.Delete(ctx, object(production, "owned"))).To(beRefused(why))
-			Expect(cleanup.Delete(ctx, object(production, "owned"), client.DryRunAll)).To(Succeed())
+			if deletes := cleanup.Delete(ctx, object(production, "owned"), client.DryRunAll); why == "production changes only by promotion" {
+				Expect(deletes).To(beRefused(why), "nobody but somebody past the rules gives a component an owner")
+			} else {
+				Expect(deletes).To(Succeed())
+			}
 			Expect(cleanup.Patch(ctx, object(production, "owned"), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"ownerReferences":null}}`)))).To(Succeed())
 
 			By("a deletion that waits for the garbage collector")
@@ -931,6 +935,11 @@ var _ = Describe("Admission policies", Ordered, func() {
 					Expect(someone.Patch(ctx, object(production, name, nil), change)).To(refused, who)
 					Expect(someone.Patch(ctx, object(production, name, nil), owner)).To(refused, who)
 					Expect(someone.Patch(ctx, object(production, name, nil), merge(`{"metadata":{"labels":null,"ownerReferences":null}}`))).To(refused, who)
+				}
+				if len(made.GetOwnerReferences()) == 0 {
+					Expect(controller.Patch(ctx, object(production, name, nil), owner)).To(Succeed(), what)
+					Expect(cleanup.Delete(ctx, object(production, name, nil), client.DryRunAll)).To(refused, what+" with an owner that isn't of chorister or StackGres")
+					Expect(controller.Patch(ctx, object(production, name, nil), merge(`{"metadata":{"ownerReferences":null}}`))).To(Succeed(), what)
 				}
 				Expect(person.Delete(ctx, object(production, name, nil))).To(refused, what)
 				Expect(namespaces.Delete(ctx, object(production, name, nil))).To(refused, what)

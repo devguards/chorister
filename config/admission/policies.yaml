@@ -257,14 +257,18 @@ spec:
       request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
   # they count only for an object that such a deletion can be about: its namespace is going, or
-  # it has an owner.
+  # it has an owner of chorister. A component never has one: whoever wrote it there while the
+  # rules were off wants Kubernetes to delete the component, with its data.
   - name: cleanup
     expression: >-
       request.operation == "DELETE" && (
       request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:kube-controller-manager"] &&
       namespaceObject.metadata.?deletionTimestamp.hasValue() ||
       request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
-      oldObject.metadata.?ownerReferences.orValue([]).size() > 0)
+      oldObject.metadata.?ownerReferences.orValue([]).size() > 0 && (
+      namespaceObject.metadata.?deletionTimestamp.hasValue() ||
+      !(request.resource.resource in ["chocomputes", "chodatabases", "choqueues", "chocaches", "chostorages"]) &&
+      oldObject.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/"))))
   # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
   # finalizer for that, and owners that went. The generation changes with all that isn't metadata.
   - name: unhook
@@ -520,14 +524,19 @@ spec:
       request.resource.resource in ["resourcequotas", "limitranges", "horizontalpodautoscalers",
       "verticalpodautoscalers", "poddisruptionbudgets"]
   # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
-  # they count only for an object that such a deletion can be about. An SGCluster never has an owner.
+  # they count only for an object that such a deletion can be about. An SGCluster never has an owner, nor
+  # has what chorister makes in StackGres, and the rest has one of chorister or StackGres. Any
+  # other owner is from somebody who wants Kubernetes to delete it.
   - name: cleanup
     expression: >-
       request.operation == "DELETE" && (
       request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:kube-controller-manager"] &&
       namespaceObject.metadata.?deletionTimestamp.hasValue() ||
       request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
-      !variables.cluster && oldObject.metadata.?ownerReferences.orValue([]).size() > 0)
+      !variables.cluster && oldObject.metadata.?ownerReferences.orValue([]).size() > 0 && (
+      namespaceObject.metadata.?deletionTimestamp.hasValue() ||
+      !(variables.stackgres && oldObject.metadata.?labels[?"chorister.dev/managed-by"].orValue("") == "chodatabase-controller") &&
+      oldObject.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/") || r.apiVersion.startsWith("stackgres.io/"))))
   # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
   # finalizer for that, and owners that went, but not the last sign of who made it: then people
   # could change it. Secrets, ConfigMaps, quotas and autoscalers have no generation.

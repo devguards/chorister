@@ -43,6 +43,9 @@ Here is only what somebody would notice, the most important first. Finished line
       while somebody has taken them away, before the controller saw it or while the audit log is full. The log has only that the webhooks were off
       then (`WebhooksMissing`, `WebhooksRestored`). It holds for ChoCompute, ChoDatabase, ChoQueue, ChoCache and ChoStorage. No other
       kind has this gap.
+- [ ] **A foreign owner isn't noticed on what isn't a component** (by reading): a ChoApplication, the ChoCluster, a ChoNetwork, memberships, sandboxes, requests, and in chorister's
+      own namespace the ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`. Written while the webhooks and rules are off, it has Kubernetes delete the object later, and nothing says who
+      wrote it. The rule `chorister-own-namespace` lets the garbage collector delete the last two. `takeOwnersOff` in `internal/controller/foreign_owners.go` does it for components.
 - [ ] **A change of the Role that StackGres makes for one backup isn't in the log** (read in the code). chorister knows its RoleBinding by its
       owner, an SGBackup, and each backup can have its own. For the pods of a database chorister compares the Role with what it was at first. Not on a cluster yet: whether StackGres
       puts such a Role back itself, and whether a new version of it changes the Role without changing the version that the SGCluster names.

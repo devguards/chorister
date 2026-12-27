@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -130,6 +131,9 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
+	if err := takeOwnersOff(ctx, r.Client, cache); err != nil {
+		return ctrl.Result{}, err
+	}
 	if lifecycleOf(cache).archived() {
 		return reconcileArchived(ctx, r.Client, cache)
 	}
@@ -184,7 +188,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Ensure credential secret
-	secretName := fmt.Sprintf("%s--cache--%s-credentials", cache.Spec.Domain, cache.Name)
+	secretName := cacheSecret(cache)
 	if err := r.ensureCredentialSecret(ctx, cache, secretName); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -575,6 +579,11 @@ func (r *ChoCacheReconciler) reconcileHeadlessService(ctx context.Context, made 
 	return made.put(ctx, desired)
 }
 
+// cacheSecret is the name of the Secret with the address of a cache.
+func cacheSecret(cache *choristerv1alpha1.ChoCache) string {
+	return fmt.Sprintf("%s--cache--%s-credentials", cache.Spec.Domain, cache.Name)
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -583,6 +592,7 @@ func (r *ChoCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Watches(&corev1.PersistentVolumeClaim{}, claimHolder(r.Client, &choristerv1alpha1.ChoCacheList{}), builder.WithPredicates(ownersChanged)).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{}), componentWakers).
 		Named("chocache").

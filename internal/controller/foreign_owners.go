@@ -1,0 +1,386 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	goerrors "errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+// Kubernetes deletes an object when all that it names as its owners are gone, or never were. So whoever writes
+// an owner on something deletes it, only later and under the name of the garbage collector. The admission rules refuse
+// both for most of what is in production, but they can be off for a while, and the owner stays. So chorister takes off
+// each owner that doesn't belong there, and says who wrote it. This comes before all else that it does for a component, also for an archived one.
+//
+//   - What chorister made with maker.put, and namespaces and the like: chorister compares the owners there too.
+//   - The components of production, their volume claims and logins, and what StackGres has for a database: takeOwnersOff.
+//   - Not yet: the ChoCluster, the applications, and in chorister's own namespace the end of the audit log and the key of the seals.
+//
+// An owner with blockOwnerDeletion changes nothing: if somebody deletes that owner, it waits until this object is gone, or
+// until it doesn't name the owner any more.
+
+const ownersPath = "metadata.ownerReferences"
+
+// belongs says whether something may have an owner.
+type belongs func(metav1.OwnerReference) bool
+
+func nobody(metav1.OwnerReference) bool { return false }
+
+func only(uid types.UID) belongs {
+	return func(owner metav1.OwnerReference) bool { return owner.UID == uid }
+}
+
+// foreignOwners returns the owners that don't belong there.
+func foreignOwners(there client.Object, may belongs) []metav1.OwnerReference {
+	return slices.DeleteFunc(slices.Clone(there.GetOwnerReferences()), may)
+}
+
+// undeclaredOwners returns the owners of an object that chorister doesn't declare.
+func undeclaredOwners(declared, there client.Object) []metav1.OwnerReference {
+	return foreignOwners(there, func(owner metav1.OwnerReference) bool {
+		return slices.ContainsFunc(declared.GetOwnerReferences(), func(o metav1.OwnerReference) bool { return o.UID == owner.UID })
+	})
+}
+
+// shownOwners is how the status and the log show owners.
+func shownOwners(owners []metav1.OwnerReference) any {
+	all := make([]any, 0, len(owners))
+	for _, owner := range owners {
+		one := map[string]any{"apiVersion": owner.APIVersion, "kind": owner.Kind, "name": owner.Name, "uid": string(owner.UID)}
+		if owner.Controller != nil {
+			one["controller"] = *owner.Controller
+		}
+		if owner.BlockOwnerDeletion != nil {
+			one["blockOwnerDeletion"] = *owner.BlockOwnerDeletion
+		}
+		all = append(all, one)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	return all
+}
+
+// ownerWriter returns the note of the API server about who wrote one of these owners, the last one if there are more,
+// or nil. Who wrote something else on the object later has nothing to do with it.
+func ownerWriter(there client.Object, owners []metav1.OwnerReference) *metav1.ManagedFieldsEntry {
+	var last *metav1.ManagedFieldsEntry
+	for _, entry := range there.GetManagedFields() {
+		var fields map[string]any
+		if entry.Time == nil || entry.FieldsV1 == nil || json.Unmarshal(entry.FieldsV1.Raw, &fields) != nil {
+			continue
+		}
+		written, _, _ := unstructured.NestedMap(fields, "f:metadata", "f:ownerReferences")
+		if last != nil && entry.Time.Before(last.Time) || !slices.ContainsFunc(owners, func(o metav1.OwnerReference) bool {
+			_, ok := written[fmt.Sprintf("k:{%q:%q}", "uid", o.UID)]
+			return ok
+		}) {
+			continue
+		}
+		last = entry.DeepCopy()
+	}
+	return last
+}
+
+// whoWroteOwners names that one, and says when it was.
+func whoWroteOwners(there client.Object, owners []metav1.OwnerReference) (by string, at *metav1.Time) {
+	last := ownerWriter(there, owners)
+	switch {
+	case last == nil:
+		return nameless, nil
+	case last.Manager == ourName(): // Something added it to what chorister wrote.
+		return onTheWay(nil), nil
+	}
+	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339)), last.Time
+}
+
+// ownerGuard takes foreign owners off, for whoever keeps the finding with save. That comes first: afterwards nothing shows it.
+type ownerGuard struct {
+	client.Client
+	save func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error
+}
+
+// check looks at one object and returns whether it took something off.
+func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs) (bool, error) {
+	if len(foreignOwners(there, may)) == 0 || !there.GetDeletionTimestamp().IsZero() {
+		return false, nil
+	}
+	kind, err := apiutil.GVKForObject(there, g.Scheme())
+	if err != nil {
+		return false, err
+	}
+	now := &unstructured.Unstructured{} // The cache may still have what chorister took off already.
+	now.SetGroupVersionKind(kind)
+	if err := g.Get(ctx, client.ObjectKeyFromObject(there), now); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	foreign := foreignOwners(now, may)
+	if len(foreign) == 0 || now.GetUID() != there.GetUID() {
+		return false, nil
+	}
+	// An object that is made anew meanwhile has other owners, and the patch is refused.
+	kept := slices.DeleteFunc(slices.Clone(now.GetOwnerReferences()), func(o metav1.OwnerReference) bool { return !may(o) })
+	if err := g.save(kind.Kind, now, foreign, kept); err != nil {
+		return false, err
+	}
+	// Only the owners, and only if they are still these. Else the next look sees the others.
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/ownerReferences", "value": now.Object["metadata"].(map[string]any)["ownerReferences"]},
+		{"op": "replace", "path": "/metadata/ownerReferences", "value": append([]metav1.OwnerReference{}, kept...)},
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := g.Patch(ctx, now, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+		return false, client.IgnoreNotFound(fmt.Errorf("take the foreign owner off %s %s: %w", kind.Kind, there.GetName(), err))
+	}
+	ctrl.LoggerFrom(ctx).Info("Took a foreign owner off", "kind", kind.Kind, "namespace", there.GetNamespace(), "name", there.GetName())
+	there.SetResourceVersion(now.GetResourceVersion())
+	there.SetOwnerReferences(now.GetOwnerReferences())
+	return true, nil
+}
+
+// takeOwnersOff does that for a component, and keeps in its status what it found. In a sandbox the component itself is somebody
+// else's to give an owner to.
+func takeOwnersOff(ctx context.Context, c client.Client, component client.Object) error {
+	altered := alteredIn(component)
+	saved := slices.Clone(*altered)
+	guard := &ownerGuard{Client: c, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
+		now := metav1.Now()
+		field := []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}
+		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: there.GetName(), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
+		one.By, one.From = whoWroteOwners(there, foreign)
+		*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }), one)
+		sealRecord(component)
+		if err := c.Status().Update(ctx, component); err != nil {
+			return err
+		}
+		saved = slices.Clone(*altered)
+		return nil
+	}}
+	var refused []error
+	check := func(there client.Object, may belongs) error {
+		off, err := guard.check(ctx, there, may)
+		if err != nil { // StackGres can refuse a change for a while, and the others have to be freed all the same.
+			refused = append(refused, err)
+		}
+		if err != nil || !off {
+			return nil
+		}
+		for i := range *altered {
+			if one := &(*altered)[i]; one.Name == there.GetName() && isOwnerFinding(*one) {
+				one.PutBack = true
+			}
+		}
+		return nil
+	}
+	if ns := (&corev1.Namespace{}); c.Get(ctx, client.ObjectKey{Name: component.GetNamespace()}, ns) == nil && ns.Labels[labelApplication] != "" && ns.Labels[labelSandbox] == "" {
+		if err := check(component, nobody); err != nil {
+			return err
+		}
+	}
+	if err := eachOwned(ctx, c, component, check); err != nil {
+		return err
+	}
+	// Whoever makes what a component consists of says itself what is right again.
+	*altered = slices.DeleteFunc(*altered, func(one choristerv1alpha1.AlteredObject) bool {
+		return isOwnerFinding(one) && one.PutBack && time.Since(one.Written.Time) >= uneditedInterval
+	})
+	if !equality.Semantic.DeepEqual(saved, *altered) {
+		sealRecord(component)
+		refused = append(refused, c.Status().Update(ctx, component))
+	}
+	return goerrors.Join(refused...)
+}
+
+// isOwnerFinding says whether only the owners of an object were wrong.
+func isOwnerFinding(one choristerv1alpha1.AlteredObject) bool {
+	return len(one.Fields) == 1 && one.Fields[0] == ownersPath
+}
+
+// eachOwned hands over what a component would lose with a foreign owner, but for what maker.put looks at, and says who may own it.
+func eachOwned(ctx context.Context, c client.Client, component client.Object, check func(client.Object, belongs) error) error {
+	namespace, set, stackGresOnly := component.GetNamespace(), component.GetName(), false
+	var secrets []string
+	switch o := component.(type) {
+	case *choristerv1alpha1.ChoDatabase:
+		set, stackGresOnly = sgClusterName(o), true
+		secrets = []string{loginSecret(o), compiler.BackupSecretName(o)}
+	case *choristerv1alpha1.ChoCache:
+		secrets = []string{cacheSecret(o)}
+	case *choristerv1alpha1.ChoQueue:
+		secrets = []string{queueSecret(o)}
+	}
+	for _, name := range secrets {
+		secret := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("read a login: %w", err)
+		}
+		if err := check(secret, only(component.GetUID())); err != nil {
+			return err
+		}
+	}
+	l := lifecycleOf(component)
+	if l == nil || !usesDisk(component) { // A ChoCompute has no lifecycle.
+		return nil
+	}
+
+	statefulSet := &appsv1.StatefulSet{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: set}, statefulSet); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("read a StatefulSet: %w", err)
+	}
+	ofStackGres := func(owner metav1.OwnerReference) bool {
+		return owner.Kind == sgClusterGVK.Kind && strings.HasPrefix(owner.APIVersion, sgClusterGVK.Group+"/") && owner.Name == set
+	}
+	mayOwnClaim := func(owner metav1.OwnerReference) bool { // Kubernetes makes it the owner if somebody asks for that.
+		return owner.UID == component.GetUID() || statefulSet.UID != "" && owner.UID == statefulSet.UID
+	}
+	if stackGresOnly {
+		// dropDeadOwners sees to those that are gone.
+		mayOwnClaim = func(owner metav1.OwnerReference) bool {
+			return ofStackGres(owner) || owner.Kind == "StatefulSet" && strings.HasPrefix(owner.APIVersion, appsv1.GroupName+"/") && owner.Name == set
+		}
+		if statefulSet.UID != "" {
+			if err := check(statefulSet, ofStackGres); err != nil {
+				return err
+			}
+		}
+		if err := eachOfStackGres(ctx, c, namespace, set, ofStackGres, check); err != nil {
+			return err
+		}
+	}
+	if _, isStorage := component.(*choristerv1alpha1.ChoStorage); isStorage && !l.archived() {
+		return nil // maker.put does it.
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := c.List(ctx, claims, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("list volume claims: %w", err)
+	}
+	for i := range claims.Items {
+		if claim := &claims.Items[i]; l.isVolume(claim) {
+			if err := check(claim, mayOwnClaim); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// eachOfStackGres does that for the objects of StackGres of a database. What chorister makes there has no owner at all, see
+// deleteCluster, and the defaults of StackGres have the SGCluster.
+func eachOfStackGres(ctx context.Context, c client.Client, namespace, cluster string, ofCluster belongs, check func(client.Object, belongs) error) error {
+	type one struct {
+		kind schema.GroupVersionKind
+		name string
+		may  belongs
+	}
+	all := make([]one, 0, 3+len(madeForDatabases))
+	all = append(all, one{sgPoolingConfigGVK, cluster + "-default", ofCluster}, one{sgScriptGVK, cluster + "-default", ofCluster},
+		one{sgPostgresConfigGVK, defaultPostgresConfig(cluster), ofCluster})
+	for _, kind := range madeForDatabases {
+		all = append(all, one{kind, cluster, nobody})
+	}
+	for _, o := range all {
+		there := &unstructured.Unstructured{}
+		there.SetGroupVersionKind(o.kind)
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: o.name}, there); errors.IsNotFound(err) || isNoMatchError(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("read %s %s: %w", o.kind.Kind, o.name, err)
+		}
+		if err := check(there, o.may); err != nil {
+			return err
+		}
+	}
+	backups := &unstructured.UnstructuredList{}
+	backups.SetGroupVersionKind(sgBackupGVK)
+	if err := c.List(ctx, backups, client.InNamespace(namespace)); isNoMatchError(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("list SGBackups: %w", err)
+	}
+	for i := range backups.Items {
+		of, _, _ := unstructured.NestedString(backups.Items[i].Object, "spec", "sgCluster")
+		if of != cluster && of != namespace+"."+cluster {
+			continue
+		}
+		if err := check(&backups.Items[i], func(owner metav1.OwnerReference) bool { // Its Jobs may be from Kubernetes.
+			return strings.HasPrefix(owner.APIVersion, sgClusterGVK.Group+"/") || strings.HasPrefix(owner.APIVersion, "batch/")
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ownersChanged lets through that an object has other owners. The generation says nothing of that.
+var ownersChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return !equality.Semantic.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
+	},
+}
+
+// claimHolder wakes the caches or the queues that a volume claim is from.
+func claimHolder(c client.Client, list client.ObjectList) handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, claim client.Object) (requests []reconcile.Request) {
+		all := list.DeepCopyObject().(client.ObjectList)
+		if err := c.List(ctx, all, client.InNamespace(claim.GetNamespace())); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "Failed to list who has a volume claim")
+			return nil
+		}
+		_ = meta.EachListItem(all, func(o runtime.Object) error {
+			holder := o.(client.Object)
+			if strings.HasPrefix(claim.GetName(), "data-"+holder.GetName()+"-") {
+				requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(holder)})
+			}
+			return nil
+		})
+		return requests
+	})
+}

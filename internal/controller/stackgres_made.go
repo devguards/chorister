@@ -204,6 +204,12 @@ func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.Altere
 		if one.Kept && !last.PutBack && last.By == one.By && slices.Equal(last.Fields, one.Fields) && slices.Equal(last.Values, one.Values) {
 			return // Nothing new.
 		}
+		if isOwnerFinding(last) && !isOwnerFinding(one) && time.Since(last.Written.Time) < uneditedInterval { // Perhaps nobody has read that yet.
+			if last.By != one.By {
+				one.By = redact.Sprintf("%s (%s); %s", last.By, ownersPath, one.By)
+			}
+			one.Fields, one.Values = append(slices.Clone(last.Fields), one.Fields...), append(slices.Clone(last.Values), one.Values...)
+		}
 		db.Status.Altered[i] = one
 		return
 	}

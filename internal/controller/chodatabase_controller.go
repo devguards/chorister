@@ -97,7 +97,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=stackgres.io,resources=sginstanceprofiles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgscripts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgobjectstorages,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgpgconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgpoolconfigs;sgdbops;sgstreams;sgdistributedlogs;sgshardedclusters;sgshardedbackups;sgshardeddbops,verbs=get;list;watch
@@ -151,6 +151,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	if err := takeOwnersOff(ctx, r.Client, db); err != nil {
+		return ctrl.Result{}, err
+	}
 	if lifecycleOf(db).archived() {
 		if err := r.endLogins(ctx, production.app, db, nil, false); err != nil {
 			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
@@ -760,6 +763,7 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf), builder.WithPredicates(postgresGoes)).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf), builder.WithPredicates(ownersChanged)).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}), componentWakers).
 		// Somebody may have allowed to delete one without a last backup.
@@ -788,7 +792,7 @@ func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.O
 		return nil
 	}
 	// Its own name counts too: whoever may change an SGCluster can also give it an owner.
-	names := []string{cluster.GetName()}
+	names := []string{cluster.GetName(), cluster.GetLabels()["stackgres.io/cluster-name"]} // of a volume claim
 	if owner := metav1.GetControllerOf(cluster); owner != nil && (owner.Kind == sgClusterGVK.Kind || owner.Kind == kindStatefulSet) {
 		names = append(names, owner.Name)
 	}

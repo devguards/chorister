@@ -174,8 +174,8 @@ func differences(declared, there client.Object) ([]changedField, error) {
 			fields = append(fields, changedLabel(label, nil, value))
 		}
 	}
-	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(there, owner) {
-		fields = append(fields, changedField{path: "metadata.ownerReferences"})
+	if hasOtherOwners(declared, there) {
+		fields = append(fields, changedOwner(declared, there))
 	}
 	if role, ok := declared.(*rbacv1.Role); ok {
 		want, err := madeContent(role)
@@ -237,7 +237,7 @@ func noted(declared, there client.Object) (state string, last metav1.ManagedFiel
 				about["label "+label] = true
 			}
 		}
-		if owners := metadata["f:ownerReferences"]; owners != nil && len(declared.GetOwnerReferences()) > 0 {
+		if owners := metadata["f:ownerReferences"]; owners != nil {
 			about["owners"] = owners
 		}
 		if len(about) == 0 {

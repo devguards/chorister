@@ -367,16 +367,6 @@ rules:
   - stackgres.io
   resources:
   - sgbackups
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - update
-  - watch
-- apiGroups:
-  - stackgres.io
-  resources:
   - sgclusters
   - sginstanceprofiles
   - sgobjectstorages

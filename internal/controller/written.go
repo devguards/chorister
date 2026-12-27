@@ -41,7 +41,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -381,7 +380,7 @@ func setContent(existing, declared client.Object) bool {
 	return true
 }
 
-// setMetadata gives existing the labels, the notes and the owner that declared has.
+// setMetadata gives existing the labels, the notes and the owner that declared has, and no other owner.
 func setMetadata(existing, declared client.Object) {
 	labels, annotations := map[string]string{}, map[string]string{}
 	maps.Copy(labels, existing.GetLabels())
@@ -390,9 +389,8 @@ func setMetadata(existing, declared client.Object) {
 	maps.Copy(annotations, existing.GetAnnotations())
 	maps.Copy(annotations, declared.GetAnnotations())
 	existing.SetAnnotations(annotations)
-	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(existing, owner) {
-		others := slices.DeleteFunc(slices.Clone(existing.GetOwnerReferences()), func(o metav1.OwnerReference) bool { return ptr.Deref(o.Controller, false) || o.UID == owner.UID })
-		existing.SetOwnerReferences(append(others, declared.GetOwnerReferences()...))
+	if hasOtherOwners(declared, existing) {
+		existing.SetOwnerReferences(declared.DeepCopyObject().(client.Object).GetOwnerReferences())
 	}
 }
 
@@ -745,7 +743,7 @@ func (m *maker) save(ctx context.Context) error {
 	component := m.component.DeepCopyObject().(client.Object)
 	altered := slices.Clone(m.found)
 	for _, last := range m.before {
-		if !slices.ContainsFunc(altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == last.Kind && o.Name == last.Name }) {
+		if m.isOnlyFoundBefore(last) {
 			altered = append(altered, last)
 		}
 	}
@@ -762,9 +760,18 @@ func (m *maker) save(ctx context.Context) error {
 	return nil
 }
 
+func (m *maker) isOnlyFoundBefore(one choristerv1alpha1.AlteredObject) bool {
+	return !slices.ContainsFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name })
+}
+
 // finish puts the result into the status of the component, which the caller saves, and says
 // when to look again.
 func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
+	for _, last := range m.before { // See takeOwnersOff, which has looked at these.
+		if isOwnerFinding(last) && last.PutBack && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) {
+			m.found = append(m.found, last)
+		}
+	}
 	*alteredIn(component), *recordsIn(component) = m.found, m.recordsSeen()
 	sealRecord(component)
 	condition := metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: "Same",

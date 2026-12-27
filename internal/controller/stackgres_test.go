@@ -541,7 +541,7 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(own).To(Equal(list(first, mine)))
 	})
 
-	It("takes only owners that are gone off the volume of a database whose SGCluster was lost", func() {
+	It("takes owners that are gone or foreign off the volume of a database whose SGCluster was lost", func() {
 		namespace, db := databaseAtWork()
 		owner := func(api, kind, name, uid string, controls bool) metav1.OwnerReference {
 			return metav1.OwnerReference{APIVersion: api, Kind: kind, Name: name, UID: types.UID(uid), Controller: ptr.To(controls)}
@@ -566,14 +566,14 @@ var _ = Describe("A database with StackGres", func() {
 			}
 			return left
 		}
-		Expect(owners(mine)).To(Equal([]string{"StatefulSet old", "Secret other"}), "the StatefulSet is still there")
+		Expect(owners(mine)).To(Equal([]string{"StatefulSet old"}), "the StatefulSet is still there, and the Secret of somebody would have Kubernetes delete the volume")
 
 		By("there being another StatefulSet with the name")
 		Expect(c.Delete(ctx, set)).To(Succeed())
 		Expect(c.Create(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: "pay-main", UID: "new"}})).To(Succeed())
 		mine.OwnerReferences = append(mine.OwnerReferences, owner("apps/v1", "StatefulSet", "pay-main", "new", false))
 		Expect(c.Update(ctx, mine)).To(Succeed())
-		Expect(owners(mine)).To(Equal([]string{"Secret other", "StatefulSet new"}))
+		Expect(owners(mine)).To(Equal([]string{"StatefulSet new"}))
 		Expect(owners(others)).To(HaveLen(3), "it belongs to another database")
 	})
 
