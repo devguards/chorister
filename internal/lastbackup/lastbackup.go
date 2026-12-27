@@ -162,17 +162,25 @@ func AskedAt(app *choristerv1alpha1.ChoApplication, domain string) time.Time {
 }
 
 // orphaned returns the last complete backup that chorister made of a database whose ChoDatabase somebody deleted, or nil. It goes by the UID that
-// app has on record for that one: a database with the same name before it had other data.
+// app has on record for that one: a database with the same name before it had other data. The one that a promotion put there is the last with
+// that name, and if there is none any more, the one that went last.
 func orphaned(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApplication, domain, cluster string) (*choristerv1alpha1.DatabaseBackup, error) {
 	const kind = "ChoDatabase"
 	name, namespace := strings.TrimPrefix(cluster, domain+"-"), app.Name+"-"+domain
 	of := map[string]bool{}
-	for _, component := range app.Status.Promoted[domain].Resources {
-		of[component.UID] = of[component.UID] || component.Kind == kind && component.Name == name
-	}
+	var went time.Time
 	for _, gone := range app.Status.GoneDatabases {
+		if gone.Database != kind+"/"+namespace+"/"+name || gone.At.Time.Before(went) {
+			continue
+		}
+		went, of = gone.At.Time, map[string]bool{}
 		for _, uid := range gone.UIDs {
-			of[string(uid)] = of[string(uid)] || gone.Database == kind+"/"+namespace+"/"+name
+			of[string(uid)] = true
+		}
+	}
+	for _, component := range app.Status.Promoted[domain].Resources {
+		if component.Kind == kind && component.Name == name {
+			of = map[string]bool{component.UID: true}
 		}
 	}
 	list := &unstructured.UnstructuredList{}

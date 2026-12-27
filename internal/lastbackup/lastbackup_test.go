@@ -133,12 +133,33 @@ func TestTheBackupsOutliveTheDatabase(t *testing.T) {
 	gone := func(status *choristerv1alpha1.ChoApplicationStatus) {
 		status.GoneDatabases = []choristerv1alpha1.GoneDatabase{{Database: "ChoDatabase/shop-pay/main", UIDs: []types.UID{"last", "mine"}}}
 	}
+	// Two more had this name before. Their backups are there too, and as Kubernetes keeps no order in what it lists, neither does the test.
+	before := func(at time.Time, uid types.UID) choristerv1alpha1.GoneDatabase {
+		return choristerv1alpha1.GoneDatabase{Database: "ChoDatabase/shop-pay/main", At: metav1.NewTime(at), UIDs: []types.UID{uid, "of-" + uid}}
+	}
+	long, now := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	other := choristerv1alpha1.GoneDatabase{Database: "ChoDatabase/shop-pay/other", At: metav1.NewTime(now.Add(time.Hour)), UIDs: []types.UID{"another"}}
 	for name, tt := range map[string]struct {
 		change func(status *choristerv1alpha1.ChoApplicationStatus)
 		of     string // the time of the backup that it names
 	}{
-		"missing in production":             {promoted, "2026-01-02T00:00:00Z"},
-		"gone after its time":               {gone, "2026-01-02T00:00:00Z"},
+		"missing in production": {promoted, "2026-01-02T00:00:00Z"},
+		"gone after its time":   {gone, "2026-01-02T00:00:00Z"},
+		"missing in production after an earlier one": {func(status *choristerv1alpha1.ChoApplicationStatus) {
+			promoted(status)
+			status.GoneDatabases = []choristerv1alpha1.GoneDatabase{before(long, "another"), before(now, "mine")}
+		}, "2026-01-02T00:00:00Z"},
+		"gone after an earlier one": {func(status *choristerv1alpha1.ChoApplicationStatus) {
+			status.GoneDatabases = []choristerv1alpha1.GoneDatabase{before(now, "mine"), before(long, "another"), other}
+		}, "2026-01-02T00:00:00Z"},
+		"without a backup, while an earlier one has some": {func(status *choristerv1alpha1.ChoApplicationStatus) {
+			promoted(status)
+			status.Promoted["pay"].Resources[0].UID = "without"
+			status.GoneDatabases = []choristerv1alpha1.GoneDatabase{before(long, "mine"), before(now, "without")}
+		}, ""},
+		"gone without a backup, while an earlier one has some": {func(status *choristerv1alpha1.ChoApplicationStatus) {
+			status.GoneDatabases = []choristerv1alpha1.GoneDatabase{before(long, "mine"), before(now, "without")}
+		}, ""},
 		"not on record, as nobody knows it": {func(*choristerv1alpha1.ChoApplicationStatus) {}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
