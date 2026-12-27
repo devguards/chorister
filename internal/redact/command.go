@@ -375,6 +375,9 @@ const (
 	maxMarks  = 0xFFFD
 )
 
+// nextLine is between two words of a command that goes on in the next line.
+const nextLine = "\\\n"
+
 // one command of a script.
 type simpleCommand struct {
 	words, files, fed, bodies []*piece // fed is what comes after <<<
@@ -416,7 +419,7 @@ func script(text string, depth int, makesSecret bool) string {
 			}
 		case isGap:
 			switch sign := strings.TrimSpace(one.raw); {
-			case sign == "" && !strings.Contains(one.raw, "\n"):
+			case sign == "" && !strings.Contains(one.raw, "\n"), one.raw == nextLine:
 			case strings.ContainsAny(sign, "<>"):
 				redirect = sign
 			default:
@@ -447,7 +450,8 @@ func script(text string, depth int, makesSecret bool) string {
 			clean.WriteByte(' ')
 		}
 		clean.WriteString(is)
-		stuck = strings.HasSuffix(is, Hidden)
+		// It also takes all from an address up to the next @ for a login, unless there is a space in between.
+		stuck = strings.HasSuffix(is, Hidden) || pieces[i].kind == isWord && strings.Contains(is, ":")
 	}
 	return clean.String()
 }
@@ -586,6 +590,8 @@ func split(text string) []piece {
 	}
 	for text != "" {
 		switch c := text[0]; {
+		case strings.HasPrefix(text, nextLine):
+			add(isGap, len(nextLine))
 		case c == '\n':
 			add(isGap, 1)
 			for _, end := range ends {

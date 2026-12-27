@@ -213,3 +213,21 @@ func TestCommandInTime(t *testing.T) {
 		}
 	}
 }
+
+// The value of an option can be in the next line.
+func TestSecretInTheNextLine(t *testing.T) {
+	for _, script := range []string{"docker login -u ada --password \\\n  hunter2 reg", "curl -u \\\n  ada:hunter2 https://x", "mysql -p \\\n hunter2", "aws configure set aws_secret_access_key \\\n  hunter2", "tool --token \\\n  hunter2", "redis-cli -a \\\n  hunter2 ping", "mysql \\\n -u ada \\\n -phunter2 \\\n shop", "docker login --password hun\\\nter2"} {
+		if got := shown(t, []string{"sh", "-c"}, []string{script})[0]; strings.Contains(got, "hun") || strings.Contains(got, "ter2") {
+			t.Errorf("%q is shown as %q", script, got)
+		}
+	}
+}
+
+// Whatever cleans the whole text later takes all up to an @ for the login of an address.
+func TestAnAddressHidesNothingThatRunsNext(t *testing.T) {
+	for _, script := range []string{"curl http://x;miner.sh;true@y", "curl http://x|miner.sh;true@y", "curl http://x&&miner.sh&&true@y", "curl http://x#a;miner.sh", "echo a:b;miner.sh;echo@x.y/"} {
+		if got := shown(t, []string{"sh", "-c"}, []string{script})[0]; !strings.Contains(got, "miner.sh") {
+			t.Errorf("%q is shown as %q", script, got)
+		}
+	}
+}
