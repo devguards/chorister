@@ -421,7 +421,9 @@ means:
   (never before the promotion that brought it), and only the audit log of the Kubernetes API server says who it was. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
   is `ArchivedComponentDeleted`. With a queue, cache or storage chorister then deletes its volume claims too, and the event names
-  them (`claimsDeleted`); the component goes only when the audit log has that. The claims of a database are left to StackGres. If
+  them (`claimsDeleted`); the component goes only when the audit log has that. With a database it doesn't wait
+  for the log, but for the last backup, and deletes only claims that are on record as this database's (in `status.volumes` of the application or `status.owners` of the database) and that have the
+  name that Kubernetes gives those of its StatefulSet; it leaves any other one with its label and says so in its own log. Before the time is over chorister deletes none, whoever deleted the database. If
   production is in a cluster of its own, there is no such event, because nobody keeps a record of volumes there. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`,
   and for the namespace of a sandbox `SandboxNamespaceGone`. Part 1 of the evidence has both. All of
   this shows also if chorister wasn't running or the rules were off. What promotions put there, with the UIDs, is in

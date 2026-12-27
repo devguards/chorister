@@ -675,7 +675,7 @@ type PromotedVolume struct {
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
 
 	// deletedAt is there for an SGCluster that chorister itself deletes, because somebody deleted its
-	// database: when that began. One that anybody else had deleted before doesn't get it.
+	// database: when that began. Also for a volume claim of an archived database whose time is over. One that anybody else had deleted before doesn't get it.
 	// +optional
 	DeletedAt *metav1.Time `json:"deletedAt,omitempty"`
 

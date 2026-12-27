@@ -25,6 +25,7 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,6 +129,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
+	if lifecycleOf(db).archived() { // First: with the mark that its time is over, Kubernetes may delete a claim for an owner that is gone.
+		if err := dropDeadOwners(ctx, r.Client, db, r.isInSandbox(ctx, db.Namespace)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if err := markVolumes(ctx, r.Client, db); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -487,11 +493,22 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	} else if !done {
 		return ctrl.Result{RequeueAfter: appliedCheck}, nil
 	}
-	if err := r.noteClusterDeletion(ctx, plan.app, db); err != nil {
+	claims, err := r.expiredClaims(ctx, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.noteClusterDeletion(ctx, plan.app, db, claims...); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
+	}
+	for i := range claims {
+		// Kubernetes keeps it until no pod uses it any more.
+		if err := r.Delete(ctx, &claims[i], client.Preconditions{UID: &claims[i].UID}); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, fmt.Errorf("delete volume claim %s: %w", claims[i].Name, err)
+		}
+		log.Info("Deleted the volume claim of an archived component", "kind", kindDatabase, "name", db.Name, "claim", claims[i].Name)
 	}
 	if err := r.endLogins(ctx, plan.app, db, nil, true); err != nil {
 		return ctrl.Result{}, err
@@ -553,26 +570,93 @@ func (r *ChoDatabaseReconciler) deleteSecrets(ctx context.Context, db *chorister
 }
 
 // noteClusterDeletion puts on record in app that chorister is about to delete the SGCluster of db
-// itself. So that it goes with its database is no news, see wentWithDatabase.
-func (r *ChoDatabaseReconciler) noteClusterDeletion(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase) error {
+// itself, and its volume claims, if their time is over. So that they go with their database is no news, see wentWithDatabase and collected.
+func (r *ChoDatabaseReconciler) noteClusterDeletion(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, claims ...corev1.PersistentVolumeClaim) error {
 	if app == nil {
 		return nil
 	}
 	name := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
-	key := sgClusterGVK.Kind + "/" + name.String()
-	volume, ok := app.Status.Volumes[key]
-	if !ok || volume.DeletedAt != nil {
-		return nil
-	}
 	cluster, err := clusterNow(ctx, r.Client, name)
-	if err != nil || cluster == nil || cluster.GetDeletionTimestamp() != nil || string(cluster.GetUID()) != volume.UID {
+	if err != nil {
 		return err
 	}
-	now := metav1.Now()
-	volume.DeletedAt = &now
+	goes := map[string]client.Object{sgClusterGVK.Kind + "/" + name.String(): cluster}
+	for i := range claims {
+		goes[kindClaim+"/"+client.ObjectKeyFromObject(&claims[i]).String()] = &claims[i]
+	}
+	now, noted := metav1.Now(), false
 	app = app.DeepCopy()
-	app.Status.Volumes[key] = volume
+	for key, object := range goes {
+		volume, ok := app.Status.Volumes[key]
+		if !ok || volume.DeletedAt != nil || object == nil || object.GetDeletionTimestamp() != nil || string(object.GetUID()) != volume.UID {
+			continue
+		}
+		volume.DeletedAt, noted = &now, true
+		app.Status.Volumes[key] = volume
+	}
+	if !noted {
+		return nil
+	}
 	return r.Status().Update(ctx, app)
+}
+
+// expiredClaims returns the volume claims that go with db, which somebody is deleting: only if its time in the archive is over, and only those
+// that are on record as its own. Kubernetes collects them for the StatefulSet of the SGCluster, but not if they have no owner, because that one
+// was lost and chorister took it off, or another one.
+func (r *ChoDatabaseReconciler) expiredClaims(ctx context.Context, db *choristerv1alpha1.ChoDatabase) ([]corev1.PersistentVolumeClaim, error) {
+	l := lifecycleOf(db)
+	if !l.archived() || !over(*l.deletableAfter) {
+		return nil, nil // Somebody got past the rules. That is no reason to lose data.
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil || !ns.DeletionTimestamp.IsZero() {
+		return nil, client.IgnoreNotFound(err) // They go with the namespace.
+	}
+	app, component, err := recordOf(ctx, r.Client, ns, db)
+	if err != nil {
+		return nil, err
+	}
+	var known map[string]choristerv1alpha1.PromotedVolume
+	if app != nil {
+		if !app.DeletionTimestamp.IsZero() {
+			return nil, nil // The namespace goes next.
+		}
+		known = app.Status.Volumes
+		if component == nil || component.UID != string(db.UID) || !over(component.DeletableAfter) {
+			logf.FromContext(ctx).Info("Left the volume claims of a deleted ChoDatabase, because its application doesn't say that their time is over", "name", db.Name)
+			return nil, nil
+		}
+	}
+	content, err := readPromotionContent(ctx, r.Client, db.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := content.claimsOf(ctx, liveReader{r.Client}, db)
+	if err != nil {
+		return nil, err
+	}
+	isOurs := func(claim *corev1.PersistentVolumeClaim) bool {
+		// Kubernetes names what a StatefulSet asks for after it. Anybody can write the label of a database on something else.
+		end := strings.LastIndex(claim.Name, "-")
+		if _, err := strconv.Atoi(claim.Name[end+1:]); err != nil || !strings.HasSuffix(claim.Name[:max(end, 0)], "-"+sgClusterName(db)) {
+			return false
+		}
+		if volume, ok := known[kindClaim+"/"+client.ObjectKeyFromObject(claim).String()]; ok && volume.UID == string(claim.UID) {
+			return volume.Component == kindDatabase+"/"+client.ObjectKeyFromObject(db).String()
+		}
+		_, seen := db.Status.Owners[ownersKey(kindClaim, claim)]
+		return seen
+	}
+	return slices.DeleteFunc(claims, func(claim corev1.PersistentVolumeClaim) bool {
+		if claim.DeletionTimestamp != nil {
+			return true
+		}
+		if !isOurs(&claim) {
+			logf.FromContext(ctx).Info("Left a volume claim that isn't on record as one of a deleted ChoDatabase", "name", db.Name, "claim", claim.Name)
+			return true
+		}
+		return false
+	}), nil
 }
 
 // isNoMatchError returns true if the error indicates no matching CRD was found.

@@ -208,6 +208,117 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			return slices.DeleteFunc(slices.Clone(db.Status.Altered), func(o choristerv1alpha1.AlteredObject) bool { return o.Kind != kindClaim })
 		}
 
+		DescribeTable("isn't an owner that was lost in the archive, and the data stays", func(state string, until time.Duration, change func()) {
+			Expect(c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster, Namespace: db.Namespace}})).To(Succeed())
+			Expect(c.Delete(ctx, theCluster())).To(Succeed())
+			db.Status.Lifecycle, db.Status.DeletableAfter = state, &metav1.Time{Time: time.Now().Add(until)}
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			change()
+			Expect(look()).To(Succeed())
+			Expect(read(claim).GetOwnerReferences()).To(BeEmpty())
+			Expect(claim.DeletionTimestamp).To(BeNil())
+			Expect(found()).To(BeEmpty(), "nobody wrote that owner")
+			Expect(collected).To(BeEmpty(), "not for a moment either: with the mark that its time is over the rules allow it")
+			was := claim.ResourceVersion
+			nextSecond()
+			Expect(look()).To(Succeed())
+			Expect(read(claim).GetResourceVersion()).To(Equal(was))
+		},
+			Entry("before its time", lifecycleArchived, time.Hour, func() {}),
+			Entry("after it, until somebody deletes the database", lifecycleDeletable, -time.Hour, func() {}),
+			Entry("while somebody deletes the database, and it waits for its last backup", lifecycleDeletable, -time.Hour, func() {
+				Expect(c.Create(ctx, theCluster())).To(Succeed()) // Another one, without a backup.
+				Expect(c.Delete(ctx, db)).To(Succeed())
+			}),
+			Entry("with StackGres gone too", lifecycleArchived, time.Hour, func() {
+				write(claim, owned("stackgres.io/v1", sgClusterGVK.Kind, "the-cluster"))
+				c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+					if gvk := o.GetObjectKind().GroupVersionKind(); gvk.Group == sgClusterGVK.Group {
+						return &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{gvk.Version}}
+					}
+					return c.Get(ctx, key, o, opts...)
+				}})
+			}),
+		)
+
+		DescribeTable("goes with its archived database, once chorister took the lost one off", func(goes bool, state string, until time.Duration, change func(app *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume)) {
+			left := func(name string, uid types.UID, of string) *corev1.PersistentVolumeClaim {
+				return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: db.Namespace, UID: uid, Labels: map[string]string{"stackgres.io/cluster-name": of}}}
+			}
+			disk := left(cluster+"-data-"+cluster+"-0", "disk", cluster)
+			others := []client.Object{left("notes", "notes", cluster), left("other-data-other-0", "other", "other")}
+			for _, one := range append(others, disk) {
+				Expect(c.Create(ctx, one)).To(Succeed())
+			}
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "default"}}
+			read(app)
+			over := &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			mine := kindDatabase + "/" + db.Namespace + "/" + db.Name
+			theirs := choristerv1alpha1.PromotedVolume{Component: mine, UID: "disk"}
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Request: "first", Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: db.Name}, UID: string(db.UID), DeletableAfter: over}}}}
+			app.Finalizers, app.Status.DomainNamespaces = []string{"test/keep"}, map[string]string{"pay": db.Namespace}
+			change(app, &theirs)
+			key := kindClaim + "/" + db.Namespace + "/"
+			app.Status.Volumes = map[string]choristerv1alpha1.PromotedVolume{key + disk.Name: theirs, key + "notes": {Component: mine, UID: "notes"},
+				key + "other-data-other-0": {Component: mine + "2", UID: "other"}}
+			Expect(c.Update(ctx, app)).To(Succeed())
+			if slices.Contains(app.Finalizers, "test/goes") {
+				Expect(c.Delete(ctx, app)).To(Succeed())
+			}
+			Expect(c.Delete(ctx, theCluster())).To(Succeed())
+			db.Status.Lifecycle, db.Status.DeletableAfter = state, &metav1.Time{Time: time.Now().Add(until)}
+			db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: "s3://safe/last", StartedAt: metav1.NewTime(time.Now().Add(time.Minute))}
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			for range 3 { // One look can end because it wrote the application.
+				_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(db), db))).To(BeTrue())
+			for _, one := range others {
+				Expect(read(one).GetDeletionTimestamp()).To(BeNil())
+			}
+			Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(disk), disk))).To(Equal(goes))
+			read(app)
+			Expect(app.Status.Volumes[key+disk.Name].DeletedAt != nil).To(Equal(goes && theirs.UID == "disk"), "chorister says before that it does")
+			Expect(app.Status.Volumes[key+"notes"].DeletedAt).To(BeNil())
+		},
+			Entry("when its time is over", true, lifecycleDeletable, -time.Hour, func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedVolume) {}),
+			Entry("and nobody has marked that yet", true, lifecycleArchived, -time.Hour, func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedVolume) {}),
+			Entry("but not before", false, lifecycleArchived, time.Hour, func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedVolume) {}),
+			Entry("but not if it is in use", false, lifecycleActive, -time.Hour, func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedVolume) {}),
+			Entry("but not if the application has another time on record", false, lifecycleDeletable, -time.Hour, func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.PromotedVolume) {
+				app.Status.Promoted["pay"].Resources[0].DeletableAfter = &metav1.Time{Time: time.Now().Add(time.Hour)}
+			}),
+			Entry("but not if the application has another database with this name on record", false, lifecycleDeletable, -time.Hour, func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.PromotedVolume) {
+				app.Status.Promoted["pay"].Resources[0].UID = "another"
+			}),
+			Entry("but not if the application doesn't know it", false, lifecycleDeletable, -time.Hour, func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.PromotedVolume) {
+				app.Status.Promoted = nil
+			}),
+			Entry("but not if the application goes too, and its namespaces next", false, lifecycleDeletable, -time.Hour, func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.PromotedVolume) {
+				app.Finalizers = append(app.Finalizers, "test/goes")
+			}),
+			Entry("but not if the namespace goes already", false, lifecycleDeletable, -time.Hour, func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedVolume) {
+				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: db.Namespace}}
+				read(ns)
+				ns.Finalizers = []string{"test/keep"}
+				Expect(c.Update(ctx, ns)).To(Succeed())
+				Expect(c.Delete(ctx, ns)).To(Succeed())
+			}),
+			Entry("but not if it is on record as the volume of something else", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
+				theirs.Component = "ChoQueue/bank-pay/main"
+			}),
+			Entry("but not if nobody has it on record: another one was there with that name", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
+				theirs.UID = "before"
+			}),
+			Entry("also if only the database itself has it on record", true, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
+				theirs.UID = "before"
+				db.Status.Owners = map[string][]string{kindClaim + "/pay-main-data-pay-main-0/disk": {}}
+			}),
+		)
+
 		It("isn't two controllers, which no API server takes", func() {
 			write(claim, owned("stackgres.io/v1", sgClusterGVK.Kind, "the-cluster")) // It belongs there as well, so nothing is foreign.
 			Expect(look()).To(Succeed())

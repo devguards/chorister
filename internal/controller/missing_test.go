@@ -425,7 +425,7 @@ var _ = Describe("What promotions put into production", func() {
 		Entry("its own, but nobody deletes the SGCluster", func(o *unstructured.Unstructured) { o.SetDeletionTimestamp(nil) }, false, true),
 	)
 
-	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs, byHand bool) {
+	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs, byHand, itself bool) {
 		// There is no StackGres here, so this says which of its objects there are.
 		there := map[string]*unstructured.Unstructured{}
 		made := func(kind schema.GroupVersionKind, name, uid string, more map[string]any) *unstructured.Unstructured {
@@ -528,14 +528,34 @@ var _ = Describe("What promotions put into production", func() {
 		if byHand {
 			delete(there, "SGCluster/api-main")
 		}
-		Expect(databases.noteClusterDeletion(ctx, app, database)).To(Succeed())
+		var goes []corev1.PersistentVolumeClaim
+		user := garbageCollector
+		if itself {
+			goes, user = append(goes, *claim), edits.Controller
+		}
+		Expect(databases.noteClusterDeletion(ctx, app, database, goes...)).To(Succeed())
 		delete(there, "SGCluster/api-main")
-		// The webhook notes who asks for the deletion of a claim: here the garbage collector of Kubernetes.
+		// The webhook notes who asks for the deletion of a claim: here the garbage collector of Kubernetes, or chorister.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
-		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: claim.UID, Object: "x", User: garbageCollector, At: metav1.Now()})
+		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: claim.UID, Object: "x", User: user, At: metav1.Now()})
 		edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		letGo(claim)
+		if itself {
+			reconcileApp()
+			if byHand {
+				Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}), "the claim went with its database")
+			}
+			Expect(events()).To(BeEmpty())
+			Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			reconcileApp()
+			Expect(log.GetEvents()).NotTo(BeEmpty())
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("claimsDeleted", "api-main-data-api-main-0"))
+			Expect(events()).To(HaveExactElements(HavePrefix("ArchivedComponentDeleted ChoDatabase main")))
+			Expect(app.Status.Volumes).NotTo(HaveKey(ContainSubstring("api-main")))
+			settled()
+			return
+		}
 		if byHand {
 			reconcileApp()
 			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main PersistentVolumeClaim api-main-data-api-main-0", "ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
@@ -603,9 +623,11 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(note).To(ContainSubstring("which was gone at " + at.UTC().Format(time.RFC3339) + ". The pod was made after that"))
 		Expect(explained("other", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("false false"), "chorister didn't ask for that backup")
 	},
-		Entry("when the database goes", false, false),
-		Entry("and says it if only the database itself stays", true, false),
-		Entry("such as when somebody deleted the SGCluster by hand before chorister did", false, true),
+		Entry("when the database goes", false, false, false),
+		Entry("and says it if only the database itself stays", true, false, false),
+		Entry("such as when somebody deleted the SGCluster by hand before chorister did", false, true, false),
+		Entry("when chorister deletes the volume claim itself", false, false, true),
+		Entry("when chorister does that because somebody deleted the SGCluster by hand", false, true, true),
 	)
 
 	// There is no StackGres here: the list of SGBackups is imitated, and the pods are made by hand with what StackGres writes into them.
@@ -727,7 +749,14 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(by(garbageCollector, time.Now().Add(time.Second))).To(BeTrue())
 		Expect(by(garbageCollector, time.Now().Add(-time.Minute))).To(BeFalse(), "before chorister deleted the SGCluster")
 		Expect(by("mallory@example.com", time.Now().Add(time.Second))).To(BeFalse())
+		Expect(by(edits.Controller, time.Now().Add(-time.Minute))).To(BeFalse())
 		Expect(collected(app, claim)).To(BeFalse(), "nobody knows who it was")
+
+		By("a claim that chorister was about to delete itself")
+		claim.volume.DeletedAt = ptr.To(metav1.Now())
+		Expect(collected(app, claim)).To(BeTrue(), "also without the webhook")
+		Expect(by(edits.Controller, time.Now().Add(time.Second))).To(BeTrue())
+		Expect(by("mallory@example.com", time.Now().Add(time.Second))).To(BeFalse())
 	})
 
 	It("is what runs there, whatever others make of the objects of chorister", func() {

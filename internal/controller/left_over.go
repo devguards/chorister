@@ -35,6 +35,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // When a database goes, what StackGres made for it goes a moment later, or stays: its last pods,
@@ -56,23 +57,30 @@ const garbageCollector = "system:serviceaccount:kube-system:generic-garbage-coll
 
 // collected tells whether one is only that Kubernetes deleted a volume claim of a database after
 // chorister had deleted the SGCluster that it belonged to. The webhook has noted, with the UID of the
-// claim, who asked for its deletion and when: anybody else, or a time before that, is news.
+// claim, who asked for its deletion and when: anybody else, or a time before that, is news. chorister itself
+// deletes those whose time in the archive is over, and has noted that before.
 func collected(app *choristerv1alpha1.ChoApplication, one *loss) bool {
 	if one.volume == nil || one.component.Kind != kindDatabase || one.state != volumeDeleted {
 		return false
 	}
-	var since *metav1.Time
+	since := one.volume.DeletedAt
+	noted := since != nil
 	for key, volume := range app.Status.Volumes {
-		if volume.Component == one.volume.Component && strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
+		if volume.Component != one.volume.Component || !strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
+			continue
+		}
+		if volume.UID == one.volume.UID {
+			return false // It is the SGCluster itself, see wentWithDatabase.
+		}
+		if since == nil {
 			since = volume.DeletedAt
 		}
 	}
-	noted := false
 	for _, d := range edits.InProduction(app) {
 		if d.UID != types.UID(one.volume.UID) {
 			continue
 		}
-		if noted = since != nil && d.User == garbageCollector && !d.At.Before(since); !noted {
+		if noted = since != nil && (d.User == garbageCollector || d.User == edits.Controller) && !d.At.Before(since); !noted {
 			return false
 		}
 	}
@@ -146,7 +154,11 @@ func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv
 	gone := choristerv1alpha1.GoneDatabase{Database: key, At: metav1.Now(), UIDs: []types.UID{types.UID(one.component.UID)}}
 	if one.expired {
 		r.clusterGone.Delete(types.UID(one.component.UID))
+		var claims []string
 		for volume, was := range app.Status.Volumes {
+			if name, isClaim := strings.CutPrefix(volume, kindClaim+"/"+app.Name+"-"+one.domain+"/"); isClaim && was.Component == key && was.DeletedAt != nil {
+				claims = append(claims, name)
+			}
 			if was.Component != key || !strings.HasPrefix(volume, sgClusterGVK.Kind+"/") {
 				continue
 			}
@@ -154,6 +166,9 @@ func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv
 			if cluster, ok := lost.losses[volume]; ok && wentWithDatabase(volume, &cluster) {
 				details["clusterDeleted"] = ruleName(volume)
 			}
+		}
+		if slices.Sort(claims); len(claims) > 0 {
+			details["claimsDeleted"] = redact.Join(claims, ", ")
 		}
 	} else if isNoted(app.Status.GoneDatabases, one.component.UID) {
 		return nil

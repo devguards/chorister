@@ -116,8 +116,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A second change of the same object hides the first, if the first isn't in the log yet** (seen in a test). `status.altered` has one entry for each object. If somebody changes it
   again before chorister has written the event about the first change, for example while the log is away, only the second one gets there. Secrets keep both. It needs a list of earlier
   changes in each entry, and with that a new field in all components and a new version of the seal of the ChoCluster.
-- [ ] **An archived database whose SGCluster somebody deletes loses its data before its time** (by reading). The volume is left with an owner that is gone, and Kubernetes deletes it for that. While a database runs, chorister
-  takes such an owner off; in the archive it doesn't look. It has to, and it has to delete the volume itself then once the time in the archive is over.
 - [ ] **A pod that started with a changed address.** Whoever changes the Secret of a cache or a queue is in the log, and the Secret is right again at once. A pod that started in between
       keeps the other address as a variable until it starts again, and chorister doesn't say which pods these are.
 - [ ] **A changed login on a cluster.** Tried with an API server and without StackGres only: write another `password` and `host` into the Secret of a database and of a consumer in production, and see that the
@@ -149,6 +147,7 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The owner of the volume of a ChoStorage, a queue and a cache, with the rules off.** Take it off the claim of a storage; write an owner that isn't there on each, once more while the StorageClass of the storage says nothing about
       encryption in a sensitive domain. Set `whenDeleted: Delete` on the StatefulSet of a queue: Kubernetes writes that one on the claims, chorister puts the StatefulSet right, and the claims have to be without an owner in the end, without a fight. The same for
       a queue in the archive.
+      Delete the SGCluster of an archived database with the rules off for that moment: the volume claim has to stay, without an owner, and has to go when the database is deleted after its time.
       Lose an SGCluster with a living foreign owner beside its StatefulSet on the claim, in the archive too: when chorister takes that one off, the claim has to stay.
       Does `ProductionVolumeLost` name who wrote the owner when Kubernetes was faster?
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the

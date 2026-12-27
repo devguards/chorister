@@ -540,7 +540,8 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 // dropDeadOwners takes the owners that aren't there any more off the volume claims of a database.
 // If its SGCluster was lost, the claims keep the StatefulSet of that one as their controller.
 // The next one can't own them then, and StackGres' work on the database fails at each round.
-// Those of a deleted database keep theirs: without an owner, Kubernetes would never collect them.
+// In the archive, Kubernetes would delete the data for that before its time. Those of a database that somebody deletes before
+// it was archived keep theirs: without an owner, nobody would collect them. With an archived one, chorister does, see expiredClaims.
 func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, sandbox bool) error {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := c.List(ctx, claims, client.InNamespace(db.Namespace)); err != nil {
@@ -555,7 +556,10 @@ func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.
 		there.SetAPIVersion(owner.APIVersion)
 		there.SetKind(owner.Kind)
 		err := c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: owner.Name}, there)
-		return apierrors.IsNotFound(err) || err == nil && there.GetUID() != owner.UID, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) || isNoMatchError(err) { // Whoever deletes the kind deletes all of them.
+			return true, nil
+		}
+		return err == nil && there.GetUID() != owner.UID, err
 	}
 	for i := range claims.Items {
 		claim := &claims.Items[i]
