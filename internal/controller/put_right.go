@@ -87,6 +87,24 @@ func (r objectRecord) String() string {
 	return strings.TrimSuffix(r.declared+"/"+r.state+"/"+r.mark, "/")
 }
 
+// isFromBefore says whether this is from a version of chorister that didn't record yet when it wrote last.
+func (r objectRecord) isFromBefore() bool { return !strings.Contains(r.state, "@") }
+
+// isState says whether the API server notes the same about the object as when this was recorded.
+func (r objectRecord) isState(now string) bool {
+	if r.isFromBefore() {
+		now, _, _ = strings.Cut(now, "@")
+	}
+	return r.state == now
+}
+
+// isOurTime says whether nothing was written under chorister's name since then, as far as the record says when that was.
+func (r objectRecord) isOurTime(now string) bool {
+	_, was, _ := strings.Cut(r.state, "@")
+	_, is, _ := strings.Cut(now, "@")
+	return r.isFromBefore() || was == is
+}
+
 func recordedObject(obj client.Object, key string) (r objectRecord, known bool) {
 	entry, known := (*auditSubjectOf(obj).audited).Objects[key]
 	r.declared, r.state, _ = strings.Cut(entry, "/")
@@ -268,13 +286,6 @@ func oursAt(notes []any) string {
 	return last.UTC().Format("20060102T150405Z")
 }
 
-// isOurTime says whether nothing was written under chorister's name between these two states.
-func isOurTime(before, now string) bool {
-	_, was, _ := strings.Cut(before, "@")
-	_, is, _ := strings.Cut(now, "@")
-	return was == is
-}
-
 // isAccess is for what put_right_access.go looks after. It saves not each time that it is about to write.
 func isAccess(o client.Object) bool {
 	switch o.(type) {
@@ -388,8 +399,8 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 		if look.write && (!ours || !isAccess(declared)) {
 			look.did = "was not as declared, and chorister has no record of what it wrote there"
 		}
-	case look.state == r.state && (r.mark != "" || look.meanwhile || !look.write): // chorister didn't get to it, or something else is declared.
-	case !look.write && isOurs(declared, there) && (isAccess(declared) || isOurTime(r.state, look.state)): // Whoever changes a value takes it over. This is about something else.
+	case r.isState(look.state) && (r.mark != "" || look.meanwhile || !look.write): // chorister didn't get to it, or something else is declared.
+	case !look.write && isOurs(declared, there) && (isAccess(declared) || r.isOurTime(look.state)): // Whoever changes a value takes it over. This is about something else.
 	case ours && (r.mark != "" || isAccess(declared)) && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
 	default:
 		look.did = "was changed"
@@ -446,6 +457,9 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 	var known bool
 	if isOnRecord {
 		r, known = recordedObject(obj, key)
+	}
+	if known && kind.Kind == kindNamespace && r.isFromBefore() {
+		expectLimits(obj, declared.GetName())
 	}
 	there, look, err := lookFor(ctx, target, declared, kind, r, known, hash)
 	if err != nil {
@@ -521,6 +535,20 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 	}
 	look.did, look.meanwhile = "was changed", false
 	return savePutRight(ctx, home, obj, declared, nil, kind, look, changedOnItsWay)
+}
+
+// expectLimits is for an application from a version of chorister that recorded its namespaces but not yet the quota and the default limits in
+// them. Without a record, chorister would take those that it made itself for somebody else's as soon as something else is
+// declared. So they are on record like something that chorister was about to write.
+func expectLimits(obj client.Object, namespace string) {
+	if _, ok := obj.(*choristerv1alpha1.ChoApplication); !ok {
+		return
+	}
+	for _, key := range []string{"ResourceQuota/" + namespace + "/" + domainQuotaName, "LimitRange/" + namespace + "/" + domainLimitRangeName} {
+		if _, known := recordedObject(obj, key); !known {
+			recordObject(obj, key, objectRecord{mark: isWriting})
+		}
+	}
 }
 
 const changedOnItsWay = "chorister wrote it as declared, but something changed it again on its way into the cluster"

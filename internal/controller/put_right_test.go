@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("What chorister puts right", func() {
@@ -545,6 +547,124 @@ var _ = Describe("What chorister puts right", func() {
 			r := &ChoApplicationReconciler{Client: SavesStatus(own), Scheme: own.Scheme(), AuditLogger: log}
 			Expect(r.ensureResourceQuota(ctx, app, namespace)).To(MatchError(ContainSubstring("being terminated")))
 			Expect(app.Status.Audited.Pending).To(BeEmpty())
+		})
+	})
+
+	Describe("after an update from a version that kept less on record", func() {
+		// Such as b64a5a2: no time of chorister's last note, nothing about quotas, default limits, access and Secrets, and no labels.
+		before := func(obj client.Object) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			switch obj.(type) {
+			case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox, *choristerv1alpha1.ChoDomainMembership:
+				objects := (*auditSubjectOf(obj).audited).Objects
+				for key, entry := range objects {
+					if objects[key], _, _ = strings.Cut(entry, "@"); !strings.HasPrefix(key, kindNamespace+"/") {
+						delete(objects, key)
+					}
+				}
+			}
+			records := recordsIn(obj)
+			*records = slices.DeleteFunc(*records, func(r choristerv1alpha1.WrittenObject) bool { return r.Kind == kindSecret })
+			for i := range *records {
+				(*records)[i].Labels = nil
+			}
+			sealRecord(obj)
+			Expect(k8sClient.Status().Update(ctx, obj)).To(Succeed())
+		}
+		declare := func(cpu string) {
+			GinkgoHelper()
+			app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse(cpu), Memory: resource.MustParse("2Gi")}}
+		}
+		quota := func(domain string) *corev1.ResourceQuota {
+			GinkgoHelper()
+			q := &corev1.ResourceQuota{}
+			Expect(own.Get(ctx, client.ObjectKey{Namespace: app.Name + "-" + domain, Name: domainQuotaName}, q)).To(Succeed())
+			return q
+		}
+		BeforeEach(func() {
+			declare("2")
+			app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "web"})
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			Expect(said()).To(BeEmpty())
+		})
+
+		It("accuses nobody, also if something else is declared at once", func() {
+			sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-pay-dana", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: app.Name, Domain: "pay", Name: "dana", Owner: "dana@example.com"}}
+			member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-olga", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "pay", Identity: "olga@example.com", Role: "org-admin"}}
+			for _, o := range []client.Object{sandbox, member} {
+				Expect(k8sClient.Create(ctx, o)).To(Succeed())
+				settle(o)
+			}
+			home := ownership.ForSandbox(sandbox).Namespace
+			compute, cache, queue := newCompute("long-running", nil), &choristerv1alpha1.ChoCache{ObjectMeta: named("carts")}, &choristerv1alpha1.ChoQueue{ObjectMeta: named("mails")}
+			compute.Spec.Application, compute.Spec.Domain = app.Name, "pay"
+			cache.Spec = choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "pay", Size: "small"}
+			queue.Spec = choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "pay", Type: "nats", Size: "small"}
+			parts := map[client.Object]reconcile.Reconciler{compute: &ChoComputeReconciler{Client: c, Scheme: c.Scheme()},
+				cache: &ChoCacheReconciler{Client: c, Scheme: c.Scheme()}, queue: &ChoQueueReconciler{Client: c, Scheme: c.Scheme()}}
+			look := func(part client.Object, by reconcile.Reconciler) {
+				GinkgoHelper()
+				for range 3 {
+					_, err := by.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(part)})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(part), part)).To(Succeed())
+				Expect(*alteredIn(part)).To(BeEmpty())
+			}
+			for part, by := range parts {
+				part.SetNamespace(home)
+				Expect(k8sClient.Create(ctx, part)).To(Succeed())
+				look(part, by)
+			}
+
+			for _, o := range []client.Object{app, sandbox, member, compute, cache, queue} {
+				before(o)
+			}
+			declare("4")
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			compute.Spec.Image = "example.com/web:2"
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			for _, o := range []client.Object{app, sandbox, member} {
+				settle(o)
+			}
+			Expect(said()).To(BeEmpty())
+			for _, domain := range []string{"pay", "web"} {
+				Expect(quota(domain).Spec.Hard[corev1.ResourceLimitsCPU]).To(Equal(resource.MustParse("4")))
+			}
+			for part, by := range parts {
+				look(part, by)
+			}
+			Expect(app.Status.Audited.Objects).To(HaveEach(ContainSubstring("@")), "from now on the time counts")
+
+			By("nothing limits the domains any more")
+			before(app)
+			app.Spec.Policy.Quotas = nil
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			Expect(app.Status.Audited.Objects).To(HaveLen(2), "only the namespaces")
+		})
+
+		It("still says who changed something meanwhile", func() {
+			before(app)
+			q := quota("web")
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			ns := &corev1.Namespace{}
+			Expect(own.Get(ctx, client.ObjectKey{Name: app.Name + "-pay"}, ns)).To(Succeed())
+			ns.Labels["pod-security.kubernetes.io/enforce"] = "privileged"
+			Expect(own.Update(ctx, ns, kubectl)).To(Succeed())
+			settle(app)
+			Expect(said()).To(ConsistOf(
+				And(HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), HaveKeyWithValue("changed", HavePrefix("ResourceQuota "+q.Namespace+"/"))),
+				And(HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), HaveKeyWithValue("changed", HavePrefix("Namespace "+ns.Name+" ")))))
 		})
 	})
 

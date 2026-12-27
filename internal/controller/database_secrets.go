@@ -125,6 +125,22 @@ func isSameSecret(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) bool
 	return known && uid == string(secret.UID)
 }
 
+// recordOfSecret returns what notedSecret said about a Secret. An earlier version of chorister kept nothing about Secrets, so it is only known
+// that chorister handed out this login. Without that, each update from there would say of each login that somebody wrote it. So it
+// is like one that chorister was about to write: whoever else is noted for the password is still named.
+func recordOfSecret(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) string {
+	if noted, known := db.Status.StackGres[secretKey(db, secret)]; known {
+		return noted
+	}
+	_, hasCluster := db.Status.StackGres[sgClusterGVK.Kind+"/"+sgClusterName(db)]
+	if hasCluster && secret.Namespace == db.Namespace && secret.Name == loginSecret(db) || slices.ContainsFunc(db.Status.Consumers, func(one choristerv1alpha1.DatabaseConsumer) bool {
+		return one.Secret == secret.Name && isLoginTo(db, secret) && secret.Labels[labelApplication] == one.Application && secret.Labels[labelDomain] == one.Domain
+	}) {
+		return string(secret.UID) + ".." + isWriting
+	}
+	return ""
+}
+
 // secretWrite is what chorister has on record of its last write to a Secret.
 type secretWrite struct {
 	isIts  bool   // It is the Secret that chorister made.
@@ -293,7 +309,7 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 	}
 
 	kept := keptNotes(db, there)
-	fields := foreignInSecret(declared, there, db.Status.StackGres[key], kept)
+	fields := foreignInSecret(declared, there, recordOfSecret(db, there), kept)
 	if inSandbox {
 		fields = slices.DeleteFunc(fields, func(f changedField) bool { return f.path == "data[password]" })
 	}
@@ -385,8 +401,8 @@ func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv
 // dropSecret deletes a Secret that nobody shall have any more, and puts on record what somebody else did to it before.
 func (r *ChoDatabaseReconciler) dropSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, there *corev1.Secret) error {
 	key := secretKey(db, there)
-	noted, known := db.Status.StackGres[key]
-	kept := keptNotes(db, there)
+	noted, kept := recordOfSecret(db, there), keptNotes(db, there)
+	_, known := db.Status.StackGres[key]
 	delete(db.Status.StackGres, key)
 	delete(db.Status.PasswordNotes, secretName(db, there))
 	if there.ResourceVersion != "" {

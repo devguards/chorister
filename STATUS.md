@@ -345,6 +345,9 @@ means:
   Tried on a cluster on 2026-12-26: two pods, a new version with one more field in three kinds, and during the update 41 requests for a promotion, 63 edits in a sandbox and a request each
   second over an open link. Nobody was accused, no request failed because of the update, nothing was refused and the link never closed. The controllers began 5.5 seconds after the last kind was
   up to date, and nobody decided anything for ten seconds in all. A field that goes later, and a kind that can't be put right, were only tried against the API server of the tests.
+  An older version also kept less on record: no time of its own last note, nothing about quotas, default limits and logins. What is missing there accuses nobody. Whoever changed something during the
+  update is named if the API server notes another name than that of chorister's program; under that name it can't be told apart from the older version. Tried on 2026-12-27 with the
+  programs of b64a5a2 and of this version, one after the other, against the API server of the tests (without StackGres and without webhooks): no line about anybody. Not on a cluster.
 - **What changed without an edit opens nothing.** An object that somebody wrote while its kind was wrong keeps the value.
   chorister has hashes of what each application and ChoNetwork said after its last edit, and compares. If something differs at the
   same generation, no path opens because of it, nothing is promoted and no membership of the application gets new rights. `Ready` is

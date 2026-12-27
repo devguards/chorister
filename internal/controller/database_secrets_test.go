@@ -245,6 +245,29 @@ var _ = Describe("The login of a database", func() {
 		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf("data[password]")), HaveField("By", ContainSubstring("nobody knows who")))))
 	})
 
+	It("accuses nobody after an update from a version that kept no record of it, and still says who changed it", func() {
+		before := func() {
+			GinkgoHelper()
+			db.Status.StackGres, db.Status.Altered, db.Status.PasswordNotes = map[string]string{"SGCluster/" + sgClusterName(db): "0123456789abcdef"}, nil, nil
+			Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+			rememberedSecrets.Delete(secretID(secret))
+		}
+		before()
+		Expect(look("", false, false)).To(BeEmpty())
+		Expect(db.Status.StackGres).To(HaveKey(secretKey(db, secret)))
+		before()
+		write(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden) })
+		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf("data[password]")), HaveField("By", ContainSubstring(`"kubectl-edit"`)))))
+
+		By("the login of a consumer")
+		consumer := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pay--database--main-credentials", Namespace: "logins-web", UID: "u", Labels: map[string]string{labelApplication: "logins", labelDomain: "web"},
+			Annotations: map[string]string{loginOfAnnotation: db.Namespace + "/" + db.Name}}, Data: map[string][]byte{"password": []byte("made-up")}}
+		consumer.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: ourName(), Operation: metav1.ManagedFieldsOperationUpdate, Time: ptr.To(metav1.Now()), FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:data":{"f:password":{}}}`)}}}
+		Expect(foreignInSecret(consumer, consumer, recordOfSecret(db, consumer), nil)).NotTo(BeEmpty(), "chorister never handed it out")
+		db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{Application: "logins", Domain: "web", Secret: consumer.Name}}
+		Expect(foreignInSecret(consumer, consumer, recordOfSecret(db, consumer), nil)).To(BeEmpty())
+	})
+
 	It("comes back if somebody deletes it, keeps it from being changed, or takes something out", func() {
 		write(func(s *corev1.Secret) {
 			delete(s.Data, "host")

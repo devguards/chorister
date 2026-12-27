@@ -214,9 +214,9 @@ func lookAtLeft(declared, there client.Object, r objectRecord) (look lookedAt, e
 		return look, nil
 	}
 	look.state, look.last = noted(declared, there)
-	if ours := look.last.Manager == ourName(); look.state == r.state || ours && (r.mark != "" || r.state == "") {
+	if ours := look.last.Manager == ourName(); r.isState(look.state) || ours && (r.mark != "" || r.state == "") {
 		return look, nil
-	} else if ours && isOurTime(r.state, look.state) { // Nothing notes who took something out.
+	} else if ours && r.isOurTime(look.state) { // Nothing notes who took something out.
 		look.last = metav1.ManagedFieldsEntry{}
 	}
 	look.did = "was changed"
