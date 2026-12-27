@@ -17,7 +17,6 @@ limitations under the License.
 package controller
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -446,7 +445,7 @@ func (r *ChoDatabaseReconciler) noteOtherLogin(ctx context.Context, db *choriste
 	}
 	one := choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: secretName(db, there), Written: metav1.Now(), Fields: []string{"metadata.uid"},
 		Values: []choristerv1alpha1.AlteredValue{{Field: "metadata.uid", Was: "that of the Secret from chorister", Is: string(there.UID)}},
-		By:     cmp.Or(lastWriter(there), nameless) + ". Somebody deleted the one that chorister made, and another one is there. chorister leaves it alone, and this consumer has no login until it is gone"}
+		By:     authorsOf(there, []changedField{{path: uidPath}}).text(nameless, false) + ". Somebody deleted the one that chorister made, and another one is there. chorister leaves it alone, and this consumer has no login until it is gone"}
 	if last := alteredBefore(db, one.Name); last != nil && slices.Contains(last.Values, one.Values[0]) {
 		return nil // Nothing new.
 	}

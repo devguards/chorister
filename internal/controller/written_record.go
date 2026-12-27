@@ -37,7 +37,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
-	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // What chorister wrote last is in status.written of the component, where the admission rules let nobody
@@ -120,17 +119,15 @@ func (m *maker) noteUndeclared(ctx context.Context, kind schema.GroupVersionKind
 	if err != nil {
 		return err
 	}
-	fields = append([]changedField{{path: "metadata.uid", is: string(there.GetUID())}}, fields...)
-	if err := m.note(ctx, kind, there.GetName(), fields, there, metav1.Now()); err != nil {
+	fields = append([]changedField{{path: uidPath, is: string(there.GetUID())}}, fields...)
+	says := doubt{unknown: somebodyUnknown}
+	if note != "" {
+		says.unknown = earlierOrNot
+	}
+	if err := m.note(ctx, kind, there.GetName(), fields, there, metav1.Now(), says); err != nil {
 		return err
 	}
-	one := &m.found[len(m.found)-1]
-	one.PutBack = true
-	if lastWriter(there) == "" {
-		if one.By = somebodyUnknown; note != "" {
-			one.By = earlierOrNot
-		}
-	}
+	m.found[len(m.found)-1].PutBack = true
 	return nil
 }
 
@@ -400,9 +397,9 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 		}
 	}
 	if found.deleted || len(found.fields) == 0 {
-		found.fields = append(found.fields, changedField{path: "metadata.uid", was: record.UID, is: string(there.GetUID())})
+		found.fields = append(found.fields, changedField{path: uidPath, was: record.UID, is: string(there.GetUID())})
 		if !found.deleted {
-			found.fields = []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(there)}}
+			found.fields = []changedField{{path: generationPath, was: record.Version, is: versionOf(there)}}
 		}
 	}
 	found.fields = inOrder(found.fields)
@@ -512,46 +509,40 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	record := m.record(kind.Kind, name)
 	// Only if chorister was about to make it, and it says nothing else, chorister made this one and couldn't
 	// save that. Who wrote it says nothing here: whoever writes an object chooses that too.
-	if found.deleted && record.Writing && len(found.fields) == 1 && lastWriter(there) == "" {
+	if found.deleted && record.Writing && len(found.fields) == 1 && len(authorsOf(there, found.fields).named) == 0 {
 		return m.noteDeleted(ctx, kind, record, there)
 	}
-	if err := m.note(ctx, kind, name, found.fields, there, written); err != nil {
-		return err
-	}
-	one := &m.found[len(m.found)-1]
-	if record != nil && lastWriter(there) == "" {
+	says := doubt{unknown: found.by, onlyNamed: found.meanwhile}
+	if record != nil && found.by == "" {
 		if left, err := m.asLeft(record, there); err != nil {
 			return err
 		} else if !left || len(relabeled(record, there)) > 0 { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
-			one.By = somebodyUnknown
+			says.unknown = somebodyUnknown
 		}
 	}
-	if found.by != "" && lastWriter(there) == "" {
-		one.By = found.by
-	}
-	if foreign := foreignOwners(there, only(m.Scheme(), m.component)); isOwnerFinding(*one) && len(foreign) > 0 {
-		one.By, one.From = whoWroteOwners(there, foreign)
+	if len(found.fields) == 1 && found.fields[0].path == ownersPath {
+		says.owners = foreignOwners(there, only(m.Scheme(), m.component))
 	}
 	if found.deleted {
-		one.By += ". Somebody had deleted the one that chorister made"
+		says.after = ". Somebody had deleted the one that chorister made"
 	}
 	if found.meanwhile {
-		one.By += declaredMeanwhile
+		says.after += declaredMeanwhile
 	}
-	return nil
+	return m.note(ctx, kind, name, found.fields, there, written, says)
 }
 
 // noteDeleted keeps that somebody deleted an object, after chorister has made it again.
 func (m *maker) noteDeleted(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, there client.Object) error {
-	if err := m.note(ctx, kind, record.Name, []changedField{{path: "metadata.uid", was: record.UID, is: string(there.GetUID())}}, there, metav1.Now()); err != nil {
+	by := "somebody who deleted it, before " + time.Now().UTC().Format(time.RFC3339) + ". Kubernetes doesn't keep who that was"
+	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
+		by = last.whoTrapped(foreign)
+	}
+	if err := m.note(ctx, kind, record.Name, []changedField{{path: uidPath, was: record.UID, is: string(there.GetUID())}}, there, metav1.Now(),
+		doubt{by: by, after: ". chorister made it again"}); err != nil {
 		return err
 	}
-	one := &m.found[len(m.found)-1]
-	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
-		one.By, one.PutBack = redact.Sprintf("%s. chorister made it again", last.whoTrapped(foreign)), true
-		return nil
-	}
-	one.By, one.PutBack = "somebody who deleted it, before "+time.Now().UTC().Format(time.RFC3339)+". Kubernetes doesn't keep who that was. chorister made it again", true
+	m.found[len(m.found)-1].PutBack = true
 	return nil
 }
 
@@ -610,9 +601,9 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 					}
 					m.found[len(m.found)-1].PutBack = true
 				} else if !ours {
-					found := difference{fields: []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
+					found := difference{fields: []changedField{{path: generationPath, was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
 					if found.deleted {
-						found.fields = []changedField{{path: "metadata.uid", was: record.UID, is: string(now.GetUID())}}
+						found.fields = []changedField{{path: uidPath, was: record.UID, is: string(now.GetUID())}}
 					} else {
 						found.fields = append(found.fields, labels...)
 						if record.Writing && record.Next == "" {

@@ -108,8 +108,10 @@ func TestNoNameHidesOthers(t *testing.T) {
 			return []string{joinMessages([]string{foundName(o), foundName(pod), "NetworkPolicy open"})}
 		},
 		"who wrote it": func(name string) []string {
-			d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{{Manager: name, Time: &now}}}}
-			return []string{lastWriter(d), writtenWith(d)}
+			d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{{Manager: name, Time: &now,
+				FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:replicas":{}}}`)}}}}}
+			wrote := authorsOf(d, []changedField{{path: "spec.replicas"}})
+			return []string{wrote.text("", false), wrote.text("nobody", false), writtenWith(d)}
 		},
 		"approvals that don't count": func(name string) []string {
 			pr := request(name)

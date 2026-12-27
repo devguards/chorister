@@ -304,7 +304,7 @@ func askedRetention(ctx context.Context, m *maker, known *choristerv1alpha1.Moni
 	if _, err := validation.ParseRetentionDuration(asked); err != nil {
 		asked = ""
 	}
-	return asked, cmp.Or(lastWriter(now), "nobody knows who"), nil
+	return asked, authorsOf(now, []changedField{{path: "metadata.annotations" + itemName(auditRetentionAnnotation)}}).text("nobody knows who", false), nil
 }
 
 // auditRetentionIn returns how long a configuration of Loki keeps audit events, or nothing if it doesn't say so.

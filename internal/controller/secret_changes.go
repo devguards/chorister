@@ -263,4 +263,8 @@ func addSecretChange(one *choristerv1alpha1.AlteredObject, last *choristerv1alph
 		}
 	}
 	one.Values = values[max(0, len(values)-maxSecretValues):]
+	// Who wrote those before belongs to them, with when the first one did.
+	if one.By = joinBy(last.By, one.By); last.From != nil && (one.From == nil || last.From.Before(one.From)) {
+		one.From = last.From
+	}
 }

@@ -21,8 +21,6 @@ import (
 	goerrors "errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -855,7 +853,7 @@ func (m *maker) compareWritten(ctx context.Context, declared, answer client.Obje
 	if err != nil {
 		return true, err
 	}
-	return true, m.note(ctx, kind, declared.GetName(), fields, nil, metav1.Now())
+	return true, m.note(ctx, kind, declared.GetName(), fields, nil, metav1.Now(), doubt{})
 }
 
 func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
@@ -870,20 +868,26 @@ func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
 
 // note keeps that an object differs in these fields. there is as it was found, nil if chorister
 // has just written it itself.
-func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []changedField, there client.Object, written metav1.Time) error {
-	by := ""
-	var from *metav1.Time
+func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []changedField, there client.Object, written metav1.Time, says doubt) error {
+	wrote := authorship{left: fields}
 	if there != nil {
-		by, from = lastWriter(there), writtenByOthers(there)
+		wrote = authorsOf(there, fields)
 	}
-	if by == "" {
+	if says.unknown == "" && says.by == "" && len(wrote.left) > 0 {
 		plural, _ := meta.UnsafeGuessKindToResource(kind)
 		webhooks, err := webhookcert.OfOthers(ctx, m.Client, plural.GroupResource())
 		if err != nil {
 			return err
 		}
-		by = onTheWay(webhooks)
+		says.unknown = onTheWay(webhooks)
 	}
+	by, from := wrote.text(says.unknown, says.onlyNamed), wrote.from()
+	if says.by != "" {
+		by, from = says.by, nil
+	} else if len(says.owners) > 0 {
+		by, from = whoWroteOwners(there, says.owners)
+	}
+	by += says.after
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, From: from, Since: metav1.Now(), Written: written}
 	if kind.Kind == kindSecret {
 		one.Values = secretValues(fields, there)
@@ -891,9 +895,6 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 	if last := m.last(kind.Kind, name); last != nil {
 		addSecretChange(&one, last)
 		one.Since = last.Since
-		if last.From != nil {
-			one.From = last.From
-		}
 	}
 	m.found = slices.DeleteFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name })
 	m.found = append(m.found, one)
@@ -1027,43 +1028,8 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	return redact.Sprintf("%s %s (since %s, changed by %s: %s%s)", one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), one.By, redact.Join(shorten(one.Fields, where), ", "), state)
 }
 
-// lastWriter names who last wrote an object as Kubernetes has it, or nothing if that was chorister.
-// The name is what the writer calls itself.
-func lastWriter(object client.Object) string {
-	last := lastOfOthers(object)
-	if last == nil {
-		return ""
-	}
-	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
-}
-
-// writtenByOthers is when that was.
-func writtenByOthers(object client.Object) *metav1.Time {
-	if last := lastOfOthers(object); last != nil {
-		return last.Time
-	}
-	return nil
-}
-
 // ofStatus is the subresource of who wrote only how something is.
 const ofStatus = "status"
-
-func lastOfOthers(object client.Object) *metav1.ManagedFieldsEntry {
-	var last metav1.ManagedFieldsEntry
-	us := filepath.Base(os.Args[0]) // as client-go does it
-	for _, entry := range object.GetManagedFields() {
-		if entry.Subresource == ofStatus || entry.Time == nil {
-			continue
-		}
-		if last.Time == nil || last.Time.Before(entry.Time) || last.Time.Equal(entry.Time) && last.Manager == us {
-			last = entry
-		}
-	}
-	if last.Time == nil || last.Manager == us {
-		return nil
-	}
-	return &last
-}
 
 // somebodyUnknown is who changed something when the object doesn't say it.
 const somebodyUnknown = "somebody, and nobody knows who"

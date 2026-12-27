@@ -436,7 +436,8 @@ means:
   else that gives production another command shows, also after the webhook is gone. So does an object that somebody deleted and that a finalizer
   keeps: Kubernetes rolls out no new version of such a Deployment (seen on a cluster) and runs no Job in its place. `AsWritten` and `Ready` begin with that, and what somebody
   changes in it is put right like in any other. The component has `AsWritten=False` and
-  `status.altered` with the names of all fields, what they said and say, since when, and who wrote last as far as Kubernetes knows; in
+  `status.altered` with the names of all fields, what they said and say, since when, and who wrote these fields as far as Kubernetes knows (not who only put
+  a label on it later; if they were several, who wrote which; for what somebody took away Kubernetes keeps nobody); in
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. What decides what runs
   and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
   16 KiB at most and the values 24 KiB: what has no room is counted by what it is (`5000 spec.template.metadata.labels`), and a long value is cut and says by how
