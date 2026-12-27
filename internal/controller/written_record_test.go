@@ -709,7 +709,7 @@ var _ = Describe("What chorister wrote last", func() {
 		statusDown = false
 		altered := look()
 		Expect(altered).To(ConsistOf(And(HaveField("Fields", ContainElement(command)), HaveField("PutBack", true),
-			HaveField("By", And(HavePrefix(`who calls itself "mallory"`), HaveSuffix(declaredMeanwhile))),
+			HaveField("By", And(HavePrefix(`who calls itself "mallory"`), HaveSuffix(declaredMeanwhile), Not(ContainSubstring(somebodyUnknown)))), // args differ only because of the declaration
 			HaveField("Values", ContainElement(Equal(choristerv1alpha1.AlteredValue{Field: command, Is: `["mine"]`}))))))
 		d := &appsv1.Deployment{}
 		get(d)

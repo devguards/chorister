@@ -718,6 +718,18 @@ var _ = Describe("Changes by others", func() {
 		Expect(isolated(sandbox.Status.Conditions).Message).To(HaveSuffix("declare the path: CiliumClusterwideNetworkPolicy " + app.Name))
 		said()
 
+		By("telling who put a label on one, because that is a change of it, and not who wrote only a note there")
+		aPast()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mine), mine)).To(Succeed())
+		mine.SetLabels(map[string]string{"note": harmless})
+		Expect(k8sClient.Update(ctx, mine, client.FieldOwner("labeller"))).To(Succeed())
+		aPast()
+		mine.SetAnnotations(map[string]string{"note": harmless})
+		Expect(k8sClient.Update(ctx, mine, client.FieldOwner("innocent"))).To(Succeed())
+		settle(app)
+		Expect(log.GetEvents()).To(ContainElement(HaveField("Details", And(HaveKeyWithValue("changed", "true"), HaveKeyWithValue("client", HavePrefix("labeller at "))))))
+		Expect(said()).To(HaveLen(1))
+
 		By("telling when one is changed, and when it is gone")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mine), mine)).To(Succeed())
 		mine.Object["spec"].(map[string]any)["ingress"] = []any{map[string]any{"fromEntities": []any{"all"}}}

@@ -79,6 +79,20 @@ func TestWhoWroteThousandsOfFields(t *testing.T) {
 	}
 }
 
+// The API server doesn't keep who only changed the order of a list. Whoever wrote one of its entries didn't have to.
+func TestNobodyIsNamedForAnotherOrder(t *testing.T) {
+	entry := func(name string) any { return map[string]any{"name": name} }
+	object := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"env": []any{entry("B"), entry("A")}}}}
+	object.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "innocent", Operation: metav1.ManagedFieldsOperationUpdate, Time: ptr.To(metav1.Unix(1, 0)),
+		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:env":{"k:{\"name\":\"A\"}":{".":{},"f:name":{}}}}}`)}}})
+	if wrote := authorsOf(object, []changedField{{path: "spec.env", was: anyList([]string{"A", "B"}), is: anyList([]string{"B", "A"})}}); len(wrote.named) != 0 {
+		t.Errorf("%s is named", wrote.named[0])
+	}
+	if wrote := authorsOf(object, []changedField{{path: "spec.env", was: anyList([]string{"B"}), is: anyList([]string{"B", "A"})}}); len(wrote.named) != 1 {
+		t.Error("who added one isn't named")
+	}
+}
+
 var _ = Describe("Who changed something", func() {
 	ctx := context.Background()
 	homes := 0
