@@ -63,6 +63,9 @@ import (
 //   - What people declare beside components: the ChoCluster, applications, ChoNetworks, memberships, sandboxes and promotion
 //     requests with freeDeclared, and requests to open something with freeOpenings.
 //
+// A right owner that is gone or going doesn't keep anything either: with only such ones left, Kubernetes deletes the object at once. So they go in the same
+// patch as the foreign one, which may have been all that kept it.
+//
 // An owner with blockOwnerDeletion changes nothing: if somebody deletes that owner, it waits until this object is gone, or
 // until it doesn't name the owner any more.
 
@@ -165,6 +168,8 @@ type ownerGuard struct {
 	own func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error)
 	// missing, if there is one, returns those of them that somebody took off and that are put back now.
 	missing func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error)
+	// staying, if there is one, returns those of the right owners that the object may keep. See ownersSeen.staying.
+	staying func(ctx context.Context, there client.Object, right []metav1.OwnerReference) ([]metav1.OwnerReference, error)
 }
 
 // isRight says whether an object has no owner that doesn't belong there, and lacks none.
@@ -211,6 +216,11 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 			return false, err
 		}
 		kept = withOwners(kept, own)
+	}
+	if g.staying != nil {
+		if kept, err = g.staying(ctx, now, kept); err != nil {
+			return false, err
+		}
 	}
 	// Only the owners, and only if they are still these. Else the next look sees the others.
 	test := map[string]any{"op": "test", "path": "/metadata/ownerReferences", "value": now.Object["metadata"].(map[string]any)["ownerReferences"]}
@@ -267,7 +277,7 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 		}
 		return seen.missing(ctx, there)
 	}
-	guard := &ownerGuard{Client: c, own: seen.own, missing: missing, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
+	guard := &ownerGuard{Client: c, own: seen.own, missing: missing, staying: seen.staying, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
 		own, err := seen.own(ctx, there)
 		if err != nil {
 			return err

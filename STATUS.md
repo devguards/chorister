@@ -473,13 +473,13 @@ means:
   SGBackups, its StatefulSet, its volume claims and its Secrets, also while it is archived. The namespaces of chorister and the parts of the monitoring stack, Loki's volume claim too, are covered as well.
   Owners that StackGres and Kubernetes write there accuse nobody.
   The owners that were there before stand beside it, also if somebody wrote the whole list anew. If chorister hadn't looked at that object before, it doesn't say what was there. A login gets the right owner back, and so do the
-  volume claims, the StatefulSet and what else StackGres made, if chorister had seen that owner (`status.owners`) and it is still there. If it isn't, only the foreign one goes: with an owner that is
-  gone, Kubernetes would delete the object. `blockOwnerDeletion` isn't put back.
+  volume claims, the StatefulSet and what else StackGres made, if chorister had seen that owner (`status.owners`) and it is still there. If it isn't, or somebody
+  is deleting it, it goes in the same write as the foreign one, also in the archive and before a promotion: with only owners that are gone, Kubernetes would delete the object. `blockOwnerDeletion` isn't put back.
   Whoever only takes the right owner off a volume claim, the StatefulSet or what else StackGres made, and writes no other, would keep that running after its database is gone. That owner is put back in the same way, at most once
   a minute, and is on record without a name: the API server doesn't note who takes something out, and it can have been StackGres or Kubernetes itself. chorister leaves it off if Kubernetes takes it off by rule: a
   StatefulSet that keeps its volume claims (`persistentVolumeClaimRetentionPolicy`), or an owner that is being deleted. Not tried on a cluster yet.
   The volume claim of a ChoStorage names the storage as its owner. If somebody takes that off or writes another one, it is put right and on record in the same way, also in the archive and while chorister changes nothing of that storage,
-  for example because its volume isn't encrypted and has to be. A claim that chorister has no record of having made can be from an earlier storage with this name: its owner stays as it is.
+  for example because its volume isn't encrypted and has to be. A claim that chorister has no record of having made can be from an earlier storage with this name: its owner stays as it is, unless somebody wrote another one beside it. Then both go, and the data stays.
   The volume claims of a queue or a cache have no owner, so that their data outlives both. The queue, the cache or their StatefulSet on one of them is a foreign owner too: the data would go as soon as somebody deletes that one. Kubernetes writes the
   StatefulSet there by itself if somebody has it delete its claims, and `by` says so. chorister puts that StatefulSet right first, also in the
   archive and while the disk of the component is refused, where it changes nothing else of it. Not tried on a cluster yet.

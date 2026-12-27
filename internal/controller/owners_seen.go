@@ -209,6 +209,28 @@ func (s *ownersSeen) own(ctx context.Context, there client.Object) (owners []met
 	return owners, s.err // Whoever can't tell whether one is there leaves all as it is, and looks again.
 }
 
+// staying returns those of the right owners of an object that are there and that nobody is deleting. Whoever takes a foreign owner off, which is there, and leaves
+// only others, has Kubernetes delete the object, and with a volume claim the data. Without any owner it stays.
+// What an earlier database with this name left keeps them all. Its time is over, and without them Kubernetes would never collect it.
+func (s *ownersSeen) staying(ctx context.Context, there client.Object, right []metav1.OwnerReference) (staying []metav1.OwnerReference, err error) {
+	if s.db != nil && isEarlier(s.db, there, s.sandbox) {
+		return right, nil
+	}
+	for _, owner := range right {
+		if owner.UID != s.component.GetUID() { // The component itself is there: a look at one that is being deleted ends before this.
+			o, err := s.readOwner(ctx, schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind), owner)
+			if err != nil {
+				return nil, err
+			}
+			if o == nil || !o.GetDeletionTimestamp().IsZero() {
+				continue
+			}
+		}
+		staying = append(staying, owner)
+	}
+	return staying, nil
+}
+
 // madeVolume says whether this is the volume claim of a storage that chorister made for it, with the storage as its owner. One that chorister has no
 // record of can be from an earlier storage with this name.
 func (s *ownersSeen) madeVolume(there client.Object) bool {
@@ -362,7 +384,7 @@ func (s *ownersSeen) isThere(ctx context.Context, kind schema.GroupVersionKind, 
 func (s *ownersSeen) readOwner(ctx context.Context, kind schema.GroupVersionKind, owner metav1.OwnerReference) (*unstructured.Unstructured, error) {
 	there := &unstructured.Unstructured{}
 	there.SetGroupVersionKind(kind)
-	err := s.Get(ctx, client.ObjectKey{Namespace: s.db.Namespace, Name: owner.Name}, there)
+	err := s.Get(ctx, client.ObjectKey{Namespace: s.component.GetNamespace(), Name: owner.Name}, there)
 	if errors.IsNotFound(err) || isNoMatchError(err) || err == nil && there.GetUID() != owner.UID {
 		return nil, nil
 	}

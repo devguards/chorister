@@ -51,8 +51,8 @@ func (e restoreError) Error() string { return string(e) }
 // SGCluster already: then it has that one's volumes, which are older if db took it over. And not a volume claim in
 // production without the mark that its time is over: somebody deleted the database past the rules, so the claim stays,
 // and db gets the data back.
-func isEarlier(db *choristerv1alpha1.ChoDatabase, object metav1.Object, sandbox bool) bool {
-	if claim, ok := object.(*corev1.PersistentVolumeClaim); ok && !sandbox && claim.Annotations[expiredAnnotation] == "" {
+func isEarlier(db *choristerv1alpha1.ChoDatabase, object client.Object, sandbox bool) bool {
+	if kindNameOf(object) == kindClaim && !sandbox && object.GetAnnotations()[expiredAnnotation] == "" {
 		return false
 	}
 	made := object.GetCreationTimestamp()
