@@ -310,6 +310,12 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			Entry("but not if it is on record as the volume of something else", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
 				theirs.Component = "ChoQueue/bank-pay/main"
 			}),
+			Entry("but not if it was left behind before, and its own time isn't over", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
+				theirs.DeletableAfter = &metav1.Time{Time: time.Now().Add(time.Hour)}
+			}),
+			Entry("also if it was left behind before, and that is over too", true, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
+				theirs.DeletableAfter = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}),
 			Entry("but not if nobody has it on record: another one was there with that name", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
 				theirs.UID = "before"
 			}),

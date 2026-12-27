@@ -642,7 +642,8 @@ func (r *ChoDatabaseReconciler) expiredClaims(ctx context.Context, db *chorister
 			return false
 		}
 		if volume, ok := known[kindClaim+"/"+client.ObjectKeyFromObject(claim).String()]; ok && volume.UID == string(claim.UID) {
-			return volume.Component == kindDatabase+"/"+client.ObjectKeyFromObject(db).String()
+			// One that a promotion left behind before, because the database got fewer instances, has a time of its own.
+			return volume.Component == kindDatabase+"/"+client.ObjectKeyFromObject(db).String() && (volume.DeletableAfter == nil || over(volume.DeletableAfter))
 		}
 		_, seen := db.Status.Owners[ownersKey(kindClaim, claim)]
 		return seen
@@ -652,7 +653,7 @@ func (r *ChoDatabaseReconciler) expiredClaims(ctx context.Context, db *chorister
 			return true
 		}
 		if !isOurs(&claim) {
-			logf.FromContext(ctx).Info("Left a volume claim that isn't on record as one of a deleted ChoDatabase", "name", db.Name, "claim", claim.Name)
+			logf.FromContext(ctx).Info("Left a volume claim that isn't on record as one of a deleted ChoDatabase, or whose own time isn't over", "name", db.Name, "claim", claim.Name)
 			return true
 		}
 		return false
