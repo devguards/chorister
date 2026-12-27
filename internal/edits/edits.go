@@ -22,8 +22,11 @@ package edits
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,7 +71,7 @@ const WebhooksDetail = "mutatingWebhooks"
 const maxNotes = 100
 
 // maxFields and maxFieldLen limit the names of fields and webhooks in a note: all annotations of an
-// object have to fit into 256 KiB. After them comes moreFields.
+// object have to fit into 256 KiB. After them comes how many there are besides, see short. Notes of older versions have moreFields.
 const (
 	maxFields   = 20
 	maxFieldLen = 100
@@ -246,8 +249,8 @@ func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 		edit.Closed = append(slices.Clone(list[i].Closed), edit.Closed...)
 		list = slices.Delete(list, i, i+1)
 	}
-	edit.Fields, edit.Webhooks = shortNames(edit.Fields), shortNames(edit.Webhooks)
-	edit.Closed = short(edit.Closed, maxClosed, maxClosedLen)
+	edit.Fields, edit.Webhooks = shortFields(edit.Fields), shortNames(edit.Webhooks)
+	edit.Closed = short(edit.Closed, maxClosed, maxClosedLen, func(string) string { return "" })
 	// A deletion always gets through: it is the last thing that can happen here. To close something and to isolate a domain
 	// does too: an emergency can't wait for the log. Then the name counts, and there may be no room for all the rest.
 	domains := 0
@@ -279,10 +282,13 @@ func (e Edit) OfDomain() bool {
 
 // brief keeps who and when of a note, and says of the rest that there is more.
 func (e Edit) brief() Edit {
-	for _, names := range []*[]string{&e.Fields, &e.Webhooks, &e.Closed} {
+	for _, names := range []*[]string{&e.Webhooks, &e.Closed} {
 		if len(*names) > 1 {
-			*names = []string{(*names)[0], moreFields}
+			*names = short(*names, 1, maxClosedLen, func(string) string { return "" })
 		}
+	}
+	if len(e.Fields) > 1 {
+		e.Fields = short(e.Fields, 1, maxFieldLen, func(string) string { return "" })
 	}
 	return e
 }
@@ -320,9 +326,9 @@ func Merge(list []Edit) []Edit {
 		if i := slices.IndexFunc(merged, func(m Edit) bool { return m.User == e.User && m.What == e.What }); i >= 0 {
 			e.First = merged[i].First
 			e.Count += merged[i].Count
-			e.Fields = shortNames(append(slices.Clone(merged[i].Fields), e.Fields...))
+			e.Fields = shortFields(append(slices.Clone(merged[i].Fields), e.Fields...))
 			e.Webhooks = shortNames(append(slices.Clone(merged[i].Webhooks), e.Webhooks...))
-			e.Closed = short(append(slices.Clone(merged[i].Closed), e.Closed...), maxClosed, maxClosedLen)
+			e.Closed = short(append(slices.Clone(merged[i].Closed), e.Closed...), maxClosed, maxClosedLen, func(string) string { return "" })
 			merged = slices.Delete(merged, i, i+1)
 		}
 		e.Seal = "" // It was for one of them.
@@ -332,24 +338,79 @@ func Merge(list []Edit) []Edit {
 }
 
 // shortNames returns the names once each, as many and as long as a note has room for.
-func shortNames(names []string) []string { return short(names, maxFields, maxFieldLen) }
+func shortNames(names []string) []string {
+	return short(names, maxFields, maxFieldLen, func(string) string { return "" })
+}
 
-func short(names []string, most, length int) []string {
-	var short []string
-	more := false
-	for _, name := range names {
+// shortFields does it for fields. If there are too many, those of the object itself come before items of its lists, so that nobody can
+// push a new image out of the note with twenty variables, and the note says for each part of the object how many more changed in it.
+func shortFields(fields []string) []string {
+	if len(fields) > maxFields {
+		fields = slices.Clone(fields)
+		slices.SortStableFunc(fields, func(a, b string) int { return strings.Count(a, "[") - strings.Count(b, "[") })
+	}
+	return short(fields, maxFields, maxFieldLen, func(field string) string {
+		part, _, _ := strings.Cut(field, " ") // "command (order)"
+		if i := strings.IndexAny(part, ".["); i >= 0 {
+			part = part[:i]
+		}
+		return part
+	})
+}
+
+// besides is what stands after the names: "and 3 more", "3 more in env", or "at least" that many.
+var besides = regexp.MustCompile(`^(?:and )?(at least )?(\d+) more(?: in (.*))?$`)
+
+// short returns the first names once each, and then how many more there are in each place. When it gets lists that are short already, nobody
+// knows whether they left out the same names, so it is "at least" the most that one of them says.
+func short(names []string, most, length int, placeOf func(string) string) []string {
+	type others struct {
+		names   map[string]bool
+		atLeast int
+	}
+	var kept, places []string
+	left := map[string]*others{}
+	at := func(place string) *others {
+		if left[place] == nil && len(places) >= maxFields {
+			place = "other fields"
+		}
+		if left[place] == nil {
+			left[place], places = &others{names: map[string]bool{}}, append(places, place)
+		}
+		return left[place]
+	}
+	shortened := func(name string) string {
 		if runes := []rune(name); len(runes) > length {
-			name = string(runes[:length]) + "..."
+			return string(runes[:length]) + "..."
 		}
-		switch {
-		case name == moreFields, len(short) == most && !slices.Contains(short, name):
-			more = true
-		case !slices.Contains(short, name):
-			short = append(short, name)
+		return name
+	}
+	for _, name := range names {
+		if name == moreFields {
+			at("").atLeast = max(at("").atLeast, 1)
+		} else if said := besides.FindStringSubmatch(name); said != nil {
+			n, _ := strconv.Atoi(said[2])
+			at(said[3]).atLeast = max(at(said[3]).atLeast, n)
+		} else if cut := shortened(name); slices.Contains(kept, cut) {
+			continue
+		} else if len(kept) == most {
+			at(shortened(placeOf(name))).names[name] = true
+		} else {
+			kept = append(kept, cut)
 		}
 	}
-	if more {
-		short = append(short, moreFields)
+	for _, place := range places {
+		o := left[place]
+		text := fmt.Sprintf("%d more", max(o.atLeast, len(o.names)))
+		if o.atLeast > 0 {
+			text = "at least " + text
+		}
+		if place != "" {
+			text += " in " + place
+		} else {
+			text = "and " + text
+		}
+		kept = append(kept, text)
 	}
-	return short
+	return kept
 }

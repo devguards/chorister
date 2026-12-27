@@ -53,7 +53,7 @@ func TestAdd_FullListStillTakesWhatCannotWait(t *testing.T) {
 			t.Fatalf("domain %d: %v", i, err)
 		}
 	}
-	if first, last := gone[0].Webhooks, gone[len(gone)-1].Webhooks; !slices.Equal(first, []string{"mesh", "sizes"}) || !slices.Equal(last, []string{"mesh", moreFields}) {
+	if first, last := gone[0].Webhooks, gone[len(gone)-1].Webhooks; !slices.Equal(first, []string{"mesh", "sizes"}) || !slices.Equal(last, []string{"mesh", "and 1 more"}) {
 		t.Errorf("webhooks of many domains: got %v and %v", first, last)
 	}
 	if _, err := Add(gone, 0, Edit{User: "somebody-else", What: Spec}); err != nil {
@@ -89,7 +89,7 @@ func TestAdd_ClosingTakesLittleRoomWhenThereIsLittle(t *testing.T) {
 	if whole := len(list[0].Closed); whole != maxClosed {
 		t.Errorf("the first has %d of %d", whole, maxClosed)
 	}
-	if last := list[49]; last.User != "person-49" || len(last.Closed) != 2 || last.Closed[1] != moreFields {
+	if last := list[49]; last.User != "person-49" || len(last.Closed) != 2 || last.Closed[1] != "and 9 more" {
 		t.Errorf("the last one: %+v", last)
 	}
 	if size := Size(list); size > maxWhole+50*700 {
@@ -97,5 +97,41 @@ func TestAdd_ClosingTakesLittleRoomWhenThereIsLittle(t *testing.T) {
 	}
 	if len(long(0).Closed) != maxClosed {
 		t.Error("what somebody else has was changed")
+	}
+}
+
+// An edit of many fields says how many and in which part of the object, and an image isn't pushed out of the note by variables.
+func TestAdd_ManyFieldsAreCounted(t *testing.T) {
+	var fields []string
+	for i := range 30 {
+		fields = append(fields, fmt.Sprintf("env[V%02d].value", i))
+	}
+	fields = append(fields, "command (order)", "image", "resources.limits.cpu", "volumes[a].name")
+	list, err := Add(nil, 0, Edit{User: "ann", What: Spec, Fields: fields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := list[0].Fields
+	if want := []string{"command (order)", "image", "resources.limits.cpu", "env[V00].value"}; !slices.Equal(got[:4], want) {
+		t.Errorf("want the fields of the object first, got %v", got)
+	}
+	if n := len(got); n != maxFields+2 || !slices.Equal(got[n-2:], []string{"13 more in env", "1 more in volumes"}) {
+		t.Errorf("want to know how many more there are and where, got %v", got[maxFields:])
+	}
+
+	// The next edits can be of the same fields or of others: nobody knows.
+	if list, err = Add(list, 0, Edit{User: "ann", What: Spec, Fields: []string{"env[V29].value", "env[V28].value", "replicas"}}); err != nil {
+		t.Fatal(err)
+	}
+	got = list[0].Fields
+	if !slices.Contains(got, "replicas") || !slices.Contains(got, "at least 13 more in env") || !slices.Contains(got, "at least 1 more in volumes") {
+		t.Errorf("got %v", got)
+	}
+	merged := Merge([]Edit{{User: "ann", What: Spec, Fields: []string{"image", moreFields}}, {User: "ann", What: Spec, Fields: got}})[0].Fields
+	if len(merged) > maxFields+3 || !slices.Contains(merged, "and at least 1 more") || !slices.Contains(merged, "at least 13 more in env") {
+		t.Errorf("a note of an older version doesn't say how many, got %v", merged)
+	}
+	if fields := (Edit{Fields: got}).brief().Fields; fields[0] != "command (order)" || !slices.Contains(fields, "and 19 more") && !slices.Contains(fields, "and at least 19 more") {
+		t.Errorf("got %v", fields)
 	}
 }
