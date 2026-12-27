@@ -244,6 +244,9 @@ var stackChanges = predicate.Funcs{
 		if !ofTheStack(before) && !ofTheStack(after) {
 			return false
 		}
+		if ownersChanged.Update(e) {
+			return true
+		}
 		if a, ok := after.(*appsv1.Deployment); ok {
 			b := before.(*appsv1.Deployment)
 			return b.Generation != a.Generation || b.Status.ReadyReplicas != a.Status.ReadyReplicas || b.Status.Replicas != a.Status.Replicas ||

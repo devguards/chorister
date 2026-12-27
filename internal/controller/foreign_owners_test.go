@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -254,5 +256,38 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
 		Expect(there.OwnerReferences).To(BeEmpty())
+	})
+
+	It("is taken off the volume of Loki, and wakes chorister there", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "owners"}}
+		labels := map[string]string{clusterLabelManagedBy: "chocluster"}
+		declare := func() *corev1.PersistentVolumeClaim {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: dataClaim("loki"), Namespace: "default", Labels: labels},
+				Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+		}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cluster)).To(Succeed()) })
+		first := newMaker(k8sClient, cluster)
+		Expect(first.put(ctx, declare())).To(Succeed())
+		Expect(first.found).To(BeEmpty())
+		cluster.Status.Written = first.records
+		before, claim := declare(), declare()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(before), before)).To(Succeed())
+		trap(k8sClient, claim)
+		after := before.DeepCopy()
+		after.OwnerReferences = claim.OwnerReferences
+		Expect(stackChanges.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after})).To(BeTrue())
+		set := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "loki", Labels: labels}}
+		owned := set.DeepCopy()
+		owned.OwnerReferences = claim.OwnerReferences
+		Expect(stackChanges.Update(event.UpdateEvent{ObjectOld: set, ObjectNew: owned})).To(BeTrue())
+
+		next := newMaker(k8sClient, cluster)
+		Expect(next.put(ctx, declare())).To(Succeed())
+		Expect(next.found).To(ConsistOf(And(HaveField("Kind", "PersistentVolumeClaim"), HaveField("Fields", []string{"metadata.ownerReferences"}),
+			HaveField("By", ContainSubstring("kubectl-edit")), HaveField("PutBack", true))))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		Expect(claim.OwnerReferences).To(BeEmpty())
 	})
 })
