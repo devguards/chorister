@@ -194,6 +194,13 @@ var _ = Describe("The login of a database", func() {
 		Expect(passwordAsker(secret)).To(Equal("ann"))
 		again()
 
+		By("an update from a version that kept no record of them")
+		db.Status.PasswordNotes = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Expect(look("", false, false)).To(BeEmpty(), "chorister wrote them itself")
+		Expect(notesOn(secret)).To(Equal(choristerv1alpha1.PasswordNotes{Changed: changed, Works: changed, AskedBy: asked}), "another time restarts programs")
+		Expect(db.Status.PasswordNotes[secret.Name]).To(Equal([]choristerv1alpha1.PasswordNotes{{Changed: changed, Works: changed, AskedBy: asked}}))
+
 		By("chorister stops right before it writes, or right after")
 		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())

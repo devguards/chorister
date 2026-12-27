@@ -74,22 +74,18 @@ func keptNotes(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) []chori
 	if secret.ResourceVersion != "" && !isSameSecret(db, secret) {
 		return nil
 	}
-	if kept := db.Status.PasswordNotes[secretName(db, secret)]; len(kept) > 0 {
-		return kept
+	if kept := db.Status.PasswordNotes[secretName(db, secret)]; len(kept) > 0 || secret.ResourceVersion != "" {
+		return kept // A version of chorister that kept no notes made it if there are none.
 	}
 	return []choristerv1alpha1.PasswordNotes{{}}
 }
 
-// keepNotes keeps what chorister wrote on a Secret, or before and after it writes there.
+// keepNotes keeps what chorister wrote on a Secret, or before and after it writes there, also if that is nothing.
 func keepNotes(db *choristerv1alpha1.ChoDatabase, name string, notes ...choristerv1alpha1.PasswordNotes) {
-	if notes = slices.Compact(notes); len(notes) == 1 && notes[0] == (choristerv1alpha1.PasswordNotes{}) {
-		delete(db.Status.PasswordNotes, name)
-		return
-	}
 	if db.Status.PasswordNotes == nil {
 		db.Status.PasswordNotes = map[string][]choristerv1alpha1.PasswordNotes{}
 	}
-	db.Status.PasswordNotes[name] = notes
+	db.Status.PasswordNotes[name] = slices.Compact(notes)
 }
 
 func isKept(kept []choristerv1alpha1.PasswordNotes, name, value string) bool {

@@ -125,30 +125,39 @@ func isSameSecret(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) bool
 	return known && uid == string(secret.UID)
 }
 
+// secretWrite is what chorister has on record of its last write to a Secret.
+type secretWrite struct {
+	isIts  bool   // It is the Secret that chorister made.
+	writes bool   // chorister was about to write, and nobody knows whether it did.
+	at     string // When it wrote.
+}
+
+// isFrom says whether chorister wrote this entry, label or annotation of a Secret last.
+func (w secretWrite) isFrom(there *corev1.Secret, part, name string) bool {
+	same, remembers := remembered(there, name)
+	inData := part == configData
+	switch {
+	case inData && name == "password" && !w.isIts && !w.writes: // chorister saves that it makes one, so this isn't from it, or the record is lost.
+		return false
+	case inData && !w.writes && remembers && !same:
+		return false
+	case !inData && (isPasswordNote(name) || !strings.HasPrefix(name, labelPrefix)): // claimSecret leaves these.
+		return isWrittenByUs(there, part, name)
+	}
+	return isClaimed(there, w.at, part, name)
+}
+
 // foreignInSecret returns what somebody else did to a Secret, by who wrote what is there, and by noted and kept if it isn't.
 func foreignInSecret(declared, there *corev1.Secret, noted string, kept []choristerv1alpha1.PasswordNotes) (fields []changedField) {
 	uid, rest, known := strings.Cut(noted, ".")
 	names, at, _ := strings.Cut(rest, ".")
-	isIts, writes := known && uid == string(there.UID), at == isWriting
-	known = isIts && names == namesInSecret(declared)
-	if !isIts || writes {
-		at = ""
-	}
-	isOurs := func(part, name string) bool {
-		same, remembers := remembered(there, name)
-		inData := part == configData
-		switch {
-		case inData && name == "password" && !isIts && !writes: // chorister saves that it makes one, so this isn't from it, or the record is lost.
-			return false
-		case inData && !writes && remembers && !same:
-			return false
-		case !inData && (isPasswordNote(name) || !strings.HasPrefix(name, labelPrefix)): // claimSecret leaves these.
-			return isWrittenByUs(there, part, name)
-		}
-		return isClaimed(there, at, part, name)
+	last := secretWrite{isIts: known && uid == string(there.UID), writes: at == isWriting, at: at}
+	known = last.isIts && names == namesInSecret(declared)
+	if !last.isIts || last.writes {
+		last.at = ""
 	}
 	add := func(part, path, name string, was, is any) {
-		if is == nil && known || is != nil && !isOurs(part, name) && (known || strangerOf(there, part, name) != "") {
+		if is == nil && known || is != nil && !last.isFrom(there, part, name) && (known || strangerOf(there, part, name) != "") {
 			fields = append(fields, changedField{path: path + itemName(name), was: was, is: is})
 		}
 	}
