@@ -491,7 +491,8 @@ means:
   before the rules or while they were off (audit log: `ForeignLimitFound` with the content, `ForeignLimitGone`; part 1 of the evidence).
   If somebody changes or deletes the quota or the LimitRange that chorister made for a domain, it is back within seconds, and `MadeByChoristerChanged`
   says what was changed, with which program and when, also if the quota isn't declared any more a moment later. A program isn't named for
-  something that was only taken out, because the API server doesn't note that. Tested with an API server, not on a cluster.
+  something that was only taken out, because the API server doesn't note that. The same amount written in another way (1000m and 1, 250000000 and
+  250M, or less than a thousandth of a CPU, which the API server rounds up) is no change. Tested with an API server, not on a cluster.
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
   `DatabasesFromChorister` does the same for objects of StackGres that are there for no ChoDatabase, such as an SGStream, which copies a
   database elsewhere, or an SGDbOps (audit log: `ForeignDatabaseObjectFound`, `ForeignDatabaseObjectGone`). An SGBackup counts as chorister's

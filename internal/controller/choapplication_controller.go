@@ -476,8 +476,8 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 	if !quota.Memory.IsZero() {
 		// Default container limit = 1/4 of total quota, request = 1/8
 		memBytes := quota.Memory.Value()
-		defaultLimit[corev1.ResourceMemory] = *resource.NewQuantity(memBytes/4, resource.BinarySI)
-		defaultRequest[corev1.ResourceMemory] = *resource.NewQuantity(memBytes/8, resource.BinarySI)
+		defaultLimit[corev1.ResourceMemory] = *resource.NewQuantity(memBytes/4, quota.Memory.Format)
+		defaultRequest[corev1.ResourceMemory] = *resource.NewQuantity(memBytes/8, quota.Memory.Format)
 	}
 
 	desired := &corev1.LimitRange{

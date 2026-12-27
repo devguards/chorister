@@ -240,6 +240,8 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(altered()).To(Equal([]string{"SGInstanceProfile pay-main: spec.cpu, right again: true"}))
 		Expect(get(sgInstanceProfileGVK, "pay-main").Object["spec"]).To(HaveKeyWithValue("cpu", "1"))
 		Expect(altered()).To(BeEmpty())
+		change(get(sgInstanceProfileGVK, "pay-main"), "2048Mi", "spec", "memory")
+		Expect(altered()).To(BeEmpty(), "that is as much as 2Gi")
 		Expect(c.Delete(ctx, get(sgInstanceProfileGVK, "pay-main"))).To(Succeed())
 		Expect(altered()).To(Equal([]string{"SGInstanceProfile pay-main: all of it, it was deleted, right again: true"}))
 		db.Spec.Size = "medium"

@@ -248,6 +248,25 @@ func TestAlteredFields(t *testing.T) {
 	}
 }
 
+// Only an amount can be written in two ways. In a text of somebody else, both say something else.
+func TestIsSameAmount(t *testing.T) {
+	for path, is := range map[string]bool{
+		"spec.hard.limits.cpu": true, "spec.hard.requests.nvidia.com/gpu": true, "spec.limits[0].default.memory": true,
+		"spec.template.spec.containers[web].resources.limits.cpu": true, "spec.template.spec.volumes[tmp].emptyDir.sizeLimit": true,
+		"spec.metrics[0].resource.target.averageValue": true, "spec.metrics[0].object.target.value": true,
+		"spec.cpu": true, "spec.requests.memory": true, "spec.containers.backup.create-backup.cpu": true, "spec.pods.persistentVolume.size": true,
+		"spec.template.spec.containers[web].env[A].value": false, "spec.template.spec.containers[web].env[x.resources.limits.cpu].value": false,
+		"data[x.resources.limits.cpu]": false, "spec.template.spec.nodeSelector[x.resources.limits.cpu]": false, "spec.postgresql.conf.memory": false,
+	} {
+		if isSameAmount(path, "1", "1000m") != is {
+			t.Errorf("%s: want %t", path, is)
+		}
+		if isSameAmount(path, "1", "2") || isSameAmount(path, "1", int64(1)) || isSameAmount(path, "1", "one") {
+			t.Errorf("%s: these are not the same", path)
+		}
+	}
+}
+
 func TestAlteredFieldsOfEmptySelectors(t *testing.T) {
 	policy := func(kind schema.GroupVersionKind, rule map[string]any) *unstructured.Unstructured {
 		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"ingress": []any{rule}}}}

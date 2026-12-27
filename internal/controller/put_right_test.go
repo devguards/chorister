@@ -330,6 +330,31 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(events[0]).To(HaveKeyWithValue("changed", "LimitRange "+namespace+"/"+domainLimitRangeName+" was deleted. chorister makes it again"))
 		})
 
+		It("accuse nobody because the API server writes an amount in another way", func() {
+			for _, d := range []struct{ cpu, memory, storage string }{
+				{"3", "1G", ""}, {"0.1255", "1000000001", "1.5Gi"}, {"1.5", "62.5Ki", "100M"}, {"1500m", "1500Mi", "1e3"}, {"", "3Gi", "0.0001"},
+			} {
+				var quota choristerv1alpha1.DomainQuota
+				for text, amount := range map[string]*resource.Quantity{d.cpu: &quota.CPU, d.memory: &quota.Memory, d.storage: &quota.Storage} {
+					if text != "" {
+						*amount = resource.MustParse(text)
+					}
+				}
+				declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &quota})
+				settle(app)
+				Expect(said()).To(BeEmpty(), "%v", d)
+				for key, entry := range app.Status.Audited.Objects {
+					Expect(entry).NotTo(HaveSuffix(isAltered), key)
+				}
+			}
+			By("and a change after that is on record as before")
+			l := defaults()
+			l.Spec.Limits[0].Default[corev1.ResourceMemory] = resource.MustParse("64G")
+			Expect(own.Update(ctx, l, kubectl)).To(Succeed())
+			settle(app)
+			Expect(said()).To(HaveLen(1))
+		})
+
 		It("accuse nobody when something else is declared, or nothing", func() {
 			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("8")}})
 			settle(app)

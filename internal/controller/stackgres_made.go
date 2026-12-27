@@ -162,7 +162,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string, was, is any) {
 				changed = append(changed, changedField{path: field, was: was, is: is})
 			})
-			if len(changed) == 0 && !equality.Semantic.DeepEqual(after.Object["spec"], before.Object["spec"]) {
+			if len(changed) == 0 && !equality.Semantic.DeepEqual(spelledAs("spec", after.Object["spec"], before.Object["spec"]), before.Object["spec"]) {
 				changed = []changedField{{path: "spec", was: after.Object["spec"], is: before.Object["spec"]}}
 			}
 			for _, name := range slices.Sorted(maps.Keys(after.GetLabels())) {

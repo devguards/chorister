@@ -250,6 +250,24 @@ var _ = Describe("What chorister wrote last", func() {
 		Expect(look()).To(BeEmpty())
 	})
 
+	It("accuses nobody because the API server writes an amount in another way", func() {
+		start(asBefore)
+		for _, cpu := range []string{"0.5", "0.1255", "0.0001"} {
+			amounts := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse("1000000001")}
+			declare(func(spec *choristerv1alpha1.ChoComputeSpec) {
+				spec.Resources = &corev1.ResourceRequirements{Limits: amounts, Requests: amounts}
+			})
+			Expect(look()).To(BeEmpty(), cpu)
+			edit(func(d *appsv1.Deployment) {
+				d.Spec.Template.Annotations = map[string]string{restartedAnnotation: cpu}
+			})
+			Expect(look()).To(BeEmpty(), cpu)
+			version := web.ResourceVersion
+			Expect(look()).To(BeEmpty(), cpu)
+			Expect(web.ResourceVersion).To(Equal(version))
+		}
+	})
+
 	It("accuses nobody of what chorister wrote and couldn't record", func() {
 		start(asBefore)
 		statusDown = true

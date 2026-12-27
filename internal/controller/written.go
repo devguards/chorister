@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -279,16 +281,51 @@ func compareValues(path string, want, got any, report func(field string, want, g
 	if equality.Semantic.DeepEqual(want, got) || isEmpty(want) && isEmpty(got) {
 		return
 	}
-	if w, ok := want.(string); ok && strings.Contains(path, ".resources.") {
-		if g, ok := got.(string); ok {
-			a, errA := quantities.Parse(w)
-			b, errB := quantities.Parse(g)
-			if errA == nil && errB == nil && a.Cmp(b) == 0 {
-				return
-			}
-		}
+	if isSameAmount(path, want, got) {
+		return
 	}
 	report(path, want, got)
+}
+
+// amounts are the fields that say how much, in pods, quotas, LimitRanges, autoscalers and what StackGres is told.
+// Names of others are in brackets, and only a field of Kubernetes or StackGres is at the end of the path without them.
+var amounts = regexp.MustCompile(`(^spec\.hard|^spec\.limits\[\d+\]\.\w+|\.resources\.(limits|requests)|\.overhead)\.[^\[\]]+$` +
+	`|\.(sizeLimit|averageValue|target\.value|persistentVolume\.size)$` +
+	`|^spec\.(requests\.)?((initC|c)ontainers\.[^\[\]]+\.)?(cpu|memory)$`)
+
+// isSameAmount says whether two texts mean the same amount to the API server: it writes 1000m as 1, and rounds
+// what is smaller than a thousandth up. Nobody changed anything then.
+func isSameAmount(path string, want, got any) bool {
+	w, isText := want.(string)
+	g, isTextToo := got.(string)
+	if !isText || !isTextToo || !amounts.MatchString(path) {
+		return false
+	}
+	a, errA := quantities.Parse(w)
+	b, errB := quantities.Parse(g)
+	if errA != nil || errB != nil {
+		return false
+	}
+	a.RoundUp(resource.Milli)
+	b.RoundUp(resource.Milli)
+	return a.Cmp(b) == 0
+}
+
+// spelledAs returns want with the texts of got where both mean the same amount.
+func spelledAs(path string, want, got any) any {
+	w, ok := want.(map[string]any)
+	g, isToo := got.(map[string]any)
+	if !ok || !isToo {
+		if isSameAmount(path, want, got) {
+			return got
+		}
+		return want
+	}
+	spelled := map[string]any{}
+	for name, value := range w {
+		spelled[name] = spelledAs(path+"."+name, value, g[name])
+	}
+	return spelled
 }
 
 func compareLists(path string, w, g []any, report func(field string, want, got any)) {
