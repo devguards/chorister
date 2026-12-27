@@ -468,7 +468,8 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		look(queue)
 		secret := &corev1.Secret{ObjectMeta: named("pay--queue--jobs-credentials")}
 		as("anna", secret, func() { secret.Data["host"] = []byte("another") })
-		_, state := finds(queue, kindSecret)
+		one, state := finds(queue, kindSecret)
+		Expect(one.Values).To(ConsistOf(And(HaveField("Field", "data[host]"), HaveField("Was", ""), HaveField("Is", ContainSubstring(`"anna"`)))), "chorister doesn't know what it was, and it was there")
 		same(queue)
 		as("bert", secret, func() { delete(secret.Data, "port") })
 		one, next := finds(queue, kindSecret)

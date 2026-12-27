@@ -221,6 +221,9 @@ func secretValues(changed []changedField, there client.Object, since *metav1.Tim
 			return redact.Hidden
 		}
 		one := choristerv1alpha1.AlteredValue{Field: shownNames([]changedField{field})[0], Was: says(field.was), Is: says(field.is)}
+		if field.was == nil && field.wasUnknown { // Perhaps it was there all the time.
+			one.Was = ""
+		}
 		if _, taken := field.is.(isTaken); taken {
 			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(strangerOf(there, part, name, since), "without a name"))
 		} else if _, back := field.is.(isChangedBack); back {
