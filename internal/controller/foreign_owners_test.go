@@ -423,7 +423,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(c.Create(ctx, claim("-data-1", foreignOwner))).To(Succeed())
 		// Kubernetes was faster with this one.
 		gone := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: "SGScript"}, ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: cluster + "-default",
-			UID: types.UID("script-" + db.UID), OwnerReferences: []metav1.OwnerReference{foreignOwner}}}
+			UID: "script-" + db.UID, OwnerReferences: []metav1.OwnerReference{foreignOwner}}}
 		db.Status.Owners[ownersKey("SGScript", gone)] = []string{"the-cluster"}
 		Expect(c.Status().Update(ctx, db)).To(Succeed())
 		Expect(seesDeletions.Delete(event.DeleteEvent{Object: gone})).To(BeTrue())
