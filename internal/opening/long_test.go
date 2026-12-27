@@ -2,8 +2,12 @@ package opening
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/cputime"
@@ -110,5 +114,67 @@ func TestMoreThanAnybodyCanStore(t *testing.T) {
 	}
 	if first := much.First(5); len(first) != 5 || much.Lines() < long.Most {
 		t.Errorf("%d of %d lines", len(first), much.Lines())
+	}
+}
+
+// One entry of an application let 1500 programs in to 1500 services, and now each service is for one of them. The names of the programs that
+// lose a way are more than a webhook takes together. It says how many ways it doesn't name, and what each other domain loses.
+func TestWhatClosesBesideVeryMuchElse(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	const n = 1500
+	names := func(format string) (all []string) {
+		for i := range n {
+			all = append(all, fmt.Sprintf(format, i))
+		}
+		return all
+	}
+	services, programs := names("s%d"), names("program-%d")
+	pay := func(port int, services []string, programs ...string) v1.ConsumeRef {
+		return v1.ConsumeRef{Domain: "pay", Port: port, Services: services, Computes: programs}
+	}
+	app := func(generation int64, zoo, all, web []v1.ConsumeRef, users ...string) *v1.ChoApplication {
+		app := &v1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "u1", Generation: generation}, Spec: v1.ChoApplicationSpec{
+			Domains: []v1.DomainSpec{{Name: "zoo", Consumes: zoo}, {Name: "all", Consumes: all}, {Name: "pay", Supplies: &v1.SupplySpec{Port: 80, Services: services}}, {Name: "user"}, {Name: "web", Consumes: web}},
+			Links:   []v1.LinkSpec{{Name: "bank", Target: "bank", TargetDomain: "api", Port: 443, Consumers: []string{"user"}, Computes: users}}}}
+		app.Annotations = map[string]string{Annotation: Note(nil, app, "ann")}
+		return app
+	}
+	some := []v1.ConsumeRef{pay(80, services[:1], programs...)} // It keeps all but one that no other service has.
+	for i := 1; i < n; i++ {
+		some = append(some, pay(80, services[i:i+1], programs[i]))
+	}
+	some = append(some, pay(81, services[:1], programs...), pay(81, services[1:2], "program-1")) // The first of these keeps all.
+	much := app(1, []v1.ConsumeRef{pay(80, services[:1], "lion", "bear")}, []v1.ConsumeRef{pay(80, services[:3], programs...)},
+		[]v1.ConsumeRef{pay(80, services, append(slices.Clone(programs), "ghost")...), pay(81, services[:2], programs...)}, "lion", "bear")
+	less := app(2, []v1.ConsumeRef{pay(80, services[:1], "lion")}, nil, some, "lion")
+	approve(t, much)
+	less.Status = much.Status
+	if _, err := TryNote(much, less, "ann"); err != nil {
+		t.Fatalf("the webhook refuses that, so nobody asks what it closes: %v", err)
+	}
+	const ways = n + 1 + 1 + 3 + 1
+	closed := Closes(much, less)
+	for _, want := range []string{"bear in shop/zoo may reach s0 in shop/pay on port 80", "program-1499 in shop/all may reach s0 in shop/pay on port 80", "bear in shop/user may reach bank/api on port 443, once bank lets it in too"} {
+		if !slices.ContainsFunc(closed, func(way string) bool { return strings.HasSuffix(way, want) }) {
+			t.Errorf("want %q too", want)
+		}
+	}
+	more, size := 0, 0
+	if _, err := fmt.Sscanf(closed[len(closed)-1], "%d more ways", &more); err != nil || len(closed)-1+more != ways {
+		t.Errorf("want %d ways, named or counted, got %d and %.80q (%v)", ways, len(closed)-1, closed[len(closed)-1], err)
+	}
+	for _, way := range closed {
+		size += len(way)
+	}
+	if size > 2*maxNamed {
+		t.Errorf("it takes %d bytes to say it", size)
+	}
+
+	// The other way round, as many wait.
+	less.Generation, much.Generation = 1, 2
+	approve(t, less)
+	much.Status, much.Annotations = less.Status, map[string]string{Annotation: Note(less, much, "ann")}
+	if lines := WaitsIn(much).Lines(); lines != ways {
+		t.Errorf("%d lines wait, want %d", lines, ways)
 	}
 }

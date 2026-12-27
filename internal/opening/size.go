@@ -137,7 +137,7 @@ func WaitsIn(app *choristerv1alpha1.ChoApplication) Waiting {
 }
 
 // Lines is how many lines the request has.
-func (w Waiting) Lines() int { return len(w.c.frames) }
+func (w Waiting) Lines() int { return len(w.c.frames) + w.c.unnamed }
 
 // First returns the first of the lines, up to so many.
 func (w Waiting) First(lines int) []choristerv1alpha1.Opening {

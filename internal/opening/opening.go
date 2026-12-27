@@ -88,7 +88,7 @@ func (c Content) And(app string, other Content) Content {
 
 // Closes returns in words what is in force of before and isn't any more once somebody makes after of it, also if they
 // declare it again later. It isn't about rules: to make one stricter closes nothing. Of very many or very long ones, it
-// names the first, and the others by their number.
+// names the first of each domain, and the others by their number.
 func Closes(before, after *choristerv1alpha1.ChoApplication) (closed []string) {
 	was := compare(before.Name, Wanted(before), standing(before, !Broken(before)).content, onlyCounts).counts
 	c := compare(after.Name, Wanted(after), was, onlyCounts)
@@ -107,11 +107,11 @@ func Closes(before, after *choristerv1alpha1.ChoApplication) (closed []string) {
 		}
 	}
 	c = compare(before.Name, was, kept, onlyMissing)
-	for _, way := range c.first(maxTexts) {
+	for _, way := range c.firstOfEach(maxTexts) {
 		text, _, _ := strings.Cut(way.Text, ". ") // What follows helps who has to approve it.
 		closed = append(closed, text)
 	}
-	if more := len(c.frames) - len(closed); more > 0 {
+	if more := len(c.frames) + c.unnamed - len(closed); more > 0 {
 		closed = append(closed, fmt.Sprintf("%d more ways", more))
 	}
 	return closed

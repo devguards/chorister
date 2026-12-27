@@ -113,6 +113,8 @@ type users struct {
 	wanted   []string // none stand for everything in the domain
 	approved *ways
 	numbers  []int // of wanted in approved
+	set      programs
+	unknown  bool // some of wanted aren't in approved at all, so set isn't whole
 	known    map[*group]*who
 	places   map[string]int
 }
@@ -122,6 +124,7 @@ type who struct {
 	counts, missing []string
 	ok              bool // somebody counts
 	place           int  // which of the entries that come out of the wanted one is for counts
+	unnamed         bool // some are missing, and there is no room for their names
 
 	// These are for the text about missing, see addUsers.
 	names  []string
@@ -140,7 +143,7 @@ func (u *users) of(name string) *who {
 	}
 	of := u.find(g)
 	u.known[g] = of
-	if u.c.full || !of.ok {
+	if u.c.stops() || of.unnamed || !of.ok {
 		return of
 	}
 	// Two groups can have the same programs.
@@ -181,6 +184,10 @@ func (u *users) find(g *group) *who {
 	case g == nil:
 		return &who{missing: u.wanted}
 	}
+	if u.c.scope == onlyMissing && u.c.room < 0 {
+		// Looking for each program would take the square of the time.
+		return &who{ok: true, unnamed: u.misses(g)}
+	}
 	if u.numbers == nil {
 		u.numbers = make([]int, len(u.wanted))
 		for i, name := range u.wanted {
@@ -213,9 +220,36 @@ func (u *users) find(g *group) *who {
 			continue
 		}
 		if !u.c.takes(name) {
+			if u.c.scope == onlyMissing {
+				return &who{ok: true, unnamed: true}
+			}
 			break
 		}
 		*to = append(*to, name)
 	}
 	return of
+}
+
+// misses says whether some of the programs that are wanted aren't in a group.
+func (u *users) misses(g *group) bool {
+	if u.set == nil {
+		u.set = make(programs, len(g.set))
+		for _, name := range u.wanted {
+			n, there := u.approved.number[name]
+			if !there {
+				u.unknown = true
+				break
+			}
+			u.set.add(n)
+		}
+	}
+	if u.unknown {
+		return true
+	}
+	for i := range u.set {
+		if u.set[i]&^g.set[i] != 0 {
+			return true
+		}
+	}
+	return false
 }

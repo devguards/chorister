@@ -64,6 +64,7 @@ func compare(app string, wanted, approved Content, scope scope) *comparison {
 	}
 	declared := make(map[string]bool, len(wanted.Domains))
 	for _, d := range wanted.Domains {
+		c.next()
 		declared[d.Name] = true
 		before := &choristerv1alpha1.DomainSpec{Sensitivity: d.Sensitivity} // It is new, and nothing gets in or out.
 		if i, there := places[d.Name]; there {
@@ -94,8 +95,10 @@ type comparison struct {
 
 	scope scope
 	room  int
-	// full says that not all is in counts and frames, because it is more than maxNamed.
-	full bool
+	// full says that not all is in counts and frames, because it is more than maxNamed. unnamed is how many ways that are
+	// missing have no frame for that reason.
+	full    bool
+	unnamed int
 }
 
 // place is a service of a domain.
@@ -119,12 +122,24 @@ func consumed(domains []choristerv1alpha1.DomainSpec) map[place][]int {
 
 // takes notes that a name of a program goes into the result, and returns false if there is no room any more.
 func (c *comparison) takes(name string) bool {
-	if c.scope != everything {
-		c.room -= len(name) + len(namesBetween)
-		c.full = c.full || c.room < 0
+	if c.scope == everything {
+		return true
 	}
-	return !c.full
+	c.room -= len(name) + len(namesBetween)
+	c.full = c.full || c.room < 0
+	return c.room >= 0
 }
+
+// next gives the next domain or link a small room of its own, so that one with very many ways hides none of the others. All of
+// these together get as much again.
+func (c *comparison) next() {
+	if c.scope == onlyMissing {
+		c.room = max(c.room, maxNamed/(len(c.wanted.Domains)+len(c.wanted.Links)))
+	}
+}
+
+// stops says that nothing else matters, because nobody can store what is kept.
+func (c *comparison) stops() bool { return c.full && c.scope == onlyCounts }
 
 // list returns the one place of a text that many frames share.
 func (c *comparison) list(text string) *string {
@@ -155,6 +170,18 @@ func (c *comparison) first(bytes int) (missing []choristerv1alpha1.Opening) {
 	return missing
 }
 
+// firstOfEach is the same, with one of each domain at least.
+func (c *comparison) firstOfEach(bytes int) (missing []choristerv1alpha1.Opening) {
+	named := map[string]bool{}
+	for _, f := range c.frames {
+		bytes -= f.len()
+		if bytes >= 0 || !named[f.domain] {
+			missing, named[f.domain] = append(missing, f.opening()), true
+		}
+	}
+	return missing
+}
+
 func (c *comparison) add(domain, format string, args ...any) {
 	c.addFrame(frame{domain: domain, before: fmt.Sprintf(format, args...), names: []string{""}})
 }
@@ -177,9 +204,15 @@ func (c *comparison) addRule(domain, text, before, after string) {
 	c.addFrame(frame{domain: domain, before: text, names: []string{before}, after: after, rule: true})
 }
 
-// addUsers is for a way that these programs of a domain get, or everything in it. If some have it, the request says
+// addUsers is for a way that these programs of a domain get, or everything in it, if any do. If some have it, the request says
 // so only by who is missing.
 func (c *comparison) addUsers(domain string, of *who, format string, args ...any) {
+	if of.unnamed {
+		c.unnamed++
+	}
+	if len(of.missing) == 0 {
+		return
+	}
 	if of.names == nil {
 		of.names, of.others = of.missing, false // The request names the others itself.
 		if slices.Contains(of.missing, "") {
@@ -319,12 +352,10 @@ func (c *comparison) consume(domain string, wanted choristerv1alpha1.ConsumeRef,
 	users := c.usersOf(wanted.Computes, approved)
 	for _, service := range wanted.Services {
 		of := users.of(service)
-		if c.full {
+		if c.stops() {
 			return nil
 		}
-		if len(of.missing) > 0 {
-			c.addUsers(domain, of, "may reach %s in %s/%s on port %d", service, c.app, wanted.Domain, wanted.Port)
-		}
+		c.addUsers(domain, of, "may reach %s in %s/%s on port %d", service, c.app, wanted.Domain, wanted.Port)
 		if !of.ok {
 			continue
 		}
@@ -446,17 +477,16 @@ func (c *comparison) links(wanted, approved []choristerv1alpha1.LinkSpec) []chor
 		}
 	}
 	for _, link := range wanted {
+		c.next()
 		first := len(counts)
 		users := c.usersOf(link.Computes, ways[target{application: link.Target, domain: link.TargetDomain, port: link.Port, login: link.Auth != nil}])
 		for _, consumer := range link.Consumers {
 			of := users.of(consumer)
-			if c.full {
+			if c.stops() {
 				return nil
 			}
-			if len(of.missing) > 0 {
-				c.addUsers(consumer, of, "may reach %s/%s on port %d, once %s lets it in too. That is all that is supplied there, also what %s adds later",
-					link.Target, link.TargetDomain, link.Port, link.Target, link.Target)
-			}
+			c.addUsers(consumer, of, "may reach %s/%s on port %d, once %s lets it in too. That is all that is supplied there, also what %s adds later",
+				link.Target, link.TargetDomain, link.Port, link.Target, link.Target)
 			if !of.ok {
 				continue
 			}
