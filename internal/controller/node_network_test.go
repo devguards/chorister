@@ -110,8 +110,12 @@ var _ = Describe("Pods on the network of their node", func() {
 
 		By("naming one that says it is of something known, but runs something else")
 		pod("agent-c", "n1", "agent:1", "DaemonSet", "agent", "--y")
+		other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "agent-d", OwnerReferences: agent.OwnerReferences}, Spec: corev1.PodSpec{NodeName: "n3", HostNetwork: true,
+			Volumes:    []corev1.Volume{{Name: "node", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}},
+			Containers: []corev1.Container{{Name: "main", Image: "agent:1", Args: []string{"--x"}}}}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		sneaky := pod("sneaky", "n1", "busybox:1", "", "")
-		Expect(said()).To(ConsistOf("Found DaemonSet agent runs agent:1 on n1, changed", "Found Pod sneaky runs busybox:1 on n1"))
+		Expect(said()).To(ConsistOf("Found DaemonSet agent runs agent:1 on n1, changed", "Found DaemonSet agent runs agent:1 on n3, changed", "Found Pod sneaky runs busybox:1 on n1"))
 
 		By("remembering for a day what has no pods any more")
 		remove(sneaky)

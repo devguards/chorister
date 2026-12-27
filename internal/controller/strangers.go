@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
@@ -63,7 +64,8 @@ const (
 	kindCronJob     = "CronJob"
 	maxPodNames     = 5
 	kindStatefulSet = "StatefulSet"
-	// programsField is where an unexplained pod on record has what it runs, for ruleState.
+	// programsField is where something on record has what its spec and generation don't tell, for ruleState:
+	// what unexplained pods run and may do. A change of that is another finding.
 	programsField = "programs"
 	revisionLabel = "controller-revision-hash"
 )
@@ -109,7 +111,7 @@ func accountOf(spec *corev1.PodSpec) string {
 // or changes, such as the node, and CPU and memory, see resized.
 var (
 	podFields = []string{"containers", "initContainers", "ephemeralContainers", "volumes", "securityContext", "hostNetwork", "hostPID", "hostIPC",
-		"shareProcessNamespace", "hostUsers", "hostAliases", "dnsPolicy", "dnsConfig", "runtimeClassName"}
+		"shareProcessNamespace", "hostUsers", "hostAliases", "dnsPolicy", "dnsConfig", "runtimeClassName", "automountServiceAccountToken"}
 	containerFields = []string{"name", "image", "command", "args", "workingDir", "env", "envFrom", "volumeMounts", "volumeDevices", "securityContext", "lifecycle",
 		"restartPolicy"}
 )
@@ -503,7 +505,6 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 		for _, p := range programsOf(&pod.Spec) {
 			images[registry.WithoutLogin(p.Image)] = true
 		}
-		programs[shortHash(programsOf(&pod.Spec), accountOf(&pod.Spec), pod.Spec.HostNetwork)] = true
 		if len(names) < maxPodNames {
 			names = append(names, pod.Name)
 		}
@@ -511,15 +512,12 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 	if more := len(s.pods) - len(names); more > 0 {
 		names = append(names, fmt.Sprintf("and %d more", more))
 	}
-	// What these pods are, each kind once: the names and the image don't say whether one may use the disk of its node.
-	contents, runs := map[string]bool{}, []any{}
+	// What these pods are, each kind once with the name of one that is so: the names and the image don't say whether one reads the volume of a database.
+	runs := []any{}
 	for _, pod := range s.pods {
-		content, err := podContent(&pod.Spec)
-		if err != nil {
-			content = map[string]any{"unreadable": err.Error()}
-		}
-		if key := shortHash(content); !contents[key] {
-			contents[key], runs = true, append(runs, content)
+		if content, kind := kindOfPod(pod); !programs[kind] {
+			content["pod"] = pod.Name
+			programs[kind], runs = true, append(runs, content)
 		}
 	}
 	joined := func(set map[string]bool) string { return redact.Join(slices.Sorted(maps.Keys(set)), ", ") }
@@ -535,6 +533,43 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 	o.SetName(s.name)
 	o.SetUID(s.uid)
 	return o
+}
+
+// policyLabels are the labels by which the policies of chorister choose pods: whoever gives a pod those of
+// a component gives it the ways of that component.
+var policyLabels = []string{"app", compiler.LabelCluster}
+
+// kindOfPod returns what a pod runs and may do, and a hash that only pods have in common that are the same in
+// that. One more pod of an owner that is known already is no news, unless it reads the volume of a database.
+func kindOfPod(pod *corev1.Pod) (content map[string]any, kind string) {
+	content, err := podContent(&pod.Spec)
+	if err != nil {
+		content = map[string]any{"unreadable": err.Error()}
+	}
+	content["serviceAccountName"] = accountOf(&pod.Spec)
+	labels := map[string]any{}
+	for _, name := range policyLabels {
+		if value, ok := pod.Labels[name]; ok {
+			labels[name] = value
+		}
+	}
+	if len(labels) > 0 {
+		content["matchLabels"] = labels // As in a policy: the log doesn't show what other labels say.
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != kindStatefulSet {
+		return content, shortHash(content)
+	}
+	// Each pod of a StatefulSet has a claim of its own: data-store-0 for the pod store-0.
+	same := runtime.DeepCopyJSON(content)
+	volumes, _ := same["volumes"].([]any)
+	for _, item := range volumes {
+		volume, _ := item.(map[string]any)
+		if claim, _ := volume["persistentVolumeClaim"].(map[string]any); claim != nil && claim["claimName"] == fmt.Sprintf("%s-%s", volume["name"], pod.Name) {
+			claim["claimName"] = ""
+		}
+	}
+	return content, shortHash(same)
 }
 
 // foundName is what a condition calls something that chorister didn't make.

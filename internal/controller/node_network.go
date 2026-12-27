@@ -95,7 +95,7 @@ func workloadOf(pod *corev1.Pod) (name string, static bool) {
 	return kind + " " + pod.Namespace + "/" + name, static
 }
 
-// nodePods are the pods on the network of their node that one thing makes, and that run the same.
+// nodePods are the pods on the network of their node that one thing makes, and that run the same and may do the same.
 type nodePods struct {
 	strangerPods
 	workload string
@@ -116,13 +116,17 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 			continue
 		}
 		workload, static := workloadOf(pod)
-		programs := programsOf(&pod.Spec)
-		if static { // Their arguments have the address of the node, and one more node is no news.
-			for i := range programs {
-				programs[i].Command, programs[i].Args = nil, nil
+		same := pod
+		if static { // Their arguments and variables have the address of the node, and one more node is no news.
+			same = pod.DeepCopy()
+			for _, list := range [][]corev1.Container{same.Spec.InitContainers, same.Spec.Containers} {
+				for i := range list {
+					list[i].Command, list[i].Args, list[i].Env = nil, nil, nil
+				}
 			}
 		}
-		key := shortHash(programs, accountOf(&pod.Spec)) + " " + workload
+		_, kind := kindOfPod(same)
+		key := kind + " " + workload
 		if there[key] == nil {
 			there[key] = &nodePods{workload: workload, nodes: map[string]bool{}}
 		}

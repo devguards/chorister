@@ -255,11 +255,11 @@ func declaredHash(o *unstructured.Unstructured) string {
 }
 
 // stateFormat has to go up when ruleState looks at other fields than before.
-const stateFormat = "3"
+const stateFormat = "4"
 
 // ruleState changes when anybody changes the rule, or deletes and creates it again. A
 // RoleBinding has no generation, but nothing except its subjects can change. Pods without a
-// component are here only with what they run.
+// component are here only with what they run and may do.
 func ruleState(o *unstructured.Unstructured) string {
 	parts, content := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}, any(o.GetGeneration())
 	if programs := o.Object[programsField]; programs != nil {

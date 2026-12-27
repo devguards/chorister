@@ -1091,6 +1091,39 @@ var _ = Describe("Changes by others", func() {
 		pod("miner-1-c", "good:1", mining, nil)
 		pod("agent-b", "good:1", daemons, nil)
 		Expect(pods()).To(BeEmpty())
+
+		By("naming one more of the same owner with the same program that may do more, or reads something else")
+		more := func(name, says string, change func(*corev1.Pod)) {
+			GinkgoHelper()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: running("good:1")}
+			change(p)
+			put(p, daemons)
+			settle(app)
+			events := log.GetEvents()
+			Expect(events).NotTo(BeEmpty(), name)
+			Expect(events[len(events)-1].Details).To(And(HaveKeyWithValue("changed", "true"), HaveKeyWithValue("found", And(ContainSubstring(name), ContainSubstring(says)))))
+			Expect(pods()).To(Equal([]string{"UnexplainedPodsFound Pods of DaemonSet agent"}), name)
+		}
+		more("agent-d", `"add":["NET_BIND_SERVICE"]`, func(p *corev1.Pod) {
+			p.Spec.Containers[0].SecurityContext.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
+		})
+		more("agent-e", `"claimName":"auth-main-data-auth-main-0"`, func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "auth-main-data-auth-main-0"}}}}
+		})
+		more("agent-f", `"shareProcessNamespace":true`, func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = ptr.To(true) })
+		more("agent-g", `"serviceAccountName":"admin"`, func(p *corev1.Pod) { p.Spec.ServiceAccountName = "admin" })
+		more("agent-h", `"automountServiceAccountToken":true`, func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = ptr.To(true) })
+		more("agent-i", `"matchLabels":{"app":"api"}`, func(p *corev1.Pod) { p.Labels = map[string]string{"app": "api", "x": "y"} })
+
+		By("but saying nothing about the next one of a StatefulSet, which has a claim of its own")
+		store := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "store"}, Spec: appsv1.StatefulSetSpec{Selector: selector, Template: template}}
+		put(store, nil)
+		for i, found := range [][]string{{"UnexplainedPodsFound Pods of StatefulSet store"}, {}} {
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("store-%d", i)}, Spec: running("good:1")}
+			p.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-" + p.Name}}}}
+			put(p, store)
+			Expect(pods()).To(ConsistOf(found))
+		}
 		first.Spec.Containers[0].Image = "evil:2"
 		Expect(c.Update(ctx, first)).To(Succeed())
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsFound Pod api-1-a"}))
