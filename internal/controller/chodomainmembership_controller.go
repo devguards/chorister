@@ -467,7 +467,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 		}
 	}
 	for _, rb := range missing {
-		if err := r.Create(ctx, rb); err != nil {
+		if err := r.giveBinding(ctx, rb); err != nil {
 			return none, err
 		}
 	}
@@ -600,7 +600,7 @@ func (r *ChoDomainMembershipReconciler) uncached() client.Reader {
 // namespace, that isn't exactly like one in keep. One that can't be deleted
 // doesn't stop the others from going. Another namespace can have a membership of
 // the same name, so both are compared. The UID isn't, to find what an earlier
-// membership of this name left behind. It returns a heldError if one is still there afterwards.
+// membership of this name left behind. It returns a heldError if one still gives rights afterwards.
 func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
 	rbList := &rbacv1.RoleBindingList{}
 	ofMembership := client.MatchingLabels{
@@ -620,15 +620,11 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 		}) {
 			continue
 		}
-		if err := r.Delete(ctx, rb); err != nil && !errors.IsNotFound(err) {
-			errs = append(errs, err)
-			continue
+		left, err := takeAway(ctx, r.Client, membership.UID, rb)
+		if left != nil {
+			held.left = append(held.left, left)
 		}
-		if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(rb), rb); err == nil && rb.DeletionTimestamp != nil && len(rb.Subjects) > 0 {
-			held.left = append(held.left, rb)
-		} else if client.IgnoreNotFound(err) != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, err)
 	}
 
 	// The Role goes when no binding names it anymore.
@@ -647,8 +643,9 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 			errs = append(errs, err)
 		}
 	}
-	if len(errs) == 0 && len(held.left) > 0 {
-		return held
+	errs = append(errs, sayEmptied(ctx, r.Client, r.AuditLogger, membership))
+	if len(held.left) > 0 {
+		errs = append(errs, held)
 	}
 	return stderrors.Join(errs...)
 }
@@ -740,12 +737,35 @@ func sameBinding(existing, desired *rbacv1.RoleBinding) bool {
 	return hasLabels(existing, desired.Labels) && existing.RoleRef == desired.RoleRef && equality.Semantic.DeepEqual(existing.Subjects, desired.Subjects)
 }
 
+// isLeftOver tells whether existing is what a finalizer kept of the desired one when this access ended before.
+func isLeftOver(existing, desired *rbacv1.RoleBinding) bool {
+	return existing.DeletionTimestamp != nil && len(existing.Subjects) == 0 && hasLabels(existing, desired.Labels) && existing.RoleRef == desired.RoleRef
+}
+
+// giveBinding makes the desired RoleBinding, also from what is left of an earlier one.
+func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, desired *rbacv1.RoleBinding) error {
+	err := r.Create(ctx, desired)
+	if !errors.IsAlreadyExists(err) {
+		return err
+	}
+	existing := &rbacv1.RoleBinding{}
+	if getErr := r.uncached().Get(ctx, client.ObjectKeyFromObject(desired), existing); getErr != nil || !isLeftOver(existing, desired) {
+		return err
+	}
+	existing.Subjects = desired.Subjects
+	filledAgain(existing.UID)
+	return r.Update(ctx, existing)
+}
+
 // hasBinding tells whether the desired RoleBinding is there. It returns a
 // RefusedError if somebody else's has its name: that isn't chorister's to change.
 func (r *ChoDomainMembershipReconciler) hasBinding(ctx context.Context, desired *rbacv1.RoleBinding) (bool, error) {
 	existing := &rbacv1.RoleBinding{}
 	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(desired), existing); err != nil {
 		return false, client.IgnoreNotFound(err)
+	}
+	if isLeftOver(existing, desired) {
+		return false, nil
 	}
 	if !sameBinding(existing, desired) {
 		return false, &ownership.RefusedError{Namespace: desired.Namespace, Reason: fmt.Sprintf(

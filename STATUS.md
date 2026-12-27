@@ -483,9 +483,12 @@ means:
   **What is being deleted counts until nothing is left of it**: anybody who may write a RoleBinding or a policy can put a finalizer on it, and
   then it is still there and gives its rights or opens its ways after somebody has deleted it. The conditions say so with the name of the
   finalizer, and `ForeignRoleBindingGone`, `ForeignNetworkPolicyGone` and `MonitoringGuestGone` come when it is gone. The same holds for what chorister itself takes away: a membership ends in the log
-  (`MembershipRemoved`, `MembershipExpired` and the like), and a ChoNetwork (`NetworkDeleted`, `closed`), only when no RoleBinding or rule of it is left. If that takes longer
-  than a minute, `RemovalHeld` says what keeps which object, and so does Ready. A policy of an application that nobody declares any more is
-  a `ForeignNetworkPolicyFound` with `held` then. chorister takes no finalizer of others away. Not on a cluster yet.
+  (`MembershipRemoved`, `MembershipExpired` and the like), and a ChoNetwork (`NetworkDeleted`, `closed`), only when no RoleBinding or rule of it allows anything any more.
+  chorister takes no finalizer of others away. If one keeps something that chorister wrote and deletes, chorister empties it: a RoleBinding without subjects, a policy that opens nothing and
+  goes on closing what it closed, an HTTPRoute on no gateway. So the access has ended, and `HeldObjectEmptied` says which object is still there and why (`held`). If somebody puts something
+  into it again, chorister empties it again and the event has that (`found`); in a RoleBinding of a membership that has ended it is a `ForeignRoleBindingFound`. Only if emptying fails too (a webhook of others, for instance) the access goes on: after
+  a minute `RemovalHeld` says so, and so does Ready. A policy of an application that nobody declares any more is a `ForeignNetworkPolicyFound` with `held` then.
+  With the API server of Kubernetes a RoleBinding emptied like this gives no rights (SubjectAccessReview). What Cilium does with such a policy, and the gateway with such an HTTPRoute, wasn't seen on a cluster yet.
 - **ChoDatabase** runs, and a compute reads and writes in it. chorister picks an encrypted StorageClass and makes an `SGCluster`, an
   instance profile and an `SGScript`; StackGres does the rest. All of this was seen with StackGres 1.19.8 on 2026-12-25, unless it says otherwise.
   - **`Ready`** means that a compute can use it: an instance takes writes, and PostgreSQL knows the login in the Secret. That comes about a

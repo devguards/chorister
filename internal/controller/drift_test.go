@@ -28,6 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -222,6 +223,9 @@ var _ = Describe("Changes by others", func() {
 					ExpectWithOffset(1, e.Details["found"]).To(And(ContainSubstring(`"roleRef":{`), ContainSubstring(`"subjects":[{`)))
 				}
 				out = append(out, e.Domain+": "+e.Action+" "+e.Details["binding"])
+			case actionEmptied:
+				Expect(e.Actor).To(Equal(auditActorController), "nobody is accused")
+				out = append(out, e.Domain+": "+e.Action+" "+e.Details[heldDetail])
 			case "AdmissionRulesMissing", "AdmissionRulesRestored", "AdmissionRulesUpdated", "AdmissionRulesRecorded", "WebhooksRecorded", "WebhooksMissing", "WebhooksRestored", "WebhooksUpdated":
 				out = append(out, e.Action+" "+e.Details["problems"])
 			}
@@ -251,6 +255,18 @@ var _ = Describe("Changes by others", func() {
 		found := meta.FindStatusCondition(conditions, conditionNetworkIsolated)
 		ExpectWithOffset(1, found).NotTo(BeNil())
 		return *found
+	}
+	// putsBack is a webhook that doesn't let anybody take something out of o once it is being deleted.
+	putsBack := func(o client.Object) func(*unstructured.Unstructured) {
+		before, err := runtime.DefaultUnstructuredConverter.ToUnstructured(o)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		return func(u *unstructured.Unstructured) {
+			for _, field := range []string{"spec", "subjects"} {
+				if was := before[field]; was != nil && u.GetName() == o.GetName() && u.GetDeletionTimestamp() != nil {
+					u.Object[field] = runtime.DeepCopyJSONValue(was)
+				}
+			}
+		}
 	}
 	open := func(policy *networkingv1.NetworkPolicy) {
 		policy.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
@@ -1750,9 +1766,8 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(BeEmpty(), "that somebody deletes them is no change of what they do")
 		Expect(rights().Status).To(Equal(metav1.ConditionFalse))
 		Expect(rights().Message).To(ContainSubstring("RoleBinding " + own + "/known (it was deleted, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
-		isolated := meta.FindStatusCondition(sandbox.Status.Conditions, conditionNetworkIsolated)
-		Expect(isolated.Status).To(Equal(metav1.ConditionFalse))
-		Expect(isolated.Message).To(ContainSubstring("/mine (it was deleted, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
+		Expect(isolated(sandbox.Status.Conditions).Status).To(Equal(metav1.ConditionFalse))
+		Expect(isolated(sandbox.Status.Conditions).Message).To(ContainSubstring("/mine (it was deleted, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
 
 		By("naming what somebody changes of them meanwhile")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
@@ -1792,7 +1807,10 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(BeEmpty())
 		app.Spec.Domains[0].Consumes = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
-		settle(app)
+		webhook = putsBack(link)
+		for range 3 {
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
 		Expect(said()).To(BeEmpty(), "a deletion takes a moment")
 		heldAfter = 0
 		DeferCleanup(func() { heldAfter = time.Minute })
@@ -1800,11 +1818,31 @@ var _ = Describe("Changes by others", func() {
 		found := log.GetEvents()
 		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyFound NetworkPolicy " + production + "/" + opens}))
 		Expect(found[0].Details["held"]).To(Equal("chorister deleted it, but it is still there and counts, because of the finalizer mine.example.com/keep"))
-		settle(app)
+		Expect(reconcileOnce(app)).To(Succeed())
 		Expect(meta.FindStatusCondition(app.Status.Conditions, conditionNetworkIsolated).Message).To(ContainSubstring(opens + " (chorister deleted it, but it is still there"))
+
+		By("emptying it, which closes the way as well")
+		webhook = nil
+		settle(app)
+		Expect(said()).To(ConsistOf("pay: ForeignNetworkPolicyGone NetworkPolicy "+production+"/"+opens, "pay: HeldObjectEmptied NetworkPolicy "+production+"/"+opens+
+			" (chorister deleted it, but it is still there, because of the finalizer mine.example.com/keep. It opens nothing any more. What it closes stays closed)"))
+		selects := link.Spec.PodSelector
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(link), link)).To(Succeed())
+		Expect(link.Spec).To(Equal(networkingv1.NetworkPolicySpec{PodSelector: selects, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}}))
+		Expect(link.Finalizers).To(Equal(keep), "that belongs to somebody else")
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+
+		By("emptying it once more when somebody puts something into it")
+		open(link)
+		settle(app)
+		again := log.GetEvents()
+		Expect(said()).To(ContainElement(HavePrefix("pay: HeldObjectEmptied NetworkPolicy " + production + "/" + opens)))
+		Expect(again).To(ContainElement(HaveField("Details", And(HaveKeyWithValue("changed", "true"), HaveKeyWithValue("found", ContainSubstring(`"egress":[{}]`))))))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(link), link)).To(Succeed())
+		Expect(link.Spec.Egress).To(BeEmpty())
 		letGo(link)
 		settle(app)
-		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyGone NetworkPolicy " + production + "/" + opens}))
+		Expect(said()).To(BeEmpty())
 	})
 
 	It("don't let a membership end in the log while a RoleBinding of it is left", func() {
@@ -1812,6 +1850,16 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		memberships := &ChoDomainMembershipReconciler{Client: c, AuditLogger: log}
 		production := app.Name + "-pay"
+		// In a cluster the controller manager fills this one, and here is none.
+		view := &rbacv1.ClusterRole{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "view"}, view)).To(Succeed())
+		before := view.Rules
+		allow := func(rules []rbacv1.PolicyRule) {
+			view.Rules = rules
+			Expect(k8sClient.Update(ctx, view)).To(Succeed())
+		}
+		allow([]rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}})
+		DeferCleanup(func() { allow(before) })
 		for how, end := range map[string]func(m *choristerv1alpha1.ChoDomainMembership){
 			"MembershipRemoved": func(m *choristerv1alpha1.ChoDomainMembership) { Expect(k8sClient.Delete(ctx, m)).To(Succeed()) },
 			"MembershipExpired": func(*choristerv1alpha1.ChoDomainMembership) {
@@ -1834,7 +1882,15 @@ var _ = Describe("Changes by others", func() {
 			held.Finalizers = []string{"mine.example.com/keep"}
 			Expect(k8sClient.Update(ctx, held)).To(Succeed())
 			log.Events = nil
+			mayRead := func() bool {
+				review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: "bo@example.com",
+					ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: production, Verb: "list", Resource: "pods"}}}
+				ExpectWithOffset(1, k8sClient.Create(ctx, review)).To(Succeed())
+				return review.Status.Allowed
+			}
+			Eventually(mayRead).Should(BeTrue())
 
+			webhook = putsBack(held)
 			heldAfter = time.Minute
 			DeferCleanup(func() { heldAfter = time.Minute })
 			end(member)
@@ -1860,16 +1916,90 @@ var _ = Describe("Changes by others", func() {
 			Expect(ready.Reason).To(Equal("RemovalHeld"))
 			settle(app)
 			Expect(said()).To(BeEmpty(), "the membership says it, and it is still there")
+			Expect(mayRead()).To(BeTrue(), "the RoleBinding still counts for Kubernetes")
 
+			By("taking the access out of the RoleBinding that somebody else keeps")
+			webhook = nil
+			for range 2 {
+				_, err = look()
+				Expect(err).NotTo(HaveOccurred())
+			}
+			events = log.GetEvents()
+			Expect(events).To(HaveLen(2))
+			Expect(events[0].Details).To(HaveKeyWithValue("held", "RoleBinding "+production+"/"+held.Name+" (chorister deleted it, but it is still there, because of the finalizer mine.example.com/keep. It gives nobody any rights any more)"))
+			Expect([]string{events[0].Action, events[1].Action}).To(Equal([]string{"HeldObjectEmptied", how}))
+			Eventually(mayRead).Should(BeFalse())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(held), held)).To(Succeed())
+			Expect(held.Subjects).To(BeEmpty())
+			Expect(held.Finalizers).To(Equal([]string{"mine.example.com/keep"}), "that belongs to somebody else")
+			settle(app)
+			said()
+			Expect(meta.IsStatusConditionTrue(app.Status.Conditions, onlyMemberships.condition)).To(BeTrue())
+
+			By("naming who gets rights from it again")
+			held.Subjects = []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "eve@example.com"}}
+			Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			settle(app)
+			Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingFound RoleBinding " + production + "/" + held.Name}))
+
+			if how == "MembershipExpired" {
+				By("giving access through it again when the membership goes on")
+				_, err = look()
+				Expect(err).NotTo(HaveOccurred())
+				settle(app)
+				Expect(said()).To(ContainElement(HavePrefix("pay: HeldObjectEmptied")))
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+				member.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(3 * time.Hour)}
+				Expect(k8sClient.Update(ctx, member)).To(Succeed())
+				_, err = look()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(mayRead).Should(BeTrue())
+				Expect(k8sClient.Delete(ctx, member)).To(Succeed())
+				log.Events = nil
+				_, err = look()
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(mayRead).Should(BeFalse())
+				Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", actionEmptied), HaveField("Details", Not(HaveKey("changed"))))), "chorister filled it itself")
+			}
 			Expect(k8sClient.Patch(ctx, held, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
-			_, err = look()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(log.GetEvents()).To(HaveLen(1))
-			Expect(log.GetEvents()[0].Action).To(Equal(how))
-			_ = k8sClient.Delete(ctx, member)
-			_, err = look()
-			Expect(err).NotTo(HaveOccurred())
+			settle(app)
+			said()
 		}
+	})
+
+	It("don't leave rights in a sandbox to the owner before when a finalizer keeps their RoleBinding", func() {
+		app := newApp()
+		settle(app)
+		sandbox := newSandbox(app.Name)
+		settle(sandbox)
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-a", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "pay", Identity: "a@example.com", Role: "developer"}}
+		Expect(k8sClient.Create(ctx, member)).To(Succeed())
+		memberships := &ChoDomainMembershipReconciler{Client: c, AuditLogger: log}
+		look := func() {
+			_, err := memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		}
+		look()
+		given := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: sandbox.Status.Namespace, Name: "membership-" + member.Name}, given)).To(Succeed())
+		given.Finalizers = []string{"mine.example.com/keep"}
+		Expect(k8sClient.Update(ctx, given)).To(Succeed())
+		said()
+		sandbox.Spec.Owner = "new-owner@example.com"
+		Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
+		settle(sandbox)
+		Expect(said()).To(ConsistOf(HavePrefix("pay: HeldObjectEmptied RoleBinding " + sandbox.Status.Namespace + "/" + given.Name)))
+		Expect(meta.IsStatusConditionTrue(sandbox.Status.Conditions, onlyMemberships.condition)).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(given), given)).To(Succeed())
+		Expect(given.Subjects).To(BeEmpty())
+		look()
+		settle(sandbox)
+		Expect(said()).To(BeEmpty(), "it is on record")
+		given.Finalizers = nil
+		Expect(k8sClient.Update(ctx, given)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, member)).To(Succeed())
+		look()
 	})
 
 	It("don't hide what else went wrong behind something that is still there", func() {
@@ -1891,6 +2021,7 @@ var _ = Describe("Changes by others", func() {
 		log.Events = nil
 		network.Spec.Egress = nil
 		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		webhook = putsBack(policy)
 		look := func() []string {
 			for range 2 {
 				Expect(client.IgnoreNotFound(func() error {
@@ -1916,8 +2047,16 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Delete(ctx, network)).To(Succeed())
 		Expect(look()).To(BeEmpty())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed(), "it stays until the path is closed")
+
+		By("emptying the rule, which closes the path as well")
+		webhook = nil
+		Expect(look()).To(ConsistOf("HeldObjectEmptied", "NetworkChanged", And(HavePrefix("NetworkDeleted "), ContainSubstring("api.example.com"))))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(policy.Object["spec"]).To(And(HaveKeyWithValue("egress", []any{map[string]any{}}), HaveKey("endpointSelector")))
+		settle(app)
+		Expect(said()).To(BeEmpty(), "it is on record, and opens nothing")
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
 		Expect(k8sClient.Patch(ctx, policy, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
-		Expect(look()).To(ContainElement(And(HavePrefix("NetworkDeleted "), ContainSubstring("api.example.com"))))
 	})
 
 	It("show when somebody has rights that no membership gives", func() {

@@ -178,7 +178,8 @@ func isRecent(at time.Time, interval time.Duration) bool {
 func lookAgain(obj client.Object, res ctrl.Result) ctrl.Result {
 	rules := networkRulesOf(obj)
 	next := nextRelease(rules.Repeated)
-	if _, going := goingRules.Load(obj.GetUID()); (going || len(rules.Tried) > 0) && (next == 0 || next > uneditedInterval) {
+	_, going := goingRules.Load(obj.GetUID())
+	if left, _ := emptiedEvents(obj); (going || len(left) > 0 || len(rules.Tried) > 0) && (next == 0 || next > uneditedInterval) {
 		next = uneditedInterval
 	}
 	if next > 0 && (res.RequeueAfter == 0 || res.RequeueAfter > next) {
@@ -406,7 +407,13 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	if found != nil {
 		events = append(events, k.foreignEvents(rules, found, where)...)
 	}
-	events = append(gone, k.calm(events)...)
+	left, saidLeft := emptiedEvents(k.obj)
+	for i := range left {
+		if namespace := left[i].Details[namespaceDetail]; k.domainOf != nil && namespace != "" {
+			left[i].Domain = k.domainOf(namespace)
+		}
+	}
+	events = append(append(gone, left...), k.calm(events)...)
 	if len(events) > 0 {
 		if err := k.upToDate(ctx); err != nil {
 			return err
@@ -426,7 +433,11 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	if audited := *auditSubjectOf(k.obj).audited; audited != nil {
 		next = *audited.DeepCopy()
 	}
-	return goerrors.Join(err, k.remember(saveChange(ctx, k.home, k.obj, next, events...)))
+	saveErr := saveChange(ctx, k.home, k.obj, next, events...)
+	if !errors.IsConflict(saveErr) { // remember keeps them otherwise.
+		saidLeft()
+	}
+	return goerrors.Join(err, k.remember(saveErr))
 }
 
 // addAltered counts the altered rules among those that chorister didn't write.
@@ -577,7 +588,8 @@ func (k *ruleKeeper) remove(ctx context.Context, wanted []*unstructured.Unstruct
 		if found, err := k.readRule(ctx, key); err != nil {
 			errs = append(errs, err)
 		} else if found != nil {
-			errs = append(errs, client.IgnoreNotFound(k.target.Delete(ctx, found)))
+			_, err := takeAway(ctx, k.target, k.obj.GetUID(), found) // foreign says if it is still open.
+			errs = append(errs, err)
 		}
 	}
 	return goerrors.Join(errs...)
@@ -610,6 +622,7 @@ func (k *ruleKeeper) write(ctx context.Context, wanted []*unstructured.Unstructu
 				continue // Still altered, see checkAltered.
 			}
 		}
+		filledAgain(o.GetUID())
 		delete(k.rules().Tried, key)
 		k.rules().Written[key] = declared + "/" + ruleState(o)
 	}
@@ -655,6 +668,8 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 				_, isWritten := written[key]
 				deleted, known := o.GetDeletionTimestamp() != nil, k.rules().Foreign[key] != ""
 				switch {
+				case isEmptied(o) && (isWritten && !ours[key] || isNetworkRule(o)): // chorister took it away as far as it can.
+					k.adoptEmptied(o)
 				case deleted && isWritten && (!ours[key] || known):
 					if isHeld(o) || known {
 						k.held[key], found[key], where[key] = true, o, []string{name}
@@ -1016,7 +1031,7 @@ func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstruc
 // isNetworkRule tells whether a rule says that it belongs to a ChoNetwork. The controller
 // of ChoNetworks replaces or removes it if that isn't so.
 func isNetworkRule(o *unstructured.Unstructured) bool {
-	if o.GetKind() == "NetworkPolicy" || networkOfRule(o.GetName()) == "" {
+	if o.GetKind() == kindNetworkPolicy || networkOfRule(o.GetName()) == "" {
 		return false
 	}
 	owner := metav1.GetControllerOf(o)

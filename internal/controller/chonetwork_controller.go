@@ -76,15 +76,18 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if errors.IsNotFound(err) {
 			// Kubernetes deletes what a ChoNetwork owns, but not if somebody asks it to leave
 			// that behind (--cascade=orphan).
-			_, err := r.closePaths(ctx, req.NamespacedName, nil, true)
+			_, err := r.closePaths(ctx, req.NamespacedName, "", nil, true)
 			return ctrl.Result{}, err // Also if one is still there: the application says so.
 		}
 		return ctrl.Result{}, err
 	}
 	if !network.DeletionTimestamp.IsZero() {
 		// Closing doesn't wait for the audit log, the end of the object does.
-		if _, err := r.closePaths(ctx, req.NamespacedName, nil, true); err != nil {
+		if _, err := r.closePaths(ctx, req.NamespacedName, network.UID, nil, true); err != nil {
 			return r.stillOpen(ctx, network, err)
+		}
+		if err := sayEmptied(ctx, r.Client, r.AuditLogger, network); err != nil {
+			return ctrl.Result{}, err
 		}
 		if !controllerutil.ContainsFinalizer(network, choristerv1alpha1.NetworkFinalizer) {
 			return ctrl.Result{}, nil
@@ -295,7 +298,7 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 	}
 	name := client.ObjectKeyFromObject(network)
 	keeper := &ruleKeeper{home: r.Client, target: r.Client, obj: network, managedBy: managedByNetwork}
-	leftover, err := r.closePaths(ctx, name, left, false)
+	leftover, err := r.closePaths(ctx, name, network.UID, left, false)
 	if err != nil {
 		return err
 	}
@@ -309,7 +312,7 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 	if errors.IsConflict(inspectErr) {
 		return inspectErr
 	}
-	_, err = r.closePaths(ctx, name, left, true)
+	_, err = r.closePaths(ctx, name, network.UID, left, true)
 	failed = goerrors.Join(failed, inspectErr, err, r.writeRules(ctx, keeper, network, left))
 	if failed != nil {
 		return goerrors.Join(failed, deliverAudit(ctx, r.Client, r.AuditLogger, network))
@@ -337,8 +340,9 @@ func (r *ChoNetworkReconciler) writeRules(ctx context.Context, keeper *ruleKeepe
 
 // closePaths returns, and with remove deletes, what is there under the names of the rules
 // of this ChoNetwork, and that it doesn't want any more. It leaves alone what somebody
-// else made under the same name. It returns a heldError if one that it deleted is still there.
-func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, wanted []*unstructured.Unstructured, remove bool) ([]*unstructured.Unstructured, error) {
+// else made under the same name. It returns a heldError if one that it deleted still opens something. of is the
+// UID of the ChoNetwork, "" if that is gone.
+func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, of types.UID, wanted []*unstructured.Unstructured, remove bool) ([]*unstructured.Unstructured, error) {
 	policy := schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 	made := map[string]schema.GroupVersionKind{
 		"HTTPRoute/" + name.Name + "-ingress":           httpRouteKind,
@@ -361,13 +365,9 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 		if err == nil && isNetworkRule(object) {
 			leftover = append(leftover, object)
 			if remove {
-				if err = client.IgnoreNotFound(r.Delete(ctx, object)); err == nil {
-					left := &unstructured.Unstructured{}
-					left.SetGroupVersionKind(gvk)
-					if err = r.Get(ctx, client.ObjectKeyFromObject(object), left); err == nil && left.GetDeletionTimestamp() != nil {
-						held.left = append(held.left, left)
-					}
-					err = client.IgnoreNotFound(err)
+				var left client.Object
+				if left, err = takeAway(ctx, r.Client, of, object); left != nil {
+					held.left = append(held.left, left)
 				}
 			}
 		}

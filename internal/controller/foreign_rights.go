@@ -205,13 +205,10 @@ func (k *ruleKeeper) endOldOwner(ctx context.Context, sandbox *choristerv1alpha1
 			!sameBinding(binding, membershipRoleBinding(m, binding.Name, namespace, roleToClusterRole(m.Spec.Role))) {
 			continue
 		}
-		if err := k.target.Delete(ctx, binding, client.Preconditions{UID: &binding.UID}); client.IgnoreNotFound(err) != nil {
+		if left, err := takeAway(ctx, k.target, k.obj.GetUID(), binding, client.Preconditions{UID: &binding.UID}); err != nil {
 			return err
-		}
-		if err := k.target.Get(ctx, client.ObjectKeyFromObject(binding), binding); err == nil && binding.DeletionTimestamp != nil {
-			return &heldError{[]client.Object{binding}}
-		} else if client.IgnoreNotFound(err) != nil {
-			return err
+		} else if left != nil {
+			return &heldError{[]client.Object{left}}
 		}
 	}
 	return nil

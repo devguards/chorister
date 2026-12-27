@@ -192,7 +192,7 @@ func (r *ChoApplicationReconciler) closeRemoved(ctx context.Context, app *choris
 	}
 	var errs []error
 	for _, policy := range gone {
-		err := r.Delete(ctx, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())})
+		_, err := takeAway(ctx, r.Client, app.UID, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())}) // inspect says if it is still open.
 		if err == nil {
 			logf.FromContext(ctx).Info("Deleted what is no longer declared", "kind", policy.GetKind(), "namespace", policy.GetNamespace(), "name", policy.GetName())
 		} else if !errors.IsConflict(err) {
@@ -695,7 +695,13 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 					continue
 				}
 			}
-			if err := r.Delete(ctx, object); client.IgnoreNotFound(err) != nil {
+			var err error
+			if _, isOurs := networkRulesOf(app).Written[ruleKey(object)]; isOurs {
+				_, err = takeAway(ctx, r.Client, app.UID, object)
+			} else {
+				err = client.IgnoreNotFound(r.Delete(ctx, object))
+			}
+			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
