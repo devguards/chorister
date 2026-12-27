@@ -23,6 +23,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -101,9 +102,30 @@ func TestSentencesAboutSecrets(t *testing.T) {
 		"token expired at 2026-12-27T10:00:00Z", "token: expired", "token 2026-12-27T10:00:00Z", "invalid token: unexpected end", "token kept 15m, then away",
 		"link \"token\" from shop/api to shop/token:8080", "password scram-sha-256", "password in /etc/app2/password", "run password $(evil2 x)", "password --file=evil2", "password: |",
 		"credentials: grafana-login", "tokens: 3", "secrets: get, list",
+		// How it is with one, and what somebody did with it.
+		"password: exists", "the password is identical", "the token is stale.", "the password was fresh.", "password: stale", "password: works, since May", "password: outdated", "the password is current",
+		"password: admin1 wrote it", "password: dana2 changed that", "password: ops1 rotated the old one",
+		"password: 12345 bytes", "password: 4096 characters", "the token is 3600 seconds old", "password: 2048 bits",
+		// Names of Secrets that end with something at random.
+		"credentials: main-login-x7k2p", "secret: main-login-x7k2p", "the secret is shop/main-login-x7k2p", "secret: \"a-b2-c3\" is gone", "secret: \"main-login-x7k2p\"", "Secret: \"main-login-7d9c8b6f5d\" was deleted",
+		"credentials: \"main2-login\" has no owner", "token main-login-x7k2p expired", "failed: \\\"secret: \\\"a-b2-c3\\\" is gone\\\"",
+		// From STATUS.md and docs.
+		"Until then `Ready` says what it waits for: a new password for shop/main", "whoever writes there can put a password into it", "the token of a pod in chorister's namespace",
+		"the one that somebody wrote opens the database from then on", "`kubectl create token chorister-controller-manager -n cho-system --bound-object-kind Pod`",
+		"`password`. A compute names it in `env`", "New ones with the old password are refused until the pod is replaced", "chorister keeps no password, so it can't put an earlier one back",
 	} {
 		if got := Text(text); got != text {
 			t.Errorf("%s\nbecame %s", text, got)
+		}
+	}
+	// The same words behind another name, or without what makes them a name, are a password.
+	for text, want := range map[string]string{
+		"password: main-login-x7k2p": "password: ***", "password: admin1 wrote": "password: *** wrote", "password: Hunter2x wrote it": "password: *** wrote it", "password: 12345 is wrong": "password: *** is wrong",
+		`"secret": "main-login-x7k2p"`: `"secret": "***"`, `client_secret: "main-login-x7k2p"`: `client_secret: "***"`, `secret: "correct-horse-battery"`: `secret: "***"`, `secret: "hunter2" is gone`: `secret: "***" is gone`,
+		`password: "a-b2-c3" is gone`: `password: "***" is gone`, "secret: main-login-hunter2x": "secret: ***", `secret="a-b2-c3" is gone`: `secret="***" is gone`,
+	} {
+		if got := Text(text); got != want {
+			t.Errorf("%s\nbecame %s\nwant   %s", text, got, want)
 		}
 	}
 	for _, path := range []string{"data[password]", "password", "spec.token", "env[token].value", "Secret", "main-credentials"} {
@@ -168,6 +190,19 @@ func TestTextsOfChorister(t *testing.T) {
 			return err
 		}); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// And what it says about itself, but for the examples of a password.
+	files, _ := filepath.Glob("../../docs/*.md")
+	for _, file := range append(files, "../../STATUS.md", "../../README.md") {
+		content, err := os.ReadFile(file)
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%d files, %v", len(files), err)
+		}
+		for line := range strings.Lines(string(content)) {
+			if got := prose(line); got != line && !strings.Contains(line, "hunter2") {
+				t.Errorf("%s: %s\nbecame %s", file, line, got)
+			}
 		}
 	}
 	if seen < 1000 {

@@ -318,7 +318,7 @@ var (
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []pattern{
-		{find: regexp.MustCompile(`(?i)(` + secretWord + `\\*"?[ \t]*[=:][ \t]*\\*")[^"\\\n]+`), needs: [][]string{words, {`"`}, {"=", ":"}}},
+		{find: regexp.MustCompile(`(?i)(` + secretWord + `\\*"?[ \t]*[=:][ \t]*\\*")[^"\\\n]+`), needs: [][]string{words, {`"`}, {"=", ":"}}, unless: namesObject},
 		{find: regexp.MustCompile(`(?i)` + secretWord + `=`), needs: [][]string{words, {"="}}, value: true},
 		{find: regexp.MustCompile(`(?i)(?:^|[^\w-])--?[a-z-]*` + secretWord + `[ \t\f]+`), needs: [][]string{words, {"-"}, blank}, value: true},
 		{find: regexp.MustCompile(`(?i)authorization\\*"?[ \t]*[:=][ \t]*\\*"?(?:(?:` + authSchemes + `)[ \t]+)?`), needs: [][]string{{"authorization"}, {"=", ":"}}, value: true},
@@ -338,10 +338,24 @@ type pattern struct {
 	needs [][]string
 	// value says that the secret begins where the pattern ends, see hiddenValue.
 	value bool
+	// unless says what stays, by what stands before it, itself, and what follows it.
+	unless func(before, is, rest string) bool
 }
 
 // hide hides all that the pattern finds.
 func (p pattern) hide(text string) string {
+	if p.unless != nil {
+		var clean strings.Builder
+		from := 0
+		for _, found := range p.find.FindAllStringSubmatchIndex(text, -1) {
+			begin, end := found[3], found[1]
+			if !p.unless(text[max(0, found[0]-1):begin], text[begin:end], text[end:min(len(text), end+maxSaid)]) {
+				clean.WriteString(text[from:begin] + Hidden)
+				from = end
+			}
+		}
+		return clean.String() + text[from:]
+	}
 	if !p.value {
 		return p.find.ReplaceAllString(text, "${1}"+Hidden)
 	}

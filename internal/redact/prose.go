@@ -61,6 +61,15 @@ var (
 
 	// ofObject is one of an object of Kubernetes, as in secret: main-credentials. A word with a number inside is none.
 	ofObject = regexp.MustCompile(`^(?:[a-z]+\d{0,3}|\d{1,3})(?:[-./]+(?:[a-z]+\d{0,3}|\d{1,3}))*$`)
+	// atRandom is a name that Kubernetes or a program has made longer, as in main-login-x7k2p. Kubernetes takes only these letters.
+	atRandom = regexp.MustCompile(`^(?:[a-z0-9-]+/)?[a-z][a-z0-9]*(?:-+[a-z0-9]+)*-(?:(?:[bcdfghjklmnpqrstvwxz2456789]{5}){1,2}|[bcdfghjklmnpqrstvwxz2456789]{8,9}|[0-9a-f]{8,10})$`)
+	// sentenceGoesOn is what follows the name of an object in quotation marks, if it isn't a value there.
+	sentenceGoesOn = regexp.MustCompile(`^\\*"[ \t]+(?:is|was|has|had|does|doesn't|isn't|wasn't|not|in|of|from|for)\b`)
+	// namesIt is the kind of an object before its name.
+	namesIt = regexp.MustCompile(`(?i)(?:^|[^\w./-])(?:secret|credentials?)[ \t]*:[ \t]*\\*"$`)
+	// aNumberOf is what follows a number that says how long or how old a secret is, and didThat what somebody does with one.
+	aNumberOf = regexp.MustCompile(`^[ \t]+(?:bytes?|bits?|characters?|chars|letters|digits|signs|words|times|tries|attempts|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b`)
+	didThat   = regexp.MustCompile(`^[ \t]+(?:wrote|read|saw|took|asked|(?:chang|rotat|delet|remov|approv|renew|replac)ed)[ \t]+(?:it|this|that|them|the)\b`)
 	// noWord is what has letters and digits and is no password: a time, how long or how much, a version, a file or a host.
 	noWord = regexp.MustCompile(`(?i)^(?:\d{4}-\d\d-\d\d.*|(?:\d+(?:\.\d+)?[a-z]{1,3})+|v?\d+(?:\.\d+)+[\w.-]*|v\d+(?:(?:alpha|beta)\d+)?|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,6}|` +
 		`[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:sha|md|hs|rs|es|aes|rsa|argon|pbkdf|base|utf|x|pkcs|oauth|scram-sha|k)-?\d+[a-z]{0,2}|[ei]pv?\d)$`)
@@ -76,7 +85,8 @@ var (
 	// ofLogin is the name in name:password.
 	ofLogin = regexp.MustCompile(`^[\w.@-]+:`)
 	// isState are words that say how it is with a secret, not what it is. Many more end in -ed or -ing.
-	isState = regexp.MustCompile(`(?i)^(?:\w+(?:ed|ing)|is|are|was|not|no|none|null|nil|unset|empty|blank|missing|absent|gone|lost|set|reset|unknown|known|new|old|other|another|same|equal|different|here|there|away|back|hidden|secret|` +
+	isState = regexp.MustCompile(`(?i)^(?:\w+(?:ed|ing)|is|are|was|not|exists?|works?|matches|differs|fails|expires|identical|stale|fresh|current|previous|done|fine|` +
+		`longer|shorter|stronger|weaker|older|newer|no|none|null|nil|unset|empty|blank|missing|absent|gone|lost|set|reset|unknown|known|new|old|other|another|same|equal|different|here|there|away|back|hidden|secret|` +
 		`written|rewritten|overwritten|taken|given|kept|made|put|sent|read|found|left|held|shown|seen|broken|stolen|forgotten|chosen|bad|good|ok|okay|wrong|right|correct|incorrect|valid|invalid|weak|strong|short|long|` +
 		`too|safe|unsafe|ready|unready|optional|mandatory|necessary|due|over|out|off|on|in|up|down|yes|true|false|unavailable|available|unreadable|unusable|unauthorized|unauthenticated|forbidden|denied|conflict|timeout|` +
 		`expire|default|all|any|some|eof|error|failure|success|plain|plaintext|only|also|still|never|always|already|now|today|later|once|twice|string|text|number|string|random|theirs|mine|yours|ours|his|hers|its|it|this|that|these|those|the|a|an|` +
@@ -227,11 +237,13 @@ func (s saying) isSecret(is, rest string, quoted bool) bool {
 		return false
 	case number && low != "pin" && (s.before != "" || s.sign == ":" || low == "pass" && !s.isClear()): // a port: shop/token:8080
 		return false
-	case refers && ofObject.MatchString(is), noWord.MatchString(is), ways[lower(is)]:
+	case number && aNumberOf.MatchString(rest), ofObject.MatchString(is) && didThat.MatchString(rest): // password: 32 characters, password: admin1 wrote it
 		return false
-	case (s.link == byDash || strings.Contains(s.sign, "\n") && (len(is) <= 3 || strings.Contains(is, "-"))) && ofObject.MatchString(is): // a list, or the next sentence
+	case refers && isObject(is), noWord.MatchString(is), ways[lower(is)]:
 		return false
-	case isMadeUp(is) && (s.link < inParentheses || len(is) > 3 && (low != "token" || !strings.Contains(is, "-") || !ofObject.MatchString(is))):
+	case (s.link == byDash || strings.Contains(s.sign, "\n") && (len(is) <= 3 || strings.Contains(is, "-"))) && isObject(is): // a list, or the next sentence
+		return false
+	case isMadeUp(is) && (s.link < inParentheses || len(is) > 3 && (low != "token" || !strings.Contains(is, "-") || !isObject(is))):
 		return true
 	case s.link == byNothing || s.isPartOfName() && s.sign[0] == ':':
 		return quoted && s.link == byNothing && !refers && low != "token" && len(is) > 3
@@ -249,6 +261,15 @@ func (s saying) isClear() bool { return s.link == byColon && (s.sign[0] == '=' |
 // isPartOfName says whether the word is only the end of a name, as in main-password: is there.
 func (s saying) isPartOfName() bool {
 	return strings.HasSuffix(s.before, "-") && s.before == strings.ToLower(s.before) || strings.HasSuffix(s.before, "/")
+}
+
+// isObject says whether an object of Kubernetes can have this name and a password hardly.
+func isObject(is string) bool { return ofObject.MatchString(is) || atRandom.MatchString(is) }
+
+// namesObject says whether what stands in quotation marks is the name of a Secret in a sentence, as in secret: "main-login-x7k2p".
+// Without anything at random in it, it can also be a value, unless the sentence goes on.
+func namesObject(before, is, rest string) bool {
+	return strings.Contains(is, "-") && namesIt.MatchString(before) && (atRandom.MatchString(is) || ofObject.MatchString(is) && sentenceGoesOn.MatchString(rest))
 }
 
 // isMadeUp says whether nobody finds the word in a dictionary.
