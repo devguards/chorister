@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -242,9 +243,24 @@ var _ = Describe("Who changed something", func() {
 	ctx := context.Background()
 	homes := 0
 	var web *choristerv1alpha1.ChoCompute
+	var webhook func(client.Object) // what one would do to a Deployment that chorister writes
 	look := func() []choristerv1alpha1.AlteredObject {
 		GinkgoHelper()
-		_, err := (&ChoComputeReconciler{Scheme: k8sClient.Scheme(), Client: k8sClient}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(web)})
+		change := func(o client.Object) {
+			if _, ok := o.(*appsv1.Deployment); ok && webhook != nil {
+				webhook(o)
+			}
+		}
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		c := interceptor.NewClient(direct, interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+			change(o)
+			return c.Update(ctx, o, options...)
+		}, Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+			change(o)
+			return c.Create(ctx, o, options...)
+		}})
+		_, err = (&ChoComputeReconciler{Scheme: k8sClient.Scheme(), Client: c}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(web)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), web)).To(Succeed())
 		return web.Status.Altered
@@ -261,6 +277,7 @@ var _ = Describe("Who changed something", func() {
 	names := func(manager string) string { return fmt.Sprintf("who calls itself %q, at ", manager) }
 	BeforeEach(func() {
 		homes++
+		webhook = nil
 		app := fmt.Sprintf("author-%d", homes)
 		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: homeOf(app, "api")},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: app, Domain: "api", Image: "example.com/web:1", Port: ptr.To(int32(80)), Env: []corev1.EnvVar{{Name: "MODE", Value: "plain"}}}}
@@ -269,6 +286,62 @@ var _ = Describe("Who changed something", func() {
 		Expect(look()).To(BeEmpty())
 		Expect(look()).To(BeEmpty())
 	})
+
+	DescribeTable("is a webhook only if what chorister wrote came back like this", func(take func(o client.Object), field, by string) {
+		same := func() {
+			GinkgoHelper()
+			version := web.ResourceVersion
+			aPast()
+			look()
+			Expect(web.ResourceVersion).To(Equal(version))
+		}
+		// declares says that something else is declared, a while after what was found last: until then chorister doesn't write again.
+		declares := func(image string) {
+			GinkgoHelper()
+			for i := range web.Status.Altered {
+				web.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			}
+			Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
+			web.Spec.Image = image
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		}
+		aPast()
+		edit("mallory", func(d *appsv1.Deployment) { take(d) })
+		found := look()
+		Expect(found).To(ConsistOf(And(HaveField("Fields", ConsistOf(field)), HaveField("By", by), HaveField("From", BeNil()), HaveField("PutBack", true))))
+		same()
+
+		By("something else that a webhook does beside it")
+		webhook = func(o client.Object) { o.(*appsv1.Deployment).Spec.Template.Labels["mesh"] = harmless }
+		declares("example.com/web:2")
+		Expect(look()).To(ConsistOf(HaveField("By", onTheWay(nil))))
+		edit("mallory", func(d *appsv1.Deployment) { take(d) })
+		found = look()
+		Expect(found).To(ConsistOf(HaveField("Fields", ConsistOf(field, "spec.template.metadata.labels[mesh]"))))
+		Expect(found[0].By).To(Equal(onTheWay(nil) + " (spec.template.metadata.labels[mesh]); " + somebodyUnknown + " (" + field + ")"))
+
+		By("a webhook that does the same")
+		webhook = take
+		declares("example.com/web:3")
+		for range 3 {
+			Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf(field)), HaveField("By", onTheWay(nil)), HaveField("PutBack", false))))
+		}
+		same()
+	},
+		Entry("the owner", func(o client.Object) { o.SetOwnerReferences(nil) }, ownersPath, tookOwnerOff),
+		Entry("the note", func(o client.Object) { o.SetAnnotations(nil) }, "metadata.annotations["+writtenAnnotation+"]", somebodyUnknown),
+		Entry("a label", func(o client.Object) {
+			labels := o.GetLabels()
+			delete(labels, labelDomain)
+			o.SetLabels(labels)
+		}, "metadata.labels["+labelDomain+"]", somebodyUnknown),
+		Entry("a label that says something else", func(o client.Object) {
+			labels := o.GetLabels()
+			labels[labelDomain] = harmless
+			o.SetLabels(labels)
+			o.SetManagedFields([]metav1.ManagedFieldsEntry{{}})
+		}, "metadata.labels["+labelDomain+"]", somebodyUnknown),
+	)
 
 	DescribeTable("is who wrote the fields that differ, and not who wrote something else after that", func(change func(*appsv1.Deployment), by func() []string) {
 		aPast()

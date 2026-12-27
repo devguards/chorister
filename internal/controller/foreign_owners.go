@@ -154,7 +154,7 @@ func whoWroteOwners(there client.Object, owners []metav1.OwnerReference, since *
 	case last == nil:
 		return nameless, nil
 	case last.Manager == ourName(): // Something added it to what chorister wrote.
-		return onTheWay(nil), nil
+		return itsWayOrNot, nil
 	}
 	one := writerOf(there, *last, since)
 	return one.String(), authorship{named: []author{one}}.from()

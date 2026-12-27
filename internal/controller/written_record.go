@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -529,14 +530,14 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 		return m.noteDeleted(ctx, kind, record, there)
 	}
 	says := doubt{unknown: found.by, onlyNamed: found.meanwhile}
-	if record != nil && found.by == "" {
+	if record == nil {
+		says.unknown = cmp.Or(found.by, itsWayOrNot)
+	} else if found.by == "" {
 		left, err := m.asLeft(record, there)
 		if err != nil {
 			return err
 		}
-		if !left || len(relabeled(record, there)) > 0 { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
-			says.unknown = somebodyUnknown
-		}
+		says.cameBack = m.cameBack(record, there, left)
 		// What is as chorister left it, or also differs because something else is declared, can be from before.
 		if !found.deleted && !found.meanwhile && (!left || !found.content) {
 			says.since = record.At
@@ -552,6 +553,21 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 		says.after += declaredMeanwhile
 	}
 	return m.note(ctx, kind, name, found.fields, there, written, says)
+}
+
+// cameBack says which fields were like this when chorister had written an object, so that something changed them on their way into the cluster. left
+// says that its content is as chorister left it. The rest has changed since, and the API server doesn't note who takes something away.
+func (m *maker) cameBack(record *choristerv1alpha1.WrittenObject, there client.Object, left bool) func(changedField) bool {
+	since, last := namesOf(relabeled(record, there)), m.last(record.Kind, record.Name)
+	return func(field changedField) bool {
+		switch {
+		case strings.HasPrefix(field.path, labelsPath+"["):
+			return left && !slices.Contains(since, field.path)
+		case strings.HasPrefix(field.path, "metadata."): // The record has nothing of these, but what chorister found when it wrote is on record.
+			return last != nil && !last.PutBack && slices.Contains(last.Fields, field.path) && strings.Contains(last.By, onTheWay(nil)) && !strings.Contains(last.By, somebodyUnknown)
+		}
+		return left
+	}
 }
 
 // noteDeleted keeps that somebody deleted an object, after chorister has made it again.

@@ -642,7 +642,8 @@ func (m *maker) putRightAsFound(ctx context.Context, kind schema.GroupVersionKin
 			m.found = append(m.found, *last)
 		}
 		return m.keep(kind, declared, there, m.lastDeclared(record, there))
-	case found.foreign && recent && found.content: // It came back. Writing at once again would restart the pods without end.
+	case found.foreign && recent && (found.content || !last.PutBack && slices.Equal(last.Fields, namesOf(found.fields)) && len(undeclaredOwners(declared, there)) == 0):
+		// It came back. Writing at once again would restart the pods without end, or write the status at each look. Only a foreign owner can't wait.
 		m.see(kind.Kind, declared.GetName())
 		return m.noteFound(ctx, kind, declared.GetName(), found, there, last.Written)
 	case found.foreign:
@@ -857,6 +858,9 @@ func (m *maker) compareWritten(ctx context.Context, declared, answer client.Obje
 	if note := declared.GetAnnotations()[writtenAnnotation]; answer.GetAnnotations()[writtenAnnotation] != note {
 		fields = append(fields, changedEntry("annotations", writtenAnnotation, note, answer.GetAnnotations()))
 	}
+	if hasOtherOwners(declared, answer) {
+		fields = append(fields, changedOwner(declared, answer))
+	}
 	if len(fields) == 0 {
 		return false, nil
 	}
@@ -864,7 +868,7 @@ func (m *maker) compareWritten(ctx context.Context, declared, answer client.Obje
 	if err != nil {
 		return true, err
 	}
-	return true, m.note(ctx, kind, declared.GetName(), fields, nil, metav1.Now(), doubt{})
+	return true, m.note(ctx, kind, declared.GetName(), fields, nil, metav1.Now(), doubt{cameBack: func(changedField) bool { return true }})
 }
 
 func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
@@ -884,6 +888,17 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 	if there != nil {
 		wrote = authorsOf(there, fields).since(there, says.since)
 	}
+	if says.unknown == "" {
+		var came []changedField
+		for _, field := range wrote.left {
+			if says.cameBack != nil && says.cameBack(field) {
+				came = append(came, field)
+			} else {
+				wrote.taken = append(wrote.taken, field)
+			}
+		}
+		wrote.left = came
+	}
 	if says.unknown == "" && says.by == "" && len(wrote.left) > 0 {
 		plural, _ := meta.UnsafeGuessKindToResource(kind)
 		webhooks, err := webhookcert.OfOthers(ctx, m.Client, plural.GroupResource())
@@ -897,6 +912,9 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 		by, from = says.by, nil
 	} else if len(says.owners) > 0 {
 		by, from = whoWroteOwners(there, says.owners, says.since)
+		if by == itsWayOrNot && says.cameBack != nil && says.cameBack(fields[0]) {
+			by = onTheWay(nil)
+		}
 	}
 	by += says.after
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, From: from, Since: metav1.Now(), Written: written}
@@ -1055,8 +1073,16 @@ const ofStatus = "status"
 // somebodyUnknown is who changed something when the object doesn't say it.
 const somebodyUnknown = "somebody, and nobody knows who"
 
+const (
+	itsWay = "something that changes what chorister writes on its way into the cluster"
+	// itsWayOrNot is for what has the name of chorister's program on it, or its note, while chorister doesn't know that it came back like this when
+	// it had written it.
+	itsWayOrNot = itsWay + ", or somebody under the name of chorister's program. Nobody knows"
+)
+
+// onTheWay is only for what the API server answered when chorister wrote.
 func onTheWay(webhooks []string) string {
-	return "something that changes what chorister writes on its way into the cluster, such as a mutating webhook or a MutatingAdmissionPolicy" + asked(webhooks)
+	return itsWay + ", such as a mutating webhook or a MutatingAdmissionPolicy" + asked(webhooks)
 }
 
 func asked(webhooks []string) string {

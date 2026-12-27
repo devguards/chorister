@@ -1015,6 +1015,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			Expect(found).To(ConsistOf(And(HaveField("Kind", kindClaim), HaveField("PutBack", true), HaveField("From", BeNil()),
 				HaveField("Values", ConsistOf(And(HaveField("Was", ContainSubstring(string(storage.UID))), HaveField("Is", "not there")))))))
 			Expect(found[0].By).NotTo(Or(ContainSubstring("StackGres"), ContainSubstring("kubectl")))
+			Expect(found[0].By).To(HavePrefix(tookOwnerOff), "and no webhook: what chorister had written was right")
 			isOwned()
 			same()
 			later()

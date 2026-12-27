@@ -91,10 +91,12 @@ func doubtful(object client.Object, at, since *metav1.Time) string {
 
 const notRelied = ", so neither the name nor the time can be relied on)"
 
-// authorship is who wrote the fields that differ, the last one at the end. left are those that nobody else is noted for.
+// authorship is who wrote the fields that differ, the last one at the end. left are those that nobody else is noted for, and taken those of them
+// that weren't like this when chorister had written the object.
 type authorship struct {
 	named []author
 	left  []changedField
+	taken []changedField
 }
 
 // authorsOf looks up who wrote these fields as they are now.
@@ -205,12 +207,16 @@ func makerOf(object client.Object, ours, others []noteOfFields) []noteOfFields {
 
 // text says it. unknown is who it was if the object doesn't say it. With onlyNamed it says nothing of the rest if somebody is named.
 func (a authorship) text(unknown string, onlyNamed bool) string {
-	if len(a.named) == 0 {
+	if len(a.named) == 0 && len(a.taken) == 0 {
 		return unknown
 	}
-	if len(a.named) == 1 && len(a.left) == 0 {
+	if len(a.named) == 0 && len(a.left) == 0 {
+		return whoTook(a.taken)
+	}
+	if len(a.named) == 1 && len(a.left)+len(a.taken) == 0 {
 		return a.named[0].String()
 	}
+	onlyNamed = onlyNamed && len(a.named) > 0
 	var texts []string
 	named := a.named
 	if more := len(named) - maxWriters; more > 0 {
@@ -222,7 +228,18 @@ func (a authorship) text(unknown string, onlyNamed bool) string {
 	if len(a.left) > 0 && !onlyNamed {
 		texts = append(texts, redact.Sprintf("%s (%s)", unknown, shownFields(a.left)))
 	}
+	if len(a.taken) > 0 && !onlyNamed {
+		texts = append(texts, redact.Sprintf("%s (%s)", somebodyUnknown, shownFields(a.taken)))
+	}
 	return redact.Join(texts, "; ")
+}
+
+// whoTook is who changed something after chorister had written it, if nobody is noted for that.
+func whoTook(fields []changedField) string {
+	if len(fields) == 1 && fields[0].path == ownersPath && fields[0].is == nil {
+		return tookOwnerOff
+	}
+	return somebodyUnknown
 }
 
 // clientsOf says it for the details of an event, with when the first of them did it: which programs wrote these fields, and if no field is
@@ -485,8 +502,10 @@ type doubt struct {
 	by string
 	// owners are those that the finding is about, if it is about nothing else.
 	owners []metav1.OwnerReference
-	// unknown is who it was if the object doesn't say it. Without it, something changed it on its way into the cluster.
-	unknown string
+	// unknown is who it was if the object doesn't say it. Without it, it was somebody whom nobody knows, or something that changed what chorister
+	// wrote on its way into the cluster, if cameBack says so about a field.
+	unknown  string
+	cameBack func(changedField) bool
 	// after comes at the end.
 	after string
 	// onlyNamed says that what nobody is noted for needs no other explanation, if there is somebody.
