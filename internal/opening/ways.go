@@ -1,6 +1,7 @@
 package opening
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -220,10 +221,20 @@ func (u *users) find(g *group) *who {
 			continue
 		}
 		if !u.c.takes(name) {
-			if u.c.scope == onlyMissing {
+			if u.c.scope != onlyMissing {
+				break
+			}
+			if len(of.missing) == 0 { // An earlier way of this domain took the room, so that one names it.
 				return &who{ok: true, unnamed: true}
 			}
-			break
+			others := 0
+			for _, n := range u.numbers[i:] {
+				if !g.set.has(n) {
+					others++
+				}
+			}
+			of.missing = append(of.missing, fmt.Sprintf("%d more programs", others))
+			return of
 		}
 		*to = append(*to, name)
 	}

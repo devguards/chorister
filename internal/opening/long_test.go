@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -114,6 +115,51 @@ func TestMoreThanAnybodyCanStore(t *testing.T) {
 	}
 	if first := much.First(5); len(first) != 5 || much.Lines() < long.Most {
 		t.Errorf("%d of %d lines", len(first), much.Lines())
+	}
+}
+
+// One domain loses so many ways that the names take all the room, and very many links leave the next domain little of its own. That one is
+// named all the same when 600 of its programs lose their way, with those that fit and the number of the others.
+func TestWhatClosesIsNamedForEachDomain(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	const lost, many = 600, 1000
+	programs, services, users := []string{"lion"}, []string{"api"}, []string{}
+	for i := range lost {
+		programs = append(programs, fmt.Sprintf("payroll-%d", i))
+	}
+	for i := range many {
+		services, users = append(services, fmt.Sprintf("s%d", i)), append(users, fmt.Sprintf("program-%d", i))
+	}
+	all := []v1.ConsumeRef{{Domain: "pay", Port: 80, Services: services, Computes: users}}
+	var each []v1.ConsumeRef
+	for i := range many {
+		each = append(each, v1.ConsumeRef{Domain: "pay", Port: 80, Services: services[i : i+1], Computes: users[i : i+1]})
+	}
+	app := func(generation int64, greedy []v1.ConsumeRef, programs []string) *v1.ChoApplication {
+		app := &v1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "u1", Generation: generation}}
+		app.Spec.Domains = []v1.DomainSpec{{Name: "pay", Supplies: &v1.SupplySpec{Port: 80, Services: services}}, {Name: "user"}, {Name: "greedy", Consumes: greedy},
+			{Name: "web", Consumes: []v1.ConsumeRef{{Domain: "pay", Port: 80, Services: []string{"api"}, Computes: programs}}}}
+		for i := range 900 {
+			app.Spec.Links = append(app.Spec.Links, v1.LinkSpec{Name: fmt.Sprintf("l%d", i), Target: "bank", TargetDomain: "api", Port: 1000 + i, Consumers: []string{"user"}})
+		}
+		app.Annotations = map[string]string{Annotation: Note(nil, app, "ann")}
+		return app
+	}
+	much, less := app(1, all, programs), app(2, each, programs[:1])
+	approve(t, much)
+	less.Status = much.Status
+	closed := Closes(much, less)
+	at := slices.IndexFunc(closed, func(way string) bool {
+		return strings.Contains(way, " in shop/web may reach api in shop/pay on port 80")
+	})
+	if at < 0 {
+		t.Fatalf("want what shop/web loses, got %d ways, the last %.200q", len(closed), closed[len(closed)-1])
+	}
+	way := closed[at]
+	names, found := strings.CutSuffix(way, " more programs in shop/web may reach api in shop/pay on port 80")
+	list := strings.Split(names, ", ")
+	if more, err := strconv.Atoi(list[len(list)-1]); !found || err != nil || more < 1 || len(list) < 2 || list[0] != "payroll-0" || len(list)-1+more != lost {
+		t.Errorf("want the first programs and the number of the others, together %d, got %.80q ... %.120q", lost, way, way[max(0, len(way)-120):])
 	}
 }
 
