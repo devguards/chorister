@@ -1441,6 +1441,94 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(condition().Message).To(And(Not(ContainSubstring("still on "+still)), ContainSubstring(still+", with the data of ChoDatabase "+production+"/main, was deleted")))
 	})
 
+	DescribeTable("says of the SGCluster of a database that somebody deleted before its time who deleted it", func(byChorister, isTold bool) {
+		// There is no StackGres here, so this says which SGCluster there is, and the test deletes it as chorister does.
+		var uid types.UID
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+			u, ok := o.(*unstructured.Unstructured)
+			if !ok || u.GroupVersionKind() != sgClusterGVK {
+				return c.Get(ctx, key, o, options...)
+			}
+			if uid == "" {
+				return apierrors.NewNotFound(schema.GroupResource{Resource: "sgclusters"}, key.Name)
+			}
+			u.SetName(key.Name)
+			u.SetNamespace(key.Namespace)
+			u.SetUID(uid)
+			return nil
+		}})
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		uid = types.UID("one-" + string(app.UID))
+		promote()
+		reconcileApp()
+		database := &choristerv1alpha1.ChoDatabase{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "main"}, database)).To(Succeed())
+		database.Finalizers = []string{"test/last-backup"}
+		Expect(k8sClient.Update(ctx, database)).To(Succeed())
+		log.Events = nil
+
+		By("somebody deletes the database, which waits for its last backup")
+		if isTold { // The webhook notes that.
+			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: database.UID, Object: "x", User: "hank@example.com", At: metav1.Now()})
+			edits.SealProduction(app, &app.Status.Deletions[len(app.Status.Deletions)-1])
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		}
+		Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+		reconcileApp()
+		Expect(log.GetEvents()).To(HaveLen(1))
+		of := log.GetEvents()[0]
+		Expect(of.Action).To(Equal(actionMissing))
+		log.Events = nil
+
+		By("its SGCluster goes")
+		databases := &ChoDatabaseReconciler{Client: apps.Client, Scheme: k8sClient.Scheme()}
+		if !byChorister {
+			uid = "" // Somebody was faster.
+		}
+		Expect(databases.noteClusterDeletion(ctx, app, database)).To(Succeed())
+		uid = ""
+		nextSecond()
+		reconcileApp()
+		Expect(log.GetEvents()).To(HaveLen(1))
+		e := log.GetEvents()[0]
+		Expect(e.Action).To(Equal(actionDatabaseLost))
+		if !byChorister {
+			Expect(e.Actor).To(Equal(auditActorUnknown))
+			Expect(e.Details).To(And(HaveKeyWithValue("went", ContainSubstring("chorister didn't see it go")), Not(HaveKey("choristerDeletedAt")), HaveKey(actorUnknownDetail)))
+			return
+		}
+		Expect(e.Actor).To(Equal(of.Actor))
+		Expect(e.Details["went"]).To(Equal("chorister deleted it, because somebody had deleted its database. deletionAskedAt is about the database, and so is the event PromotedComponentMissing"))
+		at, err := time.Parse(time.RFC3339, e.Details["choristerDeletedAt"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(at).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(e.Details).To(And(HaveKeyWithValue(askedDetail, of.Details[askedDetail]), HaveKeyWithValue("uid", "one-"+string(app.UID))))
+		if isTold {
+			Expect(e.Actor).To(Equal("hank@example.com"))
+			Expect(e.Details).NotTo(Or(HaveKey(actorUnknownDetail), HaveKey("goneBefore")))
+		} else {
+			Expect(e.Details).To(HaveKeyWithValue(actorUnknownDetail, actorNotAskedReason))
+		}
+
+		By("one that somebody put in its place, and that goes too")
+		log.Events = nil
+		uid = types.UID("two-" + string(app.UID))
+		reconcileApp()
+		Expect(log.GetEvents()).To(HaveLen(1))
+		Expect(log.GetEvents()[0].Details).To(And(HaveKey("choristerDeletedAt"), HaveKeyWithValue("state", missingReplaced)))
+		log.Events, uid = nil, ""
+		reconcileApp()
+		Expect(log.GetEvents()).To(HaveLen(1))
+		Expect(log.GetEvents()[0].Actor).To(Equal(auditActorUnknown), "chorister didn't delete that one")
+		Expect(log.GetEvents()[0].Details).To(And(HaveKeyWithValue("uid", "two-"+string(app.UID)), Not(HaveKey("choristerDeletedAt")), HaveKey(actorUnknownDetail)))
+	},
+		Entry("chorister, and the webhook knows for whom", true, true),
+		Entry("chorister, and nobody knows for whom", true, false),
+		Entry("somebody else while the last backup runs", false, true))
+
 	// Kubernetes collects the claim of a deleted database a while after it. A new one of that name can be there by then.
 	It("isn't without its volume when that of the database before it goes", func() {
 		Expect(k8sClient.Create(ctx, disk())).To(Succeed())

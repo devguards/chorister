@@ -679,6 +679,18 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. It was deleted. " +
 				"Somebody had written an owner on it that isn't there, with kubectl-patch at 2026-01-01T00:59:55Z, and Kubernetes deletes what only has such owners. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a database that chorister deleted for whoever deleted it before its time": {events: []audit.Event{
+			{Action: "ProductionDatabaseLost", Actor: "hank@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"sgCluster": "SGCluster shop-web/web-main", "component": "ChoDatabase shop-web/main", "state": "was deleted",
+				"deletionAskedAt": "2026-01-01T00:59:00Z", "choristerDeletedAt": "2026-01-01T00:59:50Z", "noticedAt": "2026-01-01T01:00:00Z"}},
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-other", "component", "ChoDatabase shop-web/other", "state", "was deleted, and another one has its name",
+				"goneBefore", "2026-01-01T01:59:00Z", "choristerDeletedAt", "2026-01-01T01:58:00Z"),
+		}, holds: []string{
+			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. " +
+				"chorister deleted it at 2026-01-01 00:59:50, because hank@x had deleted the database at 2026-01-01 00:59:00. Since 2026-01-01 01:00:00 (see event 1)",
+			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-other, with the data of ChoDatabase shop-web/other. " +
+				"chorister deleted it at 2026-01-01 01:58:00, because somebody had deleted the database. It was deleted, and another one has its name. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"}},
 		"what somebody deleted, with a name": {events: []audit.Event{
 			{Action: "ProductionVolumeLost", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
 				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z", "state": "was deleted"}},

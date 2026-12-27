@@ -45,7 +45,7 @@ import (
 const leftOverTime = 10 * time.Minute
 
 // wentWithDatabase tells whether one is only that chorister deleted the SGCluster of a database itself,
-// because somebody had deleted the database after its time. chorister does that when there is a last
+// because somebody had deleted the database. chorister does that when there is a last
 // backup or somebody gave that up, and has noted the UID of the SGCluster before.
 func wentWithDatabase(key string, one *loss) bool {
 	return one.volume != nil && one.volume.DeletedAt != nil && strings.HasPrefix(key, sgClusterGVK.Kind+"/")
@@ -96,6 +96,31 @@ func (r *ChoApplicationReconciler) clusterEvent(app *choristerv1alpha1.ChoApplic
 	event.Actor = destroyer(app, types.UID(one.component.UID), lost.going[one.component.UID], nil, event.Details)
 	event.Details["state"] = fmt.Sprintf("chorister deleted it, because somebody had deleted its database. The database is being deleted and still there after %.0f minutes: its Ready says why", leftOverTime.Minutes())
 	return event
+}
+
+// choristerDeletedDetail is when chorister deleted an SGCluster itself. deletionAskedAt is about the database then.
+const choristerDeletedDetail = "choristerDeletedAt"
+
+// byDatabase says in event that the SGCluster of a database went because somebody had deleted the database before its time, and who that was:
+// what the event about the database says about that, this one says too.
+func (r *ChoApplicationReconciler) byDatabase(app *choristerv1alpha1.ChoApplication, lost *componentsLost, event *audit.Event, one *loss) {
+	for _, name := range []string{actorUnknownDetail, claimedDetail, askedDetail, "goneBefore", "goneAfter"} {
+		delete(event.Details, name)
+	}
+	event.Details[choristerDeletedDetail] = one.volume.DeletedAt.UTC().Format(time.RFC3339)
+	event.Details["went"] = "chorister deleted it, because somebody had deleted its database. " + askedDetail + " is about the database, and so is the event " + actionMissing
+	database, ok := lost.losses[one.volume.Component]
+	if !ok { // A promotion has put it there again since.
+		event.Actor, event.Details[actorUnknownDetail] = auditActorUnknown, "the event "+actionMissing+" about the database says who deleted that, if chorister knows it"
+		return
+	}
+	of := r.lossEvent(app, actionMissing, one.volume.Component, &database)
+	event.Actor = of.Actor
+	for name, value := range of.Details {
+		if _, own := event.Details[name]; !own {
+			event.Details[name] = value
+		}
+	}
 }
 
 // goesWithDatabase tells whether an SGCluster is still there only because Kubernetes takes away first what belongs to it: whoever deletes a

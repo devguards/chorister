@@ -428,7 +428,9 @@ means:
   Who deleted a claim is noted in the same way, by a webhook that the API server asks only about claims in production. If chorister
   doesn't answer, the claim goes all the same, and the event says "unknown". Who took away the volume behind a claim, an SGCluster or a whole
   namespace is never known. Tried on a cluster, with queues and caches.
-  The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If a claim with the data is still
+  The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If somebody deletes the ChoDatabase, chorister deletes the
+  SGCluster itself after the last backup. Then the event has who deleted the ChoDatabase, when (`deletionAskedAt`), and when chorister deleted the SGCluster
+  (`choristerDeletedAt`). If somebody else deletes it while that backup runs, it is "unknown" as before. Not tried on a cluster like this yet. If a claim with the data is still
   there when something is found missing, the event names it as `dataStillOn`. If chorister then replaces the database as approved, what it deletes
   itself makes no event of these. Deleted by somebody else, it does. chorister notes on the ChoDatabase what it found there when it began.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.

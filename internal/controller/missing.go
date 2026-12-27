@@ -302,7 +302,9 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			if still != "" {
 				event.Details["dataStillOn"] = still
 			}
-			if action == actionDatabaseLost {
+			if action == actionDatabaseLost && one.last == "" && wentWithDatabase(key, &one) {
+				r.byDatabase(app, lost, &event, &one)
+			} else if action == actionDatabaseLost {
 				noteWent(ctx, event.Details, strings.TrimPrefix(key, sgClusterGVK.Kind+"/"))
 			}
 			events = append(events, event)

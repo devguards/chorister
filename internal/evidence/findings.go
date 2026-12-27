@@ -1414,7 +1414,7 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 		}
 	}
 	text := name + where + lost(e.who(), e.detail)
-	if state := e.detail("state"); state != "" {
+	if state := e.detail("state"); state != "" && (e.detail(choristerDeleted) == "" || state != "was deleted") {
 		text += ". It " + state
 	}
 	if client := e.detail("client"); client != "" {
@@ -1457,11 +1457,21 @@ const ownAccountLine = "\"" + edits.Controller + "\" is somebody who used choris
 
 const whoDidIt = "chorister can't tell who did it, only the log of the Kubernetes API server can"
 
+// choristerDeleted is the detail that says when chorister itself deleted the SGCluster of a database, because somebody had deleted the database.
+const choristerDeleted = "choristerDeletedAt"
+
 // lost says which promotion brought what is missing, who deleted it if that is known, and when it can have gone.
 func lost(who string, detail func(string) string) string {
 	text := ""
 	if promotion := detail("promotion"); promotion != "" {
 		text = ", which promotion " + promotion + " had put there"
+	}
+	if by := timeIn(detail(choristerDeleted)); by != "" {
+		text += ". chorister deleted it at " + by + ", because " + cmp.Or(who, "somebody") + " had deleted the database"
+		if asked := timeIn(detail("deletionAskedAt")); asked != "" {
+			text += " at " + asked
+		}
+		return text
 	}
 	if asked := timeIn(detail("deletionAskedAt")); asked != "" {
 		text += ". " + cmp.Or(who, "Somebody") + " asked to delete it at " + asked
