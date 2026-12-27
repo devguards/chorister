@@ -1330,7 +1330,8 @@ func (s *summary) findForeign(f *findings) {
 			}
 		}
 	}
-	s.findChanges(f, events)
+	s.findChanges(f, events, "NetworkRulesChanged", "The network rules of chorister were changed")
+	s.findChanges(f, events, "MadeByChoristerChanged", "What chorister made was changed")
 	s.findRefused(f, events)
 }
 
@@ -1970,9 +1971,20 @@ func isSetup(events []audit.Record, end *audit.Record) bool {
 	return false
 }
 
-// findChanges finds changes of the rules that chorister wrote. Those within a minute are
+// rankOfMade says how bad it is that somebody changed something of this kind that chorister made.
+func rankOfMade(kind string) rank {
+	switch kind {
+	case "ResourceQuota", "LimitRange":
+		return changeFailed
+	case "Role", "RoleBinding", "Secret":
+		return otherRights
+	}
+	return pathOpen // A network rule, or the Pod Security level of a namespace: a pod on the network of its node gets round every rule.
+}
+
+// findChanges finds changes of what chorister wrote, with this action. Those within a minute are
 // one: whoever changes the rules of the whole application leaves an event for each domain.
-func (s *summary) findChanges(f *findings, events []audit.Record) {
+func (s *summary) findChanges(f *findings, events []audit.Record, action, title string) {
 	var last *finding
 	var changed, domains, said, with []string
 	repaired, repeated := true, ""
@@ -2006,14 +2018,14 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 	}
 	for i := range events {
 		e := &events[i]
-		if e.Action != "NetworkRulesChanged" {
+		if e.Action != action {
 			continue
 		}
 		if last != nil && e.Timestamp.Sub(last.until) > time.Minute {
 			flush()
 		}
 		if last == nil {
-			last = &finding{rank: pathOpen, title: "The network rules of chorister were changed", from: e.Timestamp}
+			last = &finding{rank: changeFailed, title: title, from: e.Timestamp}
 			if from, _ := time.Parse(time.RFC3339, e.Details["from"]); !from.IsZero() && from.Before(last.from) {
 				last.from = from
 			}
@@ -2028,14 +2040,18 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 		}
 		for change := range strings.SplitSeq(e.Details["changed"], "; ") {
 			what, then, _ := strings.Cut(change, ". ")
-			for _, verb := range []string{" was changed", " was deleted", " was added"} {
+			for _, verb := range []string{" was changed", " was deleted", " was added", " was not as declared"} {
 				what, _, _ = strings.Cut(what, verb)
 			}
-			if strings.Contains(then, "could not") {
+			if strings.Contains(then, "changed it back") {
+				what += " (changed back by whoever wrote there)"
+			}
+			if strings.Contains(then, "could not") || strings.Contains(then, "changed it again") {
 				repaired = false
 			}
 			changed = append(changed, what)
 			kind, name, _ := strings.Cut(what, " ")
+			last.rank = min(last.rank, rankOfMade(kind))
 			if opened := opens(what, e.Details["found."+kind+"."+name[strings.Index(name, "/")+1:]]); opened != "" {
 				said = append(said, what+" "+opened)
 			}

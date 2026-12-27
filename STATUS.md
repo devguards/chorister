@@ -291,7 +291,10 @@ means:
   brings it back with its data. Until then it blocks only promotions with a compute that still
   names its Secret or address. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
-  belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
+  belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces, with the version of
+  its rules (`latest`). If somebody changes one while the rules are off, chorister puts it back, takes out what it didn't write
+  (with `chorister.dev/sandbox`, production would count as a sandbox), and `MadeByChoristerChanged` in the audit log says
+  what it said, with which program it was written and when, also if it was changed back meanwhile. Not looked at: labels and annotations that other operators go by.
   Only chorister deletes these namespaces, when a sandbox, a domain or an application goes: not an
   administrator, and not Kubernetes for an owner that somebody wrote on one. The same holds for the volume claims
   in production, until the time of an archived component, or of a claim that a cache left behind, is over. Secrets, ConfigMaps and SGClusters that chorister or

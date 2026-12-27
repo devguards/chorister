@@ -72,6 +72,13 @@ type AuditedState struct {
 	// +optional
 	Repeated map[string]RepeatedChange `json:"repeated,omitempty"`
 
+	// objects are the namespaces, quotas, roles and Secrets that chorister wrote for this object, by
+	// kind, namespace and name. Each has a hash of what was declared (of a Secret only of the names of its
+	// entries), and one of what the API server noted about who wrote it last. Another note
+	// is a write by somebody else. "writing" after it says that chorister was about to write.
+	// +optional
+	Objects map[string]string `json:"objects,omitempty"`
+
 	// pending are events, as JSON, that the log may not have yet. They are saved
 	// here before they are written, so that a change can't get lost even if it is
 	// undone before the log has taken it.

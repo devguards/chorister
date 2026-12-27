@@ -224,6 +224,15 @@ spec:
                       was written for.
                     format: int64
                     type: integer
+                  objects:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      objects are the namespaces, quotas, roles and Secrets that chorister wrote for this object, by
+                      kind, namespace and name. Each has a hash of what was declared (of a Secret only of the names of its
+                      entries), and one of what the API server noted about who wrote it last. Another note
+                      is a write by somebody else. "writing" after it says that chorister was about to write.
+                    type: object
                   pending:
                     description: |-
                       pending are events, as JSON, that the log may not have yet. They are saved

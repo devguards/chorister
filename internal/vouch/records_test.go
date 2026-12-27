@@ -173,6 +173,7 @@ var records = map[string]string{
 	"AuditedState.generation":   "open: whoever writes there hides an edit from the log. Who can approve doesn't go by it",
 	"AuditedState.edits":        "open: as for generation",
 	"AuditedState.facts":        "seal: audit_actor.go, for askedBy, who asked for an access. The others are open, as for generation",
+	"AuditedState.objects":      "open: as for generation. Whoever writes there hides that somebody changed one, and chorister puts it right all the same",
 	"AuditedState.specParts":    "open: as for generation",
 	"AuditedState.specKind":     "none: which way the parts are made",
 	"AuditedState.unedited":     "open: as for generation",

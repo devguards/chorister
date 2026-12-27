@@ -428,13 +428,19 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		return owners, errUnedited
 	}
 
+	forgetObjects(app, func(kind, namespace, name string) bool {
+		if kind == "Namespace" {
+			namespace = name
+		}
+		return mine[strings.TrimPrefix(namespace, app.Name+"-")] != namespace
+	})
 	for domain := range app.Status.DomainNamespaces {
 		if !declared[domain] {
 			errs = append(errs, r.deleteNamespace(ctx, app, domain))
 		}
 	}
 	for domain, namespace := range mine {
-		if err := ensureIsolatedNamespace(ctx, r.Client, ownership.ForDomain(app, domain)); err != nil {
+		if err := ensureIsolatedNamespace(ctx, r.Client, r.Client, app, ownership.ForDomain(app, domain)); err != nil {
 			errs = append(errs, err)
 			delete(mine, domain)
 			continue
@@ -1108,49 +1114,34 @@ func (r *ChoApplicationReconciler) reportWaitingLinks(ctx context.Context, app *
 	}
 }
 
-// ensureIsolatedNamespace creates the namespace of a claim, or puts back labels that
+// ensureIsolatedNamespace creates the namespace of a claim of obj, or puts back labels that
 // are missing or changed. The Pod Security labels matter for the network as well: a
 // pod on the network of its node is outside the reach of every network policy.
-func ensureIsolatedNamespace(ctx context.Context, c client.Client, claim ownership.Claim) error {
-	const psaLevel = "restricted" // whatever the application says
-	desired := map[string]string{
-		"pod-security.kubernetes.io/enforce": psaLevel,
-		"pod-security.kubernetes.io/audit":   psaLevel,
-		"pod-security.kubernetes.io/warn":    psaLevel,
+func ensureIsolatedNamespace(ctx context.Context, home, target client.Client, obj client.Object, claim ownership.Claim) error {
+	desired := maps.Clone(claim.Labels)
+	for _, mode := range []string{"enforce", "audit", "warn"} {
+		desired[podSecurityKey+mode] = "restricted" // whatever the application says
+		// An older version has fewer rules, and without one the settings of the API server decide.
+		desired[podSecurityKey+mode+"-version"] = "latest"
 	}
-	maps.Copy(desired, claim.Labels)
 
 	ns := &corev1.Namespace{}
-	err := c.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns)
-	if errors.IsNotFound(err) {
+	if err := target.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns); errors.IsNotFound(err) {
 		if err := claim.Check(nil); err != nil {
 			return err
 		}
-		return c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name: claim.Namespace, Labels: desired, Annotations: map[string]string{ownership.Annotation: claim.Owner},
-		}})
-	}
-	if err != nil {
+		// Whoever deletes a namespace leaves DomainNamespaceGone or SandboxNamespaceGone, and all in it goes too.
+		forgetObjects(obj, func(kind, namespace, name string) bool {
+			return namespace == claim.Namespace || kind == "Namespace" && name == claim.Namespace
+		})
+	} else if err != nil {
+		return err
+	} else if err := claim.Check(ns); err != nil {
 		return err
 	}
-
-	if err := claim.Check(ns); err != nil {
-		return err
-	}
-	changed := false
-	if ns.Labels == nil {
-		ns.Labels = map[string]string{}
-	}
-	for k, v := range desired {
-		if ns.Labels[k] != v {
-			ns.Labels[k] = v
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return c.Update(ctx, ns)
+	return putRight(ctx, home, target, obj, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: claim.Namespace, Labels: desired, Annotations: map[string]string{ownership.Annotation: claim.Owner},
+	}})
 }
 
 // hostNetworkPods lists the pods in a namespace that no network policy can hold.

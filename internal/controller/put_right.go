@@ -1,0 +1,451 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	goerrors "errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+// What chorister makes beside network rules (drift.go) and components (written_record.go) goes through
+// putRight: namespaces with their Pod Security level, quotas and the like. status.audited.objects says for
+// each one what was declared when chorister wrote it, and what the API server noted about who wrote it.
+//
+//   - Another note is a write by somebody else, also after a restart. The content alone could not say that:
+//     it differs too when something else is declared, and it doesn't after a change that was changed back. Nor
+//     could the version, which also changes when the API server stores everything anew.
+//   - Only what chorister declares counts. Whoever adds a label of their own to a namespace did nothing.
+//   - What was found is saved, together with the note that chorister is about to write, before it writes. So
+//     a crash in between neither hides a change nor blames anybody for what chorister did.
+//   - Of a Secret there are the names of its entries, and never a value or a hash of one.
+
+const (
+	actionPutRight = "MadeByChoristerChanged"
+
+	// The third part of an entry. isWriting says that the state is the one before chorister writes,
+	// and isAltered that something changes on its way in what chorister writes.
+	isWriting = "writing"
+	isAltered = "altered"
+
+	labelPrefix    = "chorister.dev/"
+	podSecurityKey = "pod-security.kubernetes.io/"
+)
+
+// objectRecord is an entry of status.audited.objects.
+type objectRecord struct{ declared, state, mark string }
+
+func (r objectRecord) String() string {
+	return strings.TrimSuffix(r.declared+"/"+r.state+"/"+r.mark, "/")
+}
+
+func recordedObject(obj client.Object, key string) (r objectRecord, known bool) {
+	entry, known := (*auditSubjectOf(obj).audited).Objects[key]
+	r.declared, r.state, _ = strings.Cut(entry, "/")
+	r.state, r.mark, _ = strings.Cut(r.state, "/")
+	return r, known
+}
+
+func recordObject(obj client.Object, key string, r objectRecord) {
+	audited := *auditSubjectOf(obj).audited
+	if audited.Objects == nil {
+		audited.Objects = map[string]string{}
+	}
+	audited.Objects[key] = r.String()
+	sealRecord(obj)
+}
+
+// forgetObjects drops the entries about objects that chorister doesn't look after any more.
+func forgetObjects(obj client.Object, drop func(kind, namespace, name string) bool) {
+	audited := *auditSubjectOf(obj).audited
+	if audited == nil {
+		return
+	}
+	before := len(audited.Objects)
+	maps.DeleteFunc(audited.Objects, func(key, _ string) bool {
+		parts := strings.SplitN(key, "/", 3)
+		return len(parts) == 3 && drop(parts[0], parts[1], parts[2])
+	})
+	if len(audited.Objects) != before {
+		sealRecord(obj)
+	}
+}
+
+func objectKey(kind string, o client.Object) string {
+	return kind + "/" + o.GetNamespace() + "/" + o.GetName()
+}
+
+// madeContent is contentOf, also with what a Role allows.
+func madeContent(o client.Object) (map[string]any, error) {
+	content, err := contentOf(o)
+	if role, ok := o.(*rbacv1.Role); ok && err == nil {
+		var object map[string]any
+		object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(role)
+		content["rules"] = object["rules"]
+	}
+	return content, err
+}
+
+// declaredObject tells one declaration of an object from another. Of a Secret it knows only the names of the entries.
+func declaredObject(declared client.Object) (string, error) {
+	content, err := madeContent(declared)
+	if secret, ok := declared.(*corev1.Secret); ok {
+		content = map[string]any{"names": slices.Sorted(maps.Keys(secret.Data))}
+	}
+	return shortHash(declared.GetLabels(), declared.GetOwnerReferences(), content), err
+}
+
+// isDeciding says whether a label counts that is on an object that chorister declares.
+func isDeciding(declared client.Object, label string) bool {
+	if _, ok := declared.GetLabels()[label]; ok {
+		return true
+	}
+	// The admission rules, for instance, take a namespace with chorister.dev/sandbox for a sandbox.
+	_, isNamespace := declared.(*corev1.Namespace)
+	return isNamespace && label != LabelRevision && ( // Administrators set that one.
+	strings.HasPrefix(label, labelPrefix) || strings.HasPrefix(label, podSecurityKey))
+}
+
+// differences names what isn't as declared in what is there.
+func differences(declared, there client.Object) ([]changedField, error) {
+	fields, err := alteredValues(declared, there)
+	if err != nil {
+		return nil, err
+	}
+	if _, isNamespace := declared.(*corev1.Namespace); isNamespace { // Its spec is from Kubernetes.
+		fields = slices.DeleteFunc(fields, func(f changedField) bool { return !strings.HasPrefix(f.path, "metadata.") })
+	}
+	for i := range fields {
+		if label, ok := labelIn(fields[i].path); ok {
+			fields[i] = changedLabel(label, declared.GetLabels()[label], valueOf(there.GetLabels(), label))
+		}
+	}
+	for label, value := range there.GetLabels() {
+		if _, ok := declared.GetLabels()[label]; !ok && isDeciding(declared, label) {
+			fields = append(fields, changedLabel(label, nil, value))
+		}
+	}
+	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(there, owner) {
+		fields = append(fields, changedField{path: "metadata.ownerReferences"})
+	}
+	if role, ok := declared.(*rbacv1.Role); ok {
+		want, err := madeContent(role)
+		if err != nil {
+			return nil, err
+		}
+		got, err := madeContent(there)
+		if err != nil {
+			return nil, err
+		}
+		if !equality.Semantic.DeepEqual(want["rules"], got["rules"]) {
+			fields = append(fields, changedField{path: "rules", was: want["rules"], is: got["rules"]})
+		}
+	}
+	return inOrder(fields), nil
+}
+
+// changedLabel shows what a label says that Kubernetes or chorister goes by. What people call their own labels
+// and write there stays out of the log.
+func changedLabel(label string, was, is any) changedField {
+	path := "metadata.labels[" + label + "]"
+	if strings.HasPrefix(label, labelPrefix) || strings.HasPrefix(label, podSecurityKey) {
+		return changedField{path: "label[" + label + "]", shown: path, was: was, is: is}
+	}
+	return changedField{path: path, was: was, is: is}
+}
+
+func labelIn(path string) (string, bool) {
+	label, ok := strings.CutPrefix(path, "metadata.labels[")
+	return strings.TrimSuffix(label, "]"), ok
+}
+
+func valueOf(labels map[string]string, label string) any {
+	if value, ok := labels[label]; ok {
+		return value
+	}
+	return nil
+}
+
+// noted returns the notes of the API server about who wrote what chorister declares, as the state of an
+// object, and the last one of them.
+func noted(declared, there client.Object) (state string, last metav1.ManagedFieldsEntry) {
+	var notes []any
+	for _, entry := range there.GetManagedFields() {
+		var fields map[string]any
+		if entry.Subresource == "status" || entry.FieldsV1 == nil || json.Unmarshal(entry.FieldsV1.Raw, &fields) != nil {
+			continue
+		}
+		about := map[string]any{}
+		if _, isNamespace := declared.(*corev1.Namespace); !isNamespace {
+			maps.Copy(about, fields)
+			delete(about, "f:metadata")
+			delete(about, "f:status")
+		}
+		metadata, _ := fields["f:metadata"].(map[string]any)
+		labels, _ := metadata["f:labels"].(map[string]any)
+		for name := range labels {
+			if label := strings.TrimPrefix(name, "f:"); isDeciding(declared, label) {
+				about["label "+label] = true
+			}
+		}
+		if owners := metadata["f:ownerReferences"]; owners != nil && len(declared.GetOwnerReferences()) > 0 {
+			about["owners"] = owners
+		}
+		if len(about) == 0 {
+			continue
+		}
+		notes = append(notes, []any{entry.Manager, entry.Operation, entry.Time, about})
+		if entry.Time != nil && (last.Time == nil || last.Time.Before(entry.Time) || last.Time.Equal(entry.Time) && last.Manager == ourName()) {
+			last = entry
+		}
+	}
+	return shortHash(there.GetUID(), notes), last
+}
+
+// ourName is what chorister calls itself when it writes, as client-go does it.
+func ourName() string { return filepath.Base(os.Args[0]) }
+
+// lookedAt is what a look at an object found.
+type lookedAt struct {
+	fields []changedField
+	state  string
+	last   metav1.ManagedFieldsEntry
+	// did is what somebody else did, or empty.
+	did string
+	// write says that chorister has to write it.
+	write bool
+	// meanwhile says that something else is declared than chorister wrote last.
+	meanwhile bool
+}
+
+func lookAtObject(declared, there client.Object, r objectRecord, known bool, hash string) (look lookedAt, err error) {
+	if there == nil {
+		look.write = true
+		if known && r.state != "" {
+			look.did = "was deleted"
+		}
+		return look, nil
+	}
+	if look.fields, err = differences(declared, there); err != nil {
+		return look, err
+	}
+	look.state, look.last = noted(declared, there)
+	look.write, look.meanwhile = len(look.fields) > 0, known && r.declared != hash
+	ours := look.last.Manager == ourName()
+	switch {
+	case !known:
+		if look.write && !ours {
+			look.did = "was not as declared, and chorister has no record of what it wrote there"
+		}
+	case look.state == r.state && (r.mark != "" || look.meanwhile || !look.write): // chorister didn't get to it, or something else is declared.
+	case ours && (!look.write || look.meanwhile && r.mark == isWriting): // chorister wrote it and could not save that.
+	default:
+		look.did = "was changed"
+	}
+	return look, nil
+}
+
+// lookFor reads what is there of what is declared, and compares it. It returns nil if there is nothing.
+func lookFor(ctx context.Context, target client.Client, declared client.Object, kind schema.GroupVersionKind, r objectRecord, known bool, hash string) (client.Object, lookedAt, error) {
+	there := reflect.New(reflect.TypeOf(declared).Elem()).Interface().(client.Object)
+	if err := target.Get(ctx, client.ObjectKeyFromObject(declared), there); errors.IsNotFound(err) {
+		there = nil
+	} else if err != nil {
+		return nil, lookedAt{}, err
+	}
+	look, err := lookAtObject(declared, there, r, known, hash)
+	if err != nil || look.did == "" && !look.write {
+		return there, look, err
+	}
+	// The cache may not have yet what chorister wrote last.
+	if there, err = (&maker{Client: target}).live(ctx, kind, declared); err != nil {
+		return nil, look, err
+	}
+	if _, ok := declared.(*corev1.Namespace); ok && there != nil && there.GetAnnotations()[ownership.Annotation] != declared.GetAnnotations()[ownership.Annotation] {
+		return nil, look, errors.NewConflict(corev1.Resource("namespaces"), declared.GetName(), goerrors.New("the cache has another one"))
+	}
+	look, err = lookAtObject(declared, there, r, known, hash)
+	return there, look, err
+}
+
+// putRight writes what chorister declares for obj into the target cluster, and puts on record what somebody
+// else did to it. home is the cluster of obj.
+func putRight(ctx context.Context, home, target client.Client, obj, declared client.Object) error {
+	kind, err := apiutil.GVKForObject(declared, target.Scheme())
+	if err != nil {
+		return err
+	}
+	hash, err := declaredObject(declared)
+	if err != nil {
+		return err
+	}
+	key, isOnRecord := objectKey(kind.Kind, declared), *auditSubjectOf(obj).audited != nil
+	var r objectRecord
+	var known bool
+	if isOnRecord {
+		r, known = recordedObject(obj, key)
+	}
+	there, look, err := lookFor(ctx, target, declared, kind, r, known, hash)
+	if err != nil {
+		return err
+	}
+	switch {
+	case there != nil && !there.GetDeletionTimestamp().IsZero():
+		return nil // It goes, and the next look makes it anew.
+	case !isOnRecord: // Nothing about obj is, so chorister can't say that somebody else did something.
+		if look.write {
+			_, err = writeObject(ctx, target, declared, there)
+		}
+		return err
+	case look.did == "" && !look.write:
+		recordObject(obj, key, objectRecord{declared: hash, state: look.state})
+		return nil
+	}
+
+	next := objectRecord{declared: hash, state: look.state}
+	if look.write {
+		next.mark = isWriting
+	}
+	// Each look writes it once more, and the log has it already that something changes it on its way in.
+	retried := look.did == "" && r.mark == isAltered && !look.meanwhile
+	if !retried {
+		recordObject(obj, key, next)
+	}
+	if look.did != "" {
+		err = savePutRight(ctx, home, obj, declared, there, kind, look, saysThen(look, there))
+	} else if there != nil && !retried && r != next {
+		err = home.Status().Update(ctx, obj)
+	}
+	if err != nil || !look.write {
+		return err
+	}
+
+	answer, err := writeObject(ctx, target, declared, there)
+	if err != nil {
+		return err
+	}
+	if look.fields, err = differences(declared, answer); err != nil {
+		return err
+	}
+	next.state, _ = noted(declared, answer)
+	next.mark = ""
+	if len(look.fields) > 0 {
+		next.mark = isAltered
+	}
+	recordObject(obj, key, next)
+	if len(look.fields) == 0 || retried {
+		return nil
+	}
+	look.did, look.meanwhile = "was changed", false
+	return savePutRight(ctx, home, obj, declared, nil, kind, look, "chorister wrote it as declared, but something changed it again on its way into the cluster")
+}
+
+func saysThen(look lookedAt, there client.Object) string {
+	switch {
+	case there == nil:
+		return "chorister makes it again"
+	case !look.write:
+		return "It says what chorister declares, so whoever wrote there changed it back"
+	case look.meanwhile:
+		return "chorister puts it right" + declaredMeanwhile
+	}
+	return "chorister puts it back"
+}
+
+// savePutRight saves the event about what somebody did to an object, which is written later. there is nil
+// if nothing says who wrote it.
+func savePutRight(ctx context.Context, home client.Client, obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) error {
+	name := strings.TrimPrefix(declared.GetNamespace()+"/"+declared.GetName(), "/")
+	namespace := declared.GetNamespace()
+	if _, ok := declared.(*corev1.Namespace); ok {
+		namespace = declared.GetName()
+	}
+	details := map[string]string{"namespace": namespace, "changed": redact.Sprintf("%s %s %s. %s", kind.Kind, name, look.did, then), actorUnknownDetail: actorNotSeenReason}
+	if len(look.fields) > 0 {
+		if look.meanwhile {
+			for i := range look.fields {
+				look.fields[i].was, look.fields[i].wasUnknown = nil, true
+			}
+		}
+		at := kind.Kind + "." + declared.GetName()
+		details["altered."+at], details["values."+at] = redact.Join(namesOf(look.fields), ", "), valuesText(look.fields)
+	}
+	if there != nil && look.last.Time != nil {
+		at := look.last.Time.UTC().Format(time.RFC3339)
+		details["from"], details["client"] = at, redact.Sprintf("%s at %s", look.last.Manager, at)
+	}
+	event := newAuditEvent(obj, actionPutRight, auditActorUnknown, auditResultSuccess, details)
+	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
+		event.Domain = strings.TrimPrefix(namespace, app.Name+"-")
+	}
+	next := *(*auditSubjectOf(obj).audited).DeepCopy()
+	repeated := &next.Repeated
+	switch obj.(type) {
+	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox: // inspect looks when these are due.
+		repeated = &networkRulesOf(obj).Repeated
+	}
+	return saveChange(ctx, home, obj, next, calm(obj, repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event})...)
+}
+
+// writeObject makes there say what declared says, or creates it if there is none, and returns what the API server has then.
+func writeObject(ctx context.Context, c client.Client, declared, there client.Object) (client.Object, error) {
+	if there == nil {
+		made := declared.DeepCopyObject().(client.Object)
+		return made, c.Create(ctx, made)
+	}
+	now := there.DeepCopyObject().(client.Object)
+	labels := maps.Clone(now.GetLabels())
+	maps.DeleteFunc(labels, func(label, _ string) bool { return isDeciding(declared, label) })
+	now.SetLabels(labels)
+	setMetadata(now, declared)
+	switch n := now.(type) {
+	case *corev1.Namespace:
+	case *corev1.ResourceQuota:
+		declared.(*corev1.ResourceQuota).Spec.DeepCopyInto(&n.Spec)
+	case *corev1.LimitRange:
+		declared.(*corev1.LimitRange).Spec.DeepCopyInto(&n.Spec)
+	case *rbacv1.Role:
+		n.Rules = declared.(*rbacv1.Role).DeepCopy().Rules
+	case *corev1.Secret:
+		n.Data = declared.(*corev1.Secret).DeepCopy().Data
+	default:
+		return nil, redact.Errorf("chorister can't put right a %T", declared)
+	}
+	return now, c.Update(ctx, now)
+}

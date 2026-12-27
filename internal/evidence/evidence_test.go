@@ -521,6 +521,10 @@ func TestFindingsFromEvents(t *testing.T) {
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-patch at 2026-01-01T00:59:55Z", "found.NetworkPolicy.link", everybody)}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once. " +
 				"As it was changed, NetworkPolicy shop-web/link lets in namespace outside, any port. Changed with kubectl-patch at 2026-01-01T00:59:55Z (see event 1)"}},
+		"a weaker Pod Security level": {events: []audit.Event{event("MadeByChoristerChanged", "changed", "Namespace shop-web was changed. chorister puts it back",
+			"from", "2026-01-01T00:59:55Z", "client", "kubectl-label at 2026-01-01T00:59:55Z", "altered.Namespace.shop-web", "metadata.labels[pod-security.kubernetes.io/enforce-version]")}, ended: []string{
+			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: Namespace shop-web in domain web. chorister put this right at once. " +
+				"Changed with kubectl-label at 2026-01-01T00:59:55Z (see event 1)"}},
 		"a path that took two policies, and is over": {events: []audit.Event{letsIn, letsOut, both("Found"), gone(letsOut), gone(letsIn), both("Gone")}, ended: []string{
 			"From 2026-01-01 01:59:50 to 04:00:00: **Open, but nobody declared it**: shop-pay (all pods) to shop-web (all pods), TCP 8080. The reason: " +
 				"NetworkPolicy shop-pay/out, which lets out to namespace shop-web, TCP 8080, and NetworkPolicy shop-web/in, which lets in namespace shop-pay, TCP 8080 (see 6 events from 1 to 6)"}},

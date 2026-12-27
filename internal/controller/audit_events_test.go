@@ -2044,7 +2044,7 @@ var _ = Describe("Audit events", func() {
 		apiNs.Annotations[ownership.Annotation] = ownership.ApplicationOwner(app)
 		Expect(k8sClient.Update(ctx, apiNs)).To(Succeed())
 		settle(r, app)
-		Expect(events()).To(BeEmpty())
+		Expect(events()).To(Equal([]string{actionPutRight + " by unknown"}), "chorister didn't make this one, and it had no Pod Security level")
 		apiNs = &corev1.Namespace{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-api"}, apiNs)).To(Succeed())
 		apiNs.Annotations[ownership.Annotation] = "ChoApplication/team/other"
