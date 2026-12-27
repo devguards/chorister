@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/redact"
@@ -587,6 +588,9 @@ func (r *ChoDatabaseReconciler) writeSettings(ctx context.Context, db *chorister
 const (
 	orLeft   = ","
 	byFields = "by its fields, "
+	// refused comes after both if chorister knows that it wrote nothing. They stay, because a write that is refused for good would else change the
+	// status twice at each look, and each of these changes has chorister look again.
+	refused = ",refused"
 	// writtenOrNot is for an object that is neither.
 	writtenOrNot = "chorister itself, which was about to write it and doesn't know what became of that, or somebody else. Nobody knows"
 )
@@ -600,7 +604,7 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 	left, known := db.Status.StackGres[key+leftKey]
 	var before *unstructured.Unstructured
 	var hashes map[string]string
-	wasLeft := false
+	pending, wasLeft := "", false
 	there, err := write(func(was, after *unstructured.Unstructured) error {
 		if was == nil || !known {
 			return nil
@@ -613,9 +617,14 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 		hashes = maps.Clone(db.Status.StackGresFields[key+leftKey])
 		switch {
 		case wasLeft:
-			setStackGres(db, key+leftKey, leftHash(was)+orLeft+leftHash(after))
+			pending = leftHash(was) + orLeft + leftHash(after)
 		case hashes != nil:
-			setStackGres(db, key+leftKey, byFields+string(was.GetUID()))
+			pending = byFields + string(was.GetUID())
+		default:
+			pending = left // Nobody can tell its fields apart, and it isn't as chorister left it.
+		}
+		if left != pending+refused {
+			setStackGres(db, key+leftKey, pending)
 		}
 		for field, hash := range writtenHashes(was, after) {
 			if hashes != nil && !isOneOf(hashes[field], hash) {
@@ -629,13 +638,13 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 	case err == nil && wasLeft:
 		setLeft(db, key, there)
 	case err == nil && hashes != nil:
+		setStackGres(db, key+leftKey, pending)
 		for field, hash := range writtenHashes(before, there) {
 			setField(db.Status.StackGresFields[key+leftKey], field, hash)
 		}
-	case isRefused(err):
-		setStackGres(db, key+leftKey, left)
-		if hashes != nil {
-			db.Status.StackGresFields[key+leftKey] = hashes
+	case err != nil && (wasLeft || hashes != nil):
+		if setStackGres(db, key+leftKey, pending); isRefused(err) {
+			setStackGres(db, key+leftKey, pending+refused)
 		}
 	}
 	if last := alteredEntry(db, object.GetKind(), object.GetName()); err == nil && before != nil && last != nil && last.Version == versionOf(before) {
@@ -706,7 +715,7 @@ func isRefused(err error) bool {
 
 // isLeft says whether an object is as chorister left it, or as it was about to write it.
 func isLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) bool {
-	left := db.Status.StackGres[key+leftKey]
+	left := strings.TrimSuffix(db.Status.StackGres[key+leftKey], refused)
 	if uid, is := strings.CutPrefix(left, byFields); is {
 		hashes := db.Status.StackGresFields[key+leftKey]
 		return uid == string(there.GetUID()) && hashes != nil && len(changedSince(hashes, map[string]any{"spec": there.Object["spec"]})) == 0
@@ -757,13 +766,13 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 // lookAtMade compares an object of StackGres with how chorister left it.
 func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, there *unstructured.Unstructured) {
 	key := kind.Kind + "/" + there.GetName()
-	left := db.Status.StackGres[key+leftKey]
+	left, wasRefused := strings.CutSuffix(db.Status.StackGres[key+leftKey], refused)
 	isPending := strings.Contains(left, orLeft) && !strings.HasPrefix(left, byFields)
 	settlePending(db, key, there)
 	labels := changedLabels(db, key, there)
 	var changed []changedField
 	if isLeft(db, key, there) {
-		if isPending && strings.HasSuffix(left, orLeft+leftHash(there)) {
+		if strings.HasSuffix(left, orLeft+leftHash(there)) {
 			setLeft(db, key, there)
 		}
 		isPending = false
@@ -774,20 +783,23 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 	} else if changed = changedSince(db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]}); len(changed) == 0 {
 		changed = []changedField{{path: "spec", is: there.Object["spec"], wasUnknown: true}}
 	}
-	isPending = isPending || slices.ContainsFunc(changed, func(field changedField) bool {
+	isPending = !wasRefused && (isPending || slices.ContainsFunc(changed, func(field changedField) bool {
 		return strings.Contains(db.Status.StackGresFields[key+leftKey][field.path], orLeft)
-	})
+	}))
 	changed = inOrder(append(changed, labels...))
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: there.GetName(), Fields: namesOf(changed), Values: valuesOf(changed), By: whoWrote(there, changed), Written: metav1.Now()}
-	if isPending && one.By == nameless {
-		one.By = writtenOrNot
+	last := alteredEntry(db, kind.Kind, there.GetName())
+	if one.By == nameless {
+		if one.By = writtenOrNot; !isPending && (last == nil || last.PutBack || !hasAll(one, *last)) { // Or it said that before, and chorister wrote since.
+			one.By = nameless
+		}
 	}
 	_, had, _ := strings.Cut(db.Status.StackGres[sgClusterGVK.Kind+"/"+sgClusterName(db)+filledInKey], " ")
 	if version := there.GetAnnotations()[versionAnnotation]; version != "" && had != "" && version != had {
 		one.By += ". It may have been StackGres, which has version " + version + " since and had " + had
 	}
 	one.By, one.Version = cutTo(one.By, maxBy), versionOf(there)
-	if last := alteredEntry(db, kind.Kind, there.GetName()); last == nil || !isSameMade(last, &one, there) {
+	if last == nil || !isSameMade(last, &one, there) {
 		noteAltered(ctx, r.Client, db, one)
 	}
 }
@@ -823,6 +835,18 @@ func (r *ChoDatabaseReconciler) holds(ctx context.Context, db *choristerv1alpha1
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: min(again, next)}, r.Status().Update(ctx, db)
+}
+
+// compareAllTheSame is for a look at an archived database, or one that is being deleted, that ends with an error, which it returns. The error can last, for
+// example as long as a webhook of StackGres is away, and until then nobody would compare what StackGres runs the database from.
+func (r *ChoDatabaseReconciler) compareAllTheSame(ctx context.Context, db *choristerv1alpha1.ChoDatabase, err error) error {
+	if !lifecycleOf(db).archived() && db.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(db, dbFinalizerName) {
+		return err
+	}
+	if _, also := r.holds(ctx, db, 0); also != nil && !errors.IsConflict(also) && !errors.IsNotFound(also) {
+		return goerrors.Join(err, also)
+	}
+	return err
 }
 
 func alteredEntry(db *choristerv1alpha1.ChoDatabase, kind, name string) *choristerv1alpha1.AlteredObject {

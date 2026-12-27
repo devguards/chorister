@@ -129,6 +129,12 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
+	defer func() {
+		if err != nil {
+			err = r.compareAllTheSame(ctx, db, err)
+		}
+	}()
+
 	if lifecycleOf(db).archived() { // First: with the mark that its time is over, Kubernetes may delete a claim for an owner that is gone.
 		if err := dropDeadOwners(ctx, r.Client, db, r.isInSandbox(ctx, db.Namespace)); err != nil {
 			return ctrl.Result{}, err

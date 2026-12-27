@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -64,6 +65,37 @@ func (c losesAnswer) Update(ctx context.Context, obj client.Object, opts ...clie
 		}
 	}
 	return errors.New("connection reset by peer")
+}
+
+// saves counts how often the status of a ChoDatabase is saved and says something else than before. Each of these wakes chorister.
+type saves struct {
+	client.Client
+	last  choristerv1alpha1.ChoDatabaseStatus
+	times int
+}
+
+func (c *saves) Status() client.SubResourceWriter { return savesStatus{c.Client.Status(), c} }
+
+type savesStatus struct {
+	client.SubResourceWriter
+	to *saves
+}
+
+func (w savesStatus) Update(ctx context.Context, o client.Object, opts ...client.SubResourceUpdateOption) error {
+	if db, is := o.(*choristerv1alpha1.ChoDatabase); is && !equality.Semantic.DeepEqual(w.to.last, db.Status) {
+		w.to.last, w.to.times = *db.Status.DeepCopy(), w.to.times+1
+	}
+	return w.SubResourceWriter.Update(ctx, o, opts...)
+}
+
+// noBackups can't list the SGBackups.
+type noBackups struct{ client.Client }
+
+func (c noBackups) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if kind := list.GetObjectKind().GroupVersionKind().Kind; strings.HasPrefix(kind, sgBackupGVK.Kind) {
+		return errors.New("conversion webhook for stackgres.io/v1, Kind=SGBackup failed")
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 // StackGres is a fake client here: it takes objects of its kinds and changes nothing in them.
@@ -252,7 +284,19 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		edit("anna", sgClusterGVK, set("instances", int64(7)))
 		Expect(look().Status).To(Equal(metav1.ConditionFalse))
 		noBucket()
-		Expect(through(fails(c))).NotTo(Succeed())
+		counts := &saves{Client: c}
+		bad := fails(counts)
+		Expect(through(bad)).NotTo(Succeed())
+		aPast()
+		if _, isWritten := bad.(losesAnswer); !isWritten {
+			Expect(through(bad)).NotTo(Succeed())
+			counts.times = 0
+			aPast()
+			Expect(through(bad)).NotTo(Succeed())
+			Expect(counts.times).To(BeZero(), "each look would have the next one come at once")
+		}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("anna", false, "spec.instances")))
 		for range 2 {
 			look()
 			Expect(db.Status.Altered).To(ConsistOf(changedIt("anna", false, "spec.instances")), "chorister took the bucket away itself")
@@ -283,6 +327,52 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			return answers{c, errors.New("connection reset by peer")}
 		}),
 		Entry("without an answer, and it was written", func(c client.Client) client.Client { return losesAnswer{c, true} }),
+	)
+
+	DescribeTable("says of what somebody took away whether it can have been chorister", func(err error, by string) {
+		noBucket()
+		counts := &saves{Client: c}
+		no := answers{counts, err}
+		Expect(through(no)).NotTo(Succeed())
+		aPast()
+		counts.times = 0
+		Expect(through(no)).NotTo(Succeed())
+		Expect(counts.times).To(BeZero(), "each look would have the next one come at once")
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		Expect(db.Status.Altered).To(BeEmpty())
+		edit("bert", sgClusterGVK, func(spec map[string]any) { delete(spec, "instances") })
+		for range 2 {
+			Expect(through(no)).NotTo(Succeed())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			Expect(db.Status.Altered).To(ConsistOf(And(changedIt("", false, "spec.instances"), HaveField("By", by), HaveField("Earlier", BeEmpty()))))
+			aPast()
+		}
+	},
+		Entry("when what it wanted to write was refused", apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no")), nameless),
+		Entry("when it got no answer", errors.New("connection reset by peer"), writtenOrNot),
+	)
+
+	DescribeTable("is compared also as long as something else fails", func(begin func(), fails func() client.Client) {
+		begin()
+		bad := fails()
+		Expect(through(bad)).NotTo(Succeed())
+		edit("bert", sgInstanceProfileGVK, set("cpu", "64"))
+		edit("bert", sgClusterGVK, set("sgInstanceProfile", "huge"))
+		Expect(through(bad)).To(MatchError(ContainSubstring("webhook")))
+		edit("carl", sgClusterGVK, set("instances", int64(7)))
+		for range 2 {
+			Expect(through(bad)).To(MatchError(ContainSubstring("webhook")))
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGInstanceProfile"), HaveField("Fields", ConsistOf("spec.cpu")), HaveField("By", ContainSubstring("bert"))),
+				And(changedIt("carl", false, "spec.sgInstanceProfile", "spec.instances"), HaveField("By", ContainSubstring("bert")))))
+			Expect(meta.FindStatusCondition(db.Status.Conditions, conditionAsWritten)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("carl"))))
+			aPast()
+		}
+	},
+		Entry("in the archive, when a webhook of StackGres is away", noBucket, func() client.Client {
+			return answers{c, apierrors.NewInternalError(errors.New("failed calling webhook"))}
+		}),
+		Entry("when it is being deleted", func() { Expect(c.Delete(ctx, db)).To(Succeed()) }, func() client.Client { return noBackups{c} }),
 	)
 
 	It("doesn't take what chorister writes for another change of an object whose labels are gone", func() {
