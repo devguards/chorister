@@ -105,10 +105,14 @@ func (r *ChoDomainMembershipReconciler) lookAtAccess(ctx context.Context, m *cho
 		}
 	}
 	var errs []error
+	var changedBack []client.Object
 	for _, key := range slices.Sorted(maps.Keys(due)) {
 		found, saves, err := r.lookAtOne(ctx, m, key, due[key])
 		if found != nil {
 			events = append(events, *found)
+			if record, _ := recordedObject(m, key); due[key] != nil && record.mark == "" {
+				changedBack = append(changedBack, due[key])
+			}
 		}
 		mustSave = mustSave || saves
 		errs = append(errs, err)
@@ -120,6 +124,12 @@ func (r *ChoDomainMembershipReconciler) lookAtAccess(ctx context.Context, m *cho
 		}
 		if err == nil {
 			unsaidAccess.Delete(m.UID)
+			for _, declared := range changedBack {
+				now, err := reclaim(ctx, r.Client, declared, kindOfAccess(declared))
+				if errs = append(errs, err); err == nil {
+					errs = append(errs, accessWritten(m, declared, now, ""))
+				}
+			}
 		} else if !errors.IsConflict(err) { // That comes again at once, with what is there now.
 			unsaidAccess.Store(m.UID, unsaidLook{events: waits, objects: maps.Clone(m.Status.Audited.Objects)})
 		}

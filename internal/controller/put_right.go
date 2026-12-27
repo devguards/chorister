@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,6 +53,8 @@ import (
 //     it differs too when something else is declared, and it doesn't after a change that was changed back. Nor
 //     could the version, which also changes when the API server stores everything anew.
 //   - Only what chorister declares counts. Whoever adds a label of their own to a namespace did nothing.
+//   - A note is about all that a program wrote, and its time about the last. So it isn't taken for a change while
+//     chorister still has every value it declares. After one that was changed back it takes them over again.
 //   - What was found is saved, together with the note that chorister is about to write, before it writes. So
 //     a crash in between neither hides a change nor blames anybody for what chorister did.
 //   - Of a Secret there are the names of its entries, and never a value or a hash of one.
@@ -240,6 +243,71 @@ func noted(declared, there client.Object) (state string, last metav1.ManagedFiel
 	return shortHash(there.GetUID(), notes), last
 }
 
+// isOurs says whether the API server notes for all that is declared that chorister wrote it, perhaps with others.
+func isOurs(declared, there client.Object) bool {
+	want, err := declaredParts(declared)
+	if err != nil {
+		return false
+	}
+	var ours []map[string]any
+	for _, entry := range there.GetManagedFields() {
+		var fields map[string]any
+		if entry.Manager == ourName() && entry.Subresource == "" && entry.FieldsV1 != nil && json.Unmarshal(entry.FieldsV1.Raw, &fields) == nil {
+			ours = append(ours, fields)
+		}
+	}
+	return covers(ours, want)
+}
+
+// covers says whether one of these notes, which look like {"f:spec": {"f:hard": {}}}, has each part of what is wanted.
+func covers(notes []map[string]any, want map[string]any) bool {
+	for key, value := range want {
+		var below []map[string]any
+		whole := false
+		for _, fields := range notes {
+			if note, ok := fields["f:"+key].(map[string]any); ok {
+				below, whole = append(below, note), whole || len(note) == 0
+			}
+		}
+		parts, _ := value.(map[string]any)
+		if len(below) == 0 || !whole && !covers(below, parts) {
+			return false
+		}
+	}
+	return true
+}
+
+// declaredParts is what chorister looks after in an object, as the object has it. Of a namespace that is only the metadata.
+func declaredParts(declared client.Object) (map[string]any, error) {
+	parts := map[string]any{}
+	if _, isNamespace := declared.(*corev1.Namespace); !isNamespace {
+		var err error
+		if parts, err = madeContent(declared); err != nil {
+			return nil, err
+		}
+	}
+	labels := map[string]any{}
+	for name, value := range declared.GetLabels() {
+		labels[name] = value
+	}
+	parts["metadata"] = map[string]any{"labels": labels}
+	return parts, nil
+}
+
+// reclaim makes chorister the one who wrote what is declared, without a change: somebody else changed it and
+// changed it back. Without this their next write about something of their own would look like one more change.
+func reclaim(ctx context.Context, c client.Client, declared client.Object, kind schema.GroupVersionKind) (client.Object, error) {
+	parts, err := declaredParts(declared)
+	if err != nil {
+		return nil, err
+	}
+	object := &unstructured.Unstructured{Object: parts}
+	object.SetGroupVersionKind(kind)
+	object.SetNamespace(declared.GetNamespace())
+	object.SetName(declared.GetName())
+	return object, c.Apply(ctx, client.ApplyConfigurationFromUnstructured(object), client.FieldOwner(ourName()), client.ForceOwnership)
+}
+
 // ourName is what chorister calls itself when it writes, as client-go does it.
 func ourName() string { return filepath.Base(os.Args[0]) }
 
@@ -276,6 +344,7 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 			look.did = "was not as declared, and chorister has no record of what it wrote there"
 		}
 	case look.state == r.state && (r.mark != "" || look.meanwhile || !look.write): // chorister didn't get to it, or something else is declared.
+	case !look.write && isOurs(declared, there): // Whoever changes a value takes it over. This is about something else.
 	case ours && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
 	default:
 		look.did = "was changed"
@@ -354,8 +423,16 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 	} else if there != nil && !retried && r != next {
 		err = home.Status().Update(ctx, obj)
 	}
-	if err != nil || !look.write {
+	if err != nil {
 		return err
+	}
+	if !look.write {
+		if there, err = reclaim(ctx, target, declared, kind); err != nil {
+			return err
+		}
+		next.state, _ = noted(declared, there)
+		recordObject(obj, key, next)
+		return nil
 	}
 
 	answer, err := writeObject(ctx, target, declared, there)

@@ -21,6 +21,7 @@ import (
 	goerrors "errors"
 	"fmt"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,6 +30,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -151,6 +153,23 @@ var _ = Describe("What chorister puts right", func() {
 			events = said()
 			Expect(events).To(HaveLen(1))
 			Expect(events[0]["changed"]).To(ContainSubstring("changed it back"))
+
+			By("the same program again, which has written the level last, for a label of somebody's own")
+			time.Sleep(2 * time.Second) // The API server notes seconds.
+			label(name, map[string]string{"cost": "a"}, kubectl)
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			By("a tool that declares the same level as chorister")
+			same := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace",
+				"metadata": map[string]any{"name": name, "labels": map[string]any{enforce: "restricted"}}}}
+			Expect(own.Apply(ctx, client.ApplyConfigurationFromUnstructured(same), client.FieldOwner("argocd"))).To(Succeed())
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			By("and is changed and changed back once more")
+			label(name, map[string]string{enforce: "privileged"}, kubectl)
+			label(name, map[string]string{enforce: "restricted"}, kubectl)
+			settle(app)
+			Expect(said()).To(HaveLen(1))
 
 			By("what chorister doesn't declare is nothing to tell of")
 			label(name, map[string]string{"team": "a", LabelRevision: "b"}, client.FieldOwner("someone"))
@@ -322,6 +341,7 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(said()).To(ConsistOf(HaveKeyWithValue("changed", ContainSubstring("changed it back"))))
 
 			By("a note of somebody's own, which gives nothing")
+			time.Sleep(2 * time.Second) // The API server notes seconds.
 			role = readRole()
 			role.Labels["team"] = "a"
 			Expect(own.Update(ctx, role, kubectl)).To(Succeed())
