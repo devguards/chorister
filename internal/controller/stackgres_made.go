@@ -533,12 +533,12 @@ func changedSince(hashes map[string]string, content map[string]any) (changed []c
 	}
 	ends := endsOf("", content)
 	for field, value := range ends {
-		if was, known := hashes[field]; was != shortHash(value) {
+		if was, known := hashes[field]; !isOneOf(was, shortHash(value)) {
 			changed = append(changed, changedField{path: field, is: value, wasUnknown: known})
 		}
 	}
-	for field := range hashes {
-		if _, there := ends[field]; !there {
+	for field, was := range hashes {
+		if _, there := ends[field]; !there && !isOneOf(was, "") {
 			changed = append(changed, changedField{path: field, wasUnknown: true})
 		}
 	}

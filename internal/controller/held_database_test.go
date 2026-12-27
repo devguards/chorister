@@ -19,12 +19,14 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -40,6 +42,19 @@ import (
 type losesAnswer struct {
 	client.Client
 	does bool
+}
+
+// answers answers each Update of an SGCluster with an error, and does nothing.
+type answers struct {
+	client.Client
+	err error
+}
+
+func (c answers) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if obj.GetObjectKind().GroupVersionKind() == sgClusterGVK {
+		return c.err
+	}
+	return c.Client.Update(ctx, obj, opts...)
 }
 
 func (c losesAnswer) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
@@ -219,6 +234,77 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		aPast()
 		look()
 		Expect(db.Status.Altered).To(found, "the settings that chorister took away are no change of somebody else")
+	})
+
+	through := func(c client.Client) error {
+		_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		return err
+	}
+	set := func(field string, value any) func(map[string]any) {
+		return func(spec map[string]any) { spec[field] = value }
+	}
+	changedIt := func(who string, putBack bool, fields ...any) OmegaMatcher {
+		return And(HaveField("Kind", "SGCluster"), HaveField("Fields", ConsistOf(fields...)), HaveField("By", ContainSubstring(who)), HaveField("PutBack", putBack))
+	}
+	sgClusters := schema.GroupResource{Group: sgClusterGVK.Group, Resource: "sgclusters"}
+
+	DescribeTable("goes on comparing when chorister's own write fails after somebody changed the object", func(fails func(client.Client) client.Client) {
+		edit("anna", sgClusterGVK, set("instances", int64(7)))
+		Expect(look().Status).To(Equal(metav1.ConditionFalse))
+		noBucket()
+		Expect(through(fails(c))).NotTo(Succeed())
+		for range 2 {
+			look()
+			Expect(db.Status.Altered).To(ConsistOf(changedIt("anna", false, "spec.instances")), "chorister took the bucket away itself")
+			Expect(db.Status.Altered[0].By).NotTo(ContainSubstring(changedAgain))
+			aPast()
+		}
+		edit("bert", sgClusterGVK, set("sgInstanceProfile", "huge"))
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", false, "spec.instances", "spec.sgInstanceProfile")))
+		edit("bert", sgClusterGVK, func(spec map[string]any) { spec["sgInstanceProfile"], spec["instances"] = sgClusterName(db), int64(1) })
+		Expect(look().Message).To(ContainSubstring("right"))
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", true, "spec.instances", "spec.sgInstanceProfile")))
+		edit("carl", sgClusterGVK, func(spec map[string]any) {
+			spec["configurations"].(map[string]any)["backups"] = []any{map[string]any{"sgObjectStorage": "elsewhere"}}
+		})
+		Expect(r.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		_, err := lookHeld(ctx, c, db)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("carl", false, "spec.configurations.backups")))
+	},
+		Entry("with a conflict", func(c client.Client) client.Client {
+			return answers{c, apierrors.NewConflict(sgClusters, "pay-main", errors.New("somebody wrote it"))}
+		}),
+		Entry("because a webhook refuses it", func(c client.Client) client.Client {
+			return answers{c, apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no"))}
+		}),
+		Entry("without an answer, and it wasn't written", func(c client.Client) client.Client {
+			return answers{c, errors.New("connection reset by peer")}
+		}),
+		Entry("without an answer, and it was written", func(c client.Client) client.Client { return losesAnswer{c, true} }),
+	)
+
+	It("doesn't take what chorister writes for another change of an object whose labels are gone", func() {
+		object, err := read(sgClusterGVK)
+		Expect(err).NotTo(HaveOccurred())
+		object.SetLabels(nil)
+		Expect(c.Update(ctx, object, client.FieldOwner("emil"))).To(Succeed())
+		look()
+		found := slices.Clone(db.Status.Altered)
+		Expect(found).To(ConsistOf(HaveField("Fields", HaveEach(HavePrefix(labelsPath)))))
+		noBucket()
+		look()
+		Expect(db.Status.Altered).To(HaveLen(1))
+		db.Status.Altered[0].Version = found[0].Version
+		Expect(db.Status.Altered).To(Equal(found))
+	})
+
+	It("doesn't take what chorister wrote without an answer for a change of who comes next", func() {
+		Expect(gives(losesAnswer{c, true}, 4242)).NotTo(Succeed())
+		edit("bert", sgClusterGVK, set("instances", int64(7)))
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", false, "spec.instances")))
 	})
 
 	It("accuses nobody when chorister doesn't get the answer to what it wrote", func() {

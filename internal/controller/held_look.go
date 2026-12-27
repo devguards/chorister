@@ -20,9 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	goerrors "errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -579,8 +581,9 @@ func (r *ChoDatabaseReconciler) writeSettings(ctx context.Context, db *chorister
 	})
 }
 
-// orLeft is between two hashes of leftHash in status.stackGres: what was there, and what chorister was about to write. byFields comes before a UID
-// there: the object isn't as chorister left it, but what the hashes of its fields say is right.
+// orLeft is between two hashes: what was there, and what chorister was about to write. Until chorister knows what became of that, both are right. It is
+// in status.stackGres (see leftHash), and in status.stackGresFields for each field that chorister was about to write, where a field that isn't there has
+// no hash. byFields comes before a UID in status.stackGres: the object isn't as chorister left it, but what the hashes of its fields say is right.
 const (
 	orLeft   = ","
 	byFields = "by its fields, "
@@ -596,17 +599,28 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 	key := object.GetKind() + "/" + object.GetName()
 	left, known := db.Status.StackGres[key+leftKey]
 	var before *unstructured.Unstructured
+	var hashes map[string]string
 	wasLeft := false
 	there, err := write(func(was, after *unstructured.Unstructured) error {
 		if was == nil || !known {
 			return nil
 		}
 		before, wasLeft = was.DeepCopy(), isLeft(db, key, was)
-		if wasLeft { // If chorister can't save what it writes now, the next look can still tell.
-			setStackGres(db, key+leftKey, leftHash(was)+orLeft+leftHash(after))
-		} else {
+		if !wasLeft {
 			r.lookAtMade(ctx, db, object.GroupVersionKind(), was)
-			delete(db.Status.StackGres, key+leftKey) // As in ensureMade. What was found stays.
+		}
+		// If chorister can't save what became of this, the next look can still tell.
+		hashes = maps.Clone(db.Status.StackGresFields[key+leftKey])
+		switch {
+		case wasLeft:
+			setStackGres(db, key+leftKey, leftHash(was)+orLeft+leftHash(after))
+		case hashes != nil:
+			setStackGres(db, key+leftKey, byFields+string(was.GetUID()))
+		}
+		for field, hash := range writtenHashes(was, after) {
+			if hashes != nil && !isOneOf(hashes[field], hash) {
+				db.Status.StackGresFields[key+leftKey][field] = hashes[field] + orLeft + hash
+			}
 		}
 		return r.Status().Update(ctx, db)
 	})
@@ -614,29 +628,70 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 	case before == nil:
 	case err == nil && wasLeft:
 		setLeft(db, key, there)
-	case err == nil:
-		setStackGres(db, key+leftKey, left)
-		if hashes := db.Status.StackGresFields[key+leftKey]; hashes != nil {
-			setStackGres(db, key+leftKey, byFields+string(there.GetUID()))
-			was, is := endsOf("", map[string]any{"spec": before.Object["spec"]}), endsOf("", map[string]any{"spec": there.Object["spec"]})
-			for field, value := range is {
-				if hash := shortHash(value); shortHash(was[field]) != hash {
-					hashes[field] = hash
-				}
-			}
-			for field := range was {
-				if _, stays := is[field]; !stays {
-					delete(hashes, field)
-				}
-			}
-		}
-		if last := alteredEntry(db, object.GetKind(), object.GetName()); last != nil && last.Version == versionOf(before) {
-			last.Version = versionOf(there)
+	case err == nil && hashes != nil:
+		for field, hash := range writtenHashes(before, there) {
+			setField(db.Status.StackGresFields[key+leftKey], field, hash)
 		}
 	case isRefused(err):
 		setStackGres(db, key+leftKey, left)
+		if hashes != nil {
+			db.Status.StackGresFields[key+leftKey] = hashes
+		}
+	}
+	if last := alteredEntry(db, object.GetKind(), object.GetName()); err == nil && before != nil && last != nil && last.Version == versionOf(before) {
+		last.Version = versionOf(there)
 	}
 	return err
+}
+
+// writtenHashes returns the hashes of the fields that differ between two versions of an object, as they are in the later one.
+func writtenHashes(before, after *unstructured.Unstructured) map[string]string {
+	hashes := map[string]string{}
+	was, is := endsOf("", map[string]any{"spec": before.Object["spec"]}), endsOf("", map[string]any{"spec": after.Object["spec"]})
+	for field, value := range is {
+		if hash := shortHash(value); shortHash(was[field]) != hash {
+			hashes[field] = hash
+		}
+	}
+	for field := range was {
+		if _, stays := is[field]; !stays {
+			hashes[field] = ""
+		}
+	}
+	return hashes
+}
+
+// setField notes the hash of a field, which is empty if the field isn't there.
+func setField(hashes map[string]string, field, hash string) {
+	if hashes[field] = hash; hash == "" {
+		delete(hashes, field)
+	}
+}
+
+// isOneOf says whether hash is one of those that were noted, see orLeft.
+func isOneOf(noted, hash string) bool { return slices.Contains(strings.Split(noted, orLeft), hash) }
+
+// settlePending notes of each field that says what chorister was about to write that only this is right now. One that says what it did before stays as it
+// is: a write without an answer can still be on its way. If a field shows that chorister did write, the next version of the object after the last finding is its own.
+func settlePending(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) {
+	hashes, ends, wrote := db.Status.StackGresFields[key+leftKey], endsOf("", map[string]any{"spec": there.Object["spec"]}), false
+	for field, noted := range hashes {
+		is := ""
+		if value, has := ends[field]; has {
+			is = shortHash(value)
+		}
+		if at := strings.LastIndex(noted, orLeft); at >= 0 && noted[at+len(orLeft):] == is {
+			setField(hashes, field, is)
+			wrote = true
+		}
+	}
+	last := alteredEntry(db, there.GetKind(), there.GetName())
+	if !wrote || last == nil {
+		return
+	}
+	if was, err := strconv.ParseInt(last.Version, 10, 64); err == nil && versionOf(there) == strconv.FormatInt(was+1, 10) {
+		last.Version = versionOf(there)
+	}
 }
 
 // isRefused says whether the API server, or a webhook of StackGres, answered that it wrote nothing. After any other error it can have done it.
@@ -656,7 +711,7 @@ func isLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.U
 		hashes := db.Status.StackGresFields[key+leftKey]
 		return uid == string(there.GetUID()) && hashes != nil && len(changedSince(hashes, map[string]any{"spec": there.Object["spec"]})) == 0
 	}
-	return slices.Contains(strings.Split(left, orLeft), leftHash(there))
+	return isOneOf(left, leftHash(there))
 }
 
 func leftHash(there *unstructured.Unstructured) string {
@@ -702,14 +757,16 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 // lookAtMade compares an object of StackGres with how chorister left it.
 func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, there *unstructured.Unstructured) {
 	key := kind.Kind + "/" + there.GetName()
-	isPending := strings.Contains(db.Status.StackGres[key+leftKey], orLeft) && !strings.HasPrefix(db.Status.StackGres[key+leftKey], byFields)
+	left := db.Status.StackGres[key+leftKey]
+	isPending := strings.Contains(left, orLeft) && !strings.HasPrefix(left, byFields)
+	settlePending(db, key, there)
 	labels := changedLabels(db, key, there)
 	var changed []changedField
 	if isLeft(db, key, there) {
-		if isPending {
+		if isPending && strings.HasSuffix(left, orLeft+leftHash(there)) {
 			setLeft(db, key, there)
-			isPending = false
 		}
+		isPending = false
 		if len(labels) == 0 {
 			settleAltered(ctx, r.Client, db, kind.Kind, there.GetName())
 			return
@@ -717,6 +774,9 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 	} else if changed = changedSince(db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]}); len(changed) == 0 {
 		changed = []changedField{{path: "spec", is: there.Object["spec"], wasUnknown: true}}
 	}
+	isPending = isPending || slices.ContainsFunc(changed, func(field changedField) bool {
+		return strings.Contains(db.Status.StackGresFields[key+leftKey][field.path], orLeft)
+	})
 	changed = inOrder(append(changed, labels...))
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: there.GetName(), Fields: namesOf(changed), Values: valuesOf(changed), By: whoWrote(there, changed), Written: metav1.Now()}
 	if isPending && one.By == nameless {
