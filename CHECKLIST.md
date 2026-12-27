@@ -92,6 +92,7 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A changed Loki, Grafana, Mimir or Alloy** (`MonitoringPartAltered`) is tested with an API server only. On a cluster: change Loki's command, and see that the event
       about it is in the log once the right Loki runs, that no other event is lost, and how long everything else waits. Also add an EndpointSlice for Service `loki`
       that leads to another pod: each event must still get to Loki, also right after Loki started again, and `MonitoringGuestFound` must name it.
+      The same with the binding of `chorister-monitoring` away and a pod with `app=loki`, alone and from a Deployment. Then `kubectl replace --force` of chorister's own Deployment `grafana`: no `MonitoringGuestFound`.
       And change the image of Loki's running pod (the rule `chorister-monitoring` refuses that, so take its binding away for the time): the pod must end, the next one must have the event, and nothing may be lost.
       Then the same with a webhook in the cluster that adds a container to each pod.
 - [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** another password in `grafana-login`: Grafana starts again with it. `kube-bench` isn't even put right.

@@ -65,6 +65,7 @@ const (
 	kindCronJob     = "CronJob"
 	maxPodNames     = 5
 	kindStatefulSet = "StatefulSet"
+	kindDeployment  = "Deployment"
 	// programsField is where something on record has what its spec and generation don't tell, for ruleState:
 	// what unexplained pods run and may do, or what the Role of a RoleBinding allows. A change of that is another finding.
 	programsField = "programs"

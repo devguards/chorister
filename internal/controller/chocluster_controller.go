@@ -106,6 +106,8 @@ type ChoClusterReconciler struct {
 	// nanoseconds. seen is what this process saw of them, by cluster and condition.
 	woken atomic.Int64
 	seen  map[string]rulesSeen
+	// leftOver are pods from something that is gone, by namespace, with when this process first saw them so, see addForeignPods.
+	leftOver map[string]map[types.UID]time.Time
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch;create;update;patch;delete
@@ -203,9 +205,10 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.checkGuests(ctx, cluster); err != nil {
+		if more, err = r.checkGuests(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		settling = settling || more
 		if err := r.checkGrafanaLogin(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -252,9 +255,10 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.checkGuests(ctx, cluster); err != nil {
+		if more, err = r.checkGuests(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		settling = settling || more
 		if err := deliverAudit(ctx, r.Client, r.AuditLogger, cluster); err != nil {
 			return ctrl.Result{}, err
 		}

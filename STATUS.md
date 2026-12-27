@@ -1188,6 +1188,9 @@ means:
 - **Where the events go**: chorister writes to the address of the pod that its own Deployment of Loki made, and asks that one, not the name `loki`. So an EndpointSlice that somebody adds for the
   Service, a changed Service or DNS don't take events away. Such an EndpointSlice for a Service of the monitoring stack is still named in `MonitoringClosed` and as `MonitoringGuestFound` (where it
   leads, since when, which program wrote it), because whoever reads the log at the Service, the metrics and the login of Grafana can get there. It stays, like a network policy of somebody else.
+  The same holds for a pod that has the label `app` of a part (such as `app=loki`) and that no Deployment of chorister made: the Service sends a part of the readers there. The rule `chorister-monitoring` refuses such a pod,
+  so it takes somebody who had that rule off. It is named with what it runs, since it got the label, the pods of one Deployment together. A pod whose Deployment or ReplicaSet is gone is named only after a minute,
+  because the pods of chorister are like that for a moment when somebody deletes or replaces a Deployment of it, and Kubernetes then ends them.
   **Not noticed:** one that says it is from Kubernetes (Kubernetes puts that right within a second), annotations of a Service that ask Cilium for the pods of other clusters, and what
   redirects traffic in the network itself, such as a CiliumLocalRedirectPolicy. A Loki given with `--loki-url` is still found by its name. Tested with an API server, not on a cluster.
 - **Who changes the monitoring stack itself** (the Deployments, Services, ConfigMaps and volume claims of Loki, Mimir, Alloy and Grafana) is noticed, whether

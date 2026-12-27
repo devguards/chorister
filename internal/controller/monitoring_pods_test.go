@@ -352,6 +352,106 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		Expect(isEnding(pod)).To(BeTrue())
 	})
 
+	It("are the only ones that the Services lead to, or the others are named", func() {
+		ours := start("loki")
+		DeferCleanup(func() { stop(ours) })
+		closed := func() *metav1.Condition {
+			GinkgoHelper()
+			look()
+			return meta.FindStatusCondition(cluster.Status.Conditions, conditionMonitoringClosed)
+		}
+		guests := func() (out []string) {
+			for _, e := range log.GetEvents() {
+				if rest, ok := strings.CutPrefix(e.Action, "MonitoringGuest"); ok {
+					Expect(e.Actor).To(Equal(auditActorUnknown))
+					out = append(out, strings.TrimSpace(rest+" "+strings.ReplaceAll(e.Details["guest"], namespace+"/", "")+" "+e.Details["changed"]))
+				}
+			}
+			return out
+		}
+		Expect(closed().Status).To(Equal(metav1.ConditionTrue))
+		Expect(guests()).To(BeEmpty())
+
+		By("naming one that somebody started, and one that got the label later")
+		run := corev1.PodSpec{Containers: []corev1.Container{{Name: "x", Image: evil, Args: []string{"--listen=3100"}}}}
+		alone := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "mine", Labels: map[string]string{"app": "loki"}}, Spec: run}
+		Expect(k8sClient.Create(ctx, alone)).To(Succeed())
+		harmless := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "harmless", Labels: map[string]string{"app": "other"}}, Spec: run}
+		Expect(k8sClient.Create(ctx, harmless)).To(Succeed())
+		DeferCleanup(func() { stop(alone); stop(harmless) })
+		condition := closed()
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition.Message).To(ContainSubstring("Pod %s/mine (%s): its label app=loki has Service loki send a part of those to it", namespace, evil))
+		Expect(condition.Message).NotTo(ContainSubstring("harmless"))
+		Expect(guests()).To(Equal([]string{"Found Pod mine"}))
+		for _, e := range log.GetEvents() {
+			if e.Action == monitoringGuests.found {
+				Expect(e.Details).To(And(HaveKeyWithValue("found", ContainSubstring("--listen=3100")), HaveKeyWithValue("from", alone.CreationTimestamp.UTC().Format(time.RFC3339))))
+			}
+		}
+		log.Events = nil
+		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
+		closed()
+		Expect(cluster.ResourceVersion).To(Equal(version), "each write wakes the controller again")
+		time.Sleep(1100 * time.Millisecond) // The API server takes the time of what is made and of who wrote it one after the other.
+		harmless.Labels["app"] = "grafana"
+		Expect(k8sClient.Update(ctx, harmless, client.FieldOwner("kubectl-label"))).To(Succeed())
+		Expect(closed().Message).To(ContainSubstring("Pod " + namespace + "/harmless"))
+		Expect(guests()).To(Equal([]string{"Found Pod harmless"}))
+		for _, e := range log.GetEvents() {
+			if from, err := time.Parse(time.RFC3339, e.Details["from"]); e.Action == monitoringGuests.found {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(from).To(BeTemporally(">", harmless.CreationTimestamp.Time), "it was there before, but nobody got there")
+			}
+		}
+		log.Events = nil
+		stop(alone)
+		stop(harmless)
+		Expect(closed().Status).To(Equal(metav1.ConditionTrue))
+		Expect(guests()).To(ConsistOf("Gone Pod mine", "Gone Pod harmless"))
+		log.Events = nil
+
+		By("naming the pods of one Deployment once")
+		labels := map[string]string{"app": "loki", "of": "eve"}
+		deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "eves"}, Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: run}}}
+		Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+		eves := make([]*corev1.Pod, 0, 2)
+		for i := range 2 {
+			set := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: fmt.Sprintf("eves-%d", i), Labels: labels,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+				Spec: appsv1.ReplicaSetSpec{Selector: deployment.Spec.Selector, Template: deployment.Spec.Template}}
+			Expect(k8sClient.Create(ctx, set)).To(Succeed())
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: set.Name + "-a", Labels: labels,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}}, Spec: run}
+			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+			eves = append(eves, pod)
+		}
+		Expect(closed().Message).To(ContainSubstring("Pods of Deployment " + namespace + "/eves"))
+		Expect(guests()).To(Equal([]string{"Found Pods of Deployment eves"}))
+		log.Events = nil
+		stop(eves[0])
+		closed()
+		Expect(guests()).To(BeEmpty())
+
+		By("waiting for Kubernetes to end what comes from something that is gone, but not for ever")
+		stop(eves[1])
+		Expect(k8sClient.Delete(ctx, deployment)).To(Succeed())
+		again := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "loki"}, again)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, again)).To(Succeed())
+		Expect(closed().Status).To(Equal(metav1.ConditionTrue), "chorister made this pod")
+		Expect(guests()).To(Equal([]string{"Gone Pods of Deployment eves"}))
+		log.Events = nil
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically("<=", uneditedInterval))
+		r.leftOver[namespace][ours.UID] = time.Now().Add(-uneditedInterval - time.Second)
+		Expect(closed().Message).To(ContainSubstring("Pod " + namespace + "/" + ours.Name))
+		Expect(guests()).To(Equal([]string{"Found Pod " + ours.Name}))
+	})
+
 	It("is looked at as soon as somebody changes one", func() {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "loki"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: "a"}}}}
 		changed := pod.DeepCopy()
@@ -360,7 +460,14 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		bound := pod.DeepCopy()
 		bound.Spec.NodeName, bound.Status.PodIP = "node", "10.0.0.1"
 		Expect(stackPodChanges.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: bound})).To(BeFalse())
-		changed.Labels["app"] = "other"
-		Expect(stackPodChanges.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: changed})).To(BeFalse())
+		By("or as soon as the Services lead to another one, or to one less")
+		other := changed.DeepCopy()
+		other.Labels["app"] = "other"
+		Expect(stackPodChanges.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: other})).To(BeTrue())
+		Expect(stackPodChanges.Create(event.CreateEvent{Object: pod})).To(BeTrue())
+		Expect(stackPodChanges.Delete(event.DeleteEvent{Object: pod})).To(BeTrue())
+		pod.Labels["app"] = "other"
+		Expect(stackPodChanges.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: other})).To(BeFalse())
+		Expect(stackPodChanges.Create(event.CreateEvent{Object: pod})).To(BeFalse())
 	})
 })

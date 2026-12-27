@@ -90,9 +90,9 @@ func TestCollectWhatTheClusterSaysNow(t *testing.T) {
 	if now := collect(); now != nil {
 		t.Errorf("chorister hasn't looked yet, so nobody knows: %+v", now)
 	}
-	cluster.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{"other", compiler.GuestFact + "CiliumNetworkPolicy/cho-monitoring/mine 4.a.b"}, Unedited: map[string]string{"dns": "x"}}
+	cluster.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{"other", compiler.GuestFact + "CiliumNetworkPolicy/cho-monitoring/mine 4.a.b", compiler.GuestFact + "Pods of Deployment/cho-monitoring/mine 4.a.b"}, Unedited: map[string]string{"dns": "x"}}
 	now := collect()
-	if now == nil || now.Policies != nil || now.Parts != nil || !slices.Equal(now.Guests, []string{"CiliumNetworkPolicy cho-monitoring/mine"}) || !slices.Equal(now.Unedited, []string{"ChoCluster default"}) {
+	if now == nil || now.Policies != nil || now.Parts != nil || !slices.Equal(now.Guests, []string{"CiliumNetworkPolicy cho-monitoring/mine", "Pods of Deployment cho-monitoring/mine"}) || !slices.Equal(now.Unedited, []string{"ChoCluster default"}) {
 		t.Errorf("got %+v", now)
 	}
 	cluster.Status.Rules = &choristerv1alpha1.NetworkRules{Foreign: map[string]string{"NetworkPolicy/cho-monitoring/loki": "a", "CiliumClusterwideNetworkPolicy//all": "b"}}

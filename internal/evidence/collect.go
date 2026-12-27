@@ -218,11 +218,11 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 		}
 		for _, fact := range audited.Facts {
 			if guest, ok := strings.CutPrefix(fact, compiler.GuestFact); ok {
-				key, _, _ := strings.Cut(guest, " ")
+				key, _ := compiler.KeyAndState(guest)
 				now.Guests = append(now.Guests, named(key))
 			}
 			if part, ok := strings.CutPrefix(fact, compiler.StackFact); ok && now.Parts != nil {
-				key, _, _ := strings.Cut(part, " ")
+				key, _ := compiler.KeyAndState(part)
 				now.Parts = append(now.Parts, named(key))
 			}
 		}

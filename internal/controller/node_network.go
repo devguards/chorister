@@ -87,7 +87,7 @@ func workloadOf(pod *corev1.Pod) (name string, static bool) {
 		case kind == "Node":
 			kind, name, static = "static Pod", strings.TrimSuffix(pod.Name, "-"+owner.Name), true
 		case kind == "ReplicaSet" && hash != "" && strings.HasSuffix(name, "-"+hash):
-			kind, name = "Deployment", strings.TrimSuffix(name, "-"+hash)
+			kind, name = kindDeployment, strings.TrimSuffix(name, "-"+hash)
 		case kind == "Job" && job != nil:
 			kind, name = kindCronJob, job[1]
 		}

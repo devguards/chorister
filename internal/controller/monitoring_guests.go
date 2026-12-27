@@ -53,7 +53,7 @@ import (
 // stack, and only network policies and rights keep others out. chorister gives nobody rights
 // there, and an administrator can add both, for reasons that chorister doesn't know. So it
 // deletes nothing, and says what is there that it didn't make. The same holds for an EndpointSlice that leads who looks
-// for a part of the stack elsewhere. What chorister itself writes doesn't get there, see LokiPod.
+// for a part of the stack elsewhere, and for a pod that does so with its label. What chorister itself writes doesn't get there, see LokiPod.
 
 const (
 	conditionMonitoringClosed = "MonitoringClosed"
@@ -119,12 +119,13 @@ func (r *ChoClusterReconciler) addSlices(ctx context.Context, namespace string, 
 }
 
 // findGuests returns the network policies and RoleBindings in the namespace of the monitoring
-// stack that chorister didn't make, the cluster-wide policies that open something there, and what leadsAside.
-func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string) (map[string]*unstructured.Unstructured, error) {
+// stack that chorister didn't make, the cluster-wide policies that open something there, what leadsAside, and the pods of
+// addForeignPods. waits tells to look again soon.
+func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string) (_ map[string]*unstructured.Unstructured, waits bool, _ error) {
 	found := map[string]*unstructured.Unstructured{}
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
-		return found, client.IgnoreNotFound(err)
+		return found, false, client.IgnoreNotFound(err)
 	}
 	ours := map[string]bool{}
 	for _, policy := range compiler.CompileMonitoringPolicies(namespace, nil) {
@@ -133,7 +134,7 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 	keeper := &ruleKeeper{target: r.Client}
 	clusterWide, err := keeper.list(ctx, clusterPolicyKind, "")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for i := range clusterWide {
 		if report.OpensPaths(&clusterWide[i], ns) {
@@ -143,7 +144,7 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 	for _, kind := range append(slices.Clone(pathKinds), roleBindingKind) {
 		items, err := keeper.list(ctx, kind, namespace)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for i := range items {
 			o := &items[i]
@@ -152,7 +153,7 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 					continue
 				}
 				if err := keeper.addRules(ctx, o); err != nil {
-					return nil, err
+					return nil, false, err
 				}
 			}
 			if key := ruleKey(o); !ours[key] { // One that is being deleted counts as long as it is there.
@@ -160,18 +161,21 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 			}
 		}
 	}
-	return found, r.addSlices(ctx, namespace, found)
+	if waits, err = r.addForeignPods(ctx, namespace, found); err != nil {
+		return nil, false, err
+	}
+	return found, waits, r.addSlices(ctx, namespace, found)
 }
 
 // checkGuests names in the status what findGuests finds, and puts on record what is new, was
-// changed or is gone. The events are saved for the next deliverAudit.
-func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+// changed or is gone. The events are saved for the next deliverAudit. settling tells that it has to look again soon.
+func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (settling bool, _ error) {
 	namespace := audit.MonitoringNamespace(cluster)
 	known := map[string]string{}
 	var facts []string
 	for _, fact := range auditedFacts(cluster.Status.Audited) {
 		if rest, ok := strings.CutPrefix(fact, guestFact); ok {
-			key, state, _ := strings.Cut(rest, " ")
+			key, state := compiler.KeyAndState(rest)
 			known[key] = state
 		} else {
 			facts = append(facts, fact)
@@ -181,10 +185,11 @@ func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *chorist
 	if namespace == "" { // Nobody looks there any more.
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionMonitoringClosed)
 	} else {
-		found, err := r.findGuests(ctx, namespace)
+		found, waits, err := r.findGuests(ctx, namespace)
+		settling = waits
 		setCondition(&cluster.Status.Conditions, guestsCondition(namespace, found, err))
 		if err != nil {
-			return nil // The condition says so, and Loki may need a repair.
+			return false, nil // The condition says so, and Loki may need a repair.
 		}
 		texts := map[string]string{}
 		for key := range found {
@@ -202,7 +207,7 @@ func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *chorist
 			}
 			if known[key] != "" {
 				details["changed"] = strconv.FormatBool(true)
-			} else if found[key].GetKind() == sliceKind.Kind {
+			} else if found[key].GetKind() == sliceKind.Kind || behindService(found[key]) != "" {
 				details["from"] = found[key].GetCreationTimestamp().UTC().Format(time.RFC3339)
 			}
 			events = append(events, newAuditEvent(cluster, monitoringGuests.found, auditActorUnknown, auditResultSuccess, details, key, known[key], state))
@@ -219,9 +224,9 @@ func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *chorist
 	next.Facts = facts
 	events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, events)
 	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
-		return nil
+		return settling, nil
 	}
-	return saveChange(ctx, r.Client, cluster, next, events...)
+	return settling, saveChange(ctx, r.Client, cluster, next, events...)
 }
 
 // closeMonitoring makes the namespace of the monitoring stack and the policies that close it, or
@@ -301,11 +306,11 @@ func (r *ChoClusterReconciler) checkGrafanaLogin(ctx context.Context, cluster *c
 
 func guestsCondition(namespace string, found map[string]*unstructured.Unstructured, err error) metav1.Condition {
 	condition := metav1.Condition{Type: conditionMonitoringClosed, Status: metav1.ConditionTrue, Reason: "OnlyChorister",
-		Message: fmt.Sprintf("chorister made every network policy and RoleBinding in %s, where the audit log is, and nobody made an EndpointSlice of their own for its Services", namespace)}
+		Message: fmt.Sprintf("chorister made every network policy and RoleBinding in %s, where the audit log is, and nobody made an EndpointSlice of their own for its Services, or a pod that these lead to", namespace)}
 	switch {
 	case err != nil:
 		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonNotChecked
-		condition.Message = fmt.Sprintf("The network policies, RoleBindings and EndpointSlices in %s could not be read: %s", namespace, stableText(err))
+		condition.Message = fmt.Sprintf("The network policies, RoleBindings, EndpointSlices and pods in %s could not be read: %s", namespace, stableText(err))
 	case len(found) > 0:
 		names := make([]string, 0, len(found))
 		for _, key := range slices.Sorted(maps.Keys(found)) {
@@ -315,7 +320,7 @@ func guestsCondition(namespace string, found map[string]*unstructured.Unstructur
 				to, _, _ := unstructured.NestedString(o.Object, "spec", "leadsTo")
 				name += redact.Sprintf(", which leads a part of what is for Service %s to %s", service, to)
 			}
-			names = append(names, name)
+			names = append(names, name+behindService(found[key]))
 		}
 		condition.Status, condition.Reason = metav1.ConditionFalse, "OthersFound"
 		condition.Message = fmt.Sprintf("chorister didn't make these, and they can let others reach the audit log, the metrics or the password of Grafana in %s, or lead elsewhere who looks for them. "+

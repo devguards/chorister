@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,6 +48,15 @@ const GuestFact = "monitoringGuest="
 
 // StackFact begins a fact there too: somebody changed this part of the monitoring stack, and it isn't right again.
 const StackFact = "monitoringPart="
+
+// KeyAndState splits what is after GuestFact or StackFact. A kind such as "Pods of Deployment" has spaces, and the state has none.
+func KeyAndState(fact string) (key, state string) {
+	at := strings.LastIndex(fact, " ")
+	if at < 0 {
+		return fact, ""
+	}
+	return fact[:at], fact[at+1:]
+}
 
 // MetricsService is the name of the Service that says where the pods of a component with metrics are.
 func MetricsService(compute string) string { return compute + "--metrics" }

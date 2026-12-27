@@ -1260,8 +1260,8 @@ func (s *summary) findForeign(f *findings) {
 			case ofPolicy:
 				s.addPolicy(f, e)
 			case ofGuest:
-				if strings.HasPrefix(name, "EndpointSlice ") {
-					found := e.finding(pathOpen, "Who looked for the audit log, the metrics or Grafana could get somewhere else", name+e.leads())
+				if strings.HasPrefix(name, "EndpointSlice ") || strings.HasPrefix(name, "Pod") {
+					found := e.finding(pathOpen, "Who looked for the audit log, the metrics or Grafana could get somewhere else", name+e.leads()+e.runs())
 					found.about = []string{name}
 					found.advice = "chorister itself writes to the pod of its Loki and not there. Whoever read the log at the Service then has to read it again"
 					f.add(found)

@@ -146,7 +146,7 @@ func (r *ChoClusterReconciler) changedPods(ctx context.Context, cluster *chorist
 			return metav1.IsControlledBy(pod, &set) && metav1.IsControlledBy(&set, deployment)
 		})
 		if at < 0 {
-			continue // It isn't from chorister, and the admission rule for this namespace keeps such pods out.
+			continue // It isn't from chorister, see addForeignPods.
 		}
 		if pod.DeletionTimestamp.IsZero() {
 			there[part] = true
@@ -359,7 +359,7 @@ func stackKnown(cluster *choristerv1alpha1.ChoCluster) (known map[string]string,
 	known = map[string]string{}
 	for _, fact := range auditedFacts(cluster.Status.Audited) {
 		if rest, ok := strings.CutPrefix(fact, compiler.StackFact); ok {
-			key, state, _ := strings.Cut(rest, " ")
+			key, state := compiler.KeyAndState(rest)
 			known[key] = state
 		} else {
 			others = append(others, fact)
@@ -394,14 +394,17 @@ func addPodsToCondition(cluster *choristerv1alpha1.ChoCluster, found map[string]
 	}
 }
 
-// stackPodChanges lets through who changes what a pod of the monitoring stack runs.
+// stackPodChanges lets through who changes what a pod of the monitoring stack runs, or which pods the Services of it lead to.
 var stackPodChanges = predicate.Funcs{
-	CreateFunc:  func(event.CreateEvent) bool { return false }, // Its Deployment changes when it is ready.
-	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	CreateFunc:  func(e event.CreateEvent) bool { return slices.Contains(stackServices, e.Object.GetLabels()["app"]) },
+	DeleteFunc:  func(e event.DeleteEvent) bool { return slices.Contains(stackServices, e.Object.GetLabels()["app"]) },
 	GenericFunc: func(event.GenericEvent) bool { return false },
 	UpdateFunc: func(e event.UpdateEvent) bool {
 		before, ok := e.ObjectOld.(*corev1.Pod)
 		after, isToo := e.ObjectNew.(*corev1.Pod)
+		if ok && isToo && isBehindService(before) != isBehindService(after) {
+			return true
+		}
 		return ok && isToo && before.Spec.NodeName == after.Spec.NodeName && slices.Contains(stackServices, after.Labels["app"]) &&
 			!equality.Semantic.DeepEqual(before.Spec, after.Spec)
 	},
