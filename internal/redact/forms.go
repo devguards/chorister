@@ -27,6 +27,7 @@ import (
 var (
 	// withSign is a name and the sign between it and its value.
 	withSign = regexp.MustCompile(`([\w.-]+)["'\]]*(?:\s*(?:[+?:]?=[=>]?)\s*|:[ \t]+|:["'])`)
+	aName    = regexp.MustCompile(`^[\w.-]+`)
 	// inFront is what can stand before a name whose value has several lines. In a comment, or behind anything else, a
 	// quotation mark may be one that nobody ever closed, and then what runs in the lines after it would be hidden.
 	inFront = regexp.MustCompile(`^[\s{,"'-]*(?:(?:export|set|declare|local|readonly|const|let|var|final|static|string|def|val)\s+)*["']?$`)
@@ -204,8 +205,12 @@ func hiddenLines(value string) string {
 // assigned hides the values of secrets with their name in front in the middle of a text.
 func assigned(text string) string {
 	var never noEnd
+	called := func(name int) string { return text[name : name+len(aName.FindString(text[name:]))] }
 	return eachValue(text, withSign, func(name, at int) (int, bool) {
 		if end := never.end(text, at, false); end >= 0 {
+			if saysHow(called(name), text[at:end]) {
+				return -1, false
+			}
 			return end, !hasLines(text[at:end]) || beginsLine(text, name)
 		}
 		begin := at + len(text[at:]) - len(strings.TrimLeft(text[at:], `'"`))
@@ -216,6 +221,8 @@ func assigned(text string) string {
 		if scheme := schemeFirst.FindString(text[begin:min(len(text), begin+maxBefore)]); scheme != "" { // Bearer x
 			begin += len(scheme)
 			is = bare.FindString(text[begin:])
+		} else if saysHow(called(name), is) {
+			return -1, false
 		}
 		if end := strings.IndexByte(is, ')'); end >= 0 && text[at-1] == '(' { // It is what a call gets.
 			is = is[:end]

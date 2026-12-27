@@ -326,7 +326,12 @@ func (r *reader) after(is string) func(string) string {
 			return Hidden
 		}
 	default:
-		return hide
+		return func(value string) string {
+			if saysHow(is, value) {
+				return word(value)
+			}
+			return Hidden
+		}
 	}
 	return nil
 }
@@ -395,7 +400,7 @@ func valueOfSecret(is string) int {
 		name, rest := is[from+at[2]:from+at[3]], is[from+at[1]:]
 		from += at[1]
 		if soundsSecret(name) && rest != "" && !strings.HasPrefix(rest, "//") && !isHidden.MatchString(rest) &&
-			!isSwitch.MatchString(rest) && (!namesAFile.MatchString(name) || !isPath(rest)) {
+			!isSwitch.MatchString(rest) && !saysHow(name, rest) && (!namesAFile.MatchString(name) || !isPath(rest)) {
 			return from
 		}
 	}

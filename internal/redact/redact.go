@@ -69,7 +69,7 @@ func fields(at place, value any, command func(before, value any) any) any {
 			field, name := v[key], names.add(Text(key))
 			clean[name] = fields(at.in(key), field, command)
 			if at.in(key).isSecret() {
-				clean[name] = hideNamed(field, clean[name])
+				clean[name] = hideNamed(at.in(key), field, clean[name])
 			}
 			switch key {
 			case "command":
@@ -142,7 +142,7 @@ func secretsOf(at place, value any) any {
 			default:
 				field = secretsOf(at.in(key), field)
 				if at.in(key).isSecret() {
-					field = hideNamed(v[key], field)
+					field = hideNamed(at.in(key), v[key], field)
 				}
 			}
 			fields[key] = field
@@ -151,7 +151,8 @@ func secretsOf(at place, value any) any {
 				if text, ok := v[key].(string); ok {
 					fields[key] = variable(text)
 				}
-				if (secretName.MatchString(name) || soundsSecret(name)) && field != "" && field != "true" && field != "false" {
+				text, _ := v[key].(string)
+				if (secretName.MatchString(name) || soundsSecret(name)) && field != "" && field != "true" && field != "false" && !saysHow(name, text) {
 					fields[key] = Hidden
 				}
 			}
@@ -507,6 +508,7 @@ func jsonText(text string, by *naming) string {
 		isSecret = secretField.MatchString
 	}
 	at, secret, isName := by.at, false, false
+	way := "" // the name of the value if it is only a secret because of that
 	isJWK := more && strings.Contains(text, `"kty"`)
 	for i := 0; i < len(text); i++ {
 		switch text[i] {
@@ -542,11 +544,17 @@ func jsonText(text string, by *naming) string {
 				in := &open[len(open)-1]
 				at = in.at.in(is)
 				secret, isName = isSecret(is) || more && (is == valueField && soundsSecret(called) || at.isSecret() || isJWK && slices.Contains(jwkSecrets, is)), is == nameField
+				if way = is; is == valueField {
+					way = called
+				}
+				if at.secret {
+					way = ""
+				}
 				if in.names == nil {
 					in.names = taken{}
 				}
 				shown = in.names.add(by.each(place{}, is))
-			} else if secret && is != "" {
+			} else if secret && is != "" && !saysHow(way, is) {
 				shown = Hidden
 			} else {
 				if isName {

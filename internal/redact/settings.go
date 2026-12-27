@@ -17,6 +17,7 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -67,6 +68,38 @@ func namesSecret(field string) bool {
 // soundsSecret is namesSecret where the rest stays readable if one word too many goes: in commands and in settings.
 func soundsSecret(name string) bool {
 	return secretArgument.MatchString(name) && !noSecret.MatchString(name)
+}
+
+var (
+	// wayName is the name of what says how a program lets somebody in, and strongName what makes it one of a secret all the same.
+	wayName    = regexp.MustCompile(`(?i)(?:auth|auth(?:orization)?[_.-]?(?:mode|type|method|scheme|mechanism|strategy)s?)$`)
+	strongName = regexp.MustCompile(`(?i)` + secretWord + `|pass|pwd|private|salt|cookie|signature|key|cred|jwt|otp|psk`)
+	// ways are the words for that. Each program has them in its manual, so none is a secret. What people take for a password in a
+	// hurry isn't here, such as guest, public or login, and neither is what begins one for Text, such as bearer or token.
+	ways = map[string]bool{}
+	// betweenWays is what can stand between two of them, and around them.
+	betweenWays = " \t,|"
+	aroundWays  = "\"' \t\r\n,;)}]"
+)
+
+func init() {
+	for way := range strings.FieldsSeq("none no off disabled optional required anonymous external " +
+		"rbac abac node webhook alwaysallow alwaysdeny " + // of Kubernetes
+		"basic digest negotiate ntlm kerberos gssapi sspi ldap ldaps radius pam oidc oauth oauth2 openid saml jwt hmac iam aws-iam " +
+		"tls mtls ssl x509 cert certificate " +
+		"trust reject peer ident md5 scram scram-sha-1 scram-sha-256 scram-sha-512 cram-md5 plain") {
+		ways[way] = true
+	}
+}
+
+// saysHow says whether a value behind this name is no secret, but says how somebody is let in, such as --authorization-mode=Node,RBAC.
+// It has to be nothing but words from ways: one more, and all of it can be a password.
+func saysHow(name, value string) bool {
+	if !wayName.MatchString(name) || strongName.MatchString(name) {
+		return false
+	}
+	words := strings.FieldsFunc(strings.Trim(value, aroundWays), func(r rune) bool { return strings.ContainsRune(betweenWays, r) })
+	return len(words) > 0 && !slices.ContainsFunc(words, func(word string) bool { return !ways[strings.ToLower(word)] })
 }
 
 func holdsSecrets(field string) bool { return holds.MatchString(field) && !noSecret.MatchString(field) }
@@ -150,21 +183,21 @@ func imageWithoutLogin(image string) string {
 	return image
 }
 
-// hideNamed hides the value of a field that namesSecret: texts and numbers, also in a list. A switch is no secret, and
+// hideNamed hides the value of a field at a place that isSecret: texts and numbers, also in a list. A switch is no secret, and
 // what is an object has names of its own. all is what is shown otherwise.
-func hideNamed(value, all any) any {
+func hideNamed(at place, value, all any) any {
 	switch v := value.(type) {
 	case nil, bool, map[string]any:
 		return all
 	case string:
-		if v == "" || isSwitch.MatchString(v) {
+		if v == "" || isSwitch.MatchString(v) || !at.secret && saysHow(at.field, v) {
 			return all
 		}
 	case []any:
 		list, ok := all.([]any)
 		for i := range v {
 			if ok && i < len(list) {
-				list[i] = hideNamed(v[i], list[i])
+				list[i] = hideNamed(at, v[i], list[i])
 			}
 		}
 		return all
@@ -189,6 +222,7 @@ func Setting(name, text string) string {
 	is := strings.TrimSpace(text)
 	switch {
 	case is == "" || strings.EqualFold(is, "true") || strings.EqualFold(is, "false"):
+	case saysHow(name, is):
 	case ofAccounts.MatchString(plain(formsOf(text))): // .pgpass or .git-credentials: who has a password there, and where, is no secret
 	case namesSecret(name), isTable.MatchString(name) && namesSecret(isTable.ReplaceAllString(name, "")):
 		return Hidden

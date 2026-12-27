@@ -85,7 +85,7 @@ func loggedValues(all []any) []any {
 		switch v := value.(type) {
 		case string:
 			clean[i] = forLog(field, v)
-			if namesSecret(field) && v != "" {
+			if namesSecret(field) && v != "" && !saysHow(field, v) {
 				clean[i] = Hidden
 			}
 		case error:
