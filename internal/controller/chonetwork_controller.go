@@ -77,14 +77,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			// Kubernetes deletes what a ChoNetwork owns, but not if somebody asks it to leave
 			// that behind (--cascade=orphan).
 			_, err := r.closePaths(ctx, req.NamespacedName, nil, true)
-			return ctrl.Result{}, err
+			return ctrl.Result{}, err // Also if one is still there: the application says so.
 		}
 		return ctrl.Result{}, err
 	}
 	if !network.DeletionTimestamp.IsZero() {
 		// Closing doesn't wait for the audit log, the end of the object does.
 		if _, err := r.closePaths(ctx, req.NamespacedName, nil, true); err != nil {
-			return ctrl.Result{}, err
+			return r.stillOpen(ctx, network, err)
 		}
 		if !controllerutil.ContainsFinalizer(network, choristerv1alpha1.NetworkFinalizer) {
 			return ctrl.Result{}, nil
@@ -180,7 +180,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		open, wanted = network, left
 	}
 	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(open, allowed, wanted)); err != nil {
-		return ctrl.Result{}, err
+		return r.stillOpen(ctx, network, err)
 	}
 
 	ready := metav1.Condition{
@@ -243,6 +243,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return lookAgain(network, ctrl.Result{}), nil
 }
 
+// stillOpen says so if err is that a rule is still there which chorister has deleted: its path isn't closed before it is gone.
+func (r *ChoNetworkReconciler) stillOpen(ctx context.Context, network *choristerv1alpha1.ChoNetwork, err error) (ctrl.Result, error) {
+	return reportHeld(ctx, r.Client, r.AuditLogger, network, ctrl.Result{}, err, func() error {
+		network.Status.Ready = false
+		return r.Status().Update(ctx, network)
+	})
+}
+
 // without returns the paths that aren't in others.
 func without(paths, others []string) []string {
 	return slices.DeleteFunc(paths, func(path string) bool { return slices.Contains(others, path) })
@@ -293,7 +301,7 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 	}
 	var posing []ruleChange
 	for _, object := range leftover {
-		if _, written := keeper.rules().Written[ruleKey(object)]; !written {
+		if _, written := keeper.rules().Written[ruleKey(object)]; !written && object.GetDeletionTimestamp() == nil {
 			posing = append(posing, newRuleChange(ruleKey(object), "was added under the label of chorister", "chorister removes it", object))
 		}
 	}
@@ -329,7 +337,7 @@ func (r *ChoNetworkReconciler) writeRules(ctx context.Context, keeper *ruleKeepe
 
 // closePaths returns, and with remove deletes, what is there under the names of the rules
 // of this ChoNetwork, and that it doesn't want any more. It leaves alone what somebody
-// else made under the same name.
+// else made under the same name. It returns a heldError if one that it deleted is still there.
 func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, wanted []*unstructured.Unstructured, remove bool) ([]*unstructured.Unstructured, error) {
 	policy := schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 	made := map[string]schema.GroupVersionKind{
@@ -342,6 +350,7 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 	}
 	var leftover []*unstructured.Unstructured
 	var errs []error
+	held := &heldError{}
 	for key, gvk := range made {
 		object := &unstructured.Unstructured{}
 		object.SetGroupVersionKind(gvk)
@@ -352,12 +361,22 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 		if err == nil && isNetworkRule(object) {
 			leftover = append(leftover, object)
 			if remove {
-				err = client.IgnoreNotFound(r.Delete(ctx, object))
+				if err = client.IgnoreNotFound(r.Delete(ctx, object)); err == nil {
+					left := &unstructured.Unstructured{}
+					left.SetGroupVersionKind(gvk)
+					if err = r.Get(ctx, client.ObjectKeyFromObject(object), left); err == nil && left.GetDeletionTimestamp() != nil {
+						held.left = append(held.left, left)
+					}
+					err = client.IgnoreNotFound(err)
+				}
 			}
 		}
 		errs = append(errs, err)
 	}
-	return leftover, goerrors.Join(errs...)
+	if err := goerrors.Join(errs...); err != nil || len(held.left) == 0 {
+		return leftover, err
+	}
+	return leftover, held
 }
 
 func getUnstructuredSpec(obj *unstructured.Unstructured) map[string]any {

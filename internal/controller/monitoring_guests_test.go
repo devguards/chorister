@@ -29,6 +29,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -114,10 +115,22 @@ var _ = Describe("What others put into the namespace of the monitoring stack", f
 		look()
 		Expect(said()).To(Equal([]string{"Gone RoleBinding reader"}))
 
+		By("counting it while it is being deleted and something keeps it")
+		for _, o := range []client.Object{policy, binding} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			o.SetFinalizers([]string{"mine.example.com/keep"})
+			Expect(k8sClient.Update(ctx, o)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, o)).To(Succeed())
+		}
+		condition = look()
+		Expect(said()).To(BeEmpty())
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition.Message).To(ContainSubstring("/eve (it was deleted, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
+		for _, o := range []client.Object{policy, binding} {
+			Expect(k8sClient.Patch(ctx, o, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		}
+
 		By("not deleting it")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, binding)).To(Succeed())
 		Expect(look().Status).To(Equal(metav1.ConditionTrue))
 		Expect(said()).To(Equal([]string{"Gone NetworkPolicy to-loki", "Gone RoleBinding eve"}))
 		Expect(r.clustersOfGuest(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}})).To(HaveLen(1))

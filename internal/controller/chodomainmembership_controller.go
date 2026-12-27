@@ -121,6 +121,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	if r.AuditLogger == nil {
 		return ctrl.Result{}, errNoAuditLogger
 	}
+	defer func() { // Access that is still there hasn't ended.
+		result, err = reportHeld(ctx, r.Client, r.AuditLogger, membership, result, err, func() error { return r.saveStatus(ctx, membership) })
+	}()
 
 	if !membership.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalizeMembership(ctx, membership)
@@ -597,7 +600,7 @@ func (r *ChoDomainMembershipReconciler) uncached() client.Reader {
 // namespace, that isn't exactly like one in keep. One that can't be deleted
 // doesn't stop the others from going. Another namespace can have a membership of
 // the same name, so both are compared. The UID isn't, to find what an earlier
-// membership of this name left behind.
+// membership of this name left behind. It returns a heldError if one is still there afterwards.
 func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
 	rbList := &rbacv1.RoleBindingList{}
 	ofMembership := client.MatchingLabels{
@@ -609,6 +612,7 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 	}
 
 	var errs []error
+	held := &heldError{}
 	for i := range rbList.Items {
 		rb := &rbList.Items[i]
 		if slices.ContainsFunc(keep, func(k *rbacv1.RoleBinding) bool {
@@ -617,6 +621,12 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 			continue
 		}
 		if err := r.Delete(ctx, rb); err != nil && !errors.IsNotFound(err) {
+			errs = append(errs, err)
+			continue
+		}
+		if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(rb), rb); err == nil && rb.DeletionTimestamp != nil && len(rb.Subjects) > 0 {
+			held.left = append(held.left, rb)
+		} else if client.IgnoreNotFound(err) != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -636,6 +646,9 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 		if err := r.Delete(ctx, role); client.IgnoreNotFound(err) != nil {
 			errs = append(errs, err)
 		}
+	}
+	if len(errs) == 0 && len(held.left) > 0 {
+		return held
 	}
 	return stderrors.Join(errs...)
 }

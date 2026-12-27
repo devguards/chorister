@@ -135,7 +135,8 @@ func (k *ruleKeeper) foreignDatabaseParts(ctx context.Context, namespaces []stri
 			case names[o.GetName()] && slices.ContainsFunc(madeForDatabases, func(kind schema.GroupVersionKind) bool { return kind.Kind == o.GetKind() }):
 			case owner != nil && (names[owner.Name] || !clusters[string(owner.UID)]): // Without its owner, Kubernetes deletes it.
 			case o.GetKind() == sgBackupGVK.Kind && o.GetLabels()[labelManagedBy] == databaseManager:
-			case o.GetDeletionTimestamp() != nil && o.GetLabels()[labelManagedBy] == databaseManager: // The ChoDatabase is gone already.
+			case o.GetDeletionTimestamp() != nil && isRecent(o.GetDeletionTimestamp().Time, leftOverTime) && o.GetLabels()[labelManagedBy] == databaseManager:
+				// The ChoDatabase is gone already. If this doesn't go, somebody keeps it, or only says that it is from chorister.
 			default:
 				found = append(found, o)
 			}

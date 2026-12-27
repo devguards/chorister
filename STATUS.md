@@ -480,6 +480,12 @@ means:
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
+  **What is being deleted counts until nothing is left of it**: anybody who may write a RoleBinding or a policy can put a finalizer on it, and
+  then it is still there and gives its rights or opens its ways after somebody has deleted it. The conditions say so with the name of the
+  finalizer, and `ForeignRoleBindingGone`, `ForeignNetworkPolicyGone` and `MonitoringGuestGone` come when it is gone. The same holds for what chorister itself takes away: a membership ends in the log
+  (`MembershipRemoved`, `MembershipExpired` and the like), and a ChoNetwork (`NetworkDeleted`, `closed`), only when no RoleBinding or rule of it is left. If that takes longer
+  than a minute, `RemovalHeld` says what keeps which object, and so does Ready. A policy of an application that nobody declares any more is
+  a `ForeignNetworkPolicyFound` with `held` then. chorister takes no finalizer of others away. Not on a cluster yet.
 - **ChoDatabase** runs, and a compute reads and writes in it. chorister picks an encrypted StorageClass and makes an `SGCluster`, an
   instance profile and an `SGScript`; StackGres does the rest. All of this was seen with StackGres 1.19.8 on 2026-12-25, unless it says otherwise.
   - **`Ready`** means that a compute can use it: an instance takes writes, and PostgreSQL knows the login in the Secret. That comes about a

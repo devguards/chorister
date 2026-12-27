@@ -582,6 +582,10 @@ func TestFindingsFromEvents(t *testing.T) {
 		"a role with rules of its own": {events: []audit.Event{
 			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"mine"},"rules":[{"verbs":["get"]}],"subjects":[{"name":"eve"}]}}`),
 		}, holds: []string{`**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role mine, which allows \[{"verbs":\["get"\]}\]. Since 2026-01-01 01:00:00 (see event 1)`}},
+		"a policy of chorister that a finalizer keeps": {events: []audit.Event{
+			event("ForeignNetworkPolicyFound", "policy", policy, "held", "chorister deleted it, but it is still there and counts, because of the finalizer x/y", "found", everybody),
+		}, holds: []string{"**A network policy that chorister deleted, and that something kept there**: " + policy + " lets in namespace outside, any port. " +
+			"chorister deleted it, but it is still there and counts, because of the finalizer x/y. Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a policy of chorister that something widened, and that is too long": {events: []audit.Event{
 			event("ForeignNetworkPolicyFound", "policy", policy, "altered", "spec.ingress", "values", `[{"field":"spec.ingress","was":"[]","is":"[{}]"}]`,
 				"opens", "lets in everybody", "found", "{\"spec\":... (cut off, 9 bytes more)"),

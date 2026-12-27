@@ -109,6 +109,9 @@ type ruleKeeper struct {
 	// the fields. unread says that some of the rules couldn't be read.
 	altered map[string]alteredRule
 	unread  bool
+
+	// held are the rules of chorister that it deleted and that are still there, see held.go.
+	held map[string]bool
 }
 
 type alteredRule struct {
@@ -175,7 +178,7 @@ func isRecent(at time.Time, interval time.Duration) bool {
 func lookAgain(obj client.Object, res ctrl.Result) ctrl.Result {
 	rules := networkRulesOf(obj)
 	next := nextRelease(rules.Repeated)
-	if len(rules.Tried) > 0 && (next == 0 || next > uneditedInterval) {
+	if _, going := goingRules.Load(obj.GetUID()); (going || len(rules.Tried) > 0) && (next == 0 || next > uneditedInterval) {
 		next = uneditedInterval
 	}
 	if next > 0 && (res.RequeueAfter == 0 || res.RequeueAfter > next) {
@@ -261,7 +264,7 @@ const stateFormat = "4"
 // RoleBinding has no generation, but nothing except its subjects can change, and what its Role allows. Pods without a
 // component are here only with what they run and may do.
 func ruleState(o *unstructured.Unstructured) string {
-	parts, content := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}, any(o.GetGeneration())
+	parts, content := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}, any(editGeneration(o)) // A deletion takes nothing away yet.
 	if programs := o.Object[programsField]; programs != nil {
 		parts = append(parts, programs)
 	}
@@ -621,7 +624,8 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 	for _, o := range wanted {
 		ours[ruleKey(o)] = true
 	}
-	written := k.rules().Written
+	written, going := k.rules().Written, false
+	k.held = map[string]bool{}
 	found, where = map[string]*unstructured.Unstructured{}, map[string][]string{}
 	clusterWide, err := k.list(ctx, clusterPolicyKind, "")
 	if err != nil {
@@ -649,8 +653,23 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 				o := &items[i]
 				key := ruleKey(o)
 				_, isWritten := written[key]
+				deleted, known := o.GetDeletionTimestamp() != nil, k.rules().Foreign[key] != ""
 				switch {
-				case isWritten || ours[key] || o.GetDeletionTimestamp() != nil:
+				case deleted && isWritten && (!ours[key] || known):
+					if isHeld(o) || known {
+						k.held[key], found[key], where[key] = true, o, []string{name}
+					} else {
+						going = true
+					}
+				case isWritten || ours[key]: // One that is wanted is as good as before until it is gone, and then chorister makes it again.
+				case deleted && isNetworkRule(o):
+					if gone, err := k.networkGone(ctx, o); err != nil {
+						return nil, nil, nil, err
+					} else if gone { // Its controller doesn't say it any more.
+						found[key], where[key] = o, []string{name}
+					}
+				case deleted: // Also one under the label of chorister: that can't be removed again.
+					found[key], where[key] = o, []string{name}
 				case k.managedBy != "" && o.GetLabels()[labelManagedBy] == k.managedBy:
 					posing = append(posing, newRuleChange(key, "was added under the label of chorister", "chorister removes it", o))
 				case isNetworkRule(o): // The controller of ChoNetworks looks after it.
@@ -659,6 +678,11 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 				}
 			}
 		}
+	}
+	if going {
+		goingRules.Store(k.obj.GetUID(), true)
+	} else {
+		goingRules.Delete(k.obj.GetUID())
 	}
 	return found, where, posing, nil
 }
@@ -857,7 +881,7 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 	condition := metav1.Condition{Type: what.condition, Status: metav1.ConditionTrue, Reason: what.condition, Message: what.ok, ObservedGeneration: k.obj.GetGeneration()}
 	names := make([]string, 0, len(found))
 	for _, o := range found {
-		names = append(names, foundName(o))
+		names = append(names, foundName(o)+behindName(heldText(o, bySomebody)))
 	}
 	slices.Sort(names)
 	var wrong []string
@@ -923,6 +947,9 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		if opens := opensIfCut(found[key], specs[i]); opens != "" {
 			details[opensDetail] = opens
 		}
+		if k.held[key] {
+			details[heldDetail] = heldText(found[key], byChorister)
+		}
 		// What is new counts since it was made: it can have said the same all the time.
 		from := found[key].GetCreationTimestamp()
 		if isAltered {
@@ -977,7 +1004,7 @@ func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstruc
 			if rule, ok := k.altered[key]; ok {
 				names = append(names, ruleName(key)+" (from chorister, but "+onTheWay(nil)+", changed "+rule.fields()+")")
 			} else {
-				names = append(names, ruleName(key))
+				names = append(names, ruleName(key)+behindName(heldText(found[key], k.whoDeleted(key))))
 			}
 		}
 		condition.Status, condition.Reason = metav1.ConditionFalse, "ForeignPolicies"
@@ -994,6 +1021,22 @@ func isNetworkRule(o *unstructured.Unstructured) bool {
 	}
 	owner := metav1.GetControllerOf(o)
 	return o.GetLabels()[labelManagedBy] == managedByNetwork || owner != nil && owner.Kind == kindNetwork
+}
+
+// networkGone tells whether the ChoNetwork that a rule was for isn't there any more.
+func (k *ruleKeeper) networkGone(ctx context.Context, rule *unstructured.Unstructured) (bool, error) {
+	network := &unstructured.Unstructured{}
+	network.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(kindNetwork))
+	err := k.target.Get(ctx, client.ObjectKey{Namespace: rule.GetNamespace(), Name: networkOfRule(rule.GetName())}, network)
+	return errors.IsNotFound(err), client.IgnoreNotFound(err)
+}
+
+// whoDeleted returns how heldText begins for a policy.
+func (k *ruleKeeper) whoDeleted(key string) string {
+	if k.held[key] {
+		return byChorister
+	}
+	return bySomebody
 }
 
 // networkOfRule returns the name of the ChoNetwork that a rule with this name is for, or "".

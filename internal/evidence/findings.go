@@ -1314,6 +1314,10 @@ func (s *summary) addPolicy(f *findings, e *episode) {
 		_ = json.Unmarshal([]byte(e.detail("values")), &values) // Without them, the names are all there is.
 		found.detail += ". Changed: " + e.start(fields, maxNamesShown) + e.became(values)
 	}
+	if held := e.detail("held"); held != "" {
+		found.title = "A network policy that chorister deleted, and that something kept there"
+		found.detail += ". " + held
+	}
 	found.about = []string{name}
 	if e.ofTheCluster() {
 		found.advice = "It is there to keep others out of the audit log and the metrics. The check audit-log-access says whether the network is open now"

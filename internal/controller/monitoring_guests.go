@@ -92,7 +92,7 @@ func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string)
 					return nil, err
 				}
 			}
-			if key := ruleKey(o); !ours[key] && o.GetDeletionTimestamp() == nil {
+			if key := ruleKey(o); !ours[key] { // One that is being deleted counts as long as it is there.
 				found[key] = o
 			}
 		}
@@ -243,7 +243,7 @@ func guestsCondition(namespace string, found map[string]*unstructured.Unstructur
 	case len(found) > 0:
 		names := make([]string, 0, len(found))
 		for _, key := range slices.Sorted(maps.Keys(found)) {
-			names = append(names, ruleName(key))
+			names = append(names, ruleName(key)+behindName(heldText(found[key], bySomebody)))
 		}
 		condition.Status, condition.Reason = metav1.ConditionFalse, "OthersFound"
 		condition.Message = fmt.Sprintf("chorister didn't make these, and they can let others reach the audit log, the metrics or the password of Grafana in %s. "+

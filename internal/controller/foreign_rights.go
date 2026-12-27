@@ -66,7 +66,7 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(items[i].Object, binding); err != nil {
 				return nil, err
 			}
-			if len(binding.Subjects) == 0 || !binding.DeletionTimestamp.IsZero() {
+			if len(binding.Subjects) == 0 { // One that is being deleted counts as long as it is there.
 				continue
 			}
 			explained, err := k.fromMembership(ctx, binding, roleOf, false)
@@ -206,6 +206,11 @@ func (k *ruleKeeper) endOldOwner(ctx context.Context, sandbox *choristerv1alpha1
 			continue
 		}
 		if err := k.target.Delete(ctx, binding, client.Preconditions{UID: &binding.UID}); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if err := k.target.Get(ctx, client.ObjectKeyFromObject(binding), binding); err == nil && binding.DeletionTimestamp != nil {
+			return &heldError{[]client.Object{binding}}
+		} else if client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}

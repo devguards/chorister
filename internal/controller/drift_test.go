@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	goerrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -1690,6 +1691,216 @@ var _ = Describe("Changes by others", func() {
 		Expect(looks).NotTo(BeZero())
 		Expect(member.Status.Phase).To(Equal(membershipActive))
 		Expect(said()).To(BeEmpty())
+	})
+
+	It("aren't called gone while they are being deleted and still count", func() {
+		keep := []string{"mine.example.com/keep"}
+		held := func(o client.Object) {
+			o.SetFinalizers(keep)
+			ExpectWithOffset(1, k8sClient.Create(ctx, o)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, o, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o))).To(Succeed())
+			})
+		}
+		letGo := func(o client.Object) {
+			ExpectWithOffset(1, k8sClient.Patch(ctx, o, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			ExpectWithOffset(1, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o))).To(BeTrue())
+		}
+		app := newApp()
+		sandbox := newSandbox(app.Name)
+		settle(app)
+		settle(sandbox)
+		said()
+		own, production := sandbox.Status.Namespace, app.Name+"-pay"
+		binding := func(name string) *rbacv1.RoleBinding {
+			return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+				Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "eve@example.com"}}}
+		}
+		rights := func() *metav1.Condition {
+			return meta.FindStatusCondition(sandbox.Status.Conditions, onlyMemberships.condition)
+		}
+
+		By("counting a known RoleBinding and a known policy until nothing is left of them")
+		known, policy := binding("known"), cilium("CiliumNetworkPolicy", own, "mine")
+		held(known)
+		held(policy)
+		settle(sandbox)
+		Expect(said()).To(ConsistOf("pay: ForeignRoleBindingFound RoleBinding "+own+"/known", "pay: ForeignNetworkPolicyFound CiliumNetworkPolicy "+own+"/mine"))
+		Expect(k8sClient.Delete(ctx, known)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		settle(sandbox)
+		Expect(said()).To(BeEmpty(), "that somebody deletes them is no change of what they do")
+		Expect(rights().Status).To(Equal(metav1.ConditionFalse))
+		Expect(rights().Message).To(ContainSubstring("RoleBinding " + own + "/known (it was deleted, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
+		isolated := meta.FindStatusCondition(sandbox.Status.Conditions, conditionNetworkIsolated)
+		Expect(isolated.Status).To(Equal(metav1.ConditionFalse))
+		Expect(isolated.Message).To(ContainSubstring("/mine (it was deleted, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
+
+		By("naming what somebody changes of them meanwhile")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		policy.Object["spec"].(map[string]any)["ingress"] = []any{map[string]any{"fromEntities": []any{"all"}}}
+		Expect(k8sClient.Update(ctx, policy)).To(Succeed())
+		settle(sandbox)
+		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + own + "/mine"}))
+		letGo(known)
+		letGo(policy)
+		settle(sandbox)
+		Expect(said()).To(ConsistOf("pay: ForeignRoleBindingGone RoleBinding "+own+"/known", "pay: ForeignNetworkPolicyGone CiliumNetworkPolicy "+own+"/mine"))
+		Expect(rights().Status).To(Equal(metav1.ConditionTrue))
+
+		By("naming what was deleted before chorister saw it for the first time")
+		hidden, posing := binding("hidden"), cilium("CiliumNetworkPolicy", production, "posing")
+		posing.SetLabels(map[string]string{labelManagedBy: managedByApplication})
+		for _, o := range []client.Object{hidden, posing} {
+			held(o)
+			Expect(k8sClient.Delete(ctx, o)).To(Succeed())
+		}
+		settle(sandbox)
+		Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingFound RoleBinding " + own + "/hidden"}))
+		settle(app)
+		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + production + "/posing"}))
+		letGo(hidden)
+		letGo(posing)
+		settle(sandbox)
+		settle(app)
+		said()
+
+		By("saying that a policy of chorister itself is still there when nobody declares it any more")
+		link, opens := &networkingv1.NetworkPolicy{}, "allow-egress-to-auth-8080"
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: opens}, link)).To(Succeed())
+		link.SetFinalizers(keep)
+		Expect(k8sClient.Update(ctx, link)).To(Succeed())
+		settle(app)
+		Expect(said()).To(BeEmpty())
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		Expect(said()).To(BeEmpty(), "a deletion takes a moment")
+		heldAfter = 0
+		DeferCleanup(func() { heldAfter = time.Minute })
+		Expect(reconcileOnce(app)).To(Succeed())
+		found := log.GetEvents()
+		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyFound NetworkPolicy " + production + "/" + opens}))
+		Expect(found[0].Details["held"]).To(Equal("chorister deleted it, but it is still there and counts, because of the finalizer mine.example.com/keep"))
+		settle(app)
+		Expect(meta.FindStatusCondition(app.Status.Conditions, conditionNetworkIsolated).Message).To(ContainSubstring(opens + " (chorister deleted it, but it is still there"))
+		letGo(link)
+		settle(app)
+		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyGone NetworkPolicy " + production + "/" + opens}))
+	})
+
+	It("don't let a membership end in the log while a RoleBinding of it is left", func() {
+		app := newApp()
+		settle(app)
+		memberships := &ChoDomainMembershipReconciler{Client: c, AuditLogger: log}
+		production := app.Name + "-pay"
+		for how, end := range map[string]func(m *choristerv1alpha1.ChoDomainMembership){
+			"MembershipRemoved": func(m *choristerv1alpha1.ChoDomainMembership) { Expect(k8sClient.Delete(ctx, m)).To(Succeed()) },
+			"MembershipExpired": func(*choristerv1alpha1.ChoDomainMembership) {
+				memberships.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+			},
+		} {
+			By("ending one: " + how)
+			memberships.now = nil
+			member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-" + strings.ToLower(how), Namespace: "default"},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "pay", Identity: "bo@example.com", Role: "developer",
+					ExpiresAt: &metav1.Time{Time: time.Now().Add(time.Hour)}}}
+			Expect(k8sClient.Create(ctx, member)).To(Succeed())
+			look := func() (reconcile.Result, error) {
+				return memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			}
+			_, err := look()
+			Expect(err).NotTo(HaveOccurred())
+			held := &rbacv1.RoleBinding{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "membership-" + member.Name + "-prod"}, held)).To(Succeed())
+			held.Finalizers = []string{"mine.example.com/keep"}
+			Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			log.Events = nil
+
+			heldAfter = time.Minute
+			DeferCleanup(func() { heldAfter = time.Minute })
+			end(member)
+			for range 2 {
+				again, err := look()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(again.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", time.Minute)), "nothing wakes chorister when it is gone")
+			}
+			Expect(log.GetEvents()).To(BeEmpty(), "a deletion takes a moment")
+			heldAfter = 0
+			for range 3 {
+				_, err = look()
+				Expect(err).NotTo(HaveOccurred())
+			}
+			events := log.GetEvents()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0].Action).To(Equal("RemovalHeld"))
+			Expect(events[0].Actor).To(Equal(auditActorController), "nobody is accused")
+			Expect(events[0].Details).To(HaveKeyWithValue("held", "RoleBinding "+production+"/"+held.Name+" (chorister deleted it, but it is still there and counts, because of the finalizer mine.example.com/keep)"))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+			ready := meta.FindStatusCondition(member.Status.Conditions, "Ready")
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("RemovalHeld"))
+			settle(app)
+			Expect(said()).To(BeEmpty(), "the membership says it, and it is still there")
+
+			Expect(k8sClient.Patch(ctx, held, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			_, err = look()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(log.GetEvents()).To(HaveLen(1))
+			Expect(log.GetEvents()[0].Action).To(Equal(how))
+			_ = k8sClient.Delete(ctx, member)
+			_, err = look()
+			Expect(err).NotTo(HaveOccurred())
+		}
+	})
+
+	It("don't hide what else went wrong behind something that is still there", func() {
+		held := &heldError{}
+		Expect(withoutHeld(goerrors.Join(nil, goerrors.Join(held, nil)))).To(Succeed())
+		Expect(withoutHeld(goerrors.Join(held, goerrors.Join(goerrors.New("no answer"), held)))).To(MatchError("no answer"))
+	})
+
+	It("don't let a path end in the log while the rule that opens it is left", func() {
+		app := newApp()
+		settle(app)
+		network := newNetwork(app.Name)
+		settle(network)
+		policy := cilium("CiliumNetworkPolicy", network.Namespace, "out-egress")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		policy.SetFinalizers([]string{"mine.example.com/keep"})
+		Expect(k8sClient.Update(ctx, policy)).To(Succeed())
+		settle(network)
+		log.Events = nil
+		network.Spec.Egress = nil
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		look := func() []string {
+			for range 2 {
+				Expect(client.IgnoreNotFound(func() error {
+					r := &ChoNetworkReconciler{Client: everythingPromoted{SavesStatus(c)}, Scheme: c.Scheme(), AuditLogger: log}
+					_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+					return err
+				}())).To(Succeed())
+			}
+			out := make([]string, 0, 1)
+			for _, e := range log.GetEvents() {
+				out = append(out, strings.TrimSpace(e.Action+" "+e.Details["closed"]))
+			}
+			log.Events = nil
+			return out
+		}
+		Expect(look()).To(BeEmpty())
+		heldAfter = 0
+		DeferCleanup(func() { heldAfter = time.Minute })
+		Expect(look()).To(Equal([]string{"RemovalHeld"}))
+		Expect(look()).To(BeEmpty())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Message).To(ContainSubstring("out-egress (chorister deleted it, but it is still there"))
+		Expect(k8sClient.Delete(ctx, network)).To(Succeed())
+		Expect(look()).To(BeEmpty())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed(), "it stays until the path is closed")
+		Expect(k8sClient.Patch(ctx, policy, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		Expect(look()).To(ContainElement(And(HavePrefix("NetworkDeleted "), ContainSubstring("api.example.com"))))
 	})
 
 	It("show when somebody has rights that no membership gives", func() {
