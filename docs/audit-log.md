@@ -159,6 +159,8 @@ A running pod can get another image or one more container while its Deployment s
 
 If a webhook changes each pod on its way in, for example to add a container or to take images from a mirror, chorister sees that by asking the API server what would become of a new pod (a dry run, no pod is made). The log then has `MonitoringPartAltered` once, about `Pods` with the name of the part, events go on, and the condition stays. If the webhook doesn't support a dry run, chorister ends Loki's pod once, and goes on if the next one is the same.
 
+A webhook can also change real pods and leave that question alone, for example one that goes by who asks. chorister ends the first such pod of Loki too, because the answer says that a right one would come. If the next one came the same way and nobody has changed it since, events go on, and `MonitoringPartAltered` about `Pods` has all that differs, with its values, and says that nobody knows whether it is a webhook, a policy or somebody who makes these pods in place of Kubernetes. When new pods stop getting that, chorister doesn't notice: delete the pod then. If each pod comes with something else in what runs, chorister ends three of them before it goes on. A pod that somebody changed after it was made is ended each time.
+
 While such a pod runs, chorister asks again each time it looks, at least every five minutes. Once new pods no longer become that, for example because somebody took the webhook away, the condition says so. If it is still so a minute later, chorister ends Loki's pod, and the next one is what its Deployment says. Then the log has `MonitoringPartRestored` about `Pods`. A pod of Grafana, Mimir or Alloy you delete yourself.
 
 ## The login of Grafana

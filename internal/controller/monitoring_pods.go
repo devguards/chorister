@@ -17,11 +17,13 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,12 +55,21 @@ import (
 // a mirror. Ending pods doesn't help then, and the log would never go on. So chorister asks the API server what would
 // become of a new pod, without making one. If that is what runs, it says so once, and goes on. As long as such a pod runs
 // it asks again: when the webhook is gone, the pod of Loki has to end like any other that isn't what its Deployment says.
+//
+// A webhook can also leave chorister's question alone, because it goes by who asks or because it is a question only. Then nothing
+// but the next pod tells. If that one came the same way and nobody has changed it since, chorister goes on with it, as the log
+// would have no place otherwise, and says what it doesn't know. A pod that was changed after it was made is never taken for that.
 
 const (
 	// kindEachPod is the kind under which it is on record that each pod of a part is changed on its way in.
 	kindEachPod    = "Pods"
 	revisionOfApps = "deployment.kubernetes.io/revision"
 	podsController = "kube-controller-manager"
+	// isUnseen comes after the state of kindEachPod if only the pods themselves show it, and not the API server when it is asked.
+	isUnseen = "unseen."
+	// maxInRow is how many pods of Loki chorister ends one after the other that came to the cluster in a way that nobody sees, and each in another
+	// one. The log has to go somewhere in the end.
+	maxInRow = 3
 )
 
 // stackPod is a pod of the monitoring stack that isn't what its Deployment says.
@@ -80,11 +91,53 @@ func (p *stackPod) exact() string {
 	if p.pod.Generation == 0 { // Kubernetes before 1.34 counts nothing here.
 		what = differenceHash(p.fields)
 	}
-	generation := p.pod.Generation
-	if generation > 0 && !p.pod.DeletionTimestamp.IsZero() { // Kubernetes counts that one too, and it changes nothing in the pod.
-		generation--
+	return fmt.Sprintf("%s.%s.%d", what, p.pod.UID, generationOf(p.pod))
+}
+
+// generationOf returns the generation of a pod without its deletion. Kubernetes counts that one too, and it changes nothing in the pod.
+func generationOf(pod *corev1.Pod) int64 {
+	if pod.Generation > 0 && !pod.DeletionTimestamp.IsZero() {
+		return pod.Generation - 1
 	}
-	return fmt.Sprintf("%s.%s.%d", what, p.pod.UID, generation)
+	return pod.Generation
+}
+
+// shape is the same for pods that a webhook changes in the same way, also if it gives something another name in each. It has what decides
+// what runs, and of the rest only in which lists it is.
+func (p *stackPod) shape() string {
+	var parts []string
+	for _, field := range p.fields {
+		if saysWhatRuns(field.path) {
+			parts = append(parts, field.path+" "+differenceHash([]changedField{field}))
+		} else {
+			parts = append(parts, listOf(field.path))
+		}
+	}
+	slices.Sort(parts)
+	return shortHash(slices.Compact(parts))
+}
+
+// hadBefore says whether a pod of this part was the same earlier, or was taken for what each one becomes though nobody sees that. inRow is
+// how many pods of the part before this one weren't right though nobody had changed them since they were made.
+func (p *stackPod) hadBefore(known map[string]string) (same bool, inRow int) {
+	for key, state := range known {
+		_, _, more := splitState(state)
+		if key == kindEachPod+"/"+p.pod.Namespace+"/"+p.part {
+			same = same || more == isUnseen+p.shape()
+		} else if strings.HasPrefix(key, kindPods+"/"+p.pod.Namespace+"/"+p.part+"-") && key != p.key() {
+			shape, number, _ := strings.Cut(more, ".")
+			count, _ := strconv.Atoi(number) // None is on record from an older version, nor of a pod that somebody changed.
+			same, inRow = same || shape == p.shape(), max(inRow, count)
+		}
+	}
+	return same, inRow
+}
+
+// splitState takes apart what is on record of a pod: what differs, which pod it is, see exact, and its shape and what comes with it, or nothing.
+func splitState(known string) (state, exact, more string) {
+	state, exact, _ = strings.Cut(known, "@")
+	exact, more, _ = strings.Cut(exact, "@")
+	return state, exact, more
 }
 
 func pathsOf(fields []changedField) []string {
@@ -195,10 +248,15 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 	for i := range changed {
 		p := &changed[i]
 		each := kindEachPod + "/" + p.pod.Namespace + "/" + p.part
-		if state, exact, _ := strings.Cut(known[each], "@"); exact == p.exact() {
-			one, err := r.eachPodAltered(ctx, p, p.fields)
+		if state, exact, more := splitState(known[each]); exact == p.exact() {
+			unseen := strings.HasPrefix(more, isUnseen)
+			one, err := r.eachPodAltered(ctx, p, p.fields, unseen)
 			if err != nil {
 				return nil, nil, err
+			}
+			if unseen { // To ask says nothing then.
+				found[each] = alteredPart{one: one, state: known[each]}
+				continue
 			}
 			isOld := r.comesNoLonger(ctx, p)
 			if isOld {
@@ -218,30 +276,45 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 		state := differenceHash(p.fields)
 		common, again, err := r.onTheWayIn(ctx, p)
 		if err != nil {
-			// The next one tells whether it comes back. Nobody can have changed that one if it is as it was made.
-			again = again && isAsMade(p.pod) && slices.ContainsFunc(slices.Collect(maps.Keys(known)), func(key string) bool {
-				return strings.HasPrefix(key, kindPods+"/"+p.pod.Namespace+"/"+p.part+"-") && key != p.key() && strings.HasPrefix(known[key], state+"@")
-			})
-			if common = nil; again {
-				common = p.fields
-			} else {
-				logf.FromContext(ctx).Info("Could not find out what becomes of a new pod", "pod", p.pod.Name, "reason", err.Error())
+			common = nil
+		}
+		// The next one tells whether it comes back. Nobody can have changed that one if it is as it was made.
+		same, inRow := p.hadBefore(known)
+		if common == nil && again && isAsMade(p.pod) && (same || inRow >= maxInRow) {
+			one, failed := r.eachPodAltered(ctx, p, p.fields, err == nil)
+			if failed != nil {
+				return nil, nil, failed
 			}
+			part := alteredPart{one: one, state: state + "@" + p.exact()}
+			if err == nil {
+				part.state += "@" + isUnseen + p.shape()
+			}
+			found[each] = part
+			continue
+		}
+		if err != nil {
+			logf.FromContext(ctx).Info("Could not find out what becomes of a new pod", "pod", p.pod.Name, "reason", err.Error())
 		}
 		if common != nil {
-			one, err := r.eachPodAltered(ctx, p, common)
+			one, err := r.eachPodAltered(ctx, p, common, false)
 			if err != nil {
 				return nil, nil, err
 			}
 			found[each] = alteredPart{one: one, state: differenceHash(common) + "@" + p.exact()}
 			continue
 		}
-		if was, exact, _ := strings.Cut(known[p.key()], "@"); exact == p.exact() {
-			state = was
-		}
 		by, from := podWriter(p.pod)
+		more := p.shape()
+		if isAsMade(p.pod) {
+			by = cameThatWay
+			more += "." + strconv.Itoa(inRow+1)
+		}
+		if was, exact, had := splitState(known[p.key()]); exact == p.exact() { // Those before it aren't on record any more.
+			state, more = was, cmp.Or(had, more)
+		}
+		state += "@" + p.exact() + "@" + more
 		found[p.key()] = alteredPart{one: choristerv1alpha1.AlteredObject{Kind: kindPods, Name: p.pod.Name,
-			Fields: namesOf(p.fields), Values: valuesOf(p.fields), By: by, From: &from, Since: from}, state: state + "@" + p.exact()}
+			Fields: namesOf(p.fields), Values: valuesOf(p.fields), By: by, From: &from, Since: from}, state: state}
 		if p.part == "loki" && p.pod.DeletionTimestamp.IsZero() && (err == nil || !isPassing(err)) {
 			end = append(end, p.pod)
 		}
@@ -256,13 +329,26 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 	return found, end, nil
 }
 
-func (r *ChoClusterReconciler) eachPodAltered(ctx context.Context, p *stackPod, fields []changedField) (choristerv1alpha1.AlteredObject, error) {
+const (
+	// cameThatWay is by whom a pod differs that nobody has changed since it was made.
+	cameThatWay = "something that changed it on its way into the cluster, or whoever made it. Nobody has changed it since"
+	// unseenOnTheWay is the same if the next pod came that way too, and the API server says that new ones don't.
+	unseenOnTheWay = "something that changes each new pod on its way into the cluster, but not when chorister only asks what would become of one. " +
+		"That can be a webhook or a policy that goes by who asks or leaves such questions alone, or somebody who makes these pods in place of Kubernetes, and nobody knows which"
+)
+
+// eachPodAltered is about what each pod becomes. unseen says that only the pods show it.
+func (r *ChoClusterReconciler) eachPodAltered(ctx context.Context, p *stackPod, fields []changedField, unseen bool) (choristerv1alpha1.AlteredObject, error) {
 	webhooks, err := webhookcert.OfOthers(ctx, r.Client, corev1.Resource("pods"))
 	if err != nil {
 		return choristerv1alpha1.AlteredObject{}, err
 	}
+	by := onTheWay(webhooks)
+	if unseen {
+		by = unseenOnTheWay + asked(webhooks)
+	}
 	return choristerv1alpha1.AlteredObject{Kind: kindEachPod, Name: p.part, Fields: namesOf(fields), Values: valuesOf(fields),
-		By: onTheWay(webhooks), From: &p.pod.CreationTimestamp, Since: p.pod.CreationTimestamp}, nil
+		By: by, From: &p.pod.CreationTimestamp, Since: p.pod.CreationTimestamp}, nil
 }
 
 // isAccepted says whether it is on record that this pod is what each one becomes on its way in.
@@ -271,7 +357,7 @@ func isAccepted(cluster *choristerv1alpha1.ChoCluster, p *stackPod) bool {
 		return false
 	}
 	known, _ := stackKnown(cluster)
-	_, exact, _ := strings.Cut(known[kindEachPod+"/"+p.pod.Namespace+"/"+p.part], "@")
+	_, exact, _ := splitState(known[kindEachPod+"/"+p.pod.Namespace+"/"+p.part])
 	return exact == p.exact()
 }
 
@@ -295,7 +381,7 @@ func (r *ChoClusterReconciler) comesNoLonger(ctx context.Context, p *stackPod) b
 }
 
 // onTheWayIn asks the API server what would become of a new pod. It returns what of the differences each pod has if
-// that explains all of them, or nothing. With an error nobody knows, and again says that the next pod can tell.
+// that explains all of them, or nothing. again says that the next pod can tell more, because the answer doesn't explain this one or there is none.
 func (r *ChoClusterReconciler) onTheWayIn(ctx context.Context, p *stackPod) (common []changedField, again bool, err error) {
 	if slices.ContainsFunc(p.fields, func(f changedField) bool { return strings.HasPrefix(f.path, "ephemeralContainers") }) {
 		return nil, false, nil // No new pod has one.
@@ -329,7 +415,7 @@ func (r *ChoClusterReconciler) onTheWayIn(ctx context.Context, p *stackPod) (com
 		return !saysWhatRuns(field.path) && (changing[field.path] || changing[listOf(field.path)])
 	}
 	if slices.ContainsFunc(rest, func(field changedField) bool { return !doesVary(field) }) {
-		return nil, false, nil
+		return nil, true, nil
 	}
 	common = slices.DeleteFunc(slices.Clone(p.fields), doesVary)
 	for _, path := range slices.Sorted(maps.Keys(changing)) {
@@ -360,7 +446,7 @@ func isPassing(err error) bool {
 // isAsMade says whether nobody has changed a pod since it was made. Kubernetes counts the changes since version 1.34.
 func isAsMade(pod *corev1.Pod) bool {
 	if pod.Generation > 0 {
-		return pod.Generation == 1
+		return generationOf(pod) == 1
 	}
 	_, last := podWriter(pod)
 	return len(pod.ManagedFields) > 0 && last.Equal(&pod.CreationTimestamp)

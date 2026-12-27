@@ -393,6 +393,104 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		stop(pod)
 	})
 
+	// Such as a webhook with a matchCondition on who asks, or one that leaves dry runs alone.
+	It("goes on with what a webhook does to each pod but not when it is only asked, once the next pod shows that, and says what isn't known", func() {
+		number := 0
+		webhook := func(pod *corev1.Pod) {
+			number++
+			pod.Spec.Containers[0].Image = "mirror.example.com/loki:1"
+			pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: fmt.Sprintf("token-%d", number), VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		}
+		startWith := func(change func(*corev1.Pod)) *corev1.Pod {
+			GinkgoHelper()
+			onTheWay = change
+			defer func() { onTheWay = nil }()
+			return start("loki")
+		}
+		pod := startWith(webhook)
+		Expect(look().Message).To(And(ContainSubstring("Pod "+pod.Name), ContainSubstring("Nobody has changed it since"), Not(ContainSubstring("somebody"))))
+		Expect(isEnding(pod)).To(BeTrue())
+		Expect(takes()).NotTo(Succeed())
+		events, _ := said()
+		Expect(events).To(Equal([]string{"Altered Pod " + pod.Name}))
+		stop(pod)
+
+		By("the next one, which came the same way")
+		next := startWith(webhook)
+		Expect(look().Message).To(And(ContainSubstring("Pods loki"), ContainSubstring("not when chorister only asks"), ContainSubstring("nobody knows which"), ContainSubstring("delete this one then")))
+		Expect(isEnding(next)).To(BeFalse())
+		Expect(takes()).To(Succeed(), "the log has to go somewhere")
+		events, found := said()
+		Expect(events).To(Equal([]string{"Altered Pods loki", "Restored Pod " + pod.Name}))
+		Expect(found).To(And(ContainSubstring("mirror.example.com/loki:1"), ContainSubstring("token-2"), ContainSubstring("nobody knows which")))
+		version := cluster.ResourceVersion
+		for range 2 {
+			time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
+			look()
+			Expect(isEnding(next)).To(BeFalse())
+			Expect(r.noLonger[namespace]).To(BeEmpty(), "it would end after a minute")
+		}
+		Expect(cluster.ResourceVersion).To(Equal(version))
+		stop(next)
+
+		By("one after it, which isn't ended first, but is on record with what it has")
+		pod = startWith(webhook)
+		look()
+		Expect(isEnding(pod)).To(BeFalse())
+		Expect(takes()).To(Succeed())
+		events, found = said()
+		Expect(events).To(Equal([]string{"Altered Pods loki"}))
+		Expect(found).To(ContainSubstring("token-3"))
+		stop(pod)
+
+		By("somebody who changes each pod by hand")
+		for range 2 {
+			pod = startWith(webhook)
+			setImage(pod, 0)
+			Expect(look().Message).To(ContainSubstring(`who calls itself "eve"`))
+			Expect(takes()).NotTo(Succeed())
+			Expect(isEnding(pod)).To(BeTrue())
+			stop(pod)
+		}
+
+		By("another program than the one before, which has to come back once more first")
+		pod = startWith(func(pod *corev1.Pod) { pod.Spec.Containers[0].Image = evil })
+		look()
+		Expect(isEnding(pod)).To(BeTrue())
+		Expect(takes()).NotTo(Succeed())
+		stop(pod)
+
+		By("without the webhook")
+		pod = start("loki")
+		DeferCleanup(func() { stop(pod) })
+		Expect(look().Status).To(Equal(metav1.ConditionTrue))
+		Expect(takes()).To(Succeed())
+	})
+
+	It("goes on in the end also if each pod comes with another container that only the pods show", func() {
+		ended, ids := 0, 0
+		for range 5 {
+			onTheWay = func(pod *corev1.Pod) {
+				ids++
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "sidecar", Image: "example.com/mesh:1", Args: []string{fmt.Sprintf("--id=%d", ids)}})
+			}
+			pod := start("loki")
+			onTheWay = nil
+			look()
+			if isEnding(pod) {
+				ended++
+			} else {
+				Expect(takes()).To(Succeed())
+				_, found := said()
+				Expect(found).To(And(ContainSubstring(fmt.Sprintf("--id=%d", ids)), ContainSubstring("nobody knows which")))
+				stop(pod)
+				break
+			}
+			stop(pod)
+		}
+		Expect(ended).To(Equal(maxInRow))
+	})
+
 	It("ends no pod while the API server can't answer", func() {
 		refuse = errors.NewInternalError(fmt.Errorf("failed calling webhook"))
 		pod := start("loki")

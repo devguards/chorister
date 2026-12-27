@@ -1010,6 +1010,8 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 		state = ". That owner is off again, and those from before are back if chorister knew them and they are still there"
 	case one.Kind == kindSecret && one.PutBack && slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool { return strings.HasPrefix(v.Is, itCounts) }):
 		state = ", put right except for the password: the one that somebody wrote opens the database from now on. If that isn't meant to be, ask for a new one"
+	case one.Kind == kindEachPod && strings.HasPrefix(one.By, unseenOnTheWay):
+		state = ". The one before was the same and is gone, and this one came that way too, so chorister goes on with it. If new pods stop getting that, chorister doesn't see it: delete this one then"
 	case one.Kind == kindEachPod:
 		state = ". Each new pod becomes that on its way in, so chorister goes on with it"
 	case one.Kind == kindPods && strings.HasPrefix(one.Name, "loki-"):
@@ -1037,11 +1039,14 @@ const ofStatus = "status"
 const somebodyUnknown = "somebody, and nobody knows who"
 
 func onTheWay(webhooks []string) string {
-	text := "something that changes what chorister writes on its way into the cluster, such as a mutating webhook or a MutatingAdmissionPolicy"
-	if len(webhooks) > 0 {
-		text += ". Those that are asked: " + redact.Join(webhooks, ", ")
+	return "something that changes what chorister writes on its way into the cluster, such as a mutating webhook or a MutatingAdmissionPolicy" + asked(webhooks)
+}
+
+func asked(webhooks []string) string {
+	if len(webhooks) == 0 {
+		return ""
 	}
-	return text
+	return ". Those that are asked: " + redact.Join(webhooks, ", ")
 }
 
 // kindAltered comes before the kind of something altered when it is on record: under its own
