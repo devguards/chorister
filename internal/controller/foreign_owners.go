@@ -44,8 +44,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // Kubernetes deletes an object when all that it names as its owners are gone, or never were. So whoever writes
@@ -55,7 +57,8 @@ import (
 //
 //   - What chorister made with maker.put, and namespaces and the like: chorister compares the owners there too.
 //   - The components of production, their volume claims and logins, and what StackGres has for a database: takeOwnersOff.
-//   - Not yet: the ChoCluster, the applications, and in chorister's own namespace the end of the audit log and the key of the seals.
+//   - In chorister's own namespace the end of the audit log and the key of the seals: freeOwnParts.
+//   - Not yet: the ChoCluster, the applications and the like.
 //
 // An owner with blockOwnerDeletion changes nothing: if somebody deletes that owner, it waits until this object is gone, or
 // until it doesn't name the owner any more.
@@ -233,6 +236,45 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	}
 	return goerrors.Join(refused...)
 }
+
+// freeOf takes the foreign owners off an object whose changes are events about obj, and puts that on record there first. Before
+// obj has a record, there is nothing to put it in: saving the first one wakes chorister, and then it does this.
+func freeOf(ctx context.Context, c client.Client, obj, there client.Object, may belongs) error {
+	if *auditSubjectOf(obj).audited == nil {
+		return nil
+	}
+	guard := &ownerGuard{Client: c, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
+		look := lookedAt{did: "was changed", fields: []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}}
+		if last := ownerWriter(there, foreign); last != nil {
+			look.last = *last
+		}
+		return savePutRight(ctx, c, obj, there, there, schema.GroupVersionKind{Kind: kind}, look,
+			"Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there")
+	}}
+	_, err := guard.check(ctx, there, may)
+	return err
+}
+
+// freeOwnParts does that for what chorister can't go on without: if the end of the audit log is lost, nothing shows any more what was cut off
+// there, and without the key of the seals the next start takes all that was approved for forged.
+func (r *ChoClusterReconciler) freeOwnParts(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	for name, there := range map[string]client.Object{audit.HeadName: &corev1.ConfigMap{}, vouch.SecretName: &corev1.Secret{}} {
+		if err := r.Get(ctx, client.ObjectKey{Namespace: Namespace(), Name: name}, there); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("read who owns %s: %w", name, err)
+		}
+		if err := freeOf(ctx, r.Client, cluster, there, nobody); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ownPartsTrapped lets through that somebody wrote an owner on one of these.
+var ownPartsTrapped = predicate.And(ownersChanged, predicate.NewPredicateFuncs(func(o client.Object) bool {
+	return o.GetNamespace() == Namespace() && (o.GetName() == audit.HeadName || o.GetName() == vouch.SecretName)
+}))
 
 // isOwnerFinding says whether only the owners of an object were wrong.
 func isOwnerFinding(one choristerv1alpha1.AlteredObject) bool {

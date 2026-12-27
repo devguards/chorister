@@ -39,6 +39,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // foreignOwner is what somebody writes on an object so that Kubernetes deletes it.
@@ -289,5 +291,51 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			HaveField("By", ContainSubstring("kubectl-edit")), HaveField("PutBack", true))))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
 		Expect(claim.OwnerReferences).To(BeEmpty())
+	})
+
+	It("is taken off the end of the audit log and the key of the seals, which nothing goes on without", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "owners-home"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cluster)).To(Succeed()) })
+		cluster.Status.Audited = &choristerv1alpha1.AuditedState{}
+		sealRecord(cluster)
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace()}}) // Another test may have made it.
+		head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: audit.HeadName}, Data: map[string]string{"head": "x"}}
+		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: vouch.SecretName}, Data: map[string][]byte{"key": []byte("made-up-for-this-test")}, Immutable: ptr.To(true)}
+		r := &ChoClusterReconciler{Client: k8sClient}
+		for _, o := range []client.Object{head, key} {
+			_ = k8sClient.Delete(ctx, o.DeepCopyObject().(client.Object))
+			Expect(k8sClient.Create(ctx, o)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, o)).To(Succeed()) })
+		}
+		Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
+		Expect(cluster.Status.Audited.Pending).To(BeEmpty(), "nobody did anything")
+
+		for i, o := range []client.Object{head, key} {
+			before := o.DeepCopyObject().(client.Object)
+			trap(k8sClient, o)
+			Expect(ownPartsTrapped.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: o})).To(BeTrue())
+			elsewhere := o.DeepCopyObject().(client.Object)
+			elsewhere.SetNamespace("shop")
+			Expect(ownPartsTrapped.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: elsewhere})).To(BeFalse())
+			Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			Expect(o.GetOwnerReferences()).To(BeEmpty())
+			Expect(o.GetLabels()).To(HaveKey("seen"))
+
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			Expect(cluster.Status.Audited.Pending).To(HaveLen(i + 1))
+			e := eventIn(cluster.Status.Audited.Pending[i])
+			what := []string{"ConfigMap", "Secret"}[i]
+			Expect(e.Action).To(Equal("MadeByChoristerChanged"))
+			Expect(e.Details["changed"]).To(HavePrefix(what + " " + Namespace() + "/" + o.GetName() + " was changed"))
+			Expect(e.Details["altered."+what+"."+o.GetName()]).To(Equal("metadata.ownerReferences"))
+			Expect(e.Details["values."+what+"."+o.GetName()]).To(ContainSubstring(`\"name\":\"trap\"`))
+			Expect(e.Details["client"]).To(HavePrefix("kubectl-edit at "), "not who wrote a label later")
+			Expect(cluster.Status.Audited.Pending[i]).NotTo(ContainSubstring("made-up"))
+		}
+		Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
+		Expect(cluster.Status.Audited.Pending).To(HaveLen(2), "one event for each")
 	})
 })

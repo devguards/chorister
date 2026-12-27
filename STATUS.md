@@ -449,8 +449,10 @@ means:
   SGBackups, its StatefulSet, its volume claims and its Secrets, also while it is archived. The namespaces of chorister and the parts of the monitoring stack, Loki's volume claim too, are covered as well.
   Owners that StackGres and Kubernetes write there accuse nobody. Whether that is in time when the rules are off and the owner is gone already isn't sure: the garbage collector may be faster.
   An owner that says it is the SGCluster or StatefulSet of the same database, with a UID that never was, isn't on record: on a volume claim chorister takes it off without a word.
-  Not looked at: a ChoApplication, the ChoCluster, a ChoNetwork, memberships, sandboxes and requests, for which only the webhook refuses an owner, and in chorister's own namespace the
-  ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`. Not tried on a cluster with a garbage collector yet.
+  Not looked at: a ChoApplication, the ChoCluster, a ChoNetwork, memberships, sandboxes and requests, for which only the webhook refuses an owner.
+  In chorister's own namespace the same holds for the ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`: chorister takes the owner off, `MadeByChoristerChanged` in the audit
+  log says who wrote it, and the rule `chorister-own-namespace` refuses that Kubernetes deletes them for an owner. They still go with the namespace, and an administrator can delete them.
+  Before the ChoCluster is on record for the first time, nothing takes it off. Not tried on a cluster with a garbage collector yet.
   The Secret with the address of a cache or a queue is one of these objects. Of it there are only the names of its entries (`data[host]`), who wrote each one and when, and
   never a value or a hash of one: whoever writes there can put a password into it. There, a change that was changed back is on record too, and two changes within a minute are both in
   `values`. A pod that started in between goes on with the address it got: start it again. If somebody writes `immutable: true` into a Secret or ConfigMap, chorister deletes it and makes it anew.

@@ -525,6 +525,11 @@ func TestFindingsFromEvents(t *testing.T) {
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-label at 2026-01-01T00:59:55Z", "altered.Namespace.shop-web", "metadata.labels[pod-security.kubernetes.io/enforce-version]")}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: Namespace shop-web in domain web. chorister put this right at once. " +
 				"Changed with kubectl-label at 2026-01-01T00:59:55Z (see event 1)"}},
+		"an owner on the end of the audit log": {events: []audit.Event{event("MadeByChoristerChanged", "changed",
+			"ConfigMap cho-system/chorister-audit-head was changed. Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there",
+			"client", "kubectl-edit at 2026-01-01T00:59:55Z", "from", "2026-01-01T00:59:55Z", "altered.ConfigMap.chorister-audit-head", "metadata.ownerReferences")}, ended: []string{
+			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: ConfigMap cho-system/chorister-audit-head (somebody wrote an owner there, " +
+				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"a right that somebody gave themselves": {events: []audit.Event{
 			event("MadeByChoristerChanged", "changed", "Role default/membership-al-promotions was changed. chorister puts it back"),
 			event("MadeByChoristerChanged", "changed", "RoleBinding shop-web/membership-al-prod is gone, and chorister has no record that it took it away. It isn't due any more")}, ended: []string{

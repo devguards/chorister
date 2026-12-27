@@ -1978,6 +1978,8 @@ func rankOfMade(kind string) rank {
 		return changeFailed
 	case "Role", "RoleBinding", "Secret":
 		return otherRights
+	case "ConfigMap": // The end of the audit log.
+		return hindered
 	}
 	return pathOpen // A network rule, or the Pod Security level of a namespace: a pod on the network of its node gets round every rule.
 }
@@ -2046,11 +2048,14 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 			if strings.Contains(then, "changed it back") {
 				what += " (changed back by whoever wrote there)"
 			}
+			kind, name, _ := strings.Cut(what, " ")
+			if e.Details["altered."+kind+"."+name[strings.Index(name, "/")+1:]] == "metadata.ownerReferences" {
+				what += " (somebody wrote an owner there, and Kubernetes deletes it when all its owners are gone)"
+			}
 			if strings.Contains(then, "could not") || strings.Contains(then, "changed it again") || strings.Contains(then, "chorister leaves it") {
 				repaired = false
 			}
 			changed = append(changed, what)
-			kind, name, _ := strings.Cut(what, " ")
 			last.rank = min(last.rank, rankOfMade(kind))
 			if opened := opens(what, e.Details["found."+kind+"."+name[strings.Index(name, "/")+1:]]); opened != "" {
 				said = append(said, what+" "+opened)

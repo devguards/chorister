@@ -25,6 +25,8 @@ To go on without the log on purpose, set `spec.withoutAuditLog: true` in the Cho
 
 That there was a log is in ConfigMap `cho-system/chorister-audit-head` and in `status.auditLogSince` of the ChoCluster, both with a seal. If only the ConfigMap is gone, chorister starts to number again, and the log says so (`AuditLogBegunAgain`).
 
+Kubernetes deletes an object when all its owners are gone, so somebody could write an owner on that ConfigMap, or on the Secret `chorister-seal-key`, to have it deleted in their place. chorister takes such an owner off, `MadeByChoristerChanged` says who wrote it, and a rule refuses that Kubernetes deletes the two for an owner.
+
 ## Where the events go
 
 The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every minute the controller sends Loki a test line, in a stream of its own (`job="chorister-audit-check"`), so the answer is current even when nothing has changed for hours:

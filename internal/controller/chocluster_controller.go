@@ -115,7 +115,7 @@ type ChoClusterReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update
@@ -183,6 +183,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 	if !deleting && !isNew {
+		if err := r.freeOwnParts(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 		var err error
 		if settling, err = r.checkSelf(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
@@ -863,6 +866,9 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest),
 			builder.WithPredicates(predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == grafanaLoginSecret })))).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(dashboardsChanged)).
+		// Kubernetes could delete them for an owner that somebody wrote there.
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(ownPartsTrapped)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(ownPartsTrapped)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackChanges)).
 		// What others change of the monitoring stack is put right at once.
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackChanges)).

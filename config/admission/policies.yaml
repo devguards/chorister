@@ -735,12 +735,26 @@ spec:
     expression: >-
       ["system:serviceaccounts:kube-system", "system:nodes"].exists(g, g in request.userInfo.groups) ||
       request.userInfo.username == "system:kube-controller-manager"
+  # Nothing owns these two. Whoever writes an owner there wants Kubernetes to delete them in their place: then nothing
+  # shows any more that the end of the audit log was cut off, or all that was approved counts as forged. The garbage
+  # collector may delete everything in a cluster, so it would pass for an administrator.
+  - name: trapped
+    expression: >-
+      request.operation == "DELETE" && request.resource.resource in ["configmaps", "secrets"] &&
+      oldObject.metadata.name in ["chorister-audit-head", "chorister-seal-key"] &&
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      !namespaceObject.metadata.?deletionTimestamp.hasValue()
   validations:
   - expression: variables.chorister || variables.kubernetes || variables.administrator
     reason: Forbidden
     message: >-
       only cluster administrators change what runs beside chorister, or get into it, because that is
       as good as acting as chorister
+  - expression: "!variables.trapped"
+    reason: Forbidden
+    message: >-
+      nothing owns the end of the audit log or the key of the seals, so Kubernetes doesn't delete them for an
+      owner. An administrator can delete them, and they go with their namespace
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

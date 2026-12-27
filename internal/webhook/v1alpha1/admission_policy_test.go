@@ -50,7 +50,9 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 var _ = Describe("Admission policies", Ordered, func() {
@@ -354,6 +356,21 @@ var _ = Describe("Admission policies", Ordered, func() {
 		scale := client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"replicas":0}}`))
 		Expect(eddie.SubResource("scale").Patch(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "home"}}, scale)).To(refusedHome)
 
+		By("what Kubernetes would delete for an owner that somebody wrote")
+		collector := edit("system:serviceaccount:kube-system:generic-garbage-collector", "system:serviceaccounts:kube-system", "system:masters") // It may delete everything.
+		for _, kept := range []client.Object{
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: audit.HeadName}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: vouch.SecretName}},
+		} {
+			kept.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "trap", UID: "trap"}})
+			Expect(k8sClient.Create(ctx, kept)).To(Succeed())
+			for _, kubernetes := range []client.Client{collector, edit("system:kube-controller-manager", "system:masters")} {
+				Expect(kubernetes.Delete(ctx, kept, client.DryRunAll)).To(beRefused("nothing owns the end of the audit log or the key of the seals"))
+			}
+			Expect(k8sClient.Delete(ctx, kept)).To(Succeed(), "an administrator may")
+		}
+		Expect(collector.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "home"}}, client.DryRunAll)).To(Succeed())
+
 		By("tokens")
 		token := func(c client.Client) error {
 			return c.SubResource("token").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "chorister"}}, &authenticationv1.TokenRequest{})
@@ -389,6 +406,14 @@ var _ = Describe("Admission policies", Ordered, func() {
 		declared := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "declared"},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: "guard", Domain: "pay", Image: "busybox:1"}}
 		Expect(as("somebody").Create(ctx, declared)).To(And(MatchError(ContainSubstring("didn't make it for a domain")), Not(refusedHome)), "a component is refused here, but not by this rule")
+
+		By("the end of the namespace, with all that is in it")
+		head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: audit.HeadName}}
+		Expect(k8sClient.Create(ctx, head)).To(Succeed())
+		Expect(collector.Delete(ctx, head, client.DryRunAll)).NotTo(Succeed())
+		Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home}})).To(Succeed()) // Nothing ends it here.
+		Eventually(func() error { return collector.Delete(ctx, head, client.DryRunAll) }, "10s").Should(Succeed())
+		Expect(edit("system:serviceaccount:kube-system:namespace-controller", "system:serviceaccounts:kube-system", "system:masters").Delete(ctx, head)).To(Succeed())
 	})
 
 	It("let only the controller change network policies, ingresses and routes", func() {
