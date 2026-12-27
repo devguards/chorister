@@ -459,6 +459,50 @@ spec:
               ready:
                 description: ready indicates whether the cache is fully available.
                 type: boolean
+              written:
+                description: |-
+                  written is what chorister made for this, as it was when chorister last wrote it. A difference
+                  is from somebody else.
+                items:
+                  description: |-
+                    WrittenObject is something that chorister made for a component, as it was when chorister last
+                    wrote it. It is here and not only on the object, because others may write that.
+                  properties:
+                    content:
+                      description: |-
+                        content is a hash of what the API server made of it. After a dot it says how many pods there should
+                        be, unless an autoscaler decides that.
+                      type: string
+                    declared:
+                      description: declared is a hash of what chorister meant to write.
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    run:
+                      description: run is which run of a job a Job is for.
+                      type: string
+                    uid:
+                      description: uid is the UID of the object. Another one says
+                        that somebody deleted it.
+                      type: string
+                    version:
+                      description: version is the generation of the object, or its
+                        resourceVersion if its kind has none.
+                      type: string
+                    writing:
+                      description: |-
+                        writing says that chorister was about to write what declared says. The other fields say what
+                        was there before.
+                      type: boolean
+                  required:
+                  - declared
+                  - kind
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         type: object
     served: true

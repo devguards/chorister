@@ -146,7 +146,7 @@ This holds for that database only, until it is gone. Everybody who may change th
 **Not refused:**
 
 - Who takes the rule `chorister-parts` away can use StackGres directly. That is on record, but not what a stream copied until then. chorister can't tell what somebody changed in the settings of a backup besides bucket, time and retention, and an SGBackup with chorister's label counts as its own. What comes and goes again within a second or two can have no record of its own, only that the rule was off (by reading). Who changed something is only what the program called itself; the audit log of the Kubernetes API server says more.
-- A Deployment can be deleted, but chorister makes it again.
+- A Deployment can be deleted, but chorister makes it again, and it is on record (`AlteredObjectFound` with `metadata.uid`), though not who it was.
 
 The webhooks are different: chorister puts their configurations back within a second. If they are in the way in an emergency, for instance because chorister doesn't answer, stop chorister first, and start it again afterwards:
 

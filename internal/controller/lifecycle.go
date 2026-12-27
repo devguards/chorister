@@ -232,6 +232,9 @@ func deleteData(ctx context.Context, c client.Client, obj client.Object) (waits 
 	// What runs goes first, or it would make new claims in place of the old ones.
 	workload := &appsv1.StatefulSet{}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), workload); err == nil && metav1.IsControlledBy(workload, obj) {
+		if err := forgetWritten(ctx, c, obj, "StatefulSet", workload.Name); err != nil {
+			return false, err
+		}
 		err = c.Delete(ctx, workload)
 		if client.IgnoreNotFound(err) != nil {
 			return false, err

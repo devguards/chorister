@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"maps"
 	"os"
@@ -40,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -60,8 +62,10 @@ import (
 //     change that too. The defaults are in serverDefaults instead. One that is missing there
 //     is reported as a change, never the other way round. Fields that this version of
 //     chorister doesn't know don't count: it can't read them.
-//   - writtenAnnotation says for which declaration chorister wrote the object last. As long as
-//     that is the current one, any difference is from somebody else.
+//   - status.written of the component says for which declaration chorister wrote the object last,
+//     and what came of it. As long as that is the current one, any difference is from somebody
+//     else. See written_record.go. The object has a note of it too, writtenAnnotation, but
+//     whoever changes the object can change that as well.
 //   - What was changed goes into the status of the component before it is put right, and stays
 //     there for a while afterwards. In production the application tells the audit log.
 
@@ -365,16 +369,27 @@ func setContent(existing, declared client.Object) bool {
 	default:
 		return false
 	}
-	labels := maps.Clone(existing.GetLabels())
-	if labels == nil {
-		labels = map[string]string{}
-	}
+	return true
+}
+
+// setMetadata gives existing the labels, the notes and the owner that declared has.
+func setMetadata(existing, declared client.Object) {
+	labels, annotations := map[string]string{}, map[string]string{}
+	maps.Copy(labels, existing.GetLabels())
 	maps.Copy(labels, declared.GetLabels())
 	existing.SetLabels(labels)
-	if metav1.GetControllerOf(existing) == nil {
-		existing.SetOwnerReferences(append(existing.GetOwnerReferences(), declared.GetOwnerReferences()...))
+	maps.Copy(annotations, existing.GetAnnotations())
+	maps.Copy(annotations, declared.GetAnnotations())
+	existing.SetAnnotations(annotations)
+	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(existing, owner) {
+		others := slices.DeleteFunc(slices.Clone(existing.GetOwnerReferences()), func(o metav1.OwnerReference) bool { return ptr.Deref(o.Controller, false) || o.UID == owner.UID })
+		existing.SetOwnerReferences(append(others, declared.GetOwnerReferences()...))
 	}
-	return true
+}
+
+func isOwnedBy(object client.Object, owner *metav1.OwnerReference) bool {
+	has := metav1.GetControllerOf(object)
+	return has != nil && has.UID == owner.UID
 }
 
 // maker writes the objects of one component, and keeps what others did to them.
@@ -384,6 +399,9 @@ type maker struct {
 	// scaled says that an autoscaler decides how many pods there are.
 	scaled        bool
 	before, found []choristerv1alpha1.AlteredObject
+	// records is what status.written should say, see written_record.go. seen are those that count, as "kind/name".
+	records []choristerv1alpha1.WrittenObject
+	seen    map[string]bool
 }
 
 func alteredIn(component client.Object) *[]choristerv1alpha1.AlteredObject {
@@ -391,10 +409,10 @@ func alteredIn(component client.Object) *[]choristerv1alpha1.AlteredObject {
 }
 
 func newMaker(c client.Client, component client.Object) *maker {
-	return &maker{Client: c, component: component, before: *alteredIn(component)}
+	return &maker{Client: c, component: component, before: *alteredIn(component), records: slices.Clone(*recordsIn(component)), seen: map[string]bool{}}
 }
 
-// declaredBy returns the hash of a declaration, for writtenAnnotation.
+// declaredBy returns the hash of a declaration, for the record and for writtenAnnotation.
 func (m *maker) declaredBy(object client.Object) (string, error) {
 	content, err := contentOf(object)
 	if err != nil {
@@ -415,67 +433,71 @@ func setWritten(object client.Object, hash string) {
 	object.SetAnnotations(annotations)
 }
 
-// unchanged says whether the object in the cluster was last written by chorister for this
-// very declaration, so that a difference is from somebody else.
-func (m *maker) unchanged(declared, there client.Object) (bool, error) {
-	hash, err := m.declaredBy(declared)
-	return there.GetAnnotations()[writtenAnnotation] == hash, err
+func isJob(object client.Object) bool {
+	_, ok := object.(*batchv1.Job)
+	return ok
 }
 
-// put makes an object, or makes it say what it should.
+// put makes an object, or makes it say what it should. If somebody else writes there at the same
+// time, it looks again at what is there now. Kubernetes itself writes there too while pods start
+// and stop. That is no reason to leave what somebody changed for a minute, so it doesn't count as an attempt.
 func (m *maker) put(ctx context.Context, declared client.Object) error {
 	hash, err := m.declaredBy(declared)
 	if err != nil {
 		return err
 	}
 	setWritten(declared, hash)
-	there := reflect.New(reflect.TypeOf(declared).Elem()).Interface().(client.Object)
-	err = m.Get(ctx, client.ObjectKeyFromObject(declared), there)
-	if errors.IsNotFound(err) {
-		there = declared.DeepCopyObject().(client.Object)
-		if err := m.Create(ctx, there); err != nil {
-			return err
-		}
-		_, err := m.compareWritten(ctx, declared, there)
-		return err
-	}
-	if err != nil {
-		return err
-	}
 	kind, err := apiutil.GVKForObject(declared, m.Scheme())
 	if err != nil {
 		return err
 	}
-	fields, err := alteredValues(declared, there)
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool { return goerrors.Is(err, errOvertaken) }, func() error {
+		return m.putOnce(ctx, kind, declared, hash)
+	})
+}
+
+// errOvertaken says that somebody else wrote the object between chorister's look and its answer.
+var errOvertaken = goerrors.New("somebody else wrote the object at the same time")
+
+func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, declared client.Object, hash string) error {
+	there := reflect.New(reflect.TypeOf(declared).Elem()).Interface().(client.Object)
+	if err := m.Get(ctx, client.ObjectKeyFromObject(declared), there); errors.IsNotFound(err) {
+		return m.makeNew(ctx, kind, declared, hash)
+	} else if err != nil {
+		return err
+	}
+	there, found, err := m.lookAt(ctx, kind, declared, there, hash)
 	if err != nil {
 		return err
 	}
-	last := m.last(kind.Kind, declared.GetName())
-	ours := there.GetAnnotations()[writtenAnnotation] == hash
-	foreign := ours && len(fields) > 0
+	record, last := m.record(kind.Kind, declared.GetName()), m.last(kind.Kind, declared.GetName())
 	recent := last != nil && time.Since(last.Written.Time) < uneditedInterval
 	written := there.DeepCopyObject().(client.Object)
-	switch canChange := setContent(written, declared); {
-	case !canChange:
+	canChange := setContent(written, declared)
+	setMetadata(written, declared)
+	switch {
+	case !canChange && found.content && found.foreign:
+		m.see(kind.Kind, declared.GetName())
+		return m.noteFound(ctx, kind, declared.GetName(), found, there, there.GetCreationTimestamp())
+	case !canChange && found.content:
 		// What an earlier version of chorister made may differ, and nobody can change that.
-		if !ours && last != nil {
+		if last != nil {
 			m.found = append(m.found, *last)
-		} else if foreign {
-			return m.note(ctx, kind, declared.GetName(), fields, there, there.GetCreationTimestamp())
 		}
-		return nil
-	case foreign && recent: // It came back. Writing at once again would restart the pods without end.
-		return m.note(ctx, kind, declared.GetName(), fields, there, last.Written)
-	case foreign:
-		if err := m.note(ctx, kind, declared.GetName(), fields, there, metav1.Now()); err != nil {
+		return m.keep(kind, declared, there, m.lastDeclared(record, there))
+	case found.foreign && recent && found.content: // It came back. Writing at once again would restart the pods without end.
+		m.see(kind.Kind, declared.GetName())
+		return m.noteFound(ctx, kind, declared.GetName(), found, there, last.Written)
+	case found.foreign:
+		if err := m.noteFound(ctx, kind, declared.GetName(), found, there, metav1.Now()); err != nil {
 			return err
 		}
-		if err := m.save(ctx); err != nil {
+		if err := m.about(ctx, kind, declared, there, hash); err != nil {
 			return err
 		}
-	case ours:
-		if last == nil {
-			return nil
+	case len(found.fields) == 0 && there.GetAnnotations()[writtenAnnotation] == hash:
+		if err := m.keep(kind, declared, there, hash); err != nil || last == nil {
+			return err
 		}
 		last.PutBack = true
 		if last.Left, err = m.replacePods(ctx, there); err != nil {
@@ -485,34 +507,62 @@ func (m *maker) put(ctx context.Context, declared client.Object) error {
 			m.found = append(m.found, *last)
 		}
 		return nil
+	case record != nil && (!record.Writing || record.Declared != hash):
+		// If chorister stops right after this, or can't save what it wrote, the next look must
+		// not take that for something that somebody else wrote.
+		if err := m.about(ctx, kind, declared, there, hash); err != nil {
+			return err
+		}
 	}
-	setWritten(written, hash)
-	// Kubernetes itself writes in there while pods start and stop. That is no reason to leave
-	// what somebody changed for a minute, so a conflict doesn't count as an attempt.
-	err = m.Update(ctx, written)
-	if errors.IsConflict(err) {
-		err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			if err := m.Get(ctx, client.ObjectKeyFromObject(declared), written); err != nil {
-				return err
-			}
-			setContent(written, declared)
-			setWritten(written, hash)
-			return m.Update(ctx, written)
-		})
+	return m.rewrite(ctx, kind, declared, written, hash)
+}
+
+// rewrite makes an object that is there say what it should.
+func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, declared, written client.Object, hash string) error {
+	if err := m.Update(ctx, written); errors.IsConflict(err) {
+		return goerrors.Join(errOvertaken, err)
+	} else if err != nil {
+		return err
 	}
-	if err != nil {
+	if err := m.keep(kind, declared, written, hash); err != nil {
 		return err
 	}
 	altered, err := m.compareWritten(ctx, declared, written)
+	noted := slices.IndexFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool {
+		return o.Kind == kind.Kind && o.Name == declared.GetName()
+	})
+	last := m.last(kind.Kind, declared.GetName())
 	switch {
 	case err != nil || altered:
-	case foreign:
-		m.found[len(m.found)-1].PutBack = true
+	case noted >= 0: // now, or before somebody was faster
+		m.found[noted].PutBack = true
 	case last != nil: // Something else is declared now. The next look sees which pods are left.
 		last.PutBack = true
 		m.found = append(m.found, *last)
 	}
 	return err
+}
+
+// makeNew makes an object that isn't there. If chorister had made it before, somebody deleted it.
+func (m *maker) makeNew(ctx context.Context, kind schema.GroupVersionKind, declared client.Object, hash string) error {
+	record := m.record(kind.Kind, declared.GetName())
+	there := declared.DeepCopyObject().(client.Object)
+	if err := m.Create(ctx, there); err != nil {
+		return err
+	}
+	if err := m.keep(kind, declared, there, hash); err != nil {
+		return err
+	}
+	altered, err := m.compareWritten(ctx, declared, there)
+	switch {
+	case err != nil || altered || record == nil:
+		return err
+	case !m.component.GetDeletionTimestamp().IsZero(): // Kubernetes deletes what belongs to it.
+		return nil
+	case kind.Kind == "PersistentVolumeClaim": // missing.go tells of those.
+		return nil
+	}
+	return m.noteDeleted(ctx, kind, record, there)
 }
 
 // replacePods returns which pods of an object that is right again still run what it said
@@ -643,7 +693,7 @@ func (m *maker) save(ctx context.Context) error {
 			altered = append(altered, last)
 		}
 	}
-	*alteredIn(component) = altered
+	*alteredIn(component), *recordsIn(component) = altered, slices.Clone(m.records)
 	if err := m.Status().Update(ctx, component); err != nil {
 		return err
 	}
@@ -654,7 +704,7 @@ func (m *maker) save(ctx context.Context) error {
 // finish puts the result into the status of the component, which the caller saves, and says
 // when to look again.
 func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
-	*alteredIn(component) = m.found
+	*alteredIn(component), *recordsIn(component) = m.found, m.recordsSeen()
 	condition := metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: "Same",
 		Message: "What chorister made for this says what it should", ObservedGeneration: component.GetGeneration()}
 	if len(m.found) > 0 {

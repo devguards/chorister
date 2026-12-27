@@ -352,7 +352,7 @@ func (r *ChoComputeReconciler) reconcileService(ctx context.Context, made *maker
 func (r *ChoComputeReconciler) reconcileMetricsService(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	name := compiler.MetricsService(compute.Name)
 	if compute.Spec.Metrics == nil {
-		return r.deleteOwned(ctx, compute, name, &corev1.Service{})
+		return r.deleteOwned(ctx, made, compute, name, &corev1.Service{})
 	}
 	labels := computeLabels(compute)
 	desired := &corev1.Service{
@@ -427,13 +427,22 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, made *maker, co
 	if errors.IsNotFound(err) || err == nil && existing.Annotations[jobRunAnnotation] == jobRun(compute) && metav1.IsControlledBy(existing, compute) {
 		return made.put(ctx, desired)
 	}
+	// What the record says counts more than what is on the Job. Otherwise whoever changes the note there
+	// makes a migration run twice, and whoever takes the owner away has a Job that nobody looks at.
+	if record := made.record("Job", compute.Name); err == nil && record != nil {
+		switch {
+		case record.UID == string(existing.UID) && record.Run == jobRun(compute):
+			return made.put(ctx, desired)
+		case record.UID != string(existing.UID) && !metav1.IsControlledBy(existing, compute):
+			return made.notOurs(ctx, desired, existing, record)
+		}
+	}
 	if err != nil || !metav1.IsControlledBy(existing, compute) || existing.DeletionTimestamp != nil {
 		return err
 	}
 	// Kubernetes can't change the pods of a Job. The UID, because the cache may still have
 	// the old Job when the new one is there.
-	return client.IgnoreNotFound(r.Delete(ctx, existing, client.PropagationPolicy(metav1.DeletePropagationForeground),
-		client.Preconditions{UID: &existing.UID}))
+	return made.drop(ctx, existing, client.PropagationPolicy(metav1.DeletePropagationForeground), client.Preconditions{UID: &existing.UID})
 }
 
 func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
@@ -479,7 +488,7 @@ func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, made *maker
 func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	hpaName := compute.Name + hpaSuffix
 	if compute.Spec.Autoscaling == nil {
-		return r.deleteOwned(ctx, compute, hpaName, &autoscalingv2.HorizontalPodAutoscaler{})
+		return r.deleteOwned(ctx, made, compute, hpaName, &autoscalingv2.HorizontalPodAutoscaler{})
 	}
 
 	as := compute.Spec.Autoscaling
@@ -536,12 +545,12 @@ func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, made *maker, co
 }
 
 // deleteOwned deletes what compute no longer asks for, if it made it.
-func (r *ChoComputeReconciler) deleteOwned(ctx context.Context, compute *choristerv1alpha1.ChoCompute, name string, obj client.Object) error {
+func (r *ChoComputeReconciler) deleteOwned(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute, name string, obj client.Object) error {
 	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: compute.Namespace}, obj)
 	if err != nil || !metav1.IsControlledBy(obj, compute) {
 		return client.IgnoreNotFound(err)
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, obj))
+	return made.drop(ctx, obj)
 }
 
 func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
@@ -556,7 +565,7 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, co
 	// Only create PDB when replicas > 1
 	pdbName := compute.Name + pdbSuffix
 	if replicas <= 1 {
-		return r.deleteOwned(ctx, compute, pdbName, &policyv1.PodDisruptionBudget{})
+		return r.deleteOwned(ctx, made, compute, pdbName, &policyv1.PodDisruptionBudget{})
 	}
 
 	labels := computeLabels(compute)
@@ -581,12 +590,8 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, co
 }
 
 func (r *ChoComputeReconciler) updateStatus(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute, variant string) (ctrl.Result, error) {
-	// Re-fetch to avoid conflicts
+	// Not read again: what made found counts only for the status that it went by.
 	key := client.ObjectKeyFromObject(compute)
-	if err := r.Get(ctx, key, compute); err != nil {
-		return ctrl.Result{}, err
-	}
-
 	var problem string
 	var err error
 	switch variant {

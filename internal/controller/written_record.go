@@ -1,0 +1,406 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// What chorister wrote last is in status.written of the component, where the admission rules let nobody
+// else write. The object itself can't say it: whoever changes it can take off chorister's note in
+// the same step, and kubectl replace does that without being asked. For chorister that looked
+// like something it hadn't written yet.
+//
+//   - Something else is declared now (a promotion, an edit, a new version of chorister), and the object is
+//     as chorister left it: nobody did anything.
+//   - Something else is declared, and the object isn't as chorister left it either: somebody changed it
+//     just before that. chorister no longer knows what the fields said then, and says so.
+//   - An object is as chorister left it if its generation is the same (a new version of Kubernetes
+//     may fill in more, without anybody writing) or its content (Kubernetes itself writes in annotations and
+//     scales, and some kinds have no generation).
+//   - Before chorister writes something else than before, it saves that it is about to. So a crash in
+//     between never becomes a line that blames somebody.
+//   - Without a record, after a restore from a backup, only the note on the object is left to go by.
+
+// declaredMeanwhile is what the log says when a field can also differ because of the new declaration.
+const declaredMeanwhile = ". Something else was declared at the same time, so a field that is named here can also differ because of that"
+
+// recordsIn returns status.written. A ChoDatabase has none: StackGres makes what it consists of, see stackgres_made.go.
+func recordsIn(component client.Object) *[]choristerv1alpha1.WrittenObject {
+	field := reflect.ValueOf(component).Elem().FieldByName("Status").FieldByName("Written")
+	if !field.IsValid() {
+		return &[]choristerv1alpha1.WrittenObject{}
+	}
+	return field.Addr().Interface().(*[]choristerv1alpha1.WrittenObject)
+}
+
+// record returns what chorister wrote last, or nil if it doesn't know.
+func (m *maker) record(kind, name string) *choristerv1alpha1.WrittenObject {
+	for _, one := range m.records {
+		if one.Kind == kind && one.Name == name {
+			return &one
+		}
+	}
+	return nil
+}
+
+func (m *maker) setRecord(record choristerv1alpha1.WrittenObject) {
+	m.forgetRecord(record.Kind, record.Name)
+	m.records = append(m.records, record)
+	slices.SortFunc(m.records, func(a, b choristerv1alpha1.WrittenObject) int {
+		return strings.Compare(a.Kind+"/"+a.Name, b.Kind+"/"+b.Name)
+	})
+	m.see(record.Kind, record.Name)
+}
+
+func (m *maker) forgetRecord(kind, name string) {
+	m.records = slices.DeleteFunc(slices.Clone(m.records), func(r choristerv1alpha1.WrittenObject) bool { return r.Kind == kind && r.Name == name })
+}
+
+func (m *maker) see(kind, name string) { m.seen[kind+"/"+name] = true }
+
+// recordsSeen are those of what is still declared.
+func (m *maker) recordsSeen() []choristerv1alpha1.WrittenObject {
+	return slices.DeleteFunc(slices.Clone(m.records), func(r choristerv1alpha1.WrittenObject) bool { return !m.seen[r.Kind+"/"+r.Name] })
+}
+
+// keep records an object as it is there now, written for the declaration with this hash.
+func (m *maker) keep(kind schema.GroupVersionKind, declared, there client.Object, hash string) error {
+	content, err := m.contentHash(there)
+	if err != nil {
+		return err
+	}
+	record := choristerv1alpha1.WrittenObject{Kind: kind.Kind, Name: declared.GetName(), Declared: hash, UID: string(there.GetUID()), Version: versionOf(there), Content: content}
+	if isJob(declared) {
+		record.Run = declared.GetAnnotations()[jobRunAnnotation]
+	}
+	// Some kinds get another resourceVersion all the time, and that alone is no reason to save.
+	if old := m.record(record.Kind, record.Name); old != nil && there.GetGeneration() == 0 && old.UID == record.UID && old.Content == record.Content {
+		record.Version = old.Version
+	}
+	m.setRecord(record)
+	return nil
+}
+
+// about saves that chorister is about to write an object, and what it says until then, with what was found.
+func (m *maker) about(ctx context.Context, kind schema.GroupVersionKind, declared, there client.Object, hash string) error {
+	if err := m.keep(kind, declared, there, hash); err != nil {
+		return err
+	}
+	record := *m.record(kind.Kind, declared.GetName())
+	record.Writing = true
+	m.setRecord(record)
+	return m.save(ctx)
+}
+
+func versionOf(object client.Object) string {
+	if generation := object.GetGeneration(); generation != 0 {
+		return strconv.FormatInt(generation, 10)
+	}
+	return object.GetResourceVersion()
+}
+
+// contentHash is for WrittenObject.Content.
+func (m *maker) contentHash(object client.Object) (string, error) {
+	content, err := contentOf(object)
+	if err != nil {
+		return "", err
+	}
+	// `kubectl rollout restart` only starts new pods.
+	if annotations, _, _ := unstructured.NestedMap(content, "spec", "template", "metadata", "annotations"); len(annotations) > 0 {
+		if delete(annotations, restartedAnnotation); len(annotations) > 0 {
+			_ = unstructured.SetNestedMap(content, annotations, "spec", "template", "metadata", "annotations")
+		} else {
+			unstructured.RemoveNestedField(content, "spec", "template", "metadata", "annotations")
+		}
+	}
+	replicas, _, _ := unstructured.NestedInt64(content, "spec", "replicas")
+	unstructured.RemoveNestedField(content, "spec", "replicas")
+	if m.scaled {
+		return shortHash(content) + ".", nil
+	}
+	return fmt.Sprintf("%s.%d", shortHash(content), replicas), nil
+}
+
+// asLeft says whether an object is as it was when the record was made.
+func (m *maker) asLeft(record *choristerv1alpha1.WrittenObject, there client.Object) (bool, error) {
+	if record.UID != string(there.GetUID()) {
+		return false, nil
+	}
+	if record.Version == versionOf(there) {
+		return true, nil
+	}
+	now, err := m.contentHash(there)
+	was, replicas, _ := strings.Cut(record.Content, ".")
+	is, replicasNow, _ := strings.Cut(now, ".")
+	return was == is && (replicas == replicasNow || replicas == "" || replicasNow == ""), err
+}
+
+// difference is what a look at an object found.
+type difference struct {
+	fields []changedField
+	// content says that some of these are in what the object says, and not only in its metadata.
+	content bool
+	// foreign says that somebody else did it, or a part of it.
+	foreign bool
+	// deleted says that somebody deleted what chorister had made, and this one has its name.
+	deleted bool
+	// meanwhile says that something else is declared than what chorister wrote last.
+	meanwhile bool
+}
+
+// compare says what differs between what is declared and what is there, and whether that is from somebody else.
+func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1.WrittenObject, hash string) (difference, error) {
+	fields, err := alteredValues(declared, there)
+	found := difference{fields: fields, content: slices.ContainsFunc(fields, func(f changedField) bool { return !strings.HasPrefix(f.path, "metadata.") })}
+	note := there.GetAnnotations()[writtenAnnotation]
+	if err != nil {
+		return found, err
+	}
+	if record == nil {
+		// One without a note isn't from chorister. Without the labels alone it is nothing to tell of.
+		found.foreign = len(fields) > 0 && note == hash || found.content && note == ""
+		return found, nil
+	}
+	left, err := m.asLeft(record, there)
+	if err != nil {
+		return found, err
+	}
+	found.deleted = record.UID != string(there.GetUID())
+	found.meanwhile = record.Declared != hash
+	if record.Writing {
+		// It is as before, or as chorister was about to write it. If yet something else is declared
+		// now, the note has to say the latter.
+		if left || !found.deleted && (len(fields) == 0 && !found.meanwhile || found.meanwhile && note == record.Declared) {
+			return found, nil
+		}
+		found.meanwhile = true
+	} else if !found.deleted {
+		found.fields = append(found.fields, m.lostMetadata(declared, there, record)...)
+		if len(found.fields) == len(fields) && (found.meanwhile && left || !found.meanwhile && len(fields) == 0) {
+			return found, nil
+		}
+		if found.meanwhile && left { // Only the metadata is from somebody else.
+			found.fields, found.meanwhile = found.fields[len(fields):], false
+			fields = nil
+		}
+	}
+	found.foreign = true
+	if found.meanwhile {
+		for i := range fields {
+			found.fields[i].was, found.fields[i].wasUnknown = nil, true
+		}
+	}
+	if found.deleted || len(found.fields) == 0 {
+		found.fields = append(found.fields, changedField{path: "metadata.uid", was: record.UID, is: string(there.GetUID())})
+		if !found.deleted {
+			found.fields = []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(there)}}
+		}
+	}
+	found.fields = inOrder(found.fields)
+	return found, nil
+}
+
+// lookAt compares an object, and asks the API server before it says that somebody else changed it: the
+// cache may not have yet what chorister wrote last.
+func (m *maker) lookAt(ctx context.Context, kind schema.GroupVersionKind, declared, there client.Object, hash string) (client.Object, difference, error) {
+	record := m.record(kind.Kind, declared.GetName())
+	found, err := m.compare(declared, there, record, hash)
+	if err != nil || !found.foreign || record == nil {
+		return there, found, err
+	}
+	now, err := m.live(ctx, kind, there)
+	if err != nil {
+		return nil, found, err
+	}
+	if now == nil {
+		return nil, found, errOvertaken
+	}
+	found, err = m.compare(declared, now, record, hash)
+	return now, found, err
+}
+
+// lostMetadata names what isn't there any more of the notes that chorister goes by, and of its owner:
+// without that one, nothing wakes chorister when somebody changes the object the next time.
+func (m *maker) lostMetadata(declared, there client.Object, record *choristerv1alpha1.WrittenObject) (fields []changedField) {
+	notes := map[string]string{writtenAnnotation: record.Declared}
+	if isJob(declared) && record.Run != "" {
+		notes[jobRunAnnotation] = record.Run
+	}
+	for name, value := range notes {
+		if there.GetAnnotations()[name] != value {
+			fields = append(fields, changedField{path: "metadata.annotations[" + name + "]"})
+		}
+	}
+	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(there, owner) {
+		fields = append(fields, changedField{path: "metadata.ownerReferences"})
+	}
+	return fields
+}
+
+// lastDeclared is for an object that nobody can change, so that it stays as an earlier declaration made it.
+func (m *maker) lastDeclared(record *choristerv1alpha1.WrittenObject, there client.Object) string {
+	if record != nil {
+		return record.Declared
+	}
+	return there.GetAnnotations()[writtenAnnotation]
+}
+
+// live reads an object from the API server and not from the cache, or returns nil if it is gone.
+func (m *maker) live(ctx context.Context, kind schema.GroupVersionKind, object client.Object) (client.Object, error) {
+	now := &unstructured.Unstructured{}
+	now.SetGroupVersionKind(kind)
+	if err := m.Get(ctx, client.ObjectKeyFromObject(object), now); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	typed := reflect.New(reflect.TypeOf(object).Elem()).Interface().(client.Object)
+	err := runtime.DefaultUnstructuredConverter.FromUnstructured(now.Object, typed)
+	if set, ok := typed.(*appsv1.StatefulSet); ok { // Typed reads don't have these.
+		for i := range set.Spec.VolumeClaimTemplates {
+			set.Spec.VolumeClaimTemplates[i].TypeMeta = metav1.TypeMeta{}
+		}
+	}
+	return typed, err
+}
+
+// notOurs keeps that somebody deleted what chorister made and put something of their own there, which chorister
+// doesn't touch.
+func (m *maker) notOurs(ctx context.Context, declared, there client.Object, record *choristerv1alpha1.WrittenObject) error {
+	kind, err := apiutil.GVKForObject(declared, m.Scheme())
+	if err != nil {
+		return err
+	}
+	found, err := m.compare(declared, there, record, record.Declared)
+	if err != nil {
+		return err
+	}
+	m.see(kind.Kind, declared.GetName())
+	return m.noteFound(ctx, kind, declared.GetName(), found, there, there.GetCreationTimestamp())
+}
+
+// noteFound keeps what a look found.
+func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, name string, found difference, there client.Object, written metav1.Time) error {
+	if found.deleted && lastWriter(there) == "" { // chorister made this one, and couldn't save that.
+		return m.noteDeleted(ctx, kind, m.record(kind.Kind, name), there)
+	}
+	if err := m.note(ctx, kind, name, found.fields, there, written); err != nil {
+		return err
+	}
+	one := &m.found[len(m.found)-1]
+	if found.deleted {
+		one.By += ". Somebody had deleted the one that chorister made"
+	}
+	if found.meanwhile {
+		one.By += declaredMeanwhile
+	}
+	return nil
+}
+
+// noteDeleted keeps that somebody deleted an object, after chorister has made it again.
+func (m *maker) noteDeleted(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, there client.Object) error {
+	if err := m.note(ctx, kind, record.Name, []changedField{{path: "metadata.uid", was: record.UID, is: string(there.GetUID())}}, there, metav1.Now()); err != nil {
+		return err
+	}
+	one := &m.found[len(m.found)-1]
+	one.By, one.PutBack = "somebody who deleted it, before "+time.Now().UTC().Format(time.RFC3339)+". Kubernetes doesn't keep who that was. chorister made it again", true
+	return nil
+}
+
+// wroteFor says whether chorister wrote an object last for this very declaration, so that a difference is
+// from somebody else.
+func (m *maker) wroteFor(declared, there client.Object) (bool, error) {
+	kind, err := apiutil.GVKForObject(declared, m.Scheme())
+	if err != nil {
+		return false, err
+	}
+	hash, err := m.declaredBy(declared)
+	if record := m.record(kind.Kind, declared.GetName()); record != nil {
+		return record.Declared == hash && !record.Writing, err
+	}
+	return there.GetAnnotations()[writtenAnnotation] == hash, err
+}
+
+// drop deletes an object that isn't declared any more, or has to be made anew. The record goes first, or
+// the next look would say that somebody else deleted it.
+func (m *maker) drop(ctx context.Context, object client.Object, options ...client.DeleteOption) error {
+	kind, err := apiutil.GVKForObject(object, m.Scheme())
+	if err != nil {
+		return err
+	}
+	if record := m.record(kind.Kind, object.GetName()); record != nil {
+		left, err := m.asLeft(record, object)
+		if err != nil {
+			return err
+		}
+		if !left && !record.Writing {
+			now, err := m.live(ctx, kind, object)
+			if err != nil {
+				return err
+			}
+			if now != nil {
+				if left, err = m.asLeft(record, now); err != nil {
+					return err
+				}
+				if !left {
+					found := difference{fields: []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
+					if err := m.noteFound(ctx, kind, object.GetName(), found, now, metav1.Now()); err != nil {
+						return err
+					}
+					m.found[len(m.found)-1].PutBack = true
+				}
+			}
+		}
+		m.forgetRecord(kind.Kind, object.GetName())
+		if err := m.save(ctx); err != nil {
+			return err
+		}
+	}
+	return client.IgnoreNotFound(m.Delete(ctx, object, options...))
+}
+
+// forgetWritten is drop for whoever has no maker: it takes the record away before the object goes.
+func forgetWritten(ctx context.Context, c client.Client, component client.Object, kind, name string) error {
+	m := newMaker(c, component)
+	if m.record(kind, name) == nil {
+		return nil
+	}
+	m.forgetRecord(kind, name)
+	if err := m.save(ctx); errors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	*recordsIn(component) = m.records
+	return nil
+}

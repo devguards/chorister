@@ -70,6 +70,12 @@ type ChoStorageStatus struct {
 	// +optional
 	Altered []AlteredObject `json:"altered,omitempty"`
 
+	// written is what chorister made for this, as it was when chorister last wrote it. A difference
+	// is from somebody else.
+	// +listType=atomic
+	// +optional
+	Written []WrittenObject `json:"written,omitempty"`
+
 	// ready means that Kubernetes was asked for the volume.
 	// +optional
 	Ready bool `json:"ready,omitempty"`

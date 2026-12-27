@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ var records = map[string]string{
 	"chorister.dev/password-changed":      "none: a time",
 	"chorister.dev/password-works":        "none: a time",
 	"chorister.dev/passwords":             "none: times",
-	"chorister.dev/written":               "none: a hash, compared with what is there",
+	"chorister.dev/written":               "none: whoever changes the object can change it too. status.written of the component is what counts, and this only without that",
 	"chorister.dev/config-hash":           "none: a hash, compared with what is there",
 	"chorister.dev/pod-hash":              "none: a hash, compared with what is there",
 	"chorister.dev/begins-again-for":      "none: for which promotion a database was replaced. With a wrong one, a promotion isn't compared with what its approvers read. It deletes nothing more: gives-up decides that",
@@ -63,7 +64,7 @@ var records = map[string]string{
 	"chorister.dev/owner":                 "none: compared with the UID in the status of the owner",
 	"chorister.dev/audit-retention":       "none: a setting",
 	"chorister.dev/login-of":              "none: whose login a Secret has",
-	"chorister.dev/job-run":               "none: which run",
+	"chorister.dev/job-run":               "none: which run. status.written of the ChoCompute is what counts, and this only without that",
 	"chorister.dev/rev":                   "none: which version",
 	"chorister.dev/application":           "none: a label to find things",
 	"chorister.dev/domain":                "none: a label to find things",
@@ -153,6 +154,17 @@ var records = map[string]string{
 	"ChoNetwork.status.ready":                   "none: what chorister saw",
 	"ChoNetwork.status.compiledWithRevision":    "none: which version",
 
+	// What components say about the objects that chorister made for them.
+	"ChoCompute.status.written":  "open: what chorister wrote last. Whoever writes there hides that somebody changed it, or has them accused of what chorister wrote",
+	"ChoCache.status.written":    "open: as for a ChoCompute",
+	"ChoQueue.status.written":    "open: as for a ChoCompute",
+	"ChoStorage.status.written":  "open: as for a ChoCompute",
+	"ChoCompute.status.altered":  "open: what somebody changed, until the application has it in the log. Whoever writes there in between hides that",
+	"ChoCache.status.altered":    "open: as for a ChoCompute",
+	"ChoQueue.status.altered":    "open: as for a ChoCompute",
+	"ChoStorage.status.altered":  "open: as for a ChoCompute",
+	"ChoDatabase.status.altered": "open: as for a ChoCompute",
+
 	// What the log has about an object already. On a ChoCluster all of it is under a seal.
 	"AuditedState.revision":     "none: which version of the record",
 	"AuditedState.generation":   "open: whoever writes there hides an edit from the log. Who can approve doesn't go by it",
@@ -170,7 +182,8 @@ var records = map[string]string{
 func TestEveryRecordSaysWhetherItIsSealed(t *testing.T) {
 	there := map[string]bool{}
 	for _, obj := range []any{v1.ChoApplicationStatus{}, v1.ChoSandboxStatus{}, v1.ChoPromotionRequestStatus{}, v1.ChoOpeningRequestStatus{},
-		v1.ChoClusterStatus{}, v1.ChoDomainMembershipStatus{}, v1.ChoNetworkStatus{}, v1.AuditedState{}} {
+		v1.ChoClusterStatus{}, v1.ChoDomainMembershipStatus{}, v1.ChoNetworkStatus{}, v1.AuditedState{},
+		v1.ChoComputeStatus{}, v1.ChoCacheStatus{}, v1.ChoQueueStatus{}, v1.ChoStorageStatus{}, v1.ChoDatabaseStatus{}} {
 		of := reflect.TypeOf(obj)
 		prefix := of.Name() + "."
 		if kind, ok := strings.CutSuffix(of.Name(), "Status"); ok {
@@ -178,6 +191,9 @@ func TestEveryRecordSaysWhetherItIsSealed(t *testing.T) {
 		}
 		for i := range of.NumField() {
 			name, _, _ := strings.Cut(of.Field(i).Tag.Get("json"), ",")
+			if kind, _, _ := strings.Cut(of.Name(), "Status"); slices.Contains([]string{"ChoCompute", "ChoCache", "ChoQueue", "ChoStorage", "ChoDatabase"}, kind) && name != "written" && name != "altered" {
+				continue // The rest says how it is now.
+			}
 			if name != "conditions" && name != "phase" { // Those say how it is now, and chorister works it out again.
 				there[prefix+name] = true
 			}

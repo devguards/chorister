@@ -743,6 +743,19 @@ var _ = Describe("What promotions put into production", func() {
 			}
 		}
 
+		By("kubectl replace, which also takes off what chorister noted there")
+		later()
+		look()
+		alterations()
+		set := workload()
+		set.Spec.Template.Spec.HostNetwork, set.Annotations, set.OwnerReferences = true, nil, nil
+		Expect(k8sClient.Update(ctx, set, client.FieldOwner("kubectl-replace"))).To(Succeed())
+		look()
+		Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "AlteredObjectFound"), HaveField("Details", HaveKeyWithValue("found",
+			And(ContainSubstring(`who calls itself \"kubectl-replace\"`), ContainSubstring(`{"field":"spec.template.spec.hostNetwork","is":"true","was":"not there"}`)))))))
+		Expect(alterations()).To(ConsistOf("AlteredObjectFound " + name))
+		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+
 		By("but not without end when others are always faster")
 		edit()
 		later()

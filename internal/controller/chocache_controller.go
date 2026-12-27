@@ -166,14 +166,14 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if err := r.reconcileStatefulSet(ctx, made, cache, size); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.dropWorkload(ctx, cache, &appsv1.Deployment{}); err != nil {
+		if err := r.dropWorkload(ctx, made, cache, &appsv1.Deployment{}); err != nil {
 			return ctrl.Result{}, err
 		}
 	} else {
 		if err := r.reconcileDeployment(ctx, made, cache); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.dropWorkload(ctx, cache, &appsv1.StatefulSet{}); err != nil {
+		if err := r.dropWorkload(ctx, made, cache, &appsv1.StatefulSet{}); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -232,14 +232,14 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 // dropWorkload deletes what ran the cache before its spec asked for the other kind. Left alone,
 // it would go on answering under the name of the cache, with the old data.
-func (r *ChoCacheReconciler) dropWorkload(ctx context.Context, cache *choristerv1alpha1.ChoCache, old client.Object) error {
+func (r *ChoCacheReconciler) dropWorkload(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache, old client.Object) error {
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cache), old); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !metav1.IsControlledBy(old, cache) {
 		return nil
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, old))
+	return made.drop(ctx, old)
 }
 
 // dragonflyQuiet keeps Dragonfly from telling its maker once a day that it runs, and in which version.
@@ -547,11 +547,11 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 	// Kubernetes lets nobody change that. The claims stay, and the deletion wakes us to make the
 	// new one. If somebody else added one on the way in, that would go on without end.
 	if existing.UID != "" && len(existing.Spec.VolumeClaimTemplates) != len(desired.Spec.VolumeClaimTemplates) {
-		if unchanged, err := made.unchanged(desired, existing); err != nil || !unchanged {
+		if unchanged, err := made.wroteFor(desired, existing); err != nil || !unchanged {
 			if err != nil {
 				return err
 			}
-			return r.dropWorkload(ctx, cache, existing)
+			return r.dropWorkload(ctx, made, cache, existing)
 		}
 	}
 	return made.put(ctx, desired)

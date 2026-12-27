@@ -68,3 +68,32 @@ type AlteredValue struct {
 	// is is what somebody else made of it, or "not there" without quotation marks.
 	Is string `json:"is"`
 }
+
+// WrittenObject is something that chorister made for a component, as it was when chorister last
+// wrote it. It is here and not only on the object, because others may write that.
+type WrittenObject struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+
+	// declared is a hash of what chorister meant to write.
+	Declared string `json:"declared"`
+
+	// uid is the UID of the object. Another one says that somebody deleted it.
+	UID string `json:"uid,omitempty"`
+
+	// version is the generation of the object, or its resourceVersion if its kind has none.
+	Version string `json:"version,omitempty"`
+
+	// content is a hash of what the API server made of it. After a dot it says how many pods there should
+	// be, unless an autoscaler decides that.
+	Content string `json:"content,omitempty"`
+
+	// run is which run of a job a Job is for.
+	// +optional
+	Run string `json:"run,omitempty"`
+
+	// writing says that chorister was about to write what declared says. The other fields say what
+	// was there before.
+	// +optional
+	Writing bool `json:"writing,omitempty"`
+}

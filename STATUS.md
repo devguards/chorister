@@ -430,7 +430,12 @@ means:
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. What decides what runs
   and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
   16 KiB at most and the values 24 KiB: what has no room is counted by what it is (`5000 spec.template.metadata.labels`), and a long value is cut and says by how
-  much. Not there: the values of variables, labels, annotations and headers, and what looks like a password in any other field
+  much. What chorister wrote last is in `status.written` of the component, which the admission rules let nobody else write, and not only in a note on the
+  object: `kubectl replace` takes that off in the same step, and before, such a change was put right without a word. So it also counts when somebody only takes
+  off the note or the owner, deletes the object (`metadata.uid`; chorister makes it again, and Kubernetes doesn't keep who it was) or changes it just when something else is declared (then
+  `by` says that a field can differ because of either, and what it said before is missing). A promotion, an edit or a new version of chorister accuses
+  nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed.
+  Not there: the values of variables, labels, annotations and headers, and what looks like a password in any other field
   (docs/evidence.md says what that is). A condition names 20 fields and says where all are. chorister puts it
   right at once, and then once a minute until it stays that way. In between, what others made of it runs. After that, `AlteredObjectGone` waits until
   no pod of a Deployment or StatefulSet runs what others made of it (`status.altered.left` names them). Kubernetes stops replacing the pods of a

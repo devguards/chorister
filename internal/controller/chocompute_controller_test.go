@@ -279,10 +279,15 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(problem).To(Equal("Doesn't run: 0 of 1 pods of this version are ready"))
 
 			By("leaving a Job alone that somebody else made")
-			job.OwnerReferences, job.Annotations = nil, nil
+			job.Finalizers = nil
 			Expect(k8sClient.Update(ctx, job)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+			others := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: job.Name, Namespace: job.Namespace}, Spec: batchv1.JobSpec{Template: job.Spec.Template}}
+			others.Spec.Template.Labels = nil
+			Expect(k8sClient.Create(ctx, others)).To(Succeed())
 			mine, problem := settle()
-			Expect(mine.UID).To(Equal(job.UID))
+			Expect(mine.UID).To(Equal(others.UID))
+			Expect(mine.OwnerReferences).To(BeEmpty())
 			Expect(mine.DeletionTimestamp).To(BeNil())
 			Expect(problem).To(ContainSubstring("chorister didn't make"))
 			Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
