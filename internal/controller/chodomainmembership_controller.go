@@ -121,6 +121,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	if r.AuditLogger == nil {
 		return ctrl.Result{}, errNoAuditLogger
 	}
+	defer func() { result = releaseInTime(membership, result) }()
 	defer func() { // Access that is still there hasn't ended.
 		result, err = reportHeld(ctx, r.Client, r.AuditLogger, membership, result, err, func() error { return r.saveStatus(ctx, membership) })
 	}()
@@ -200,7 +201,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	given := holdsAccess(membership) || slices.Contains(auditedFacts(membership.Status.Audited), "state="+membershipActive)
 	if refused := (*ownership.RefusedError)(nil); stderrors.As(err, &refused) && refused.Missing && !given {
 		// Nobody refused anything: a new application is about to get its namespaces.
-		if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+		if err := r.deleteMembershipBindings(ctx, membership, nil, nil); err != nil {
 			return ctrl.Result{}, err
 		}
 		setCondition(&membership.Status.Conditions, metav1.Condition{
@@ -303,7 +304,7 @@ func (r *ChoDomainMembershipReconciler) keepRecordedEnd(ctx context.Context, mem
 	case recorded.IsZero():
 		return end, nil
 	case now.After(recorded):
-		if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil || !givesAccess(membership) {
+		if err := r.deleteMembershipBindings(ctx, membership, nil, nil); err != nil || !givesAccess(membership) {
 			return end, err
 		}
 		membership.Status.Phase = "Expired"
@@ -425,11 +426,11 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 
 	// Take old access away first: a namespace that is missing below must not
 	// keep the previous identity, role or domain in place.
-	if err := r.deleteMembershipBindings(ctx, membership, desired); err != nil {
+	if err := r.deleteMembershipBindings(ctx, object, desired, promotions); err != nil {
 		return none, err
 	}
 	if promotions != nil {
-		if err := r.ensureRole(ctx, promotions, false); err != nil {
+		if err := r.ensureRole(ctx, object, promotions, false); err != nil {
 			return none, err
 		}
 	}
@@ -462,12 +463,12 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 		return none, err
 	}
 	if promotions != nil {
-		if err := r.ensureRole(ctx, promotions, true); err != nil {
+		if err := r.ensureRole(ctx, object, promotions, true); err != nil {
 			return none, err
 		}
 	}
 	for _, rb := range missing {
-		if err := r.giveBinding(ctx, rb); err != nil {
+		if err := r.giveBinding(ctx, object, rb); err != nil {
 			return none, err
 		}
 	}
@@ -523,14 +524,18 @@ func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRo
 // ensureRole creates or corrects the Role of a membership. Without give it only takes
 // away, which doesn't wait for the audit log. Like hasBinding, it returns a RefusedError
 // if somebody else's has its name.
-func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, desired *rbacv1.Role, give bool) error {
+func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, desired *rbacv1.Role, give bool) error {
 	existing := &rbacv1.Role{}
 	err := r.uncached().Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if errors.IsNotFound(err) {
 		if !give {
 			return nil
 		}
-		return r.Create(ctx, desired)
+		made := desired.DeepCopy()
+		if err := r.Create(ctx, made); err != nil {
+			return err
+		}
+		return r.accessGiven(ctx, membership, desired, made)
 	}
 	if err != nil {
 		return err
@@ -547,7 +552,13 @@ func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, desired 
 		return nil
 	}
 	existing.Rules = rules
-	return r.Update(ctx, existing)
+	if err := r.Update(ctx, existing); err != nil {
+		return err
+	}
+	if !give {
+		return accessWritten(membership, desired, existing, isWriting)
+	}
+	return r.accessGiven(ctx, membership, desired, existing)
 }
 
 // commonRules returns what of desired the existing rules allow already.
@@ -573,7 +584,7 @@ func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, 
 	if !controllerutil.ContainsFinalizer(membership, membershipFinalizerName) {
 		return nil
 	}
-	if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+	if err := r.deleteMembershipBindings(ctx, membership, nil, nil); err != nil {
 		return err
 	}
 	// The object stays until its removal is on record. The access is gone already.
@@ -601,7 +612,19 @@ func (r *ChoDomainMembershipReconciler) uncached() client.Reader {
 // doesn't stop the others from going. Another namespace can have a membership of
 // the same name, so both are compared. The UID isn't, to find what an earlier
 // membership of this name left behind. It returns a heldError if one still gives rights afterwards.
-func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
+func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding, keptRole *rbacv1.Role) error {
+	var declared []client.Object
+	if keptRole != nil {
+		declared = append(declared, keptRole)
+	}
+	for _, rb := range keep {
+		declared = append(declared, rb)
+	}
+	// If it can't be saved who changed something, this takes away all the same what isn't due, and gives nothing.
+	lookErr := r.lookAtAccess(ctx, membership, declared)
+	if errors.IsConflict(lookErr) {
+		return lookErr
+	}
 	rbList := &rbacv1.RoleBindingList{}
 	ofMembership := client.MatchingLabels{
 		labelMembership:          membership.Name,
@@ -611,8 +634,9 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 		return err
 	}
 
-	var errs []error
+	errs := []error{lookErr}
 	held := &heldError{}
+	var failed []client.Object
 	for i := range rbList.Items {
 		rb := &rbList.Items[i]
 		if slices.ContainsFunc(keep, func(k *rbacv1.RoleBinding) bool {
@@ -623,6 +647,9 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 		left, err := takeAway(ctx, r.Client, membership.UID, rb)
 		if left != nil {
 			held.left = append(held.left, left)
+		}
+		if left != nil || err != nil {
+			failed = append(failed, rb)
 		}
 		errs = append(errs, err)
 	}
@@ -640,9 +667,10 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 			continue
 		}
 		if err := r.Delete(ctx, role); client.IgnoreNotFound(err) != nil {
-			errs = append(errs, err)
+			errs, failed = append(errs, err), append(failed, role)
 		}
 	}
+	forgetTaken(membership, declared, failed)
 	errs = append(errs, sayEmptied(ctx, r.Client, r.AuditLogger, membership))
 	if len(held.left) > 0 {
 		errs = append(errs, held)
@@ -659,7 +687,7 @@ func (r *ChoDomainMembershipReconciler) saveStatus(ctx context.Context, membersh
 // revokeMembership removes all access of a membership that no longer counts and
 // says why in its status.
 func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, phase, reason, message string) error {
-	if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+	if err := r.deleteMembershipBindings(ctx, membership, nil, nil); err != nil {
 		return err
 	}
 	state := phase
@@ -743,8 +771,12 @@ func isLeftOver(existing, desired *rbacv1.RoleBinding) bool {
 }
 
 // giveBinding makes the desired RoleBinding, also from what is left of an earlier one.
-func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, desired *rbacv1.RoleBinding) error {
-	err := r.Create(ctx, desired)
+func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, desired *rbacv1.RoleBinding) error {
+	made := desired.DeepCopy()
+	err := r.Create(ctx, made)
+	if err == nil {
+		return r.accessGiven(ctx, membership, desired, made)
+	}
 	if !errors.IsAlreadyExists(err) {
 		return err
 	}
@@ -754,7 +786,10 @@ func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, desired
 	}
 	existing.Subjects = desired.Subjects
 	filledAgain(existing.UID)
-	return r.Update(ctx, existing)
+	if err := r.Update(ctx, existing); err != nil {
+		return err
+	}
+	return r.accessGiven(ctx, membership, desired, existing)
 }
 
 // hasBinding tells whether the desired RoleBinding is there. It returns a
@@ -829,6 +864,9 @@ func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor)).
+		// The application watches the metadata of all of these too, see watchRules.
+		WatchesMetadata(&rbacv1.Role{}, onAccessChange()).
+		WatchesMetadata(&rbacv1.RoleBinding{}, onAccessChange()).
 		Named("chodomainmembership").
 		Complete(r)
 }

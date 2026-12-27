@@ -205,6 +205,9 @@ func (k *ruleKeeper) endOldOwner(ctx context.Context, sandbox *choristerv1alpha1
 			!sameBinding(binding, membershipRoleBinding(m, binding.Name, namespace, roleToClusterRole(m.Spec.Role))) {
 			continue
 		}
+		if err := noteRemoval(ctx, k.home, m, binding); err != nil {
+			return err
+		}
 		if left, err := takeAway(ctx, k.target, k.obj.GetUID(), binding, client.Preconditions{UID: &binding.UID}); err != nil {
 			return err
 		} else if left != nil {

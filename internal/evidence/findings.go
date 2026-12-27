@@ -2040,7 +2040,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		}
 		for change := range strings.SplitSeq(e.Details["changed"], "; ") {
 			what, then, _ := strings.Cut(change, ". ")
-			for _, verb := range []string{" was changed", " was deleted", " was added", " was not as declared"} {
+			for _, verb := range []string{" was changed", " was deleted", " was added", " was not as declared", " is gone"} {
 				what, _, _ = strings.Cut(what, verb)
 			}
 			if strings.Contains(then, "changed it back") {

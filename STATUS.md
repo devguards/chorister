@@ -869,7 +869,12 @@ means:
   failed. When a sandbox gets another owner, the rights of the old one in it end before the new owner is on record.
   Rights in an idle sandbox end the same way; its namespace goes once that is on record.
   Each RoleBinding carries the namespace, name and UID of its membership, so one
-  of the same name in another namespace isn't touched. New access waits until the audit log
+  of the same name in another namespace isn't touched. Whoever changes or deletes one, or the Role for promotions in the
+  namespace of the membership, where no admission rule is about it, wakes chorister: a second later it is as declared, and
+  `MadeByChoristerChanged` in the audit log says who was added or what the Role allowed, with which program and when, also if
+  it was changed back or the membership ended meanwhile. If the status can't be saved, chorister takes the access away
+  all the same, gives it again only once it can, and has the event then (after a restart in between it is lost). Tested with
+  an API server, not on a cluster. New access waits until the audit log
   has the change it comes from, also one of the application (a role that counts, a domain that
   is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
   the message of `Ready` names the sandbox). A later end counts once the log has it: until then the

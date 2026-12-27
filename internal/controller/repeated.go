@@ -181,6 +181,10 @@ func released(obj client.Object) []audit.Event {
 	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox, *choristerv1alpha1.ChoNetwork:
 		all = append(all, &networkRulesOf(obj).Repeated)
+	case *choristerv1alpha1.ChoDomainMembership:
+		if o.Status.Audited != nil {
+			all = append(all, &o.Status.Audited.Repeated)
+		}
 	case *choristerv1alpha1.ChoCluster:
 		all = append(all, &networkRulesOf(obj).Repeated)
 		if o.Status.Audited != nil {

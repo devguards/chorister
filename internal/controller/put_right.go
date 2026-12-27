@@ -63,6 +63,8 @@ const (
 	// and isAltered that something changes on its way in what chorister writes.
 	isWriting = "writing"
 	isAltered = "altered"
+	// isRemoving says that chorister deletes it, perhaps to make it anew.
+	isRemoving = "removing"
 
 	labelPrefix    = "chorister.dev/"
 	podSecurityKey = "pod-security.kubernetes.io/"
@@ -257,7 +259,7 @@ type lookedAt struct {
 func lookAtObject(declared, there client.Object, r objectRecord, known bool, hash string) (look lookedAt, err error) {
 	if there == nil {
 		look.write = true
-		if known && r.state != "" {
+		if known && r.state != "" && r.mark != isRemoving {
 			look.did = "was deleted"
 		}
 		return look, nil
@@ -274,7 +276,7 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 			look.did = "was not as declared, and chorister has no record of what it wrote there"
 		}
 	case look.state == r.state && (r.mark != "" || look.meanwhile || !look.write): // chorister didn't get to it, or something else is declared.
-	case ours && (!look.write || look.meanwhile && r.mark == isWriting): // chorister wrote it and could not save that.
+	case ours && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
 	default:
 		look.did = "was changed"
 	}
@@ -373,8 +375,10 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 		return nil
 	}
 	look.did, look.meanwhile = "was changed", false
-	return savePutRight(ctx, home, obj, declared, nil, kind, look, "chorister wrote it as declared, but something changed it again on its way into the cluster")
+	return savePutRight(ctx, home, obj, declared, nil, kind, look, changedOnItsWay)
 }
+
+const changedOnItsWay = "chorister wrote it as declared, but something changed it again on its way into the cluster"
 
 func saysThen(look lookedAt, there client.Object) string {
 	switch {
@@ -388,9 +392,8 @@ func saysThen(look lookedAt, there client.Object) string {
 	return "chorister puts it back"
 }
 
-// savePutRight saves the event about what somebody did to an object, which is written later. there is nil
-// if nothing says who wrote it.
-func savePutRight(ctx context.Context, home client.Client, obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) error {
+// putRightEvent is about what somebody did to an object. there is nil if nothing says who wrote it.
+func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) audit.Event {
 	name := strings.TrimPrefix(declared.GetNamespace()+"/"+declared.GetName(), "/")
 	namespace := declared.GetNamespace()
 	if _, ok := declared.(*corev1.Namespace); ok {
@@ -414,6 +417,12 @@ func savePutRight(ctx context.Context, home client.Client, obj, declared, there 
 	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
 		event.Domain = strings.TrimPrefix(namespace, app.Name+"-")
 	}
+	return event
+}
+
+// savePutRight saves that event, which is written later.
+func savePutRight(ctx context.Context, home client.Client, obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) error {
+	event := putRightEvent(obj, declared, there, kind, look, then)
 	next := *(*auditSubjectOf(obj).audited).DeepCopy()
 	repeated := &next.Repeated
 	switch obj.(type) {

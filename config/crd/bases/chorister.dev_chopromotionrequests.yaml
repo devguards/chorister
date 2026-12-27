@@ -165,7 +165,8 @@ spec:
                       objects are the namespaces, quotas, roles and Secrets that chorister wrote for this object, by
                       kind, namespace and name. Each has a hash of what was declared (of a Secret only of the names of its
                       entries), and one of what the API server noted about who wrote it last. Another note
-                      is a write by somebody else. "writing" after it says that chorister was about to write.
+                      is a write by somebody else. "writing" after it says that chorister was about to write, "removing"
+                      that it was about to delete.
                     type: object
                   pending:
                     description: |-
@@ -227,8 +228,8 @@ spec:
                       - last
                       type: object
                     description: |-
-                      repeated is what others did to the rules, webhooks and kinds of chorister more than once in
-                      the last ten minutes. Only the ChoCluster has it.
+                      repeated is what others did to the rules, webhooks and kinds of chorister, or to the RoleBindings of a
+                      membership, more than once in the last ten minutes. Only the ChoCluster and memberships have it.
                     type: object
                   revision:
                     description: |-

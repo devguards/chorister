@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"strings"
 
@@ -25,6 +26,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,8 +48,11 @@ var _ = Describe("What chorister puts right", func() {
 	)
 	reconciled := func(obj client.Object) error {
 		var r reconcile.Reconciler = &ChoApplicationReconciler{Client: SavesStatus(c), Scheme: c.Scheme(), AuditLogger: log}
-		if _, ok := obj.(*choristerv1alpha1.ChoSandbox); ok {
+		switch obj.(type) {
+		case *choristerv1alpha1.ChoSandbox:
 			r = &ChoSandboxReconciler{Client: SavesStatus(c), Scheme: c.Scheme(), AuditLogger: log}
+		case *choristerv1alpha1.ChoDomainMembership:
+			r = &ChoDomainMembershipReconciler{Client: SavesStatus(c), Scheme: c.Scheme(), AuditLogger: log}
 		}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
@@ -215,6 +221,212 @@ var _ = Describe("What chorister puts right", func() {
 			settle(sandbox)
 			Expect(said()).To(HaveLen(1))
 			Expect(ns(sandbox.Status.Namespace).Labels).To(HaveKeyWithValue(version, "latest"))
+		})
+	})
+
+	Describe("the access of a membership", func() {
+		var (
+			member      *choristerv1alpha1.ChoDomainMembership
+			sandbox     *choristerv1alpha1.ChoSandbox
+			inDomain    = client.ObjectKey{}
+			inSandbox   = client.ObjectKey{}
+			promotions  = client.ObjectKey{}
+			readBinding = func(key client.ObjectKey) *rbacv1.RoleBinding {
+				GinkgoHelper()
+				b := &rbacv1.RoleBinding{}
+				Expect(own.Get(ctx, key, b)).To(Succeed())
+				return b
+			}
+			readRole = func() *rbacv1.Role {
+				GinkgoHelper()
+				role := &rbacv1.Role{}
+				Expect(own.Get(ctx, promotions, role)).To(Succeed())
+				return role
+			}
+		)
+		mallory := rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "mallory@example.com"}
+		all := rbacv1.PolicyRule{APIGroups: []string{"chorister.dev"}, Resources: []string{"*"}, Verbs: []string{"*"}}
+		BeforeEach(func() {
+			app.Spec.Policy.Promotion.AllowedRoles = []string{"domain-admin"}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			sandbox = &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-al", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: app.Name, Domain: "pay", Name: "al", Owner: "al@example.com"}}
+			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+			settle(sandbox)
+			member = &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-al", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "pay", Identity: "al@example.com", Role: "developer"}}
+			Expect(k8sClient.Create(ctx, member)).To(Succeed())
+			settle(member)
+			name := "membership-" + member.Name
+			inDomain = client.ObjectKey{Namespace: app.Name + "-pay", Name: name + "-prod"}
+			inSandbox = client.ObjectKey{Namespace: sandbox.Status.Namespace, Name: name}
+			promotions = client.ObjectKey{Namespace: "default", Name: name + "-promotions"}
+			Expect(said()).To(BeEmpty())
+		})
+		AfterEach(func() {
+			c = own
+			Expect(client.IgnoreNotFound(own.Delete(ctx, member))).To(Succeed())
+			_, err := (&ChoDomainMembershipReconciler{Client: SavesStatus(c), Scheme: c.Scheme(), AuditLogger: log}).Reconcile(ctx,
+				reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("comes back, and the log says who gave what to whom", func() {
+			By("a wider Role for promotions, which every member with it would have")
+			role := readRole()
+			rules := role.Rules
+			role.Rules = append(role.Rules, all)
+			Expect(own.Update(ctx, role, kubectl)).To(Succeed())
+			settle(member)
+			Expect(readRole().Rules).To(Equal(rules))
+			events := said()
+			Expect(events).To(HaveLen(1))
+			at := "Role." + promotions.Name
+			Expect(events[0]).To(And(HaveKeyWithValue("changed", "Role "+promotions.String()+" was changed. chorister puts it back"),
+				HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), HaveKeyWithValue("altered."+at, "rules"),
+				HaveKeyWithValue("values."+at, ContainSubstring(`\"*\"`))))
+
+			By("somebody else in a RoleBinding, in each namespace")
+			for _, key := range []client.ObjectKey{inDomain, inSandbox, promotions} {
+				binding := readBinding(key)
+				binding.Subjects = append(binding.Subjects, mallory)
+				Expect(own.Update(ctx, binding, kubectl)).To(Succeed())
+				settle(member)
+				Expect(readBinding(key).Subjects).To(HaveLen(1))
+				events = said()
+				Expect(events).To(HaveLen(1), key.String())
+				Expect(events[0]).To(And(HaveKeyWithValue("changed", "RoleBinding "+key.String()+" was changed. chorister puts it back"),
+					HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), HaveKeyWithValue("altered.RoleBinding."+key.Name, ContainSubstring("subjects")),
+					HaveKeyWithValue("values.RoleBinding."+key.Name, ContainSubstring("mallory@example.com"))))
+			}
+
+			By("deleted")
+			Expect(own.Delete(ctx, readBinding(inDomain))).To(Succeed())
+			Expect(own.Delete(ctx, readRole())).To(Succeed())
+			settle(member)
+			readBinding(inDomain)
+			readRole()
+			Expect(said()).To(ConsistOf(
+				HaveKeyWithValue("changed", "RoleBinding "+inDomain.String()+" was deleted. chorister makes it again"),
+				HaveKeyWithValue("changed", "Role "+promotions.String()+" was deleted. chorister makes it again")))
+
+			By("changed and changed back, before chorister looked")
+			role = readRole()
+			role.Rules = append(role.Rules, all)
+			Expect(own.Update(ctx, role, kubectl)).To(Succeed())
+			role.Rules = rules
+			Expect(own.Update(ctx, role, kubectl)).To(Succeed())
+			settle(member)
+			Expect(said()).To(ConsistOf(HaveKeyWithValue("changed", ContainSubstring("changed it back"))))
+
+			By("a note of somebody's own, which gives nothing")
+			role = readRole()
+			role.Labels["team"] = "a"
+			Expect(own.Update(ctx, role, kubectl)).To(Succeed())
+			settle(member)
+			Expect(said()).To(BeEmpty())
+		})
+
+		It("is on record too when it ends before chorister looked, and its end accuses nobody", func() {
+			role, binding := readRole(), readBinding(inDomain)
+			role.Rules = append(role.Rules, all)
+			Expect(own.Update(ctx, role, kubectl)).To(Succeed())
+			binding.Subjects = append(binding.Subjects, mallory)
+			Expect(own.Update(ctx, binding, kubectl)).To(Succeed())
+			Expect(own.Delete(ctx, member)).To(Succeed())
+			_, err := (&ChoDomainMembershipReconciler{Client: SavesStatus(c), Scheme: c.Scheme(), AuditLogger: log}).Reconcile(ctx,
+				reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(errors.IsNotFound(own.Get(ctx, promotions, &rbacv1.Role{}))).To(BeTrue())
+			Expect(said()).To(ConsistOf(
+				And(HaveKeyWithValue("changed", "Role "+promotions.String()+" was changed. It isn't due any more, so chorister takes it away"),
+					HaveKeyWithValue("values.Role."+promotions.Name, ContainSubstring(`\"*\"`))),
+				And(HaveKeyWithValue("changed", "RoleBinding "+inDomain.String()+" was changed. It isn't due any more, so chorister takes it away"),
+					HaveKeyWithValue("values.RoleBinding."+inDomain.Name, ContainSubstring("mallory@example.com")))))
+		})
+
+		It("accuses nobody of what chorister does", func() {
+			By("another role")
+			Expect(own.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+			member.Spec.Role = "domain-admin"
+			Expect(own.Update(ctx, member)).To(Succeed())
+			settle(member)
+			Expect(readBinding(inSandbox).RoleRef.Name).To(Equal("admin"))
+
+			By("another role, and chorister stops after each step")
+			for _, role := range []string{"developer", "viewer", "domain-admin"} {
+				Expect(own.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+				member.Spec.Role = role
+				Expect(own.Update(ctx, member)).To(Succeed())
+				for stopAt := 1; ; stopAt++ {
+					step := 0
+					stops := func() error {
+						if step++; step >= stopAt {
+							return fmt.Errorf("chorister stops")
+						}
+						return nil
+					}
+					c = interceptor.NewClient(own, interceptor.Funcs{
+						Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+							return goerrors.Join(c.Create(ctx, o, options...), stops())
+						},
+						Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+							return goerrors.Join(c.Update(ctx, o, options...), stops())
+						},
+						Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+							return goerrors.Join(c.Delete(ctx, o, options...), stops())
+						},
+						SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, o client.Object, options ...client.SubResourceUpdateOption) error {
+							if step >= stopAt {
+								return fmt.Errorf("chorister stops")
+							}
+							return c.Status().Update(ctx, o, options...)
+						},
+					})
+					err := reconciled(member)
+					unsaidAccess.Clear() // It starts again.
+					if err == nil {
+						break
+					}
+					Expect(stopAt).To(BeNumerically("<", 20))
+				}
+				c = own
+				settle(member)
+			}
+			Expect(said()).To(BeEmpty())
+
+			By("another owner of the sandbox, whose controller is the first to look")
+			Expect(own.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+			sandbox.Spec.Owner = "bo@example.com"
+			Expect(own.Update(ctx, sandbox)).To(Succeed())
+			settle(sandbox)
+			Expect(errors.IsNotFound(own.Get(ctx, inSandbox, &rbacv1.RoleBinding{}))).To(BeTrue())
+			settle(member)
+			Expect(said()).To(BeEmpty())
+			Expect(member.Status.Audited.Objects).NotTo(HaveKey("RoleBinding/" + inSandbox.String()))
+		})
+
+		It("goes on being taken away while nothing can be saved, and the log has it later", func() {
+			binding := readBinding(promotions)
+			binding.Subjects = append(binding.Subjects, mallory)
+			Expect(own.Update(ctx, binding, kubectl)).To(Succeed())
+			c = interceptor.NewClient(own, interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+				return fmt.Errorf("no status now")
+			}})
+			for range 3 {
+				Expect(reconciled(member)).To(MatchError(ContainSubstring("no status now")))
+			}
+			Expect(errors.IsNotFound(own.Get(ctx, promotions, &rbacv1.RoleBinding{}))).To(BeTrue())
+			c = own
+			settle(member)
+			Expect(readBinding(promotions).Subjects).To(HaveLen(1))
+			Expect(said()).To(ConsistOf(HaveKeyWithValue("changed", "RoleBinding "+promotions.String()+" was changed. chorister puts it back")))
+		})
+
+		It("wakes chorister", func() {
+			Expect(membershipOfAccess(readRole())).To(Equal(client.ObjectKeyFromObject(member)))
 		})
 	})
 })
