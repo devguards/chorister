@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -195,6 +196,24 @@ var _ = Describe("What chorister puts right", func() {
 			events := said()
 			Expect(events).To(HaveLen(1))
 			Expect(strings.Contains(events[0]["changed"], sandbox.Status.Namespace)).To(BeTrue())
+			Expect(ns(sandbox.Status.Namespace).Labels).To(HaveKeyWithValue(version, "latest"))
+
+			By("a status that can't be saved, which must not keep the network open")
+			label(sandbox.Status.Namespace, map[string]string{version: "v1.20"}, kubectl)
+			policies := &networkingv1.NetworkPolicyList{}
+			Expect(own.List(ctx, policies, client.InNamespace(sandbox.Status.Namespace))).To(Succeed())
+			there := len(policies.Items)
+			Expect(there).To(BeNumerically(">", 0))
+			Expect(own.Delete(ctx, &policies.Items[0])).To(Succeed())
+			c = interceptor.NewClient(own, interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+				return fmt.Errorf("no status now")
+			}})
+			Expect(reconciled(sandbox)).To(MatchError(ContainSubstring("no status now")))
+			Expect(own.List(ctx, policies, client.InNamespace(sandbox.Status.Namespace))).To(Succeed())
+			Expect(policies.Items).To(HaveLen(there))
+			c = own
+			settle(sandbox)
+			Expect(said()).To(HaveLen(1))
 			Expect(ns(sandbox.Status.Namespace).Labels).To(HaveKeyWithValue(version, "latest"))
 		})
 	})

@@ -463,10 +463,12 @@ func (r *ChoSandboxReconciler) checkNamespace(ctx context.Context, sandbox *chor
 // ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
 // back what is missing or changed.
 func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) error {
-	if err := ensureIsolatedNamespace(ctx, r.Client, targetClient, sandbox, ownership.ForSandbox(sandbox)); err != nil {
+	err := ensureIsolatedNamespace(ctx, r.Client, targetClient, sandbox, ownership.ForSandbox(sandbox))
+	if errors.IsConflict(err) || ownership.IsRefused(err) {
 		return err
 	}
-	return r.keepSandboxClosed(ctx, sandbox, nsName, targetClient)
+	// Also if a changed label of the namespace has to wait because the status can't be saved: the policies don't, see unsaved.go.
+	return goerrors.Join(err, r.keepSandboxClosed(ctx, sandbox, nsName, targetClient))
 }
 
 // keepSandboxClosed creates the policies of a sandbox, or puts back what is missing or
