@@ -48,6 +48,21 @@ Here is only what somebody would notice, the most important first. Finished line
       puts such a Role back itself, and whether a new version of it changes the Role without changing the version that the SGCluster names.
 - [ ] **A forged owner of `chorister.dev` can still have the address of a cache or a queue deleted, or a request to open something, without its writer being named** (by reading).
       The rules can't look whether an owner is there. For the logins of a database chorister deletes them itself, and the rule refuses it to Kubernetes. The same would do for these.
+- [ ] **While a database starts again after somebody deleted its StatefulSet, its own pod is reported as one that nobody can explain** (seen on a cluster). For seconds,
+      `UnexplainedPodsFound` names the pod of the database.
+- [ ] **`Ready` says "Runs" for a component whose Deployment is being deleted** (seen on a cluster), until the Deployment is gone. STATUS.md promises something else.
+- [ ] **chorister advises something that its own rules refuse** (seen on a cluster). When a finalizer keeps what chorister made and somebody deleted, it says "Take its finalizer away", and an
+      administrator who tries that is refused.
+- [ ] **StackGres' program is named for a backup that somebody made with `kubectl create`** (seen on a cluster): `ForeignDatabaseObjectFound` for that SGBackup.
+- [ ] **Two sentences of the evidence say more than is so** (seen on a cluster). What was there before a component reads "Somebody changed what chorister or StackGres made". And an event from before an
+      application was made counts as wrong "until now" for that application too.
+- [ ] **Many different changes of one thing within ten minutes can fill the record of an application** (tried on an earlier version). chorister keeps about 200 bytes for each, for instance for each other value of a
+      quota, and with 7500 of them in ten minutes the object is as big as it may be. Then nothing more of it can be saved until they are too old.
+- [ ] **After `kubectl replace --force`, a finding can say that something else was declared at the same time, though nothing was** (reported from an earlier test, not looked at again).
+- [ ] **A quota that is too small, before a promotion.** With a quota of 4 CPU, promote three replicas without limits and a small database: does `chorister promote` say "needs at least 5", and
+      does Kubernetes then refuse what it says? With something in the archive too.
+- [ ] **A foreign owner on a StatefulSet, Service or ConfigMap of a queue or a cache stays while its disk is refused**, and on the volumes that a cache without persistence or a queue that became
+      `streaming` left behind (by reading). Whoever wrote it can have Kubernetes delete them.
 - [ ] **A component that somebody deleted and that a finalizer of others keeps is called gone** (by reading). `PromotedComponentMissing` says "is gone" with
       `deletionAskedAt` as soon as the deletion begins, and its pods run until the finalizer goes. For rights and network policies this is right already.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
