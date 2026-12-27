@@ -96,6 +96,9 @@ Here is only what somebody would notice, the most important first. Finished line
       And change the image of Loki's running pod (the rule `chorister-monitoring` refuses that, so take its binding away for the time): the pod must end, the next one must have the event, and nothing may be lost.
       Then the same with a webhook in the cluster that adds a container to each pod. Then take that webhook away: within about six minutes Loki's pod ends by itself, `AsWritten` is True again, and the log has `MonitoringPartRestored` about `Pods loki` and nothing about a changed `Pod`.
 - [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** another password in `grafana-login`: Grafana starts again with it. `kube-bench` isn't even put right.
+- [ ] **A second change of the same object hides the first, if the first isn't in the log yet** (seen in a test). `status.altered` has one entry for each object. If somebody changes it
+  again before chorister has written the event about the first change, for example while the log is away, only the second one gets there. Secrets keep both. It needs a list of earlier
+  changes in each entry, and with that a new field in all components and a new version of the seal of the ChoCluster.
 - [ ] **A pod that started with a changed address.** Whoever changes the Secret of a cache or a queue is in the log, and the Secret is right again at once. A pod that started in between
       keeps the other address as a variable until it starts again, and chorister doesn't say which pods these are.
 - [ ] **A changed login on a cluster.** Tried with an API server and without StackGres only: write another `password` and `host` into the Secret of a database and of a consumer in production, and see that the
