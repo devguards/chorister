@@ -94,6 +94,8 @@ Here is only what somebody would notice, the most important first. Finished line
       about it is in the log once the right Loki runs, that no other event is lost, and how long everything else waits. Also add an EndpointSlice for Service `loki`
       that leads to another pod: each event must still get to Loki, also right after Loki started again, and `MonitoringGuestFound` must name it.
 - [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** Secrets with logins and for backups. chorister puts them right and the log says nothing. `kube-bench` isn't even put right.
+- [ ] **A pod that started with a changed address.** Whoever changes the Secret of a cache or a queue is in the log, and the Secret is right again at once. A pod that started in between
+      keeps the other address as a variable until it starts again, and chorister doesn't say which pods these are.
 - [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
 

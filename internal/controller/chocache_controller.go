@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -189,7 +188,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Ensure credential secret
 	secretName := cacheSecret(cache)
-	if err := r.ensureCredentialSecret(ctx, cache, secretName); err != nil {
+	if err := r.ensureCredentialSecret(ctx, made, cache, secretName); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -351,20 +350,10 @@ func (r *ChoCacheReconciler) reconcileService(ctx context.Context, made *maker, 
 	return made.put(ctx, desired)
 }
 
-func (r *ChoCacheReconciler) ensureCredentialSecret(ctx context.Context, cache *choristerv1alpha1.ChoCache, secretName string) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: cache.Namespace}, existing)
-	if err == nil {
-		return ensureOwner(ctx, r.Client, cache, existing)
-	}
-	if !errors.IsNotFound(err) {
-		return err
-	}
-
+// ensureCredentialSecret writes the Secret that says where the cache is. There is no password in it.
+func (r *ChoCacheReconciler) ensureCredentialSecret(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache, secretName string) error {
+	const port = "6379"
 	host := fmt.Sprintf("%s.%s.svc", cache.Name, cache.Namespace)
-	port := "6379"
-	uri := fmt.Sprintf("redis://%s:%s", host, port)
-
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName,
@@ -377,14 +366,13 @@ func (r *ChoCacheReconciler) ensureCredentialSecret(ctx context.Context, cache *
 		Data: map[string][]byte{
 			"host": []byte(host),
 			"port": []byte(port),
-			"uri":  []byte(uri),
+			"uri":  fmt.Appendf(nil, "redis://%s:%s", host, port),
 		},
 	}
 	if err := controllerutil.SetControllerReference(cache, secret, r.Scheme); err != nil {
 		return err
 	}
-
-	return r.Create(ctx, secret)
+	return made.put(ctx, secret)
 }
 
 func cacheLabels(cache *choristerv1alpha1.ChoCache) map[string]string {

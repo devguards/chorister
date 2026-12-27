@@ -442,7 +442,7 @@ means:
   will be there (a dry run) and saves a hash of that, so a change right after its own shows also if it couldn't save that it wrote. If a webhook of others refuses the question,
   `by` says that it was chorister itself or somebody else. What was there before the component, a Job too, is on record whatever its note says; if its owner is an earlier
   component with the same name, `by` says that it can be from that one. A promotion, an edit or a new version of chorister accuses
-  nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed.
+  nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed, except in a Secret.
   An owner that chorister didn't write (`metadata.ownerReferences`) is taken off at the next look, which such a change starts, and `by` names who wrote the owner, not who wrote something else later.
   Kubernetes deletes what names only owners that are gone, so whoever writes one deletes the object without being named. That holds for all that a component of any kind
   consists of, for the component itself in production, and for a database also for its SGCluster, SGScript, SGInstanceProfile, SGObjectStorage, SGPostgresConfig and SGPoolingConfig, its
@@ -451,6 +451,9 @@ means:
   An owner that says it is the SGCluster or StatefulSet of the same database, with a UID that never was, isn't on record: on a volume claim chorister takes it off without a word.
   Not looked at: a ChoApplication, the ChoCluster, a ChoNetwork, memberships, sandboxes and requests, for which only the webhook refuses an owner, and in chorister's own namespace the
   ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`. Not tried on a cluster with a garbage collector yet.
+  The Secret with the address of a cache or a queue is one of these objects. Of it there are only the names of its entries (`data[host]`), who wrote each one and when, and
+  never a value or a hash of one: whoever writes there can put a password into it. There, a change that was changed back is on record too, and two changes within a minute are both in
+  `values`. A pod that started in between goes on with the address it got: start it again. If somebody writes `immutable: true` into a Secret or ConfigMap, chorister deletes it and makes it anew.
   A label that chorister gave the object itself (`metadata.labels[...]`) is on record like any other field, also if somebody changes it just when something else is
   declared, or before what isn't declared any more goes: `status.written` has these labels, because Kubernetes doesn't count such a change as a new
   version. The values say `not there` only if somebody took it off. Labels that others add to the object stay and aren't on record.
@@ -1344,7 +1347,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoVulnerabilityReport** | All. Made by the controller | | |
 
 The Secrets that ChoCache and ChoQueue name in `credentialsSecretRef` hold an address and no
-password: neither asks for a login. `compiledWithRevision` is filled in for ChoCompute and
+password: neither asks for a login. A changed address is put right and on record (`AlteredObjectFound`). `compiledWithRevision` is filled in for ChoCompute and
 ChoPromotionRequest only.
 `chorister admin upgrade --revision` only records a name; it doesn't start a controller.
 

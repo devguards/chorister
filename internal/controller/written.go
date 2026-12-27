@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -113,7 +114,7 @@ func contentOf(obj client.Object) (map[string]any, error) {
 		return nil, err
 	}
 	content := map[string]any{}
-	for _, part := range []string{"spec", "data", "binaryData", "subjects", "roleRef"} {
+	for _, part := range []string{"spec", "data", "binaryData", "immutable", "subjects", "roleRef"} {
 		if value, ok := object[part]; ok {
 			content[part] = runtime.DeepCopyJSONValue(value)
 		}
@@ -176,8 +177,13 @@ func alteredValues(declared, there client.Object) ([]changedField, error) {
 		fields = append(fields, changedField{path: "spec", was: want["spec"], is: got["spec"]})
 	}
 	if _, isSecret := declared.(*corev1.Secret); isSecret {
-		for i := range fields {
-			fields[i].was, fields[i].is = "", ""
+		for i := range fields { // Only whether it is there.
+			if fields[i].was != nil {
+				fields[i].was = ""
+			}
+			if fields[i].is != nil {
+				fields[i].is = ""
+			}
 		}
 	}
 	return inOrder(fields), nil
@@ -370,6 +376,8 @@ func setContent(existing, declared client.Object) bool {
 	case *corev1.ConfigMap:
 		d := declared.(*corev1.ConfigMap).DeepCopy()
 		e.Data, e.BinaryData = d.Data, d.BinaryData
+	case *corev1.Secret:
+		e.Data = declared.(*corev1.Secret).DeepCopy().Data
 	case *autoscalingv2.HorizontalPodAutoscaler:
 		declared.(*autoscalingv2.HorizontalPodAutoscaler).Spec.DeepCopyInto(&e.Spec)
 	case *policyv1.PodDisruptionBudget:
@@ -549,14 +557,14 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 
 // rewrite makes an object that is there say what it should.
 func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, declared, written client.Object, hash string) error {
-	if d, ok := written.(*appsv1.Deployment); ok && !equality.Semantic.DeepEqual(d.Spec.Selector, declared.(*appsv1.Deployment).Spec.Selector) {
-		// Nobody can change that, so there has to be another one. A name that is taken again meanwhile is an error, and the next look sees it.
+	if hasToBeNew(declared, written) {
+		// Nobody can change what is there, so there has to be another one. A name that is taken again meanwhile is an error, and the next look sees it.
 		// The record goes first, as in drop: with it, the next look would say that somebody deleted the one before.
-		m.forgetRecord(kind.Kind, d.Name)
+		m.forgetRecord(kind.Kind, written.GetName())
 		if err := m.save(ctx); err != nil {
 			return err
 		}
-		if err := m.Delete(ctx, d, client.Preconditions{UID: &d.UID, ResourceVersion: &d.ResourceVersion}); client.IgnoreNotFound(err) != nil {
+		if err := deleteAsSeen(ctx, m.Client, written); err != nil {
 			return err
 		}
 		written = declared.DeepCopyObject().(client.Object)
@@ -567,6 +575,11 @@ func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, decla
 		return goerrors.Join(errOvertaken, err)
 	} else if err != nil {
 		return err
+	}
+	if secret, ok := written.(*corev1.Secret); ok {
+		if err := claimSecret(ctx, m.Client, secret); err != nil {
+			return err
+		}
 	}
 	if err := m.keep(kind, declared, written, hash); err != nil {
 		return err
@@ -585,6 +598,19 @@ func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, decla
 		m.found = append(m.found, *last)
 	}
 	return err
+}
+
+// hasToBeNew says whether an object that is about to say what is declared can't be changed to that.
+func hasToBeNew(declared, written client.Object) bool {
+	switch w := written.(type) {
+	case *appsv1.Deployment:
+		return !equality.Semantic.DeepEqual(w.Spec.Selector, declared.(*appsv1.Deployment).Spec.Selector)
+	case *corev1.ConfigMap: // Whoever says immutable there keeps chorister from putting it right.
+		return ptr.Deref(w.Immutable, false)
+	case *corev1.Secret:
+		return ptr.Deref(w.Immutable, false)
+	}
+	return false
 }
 
 // makeNew makes an object that isn't there. If chorister had made it before, somebody deleted it.
@@ -727,7 +753,11 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 		by = onTheWay(webhooks)
 	}
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, From: from, Since: metav1.Now(), Written: written}
+	if kind.Kind == kindSecret {
+		one.Values = secretValues(fields, there)
+	}
 	if last := m.last(kind.Kind, name); last != nil {
+		addSecretChange(&one, last)
 		one.Since = last.Since
 		if last.From != nil {
 			one.From = last.From

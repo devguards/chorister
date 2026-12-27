@@ -27,6 +27,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -167,6 +168,9 @@ func (m *maker) contentHash(object client.Object) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if secret, ok := object.(*corev1.Secret); ok {
+		content["data"] = secretContent(secret)
+	}
 	// `kubectl rollout restart` only starts new pods.
 	if annotations, _, _ := unstructured.NestedMap(content, "spec", "template", "metadata", "annotations"); len(annotations) > 0 {
 		if delete(annotations, restartedAnnotation); len(annotations) > 0 {
@@ -272,6 +276,12 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 	left, err := m.asLeft(record, there)
 	if err != nil {
 		return found, err
+	}
+	if secret, ok := there.(*corev1.Secret); ok && !left {
+		if again := changedBack(secret, fields); len(again) > 0 {
+			fields = inOrder(append(fields, again...))
+			found.fields, found.content = fields, true
+		}
 	}
 	found.deleted = record.UID != string(there.GetUID())
 	found.meanwhile = record.Declared != hash

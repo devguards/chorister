@@ -195,7 +195,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Ensure credential secret
 	secretName := queueSecret(queue)
-	if err := r.ensureCredentialSecret(ctx, queue, secretName); err != nil {
+	if err := r.ensureCredentialSecret(ctx, made, queue, secretName); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -462,20 +462,10 @@ func (r *ChoQueueReconciler) reconcileClientService(ctx context.Context, made *m
 	return made.put(ctx, desired)
 }
 
-func (r *ChoQueueReconciler) ensureCredentialSecret(ctx context.Context, queue *choristerv1alpha1.ChoQueue, secretName string) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: queue.Namespace}, existing)
-	if err == nil {
-		return ensureOwner(ctx, r.Client, queue, existing)
-	}
-	if !errors.IsNotFound(err) {
-		return err
-	}
-
+// ensureCredentialSecret writes the Secret that says where the queue is. There is no password in it.
+func (r *ChoQueueReconciler) ensureCredentialSecret(ctx context.Context, made *maker, queue *choristerv1alpha1.ChoQueue, secretName string) error {
+	const port = "4222"
 	host := fmt.Sprintf("%s.%s.svc", queue.Name, queue.Namespace)
-	port := "4222"
-	uri := fmt.Sprintf("nats://%s:%s", host, port)
-
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName,
@@ -488,14 +478,13 @@ func (r *ChoQueueReconciler) ensureCredentialSecret(ctx context.Context, queue *
 		Data: map[string][]byte{
 			"host": []byte(host),
 			"port": []byte(port),
-			"uri":  []byte(uri),
+			"uri":  fmt.Appendf(nil, "nats://%s:%s", host, port),
 		},
 	}
 	if err := controllerutil.SetControllerReference(queue, secret, r.Scheme); err != nil {
 		return err
 	}
-
-	return r.Create(ctx, secret)
+	return made.put(ctx, secret)
 }
 
 func queueLabels(queue *choristerv1alpha1.ChoQueue) map[string]string {

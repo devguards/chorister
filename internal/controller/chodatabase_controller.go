@@ -728,20 +728,6 @@ func dbProfileResources(size string) (string, string) {
 	}
 }
 
-// ensureOwner makes component the owner of an object as SetControllerReference does, but also if it says the same UID with
-// another name or kind: then nothing would wake the controller of the component when the object changes.
-func ensureOwner(ctx context.Context, c client.Client, component, object client.Object) error {
-	declared := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: object.GetNamespace()}}
-	if err := controllerutil.SetControllerReference(component, declared, c.Scheme()); err != nil {
-		return err
-	}
-	if isOwnedBy(object, metav1.GetControllerOf(declared)) {
-		return nil
-	}
-	setMetadata(object, declared)
-	return c.Update(ctx, object)
-}
-
 // generatePassword generates a cryptographically secure random password.
 func generatePassword(length int) (string, error) {
 	const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
