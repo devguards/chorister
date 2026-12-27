@@ -1246,7 +1246,7 @@ var _ = Describe("What promotions put into production", func() {
 	})
 
 	It("is reported with the very SGCluster that was lost, also the second time, and with who wrote the owner that it went for", func() {
-		clusters := map[client.ObjectKey]types.UID{}
+		clusters, made := map[client.ObjectKey]types.UID{}, metav1.Time{}
 		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
@@ -1257,6 +1257,7 @@ var _ = Describe("What promotions put into production", func() {
 				u.SetName(key.Name)
 				u.SetNamespace(key.Namespace)
 				u.SetUID(clusters[key])
+				u.SetCreationTimestamp(made)
 				return nil
 			}
 			return c.Get(ctx, key, o, options...)
@@ -1293,8 +1294,11 @@ var _ = Describe("What promotions put into production", func() {
 		goes("one", foreignOwner)
 		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("one"))), HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")),
 			HaveKeyWithValue("went", ContainSubstring("It had an owner that somebody wrote there")), HaveKeyWithValue("owners", ContainSubstring("trap-uid")), Not(HaveKey("lostBefore")))))
+		Expect(lost()).To(BeEmpty())
+		made = metav1.NewTime(time.Now().Add(2 * time.Second)) // as if it came a while after chorister had looked again
 		clusters[key] = uid("two")
-		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("one"))), HaveKeyWithValue("state", missingReplaced), HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")))))
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("one"))), HaveKeyWithValue("state", missingReplaced), HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")),
+			HaveKey("goneBefore"), Not(HaveKey("goneAfter")))), "it was gone already when chorister looked before that")
 		version := app.ResourceVersion
 		time.Sleep(1100 * time.Millisecond)
 		Expect(lost()).To(BeEmpty())
@@ -1303,7 +1307,7 @@ var _ = Describe("What promotions put into production", func() {
 		By("the one that came in its place")
 		goes("two")
 		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("two"))), HaveKeyWithValue("lostBefore", string(uid("one"))), Not(HaveKey("client")),
-			HaveKeyWithValue("went", ContainSubstring("somebody deleted it who left no name")))))
+			HaveKeyWithValue("went", ContainSubstring("somebody deleted it who left no name")), HaveKey("goneAfter"))))
 		clusters[key] = uid("three")
 		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("two"))), HaveKeyWithValue("state", missingReplaced))))
 

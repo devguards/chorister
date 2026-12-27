@@ -679,6 +679,36 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. It was deleted. " +
 				"Somebody had written an owner on it that isn't there, with kubectl-patch at 2026-01-01T00:59:55Z, and Kubernetes deletes what only has such owners. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"several SGClusters of a database that went one after the other": {events: []audit.Event{
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "one", "state", "was deleted",
+				"client", "kubectl-patch at 2026-01-01T00:59:55Z", "goneAfter", "2026-01-01T00:59:00Z", "goneBefore", "2026-01-01T01:00:00Z"),
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "one", "state", "was deleted, and another one has its name",
+				"goneBefore", "2026-01-01T01:30:00Z"), // chorister has started again since, and the writer was only in its memory
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "two", "lostBefore", "one", "state", "was deleted",
+				"goneAfter", "2026-01-01T02:59:00Z", "goneBefore", "2026-01-01T03:00:00Z"),
+			event("ProductionDatabaseSettled", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "how", "x"),
+		}, ended: []string{
+			"From 2026-01-01 01:00:00 to 04:00:00: **The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. " +
+				"It went between 2026-01-01 00:59:00 and 2026-01-01 01:00:00. It was deleted, and another one has its name. " +
+				"Somebody had written an owner on it that isn't there, with kubectl-patch at 2026-01-01T00:59:55Z, and Kubernetes deletes what only has such owners. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can (see events 1, 2 and 4)",
+			"From 2026-01-01 03:00:00 to 04:00:00: **The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. " +
+				"It went between 2026-01-01 02:59:00 and 2026-01-01 03:00:00. It was deleted. chorister can't tell who did it, only the log of the Kubernetes API server can (see events 3 and 4)"}},
+		"a claim whose volume went, and that somebody deleted after that": {events: []audit.Event{
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-jobs-0", "component", "ChoQueue shop-web/jobs", "uid", "one", "state", "has no volume behind it any more",
+				"goneAfter", "2026-01-01T00:59:00Z", "goneBefore", "2026-01-01T01:00:00Z"),
+			{Action: "ProductionVolumeLost", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "uid": "one", "state": "was deleted",
+				"deletionAskedAt": "2026-01-01T01:59:00Z", "noticedAt": "2026-01-01T02:00:00Z"}},
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-jobs-0", "component", "ChoQueue shop-web/jobs", "uid", "one", "state", "was deleted, and another one has its name",
+				"goneBefore", "2026-01-01T02:59:00Z", "noticedAt", "2026-01-01T03:00:00Z", "actorUnknown", "x"),
+		}, holds: []string{
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
+				"It went between 2026-01-01 00:59:00 and 2026-01-01 01:00:00. It has no volume behind it any more. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)",
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
+				"dana@x asked to delete it at 2026-01-01 01:59:00, and chorister noticed at 2026-01-01 02:00:00. It was deleted, and another one has its name. " +
+				"Since 2026-01-01 02:00:00 (see events 2 and 3)"}},
 		"a database that chorister deleted for whoever deleted it before its time": {events: []audit.Event{
 			{Action: "ProductionDatabaseLost", Actor: "hank@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
 				"sgCluster": "SGCluster shop-web/web-main", "component": "ChoDatabase shop-web/main", "state": "was deleted",
@@ -1408,6 +1438,23 @@ func TestTheBundleKeepsWhoGotRightsWhen(t *testing.T) {
 		return strings.Contains(f.markdown(), "gives al, eve and mo the role admin. eve was added at 2025-03-03 12:00:00 (event 3); mo was added at 2025-03-05 12:00:00 (event 5). Since 2025-03-02 12:00:00")
 	}) {
 		t.Errorf("got %+v", s.f.holds)
+	}
+}
+
+// Three SGClusters of a database went one after the other before the period. The bundle has each of them, not only the first and the last.
+func TestTheBundleKeepsEachLoss(t *testing.T) {
+	lost := func(uid, state string) audit.Event {
+		return logged("unknown", "ProductionDatabaseLost", appShop, ofCluster, "SGCluster shop-web/web-main", "uid", uid, "state", state, actorUnknown, "x")
+	}
+	const gone, other = "was deleted", "was deleted, and another one has its name"
+	log := chainOf(t, 95, logged(ada, actionApplicationCreated, appShop), lost("one", gone), lost("one", other), lost("one", other), lost("two", gone), lost("three", other))
+	log.Keep(stillOpen(log, shop, nil))
+	if got, want := log.EarlierNumbers(), []uint64{1, 2, 4, 5, 6}; !slices.Equal(got, want) {
+		t.Errorf("want the events %v from before the period, got %v", want, got)
+	}
+	s := newSummary(&Manifest{Application: shop}, &content{access: &access.Matrix{}, log: log})
+	if len(s.f.holds) != 3 {
+		t.Errorf("want 3 losses, got %+v", s.f.holds)
 	}
 }
 

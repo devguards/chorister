@@ -430,7 +430,8 @@ means:
   namespace is never known. Tried on a cluster, with queues and caches.
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If somebody deletes the ChoDatabase, chorister deletes the
   SGCluster itself after the last backup. Then the event has who deleted the ChoDatabase, when (`deletionAskedAt`), and when chorister deleted the SGCluster
-  (`choristerDeletedAt`). If somebody else deletes it while that backup runs, it is "unknown" as before. Not tried on a cluster like this yet. If a claim with the data is still
+  (`choristerDeletedAt`). If somebody else deletes it while that backup runs, it is "unknown" as before. Not tried on a cluster like this yet.
+  What comes in place of a lost SGCluster or claim can go too before a promotion has settled it. The evidence has one line for each of them, with its own times and who wrote its owner. If a claim with the data is still
   there when something is found missing, the event names it as `dataStillOn`. If chorister then replaces the database as approved, what it deletes
   itself makes no event of these. Deleted by somebody else, it does. chorister notes on the ChoDatabase what it found there when it began.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.

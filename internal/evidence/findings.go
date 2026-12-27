@@ -993,6 +993,75 @@ func (e *episode) addProblems(problems string) {
 	}
 }
 
+// losses returns an episode for each loss in e. What is missing counts as missing until a promotion has settled it, and in that time what
+// came in its place can go too, or the claim whose volume went before. That is another loss, at another time, and somebody else can have done it.
+func (e *episode) losses() (all []*episode) {
+	mine := map[uint64]bool{}
+	for _, state := range e.states {
+		mine[state.Seq] = true
+		i := slices.IndexFunc(all, func(one *episode) bool { return isSameLoss(one.last, state) })
+		if i < 0 {
+			one := *e
+			one.first, one.last, one.states, one.events = state, state, []*audit.Record{state}, nil
+			one.repeated = state.Details["repeated"]
+			all = append(all, &one)
+			continue
+		}
+		one := all[i]
+		one.last, one.states, one.repeated = sameLoss(one.last, state), append(one.states, state), cmp.Or(state.Details["repeated"], one.repeated)
+	}
+	if len(all) == 0 {
+		return []*episode{e}
+	}
+	for _, one := range all {
+		for _, seq := range e.events { // Its own, and what is about all of them, as the end.
+			if !mine[seq] || slices.ContainsFunc(one.states, func(state *audit.Record) bool { return state.Seq == seq }) {
+				one.events = append(one.events, seq)
+			}
+		}
+	}
+	return all
+}
+
+// isSameLoss says whether two events are about the same loss: of the object with that UID, and it was gone each time, or lacked the same.
+func isSameLoss(earlier, later *audit.Record) bool {
+	what := func(r *audit.Record) string {
+		if state := r.Details["state"]; state != "is gone" && !strings.HasPrefix(state, "was deleted") {
+			return state
+		}
+		return ""
+	}
+	return earlier.Details["uid"] == later.Details["uid"] && what(earlier) == what(later)
+}
+
+// sameLoss returns later with what earlier, which is about the same loss, can know better: between which times it went, as it was
+// gone since then, and who did it, which chorister may have forgotten.
+func sameLoss(earlier, later *audit.Record) *audit.Record {
+	both := *later
+	both.Details = maps.Clone(later.Details)
+	take := func(names ...string) {
+		for _, name := range names {
+			delete(both.Details, name)
+			if value := earlier.Details[name]; value != "" {
+				both.Details[name] = value
+			}
+		}
+	}
+	if earlier.Details["goneBefore"] != "" || earlier.Details[askedAt] != "" {
+		take("goneAfter", "goneBefore", "noticedAt")
+	}
+	if later.Details[actorUnknown] != "" && earlier.Details[actorUnknown] == "" {
+		both.Actor = earlier.Actor
+		take(actorUnknown, askedAt)
+	}
+	for _, name := range []string{"client", choristerDeleted, askedAt} {
+		if both.Details[name] == "" {
+			take(name)
+		}
+	}
+	return &both
+}
+
 // Beginnings are the events that say that something is wrong until another says that it
 // is over, and those that say that, and the events about access and about what is declared. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
@@ -1054,7 +1123,9 @@ func neededFrom(log *audit.Excerpt, application string, memberships []choristerv
 	}
 	for _, e := range all {
 		if e.end == nil {
-			needed[e.first.Seq], needed[e.last.Seq] = true, true
+			for _, one := range e.losses() {
+				needed[one.first.Seq], needed[one.last.Seq] = true, true
+			}
 			for _, change := range e.changedRights() { // Or somebody who got them in between has them since the last one.
 				needed[change.seq] = true
 			}
@@ -1331,7 +1402,9 @@ func (s *summary) findForeign(f *findings) {
 				found.about = []string{name}
 				f.add(found)
 			case ofClaim, ofCluster:
-				addDeleted(f, e, kind.detail == ofCluster, where)
+				for _, one := range e.losses() {
+					addDeleted(f, one, kind.detail == ofCluster, where)
+				}
 			case ofDatabase, ofChanges:
 				title := "A database in production had no backups, or they had a problem"
 				if kind.detail == ofChanges {
@@ -1347,6 +1420,7 @@ func (s *summary) findForeign(f *findings) {
 			case ofObject:
 				addUnedited(f, e, where)
 			case ofMissing:
+				e := e.losses()[0] // They are all about the component on record.
 				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.who(), e.detail)+stillOn(e.detail))
 				found.about, found.advice = []string{name}, whoDidIt
 				if e.who() != "" {
@@ -1460,6 +1534,9 @@ const whoDidIt = "chorister can't tell who did it, only the log of the Kubernete
 // choristerDeleted is the detail that says when chorister itself deleted the SGCluster of a database, because somebody had deleted the database.
 const choristerDeleted = "choristerDeletedAt"
 
+// askedAt is the detail that says when somebody asked to delete something.
+const askedAt = "deletionAskedAt"
+
 // lost says which promotion brought what is missing, who deleted it if that is known, and when it can have gone.
 func lost(who string, detail func(string) string) string {
 	text := ""
@@ -1468,12 +1545,12 @@ func lost(who string, detail func(string) string) string {
 	}
 	if by := timeIn(detail(choristerDeleted)); by != "" {
 		text += ". chorister deleted it at " + by + ", because " + cmp.Or(who, "somebody") + " had deleted the database"
-		if asked := timeIn(detail("deletionAskedAt")); asked != "" {
+		if asked := timeIn(detail(askedAt)); asked != "" {
 			text += " at " + asked
 		}
 		return text
 	}
-	if asked := timeIn(detail("deletionAskedAt")); asked != "" {
+	if asked := timeIn(detail(askedAt)); asked != "" {
 		text += ". " + cmp.Or(who, "Somebody") + " asked to delete it at " + asked
 		if noticed := timeIn(detail("noticedAt")); noticed != "" {
 			text += ", and chorister noticed at " + noticed

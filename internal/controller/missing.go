@@ -419,6 +419,12 @@ func (r *ChoApplicationReconciler) lossEvent(app *choristerv1alpha1.ChoApplicati
 	return newLossEvent(app, action, key, one, r.lastComplete(app))
 }
 
+// wasGone tells whether what the loss is about was gone already when chorister said state about it. What came in place of the one on
+// record was still there when that state was that another one has its name.
+func (one *loss) wasGone(state string) bool {
+	return state == missingGone || state == volumeDeleted || state == missingReplaced && one.last == ""
+}
+
 // newLossEvent takes the time when everything was still there. What was put there later was
 // seen then.
 func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one *loss, after *metav1.Time) audit.Event {
@@ -432,6 +438,9 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	deleted := one.deleted
 	if deleted == nil && one.volume == nil {
 		deleted = one.component.DeletedAt // It was still there then, for its last backup.
+	}
+	if one.wasGone(app.Status.Missing[key]) {
+		after = nil // chorister has looked since, and that one was gone already. The event about that says since when.
 	}
 	details := goneDetails(after, deleted, one.replaced)
 	details["component"] = ruleName(key)
