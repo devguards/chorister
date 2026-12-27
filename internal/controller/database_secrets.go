@@ -250,7 +250,7 @@ func (r *ChoDatabaseReconciler) noteSecret(ctx context.Context, db *choristerv1a
 	if last := alteredBefore(db, one.Name); last != nil {
 		addSecretChange(&one, last)
 	}
-	noteAltered(db, one)
+	noteAltered(ctx, r.Client, db, one)
 	return r.saveSecrets(ctx, db)
 }
 
@@ -386,7 +386,7 @@ func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv
 		return err
 	}
 	if len(fields) == 0 {
-		settleAltered(db, kindSecret, secretName(db, declared))
+		settleAltered(ctx, r.Client, db, kindSecret, secretName(db, declared))
 		return nil
 	}
 	webhooks, err := webhookcert.OfOthers(ctx, r.Client, corev1.Resource("secrets"))
@@ -472,10 +472,10 @@ func (r *ChoDatabaseReconciler) noteOtherLogin(ctx context.Context, db *choriste
 }
 
 // settleDropped lets go of what is said about Secrets that chorister doesn't keep any more.
-func settleDropped(db *choristerv1alpha1.ChoDatabase) {
+func (r *ChoDatabaseReconciler) settleDropped(ctx context.Context, db *choristerv1alpha1.ChoDatabase) {
 	for _, one := range slices.Clone(db.Status.Altered) {
 		if _, kept := db.Status.StackGres[kindSecret+"/"+one.Name]; one.Kind == kindSecret && !kept {
-			settleAltered(db, one.Kind, one.Name)
+			settleAltered(ctx, r.Client, db, one.Kind, one.Name)
 		}
 	}
 }

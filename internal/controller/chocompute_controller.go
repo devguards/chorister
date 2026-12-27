@@ -455,7 +455,7 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, made *maker, co
 		if kept, err := made.isKept(ctx, kind, existing); err != nil || !kept || !isHeld(existing) {
 			return err
 		}
-		made.noteHeld(kind, existing, made.record("Job", compute.Name))
+		made.noteHeld(ctx, kind, existing, made.record("Job", compute.Name))
 		return nil
 	}
 	// Kubernetes can't change the pods of a Job. The UID, because the cache may still have
@@ -655,7 +655,7 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, made *maker, co
 	compute.Status.Ready = problem == ""
 	setCondition(&compute.Status.Conditions, cond)
 	reportNotEnforced(compute, &compute.Status.Conditions)
-	res = made.finish(compute, &compute.Status.Conditions, res)
+	res = made.finish(ctx, compute, &compute.Status.Conditions, res)
 	return res, r.Status().Update(ctx, compute)
 }
 

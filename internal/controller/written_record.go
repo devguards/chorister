@@ -612,7 +612,7 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 		if kept, err := m.isKept(ctx, kind, object); err != nil {
 			return err
 		} else if kept && isHeld(object) {
-			m.noteHeld(kind, object, nil)
+			m.noteHeld(ctx, kind, object, nil)
 			return nil
 		}
 		if err := m.noteUndeclared(ctx, kind, object); err != nil {

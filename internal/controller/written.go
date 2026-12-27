@@ -484,15 +484,12 @@ func (m *maker) isKept(ctx context.Context, kind schema.GroupVersionKind, there 
 
 // noteHeld keeps that somebody deleted an object and only a finalizer keeps it. What it says is right, or chorister has just put it right, but for
 // Kubernetes it is over: it starts no pods of a new version. With a record, somebody else deleted it: chorister takes that away first.
-func (m *maker) noteHeld(kind schema.GroupVersionKind, there client.Object, record *choristerv1alpha1.WrittenObject) {
+func (m *maker) noteHeld(ctx context.Context, kind schema.GroupVersionKind, there client.Object, record *choristerv1alpha1.WrittenObject) {
 	at := there.GetDeletionTimestamp()
 	field := changedField{path: deletedPath, is: redact.Sprintf("%s, and it is still there because of the finalizer %s", at.UTC().Format(time.RFC3339), redact.Join(there.GetFinalizers(), ", "))}
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: there.GetName(), Since: metav1.Now(), Written: *at,
 		By: "somebody who deleted it, at " + at.UTC().Format(time.RFC3339) + ". Kubernetes doesn't keep who that was"}
 	last := m.last(one.Kind, one.Name)
-	if last != nil {
-		one.Since = last.Since
-	}
 	// By the next look there is a record, because chorister has put it right meanwhile. So it can also be what the last look said. That text isn't
 	// taken over as a whole: with who changed something it would grow at each look.
 	perhapsOurs := "chorister, which had no use for it then, or somebody else who deleted it, at " + at.UTC().Format(time.RFC3339) + ". Nobody knows"
@@ -506,10 +503,14 @@ func (m *maker) noteHeld(kind schema.GroupVersionKind, there client.Object, reco
 		if !isDeletionFinding(*found) {
 			found.By = redact.Sprintf("%s (%s); %s", one.By, deletedPath, found.By)
 			found.Fields, found.Values = append(one.Fields, found.Fields...), append(one.Values, found.Values...)
+			if last != nil && hasAll(*last, *found) { // m.note didn't know this yet.
+				found.Since, found.Earlier = last.Since, last.Earlier
+			}
 		}
 		found.PutBack = false
 		return
 	}
+	keepEarlier(ctx, m.Client, m.component, last, &one)
 	m.found = append(m.found, one)
 }
 
@@ -622,7 +623,7 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 		if err := m.putRightAsFound(ctx, kind, declared, there, found, hash); err != nil {
 			return err
 		}
-		m.noteHeld(kind, there, record)
+		m.noteHeld(ctx, kind, there, record)
 		return nil
 	}
 	return m.putRightAsFound(ctx, kind, declared, there, found, hash)
@@ -671,7 +672,7 @@ func (m *maker) putRightAsFound(ctx context.Context, kind schema.GroupVersionKin
 		if last.Left, err = m.replacePods(ctx, there); err != nil {
 			return err
 		}
-		if recent || last.Left != "" {
+		if recent || last.Left != "" || staysThere(ctx, m.Client, m.component, *last) {
 			m.found = append(m.found, *last)
 		}
 		return nil
@@ -924,10 +925,14 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 	if kind.Kind == kindSecret {
 		one.Values = secretValues(fields, there, says.since)
 	}
-	if last := m.last(kind.Kind, name); last != nil {
-		addSecretChange(&one, last)
-		one.Since = last.Since
+	last := m.last(kind.Kind, name)
+	if at := slices.IndexFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }); at >= 0 {
+		last = &m.found[at] // This look has saved it, and perhaps nobody has read it.
 	}
+	if last != nil {
+		addSecretChange(&one, last)
+	}
+	keepEarlier(ctx, m.Client, m.component, last, &one)
 	m.found = slices.DeleteFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name })
 	m.found = append(m.found, one)
 	return nil
@@ -961,9 +966,9 @@ func (m *maker) isOnlyFoundBefore(one choristerv1alpha1.AlteredObject) bool {
 
 // finish puts the result into the status of the component, which the caller saves, and says
 // when to look again.
-func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
+func (m *maker) finish(ctx context.Context, component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
 	for _, last := range m.before { // See takeOwnersOff, which has looked at these. And what chorister deleted wakes it at once, before anybody has read why.
-		if last.PutBack && (isOwnerFinding(last) || time.Since(last.Written.Time) < uneditedInterval) && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) {
+		if last.PutBack && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) && (isOwnerFinding(last) || staysThere(ctx, m.Client, component, last)) {
 			m.found = append(m.found, last)
 		}
 	}
@@ -1113,13 +1118,18 @@ func findAltered(ctx context.Context, c client.Reader, namespaces []string) ([]*
 				continue
 			}
 			for _, one := range *alteredIn(r.object) {
-				o := alteredObject(one, namespace, fmt.Sprintf("in status.altered of %s %s and in the audit log", r.kind, r.object.GetName()))
-				o.SetUID(r.object.GetUID())
-				found = append(found, o)
+				found = append(found, alteredOf(r.kind, r.object, one))
 			}
 		}
 	}
 	return found, nil
+}
+
+// alteredOf is alteredObject for something that a component made.
+func alteredOf(kind string, component client.Object, one choristerv1alpha1.AlteredObject) *unstructured.Unstructured {
+	o := alteredObject(one, component.GetNamespace(), fmt.Sprintf("in status.altered of %s %s and in the audit log", kind, component.GetName()))
+	o.SetUID(component.GetUID())
+	return o
 }
 
 // alteredObject is something altered as the audit log has it. where is where all fields are.
@@ -1130,6 +1140,10 @@ func alteredObject(one choristerv1alpha1.AlteredObject, namespace, where string)
 	if len(one.Values) > 0 {
 		says["values"] = valuesForLog(one.Values)
 		state = append(state, one.Values)
+	}
+	if len(one.Earlier) > 0 { // Without them, a change back to what is on record would hide the one in between.
+		says["earlier"] = earlierForLog(one.Earlier)
+		state = append(state, one.Earlier)
 	}
 	o := &unstructured.Unstructured{Object: map[string]any{"spec": says, "text": describeOne(one, where), programsField: shortHash(state...)}}
 	o.SetAPIVersion("v1")

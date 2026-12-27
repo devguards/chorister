@@ -575,7 +575,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 	before := slices.Clone(cluster.Status.Conditions)
-	m.finish(cluster, &cluster.Status.Conditions, ctrl.Result{}) // Reconcile looks again after a minute.
+	m.finish(ctx, cluster, &cluster.Status.Conditions, ctrl.Result{}) // Reconcile looks again after a minute.
 	addPodsToCondition(cluster, pods, before)
 
 	// Seen to run in the version that was applied, not merely applied.

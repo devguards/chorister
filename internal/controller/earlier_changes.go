@@ -1,0 +1,165 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/diff"
+	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+// status.altered has one entry for each object. The application, or the ChoCluster for the monitoring stack, puts it on record for the audit log,
+// and that can take a while: it looks at one application after the other, and waits for a log that is away. What somebody else changes meanwhile
+// takes the entry, so the one before stays in it until it is on record.
+
+const (
+	// maxEarlier is how many changes stay in an entry, and maxEarlierText how many bytes each of the names, the values and the writers of one take.
+	// All components of a namespace are read at once, and each object has a limit in the API server.
+	maxEarlier     = 4
+	maxEarlierText = 2 << 10
+
+	// moreEarlier stands for those that chorister had no room for.
+	moreEarlier = "more than chorister had room to keep"
+)
+
+// keepEarlier puts last, what was known about an object, into one, what was found now, unless last is in one already or on record. Then the time since
+// when there is one is that of this change.
+func keepEarlier(ctx context.Context, c client.Reader, component client.Object, last, one *choristerv1alpha1.AlteredObject) {
+	if last == nil {
+		return
+	}
+	if keepShown(last, one); hasAll(*last, *one) {
+		one.Since, one.Earlier = last.Since, last.Earlier
+		return
+	}
+	if one.Earlier = nil; isOnRecord(ctx, c, component, *last) {
+		return
+	}
+	next := choristerv1alpha1.EarlierChange{Fields: shortNames(last.Fields), Values: shortValues(last.Values), By: cutTo(last.By, maxEarlierText), From: last.From, Since: last.Since}
+	all := slices.Clone(last.Earlier)
+	switch {
+	case slices.ContainsFunc(all, func(e choristerv1alpha1.EarlierChange) bool { // Two programs that undo each other's changes write the same again and again.
+		return e.By == next.By && slices.Equal(e.Fields, next.Fields) && slices.Equal(e.Values, next.Values)
+	}):
+	case len(all) < maxEarlier:
+		all = append(all, next)
+	case len(all) == maxEarlier:
+		all = append(all, choristerv1alpha1.EarlierChange{Fields: []string{moreEarlier}, Since: next.Since,
+			By: "nobody knows any more: they came one after the other, and chorister couldn't put them on record in time"})
+	}
+	one.Earlier = all
+}
+
+// withFinding returns what a component says about what was altered, with one in the place of what was known about the same object.
+func withFinding(ctx context.Context, c client.Reader, component client.Object, all []choristerv1alpha1.AlteredObject, one choristerv1alpha1.AlteredObject) []choristerv1alpha1.AlteredObject {
+	is := func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }
+	if at := slices.IndexFunc(all, is); at >= 0 {
+		keepEarlier(ctx, c, component, all[at].DeepCopy(), &one)
+	}
+	return append(slices.DeleteFunc(all, is), one)
+}
+
+// hasAll says whether one tells all that last does.
+func hasAll(last, one choristerv1alpha1.AlteredObject) bool {
+	return strings.Contains(one.By, last.By) &&
+		!slices.ContainsFunc(last.Fields, func(field string) bool { return !slices.Contains(one.Fields, field) }) &&
+		!slices.ContainsFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool { return !slices.Contains(one.Values, v) })
+}
+
+// staysThere says whether something that is right again has to be in status.altered still: for a while, in case it comes back, and until it is on record.
+func staysThere(ctx context.Context, c client.Reader, component client.Object, one choristerv1alpha1.AlteredObject) bool {
+	return time.Since(one.Written.Time) < uneditedInterval || !isOnRecord(ctx, c, component, one)
+}
+
+// isOnRecord says whether the event about something that was altered is saved. It is if nobody puts it on record, as in a sandbox. If chorister can't
+// tell, it isn't: then it can be in the log twice.
+func isOnRecord(ctx context.Context, c client.Reader, component client.Object, one choristerv1alpha1.AlteredObject) bool {
+	if cluster, ok := component.(*choristerv1alpha1.ChoCluster); ok {
+		namespace := ""
+		if cluster.Status.Monitoring != nil {
+			namespace = cluster.Status.Monitoring.Namespace
+		}
+		known, _ := stackKnown(cluster)
+		return known[one.Kind+"/"+namespace+"/"+one.Name] == alteredObject(one, namespace, "").Object[programsField]
+	}
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: component.GetNamespace()}, ns); err != nil {
+		return errors.IsNotFound(err)
+	}
+	kind, rest, _ := strings.Cut(ns.Annotations[ownership.Annotation], "/")
+	home, name, _ := strings.Cut(rest, "/")
+	if kind != "ChoApplication" {
+		return true
+	}
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: home, Name: name}, app); err != nil {
+		return errors.IsNotFound(err)
+	}
+	object := alteredOf("", component, one)
+	return networkRulesOf(app).Foreign[ruleKey(object)] == ruleState(object)
+}
+
+// shortNames returns the names that there is room for, and how many more there are.
+func shortNames(names []string) []string {
+	room := maxEarlierText
+	for i, name := range names {
+		if room -= len(name); room < 0 && i > 0 {
+			return append(slices.Clone(names[:i]), fmt.Sprintf("%s%d more", andMore, len(names)-i))
+		}
+	}
+	return names
+}
+
+// shortValues is that for values.
+func shortValues(values []choristerv1alpha1.AlteredValue) []choristerv1alpha1.AlteredValue {
+	var short []choristerv1alpha1.AlteredValue
+	room := maxEarlierText
+	for i, one := range values {
+		one.Was, one.Is = diff.Brief(one.Was, one.Is, maxEarlierText/4)
+		if room -= len(one.Field) + len(one.Was) + len(one.Is); room < 0 && i > 0 {
+			return append(short, choristerv1alpha1.AlteredValue{Field: fmt.Sprintf("%s%d more", andMore, len(values)-i), Is: "without room for their values"})
+		}
+		short = append(short, one)
+	}
+	return short
+}
+
+func earlierForLog(earlier []choristerv1alpha1.EarlierChange) []any {
+	all := make([]any, 0, len(earlier))
+	for _, one := range earlier {
+		says := map[string]any{"fields": redact.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)}
+		if len(one.Values) > 0 {
+			says["values"] = valuesForLog(one.Values)
+		}
+		if one.From != nil {
+			says["from"] = one.From.UTC().Format(time.RFC3339)
+		}
+		all = append(all, says)
+	}
+	return all
+}

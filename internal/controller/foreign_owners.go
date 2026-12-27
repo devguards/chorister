@@ -321,7 +321,7 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 		if before := last(kind, there); before != nil && !before.PutBack && before.By == one.By && slices.Equal(before.Fields, one.Fields) && slices.Equal(before.Values, one.Values) {
 			one = *before // It was refused then, and nothing is new. It is saved all the same: that fails if component isn't what it is now.
 		}
-		*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }), one)
+		*altered = withFinding(ctx, c, component, *altered, one)
 		sealRecord(component)
 		if err := c.Status().Update(ctx, component); err != nil {
 			unsaved = err
@@ -369,7 +369,7 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 	refused = append(refused, seen.err) // The next look can tell.
 	// Whoever makes what a component consists of says itself what is right again.
 	*altered = slices.DeleteFunc(*altered, func(one choristerv1alpha1.AlteredObject) bool {
-		return isOwnerFinding(one) && one.PutBack && time.Since(one.Written.Time) >= uneditedInterval
+		return isOwnerFinding(one) && one.PutBack && !staysThere(ctx, c, component, one)
 	})
 	noted := false
 	if isDatabase && !maps.EqualFunc(db.Status.Owners, seen.now, slices.Equal) {

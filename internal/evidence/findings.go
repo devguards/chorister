@@ -1441,17 +1441,25 @@ func (s *summary) findForeign(f *findings) {
 //
 // It can have been like that before chorister made anything there, and chorister may not know who wrote it. So it doesn't say that somebody changed what chorister made.
 func (e *episode) differed(from string) string {
+	type change struct {
+		Fields, By string
+		Values     []alteredValue
+	}
 	var seen struct {
 		Spec struct {
-			Fields, By string
-			Values     []alteredValue
+			change
+			Earlier []change
 		}
 	}
 	_ = json.Unmarshal([]byte(e.detail("found")), &seen) // Without it, the name is all there is.
 	if seen.Spec.Fields == "" {
 		return ""
 	}
-	return " differed from " + from + " in " + e.start(seen.Spec.Fields, maxNamesShown) + ". Who did that: " + seen.Spec.By + e.became(seen.Spec.Values)
+	texts := []string{" differed from " + from + " in " + e.start(seen.Spec.Fields, maxNamesShown) + ". Who did that: " + seen.Spec.By + e.became(seen.Spec.Values)}
+	for _, one := range seen.Spec.Earlier {
+		texts = append(texts, "Another change of it came before, and none of it was on record yet: it differed in "+e.start(one.Fields, maxNamesShown)+". Who did that: "+one.By+e.became(one.Values))
+	}
+	return strings.Join(texts, ". ")
 }
 
 // addPolicy adds a network policy that isn't from chorister. findPaths and findDifferences go on with it.

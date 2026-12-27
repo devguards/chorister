@@ -170,6 +170,61 @@ spec:
                       description: by says who changed it, as far as chorister can
                         tell.
                       type: string
+                    earlier:
+                      description: |-
+                        earlier are changes of the same object from before this one that weren't on record for the audit log yet when this one came, the oldest
+                        first. The event about this one has them too. If there are more than chorister has room for, the last entry says so.
+                      items:
+                        description: |-
+                          EarlierChange is what somebody else changed before the change that an AlteredObject is about, with the same fields as there. What is long is
+                          shortened, and says so.
+                        properties:
+                          by:
+                            type: string
+                          fields:
+                            items:
+                              type: string
+                            type: array
+                          from:
+                            format: date-time
+                            maxItems: 0
+                            minItems: 1
+                            pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                            type: string
+                          since:
+                            format: date-time
+                            maxItems: 0
+                            minItems: 1
+                            pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                            type: string
+                          values:
+                            items:
+                              description: |-
+                                AlteredValue is what one field said and says now. Both are JSON. What may be a secret is hidden, and
+                                a long value says how much of it is missing.
+                              properties:
+                                field:
+                                  type: string
+                                is:
+                                  description: is is what somebody else made of it,
+                                    or "not there" without quotation marks.
+                                  type: string
+                                was:
+                                  description: |-
+                                    was is what chorister wrote, or "not there" without quotation marks. It is missing if
+                                    chorister doesn't know.
+                                  type: string
+                              required:
+                              - field
+                              - is
+                              type: object
+                            type: array
+                        required:
+                        - by
+                        - fields
+                        - since
+                        type: object
+                      type: array
                     fields:
                       description: |-
                         fields are the names of all that differs, those first that decide what runs and what it may do.

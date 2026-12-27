@@ -222,7 +222,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	}
 	setCondition(&cache.Status.Conditions, cond)
 	reportNotEnforced(cache, &cache.Status.Conditions)
-	res = made.finish(cache, &cache.Status.Conditions, res)
+	res = made.finish(ctx, cache, &cache.Status.Conditions, res)
 	if where != nil {
 		setCondition(&cache.Status.Conditions, where.condition)
 	} else {

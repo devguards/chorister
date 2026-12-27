@@ -424,8 +424,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 	}
-	settleDropped(db)
-	result = (&maker{found: db.Status.Altered}).finish(db, &db.Status.Conditions, result)
+	r.settleDropped(ctx, db)
+	result = (&maker{Client: r.Client, found: db.Status.Altered}).finish(ctx, db, &db.Status.Conditions, result)
 
 	if err := r.Status().Update(ctx, db); err != nil {
 		return ctrl.Result{}, err

@@ -165,7 +165,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		setCondition(&storage.Status.Conditions, where.condition)
 	}
 
-	res := made.finish(storage, &storage.Status.Conditions, ctrl.Result{})
+	res := made.finish(ctx, storage, &storage.Status.Conditions, ctrl.Result{})
 
 	if err := r.Status().Update(ctx, storage); err != nil {
 		return ctrl.Result{}, err

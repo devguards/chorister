@@ -81,7 +81,7 @@ func keepClaims(ctx context.Context, c client.Client, component client.Object) (
 	case len(fields) == 0 && isOurs && !last.PutBack: // chorister stopped before it could say so.
 		last.PutBack = true
 		return 0, save(last)
-	case len(fields) == 0 && isOurs && !recent:
+	case len(fields) == 0 && isOurs && !staysThere(ctx, c, component, *last):
 		return 0, save(nil)
 	case len(fields) == 0:
 		return 0, nil

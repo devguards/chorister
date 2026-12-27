@@ -74,6 +74,26 @@ func (withoutCreate) Create(context.Context, client.Object, ...client.CreateOpti
 	return errors.New("no room")
 }
 
+// putAlteredOnRecord does what the controller of the application does with status.altered of a component, but for the event: without that, an entry stays.
+func putAlteredOnRecord(c client.Client, component client.Object) {
+	GinkgoHelper()
+	apps := &choristerv1alpha1.ChoApplicationList{}
+	Expect(c.List(ctx, apps)).To(Succeed())
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		if !strings.HasPrefix(component.GetNamespace(), app.Name+"-") {
+			continue
+		}
+		foreign := map[string]string{}
+		for _, one := range *alteredIn(component) {
+			object := alteredOf("", component, one)
+			foreign[ruleKey(object)] = ruleState(object)
+		}
+		networkRulesOf(app).Foreign = foreign
+		Expect(c.Status().Update(ctx, app)).To(Succeed())
+	}
+}
+
 var _ = Describe("An owner that doesn't belong there", func() {
 	It("is taken off all that a database would be lost with, and who wrote it is named", func() {
 		namespace, db := databaseAtWork()
@@ -341,6 +361,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		for i := range db.Status.Altered {
 			db.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-uneditedInterval))
 		}
+		putAlteredOnRecord(c, db)
 		Expect(look()).To(BeEmpty())
 
 		By("a backup whose name says nothing of its database")
@@ -615,6 +636,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			}
 			sealRecord(db)
 			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			putAlteredOnRecord(c, db)
 		}
 		earlier()
 		look()

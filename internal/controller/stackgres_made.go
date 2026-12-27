@@ -183,28 +183,27 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 		if len(one.Fields) == 0 {
 			return nil
 		}
-		noteAltered(db, one)
+		noteAltered(ctx, r.Client, db, one)
 		return r.Status().Update(ctx, db)
 	})
 	if err != nil {
 		return err
 	}
-	settleAltered(db, kind, own.GetName())
+	settleAltered(ctx, r.Client, db, kind, own.GetName())
 	setStackGres(db, key, hash)
 	if (kind == sgClusterGVK.Kind || kind == sgPostgresConfigGVK.Kind) && there != nil {
-		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
+		r.compareMade(ctx, db, there, there.GetName()+" (what StackGres filled in)", there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
 	}
 	return nil
 }
 
 // noteAltered keeps in the status of db that somebody else changed something of StackGres.
-func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.AlteredObject) {
+func noteAltered(ctx context.Context, c client.Reader, db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.AlteredObject) {
 	one.Since, one.By = metav1.Now(), cutTo(one.By, maxBy)
 	for i, last := range db.Status.Altered {
 		if last.Kind != one.Kind || last.Name != one.Name {
 			continue
 		}
-		one.Since = last.Since
 		keepShown(&last, &one)
 		if one.Kept && !last.PutBack && last.By == one.By && slices.Equal(last.Fields, one.Fields) && slices.Equal(last.Values, one.Values) {
 			return // Nothing new.
@@ -216,6 +215,7 @@ func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.Altere
 			}
 			one.Fields, one.Values = append(slices.Clone(last.Fields), one.Fields...), append(slices.Clone(last.Values), one.Values...)
 		}
+		keepEarlier(ctx, c, db, &last, &one)
 		db.Status.Altered[i] = one
 		return
 	}
@@ -223,14 +223,14 @@ func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.Altere
 }
 
 // settleAltered says that something is right again. It stays in the status for a while, in case it comes back.
-func settleAltered(db *choristerv1alpha1.ChoDatabase, kind, name string) {
+func settleAltered(ctx context.Context, c client.Reader, db *choristerv1alpha1.ChoDatabase, kind, name string) {
 	for i := range db.Status.Altered {
 		switch last := &db.Status.Altered[i]; {
 		case last.Kind != kind || last.Name != name:
 			continue
 		case !last.PutBack:
 			last.PutBack, last.Written = true, metav1.Now()
-		case time.Since(last.Written.Time) >= uneditedInterval:
+		case !staysThere(ctx, c, db, *last):
 			db.Status.Altered = slices.Delete(db.Status.Altered, i, i+1)
 		}
 		return
@@ -293,7 +293,7 @@ func (r *ChoDatabaseReconciler) compareDefaults(ctx context.Context, db *chorist
 		} else if err != nil {
 			return err
 		}
-		r.compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]}, nil)
+		r.compareMade(ctx, db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]}, nil)
 	}
 	return r.compareRoles(ctx, db)
 }
@@ -330,11 +330,11 @@ func (r *ChoDatabaseReconciler) compareRoles(ctx context.Context, db *choristerv
 			return err
 		}
 		named[name] = true
-		r.compareMade(db, role, name, cluster.GetAnnotations()[versionAnnotation], map[string]any{rulesField: role.Object[rulesField]}, nil)
+		r.compareMade(ctx, db, role, name, cluster.GetAnnotations()[versionAnnotation], map[string]any{rulesField: role.Object[rulesField]}, nil)
 	}
 	for _, one := range slices.Clone(db.Status.Altered) {
 		if one.Kind == roleKind.Kind && !named[one.Name] { // Nobody has it any more.
-			settleAltered(db, one.Kind, one.Name)
+			settleAltered(ctx, r.Client, db, one.Kind, one.Name)
 		}
 	}
 	return nil
@@ -342,13 +342,13 @@ func (r *ChoDatabaseReconciler) compareRoles(ctx context.Context, db *choristerv
 
 // compareMade notes that something isn't as StackGres made it. A new version of StackGres may change
 // that: this goes on record too, and from then on the new content counts. version is the one of StackGres that wrote it.
-func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name, version string, content, declared map[string]any) {
+func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name, version string, content, declared map[string]any) {
 	key := one.GetKind() + "/" + name
 	hash := shortHash(content)
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
 	if !known || was == hash {
 		setMade(db, key, hash+" "+version, content)
-		settleAltered(db, one.GetKind(), name)
+		settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		return
 	}
 	altered := choristerv1alpha1.AlteredObject{Kind: one.GetKind(), Name: name, Kept: true, Written: metav1.Now()}
@@ -356,7 +356,7 @@ func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, o
 	others := slices.DeleteFunc(slices.Clone(changed), func(field changedField) bool { return field.is == nil && declares(declared, field.path) })
 	if len(changed) > 0 && len(others) == 0 { // It is chorister that says these now, since an update of its own.
 		setMade(db, key, hash+" "+version, content)
-		settleAltered(db, one.GetKind(), name)
+		settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		return
 	}
 	changed = others
@@ -374,7 +374,7 @@ func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, o
 		altered.By += ". It may have been StackGres, which has version " + version + " since and had " + wasVersion
 		setMade(db, key, hash+" "+version, content)
 	}
-	noteAltered(db, altered)
+	noteAltered(ctx, r.Client, db, altered)
 }
 
 // readPastCache reads a ChoDatabase from the API server itself. When a kind gets new fields, a watch

@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -30,9 +31,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -253,14 +256,14 @@ func TestValuesThatAnEarlierVersionHid(t *testing.T) {
 	}
 	for is, same := range map[string]bool{`{"auth":"trust"}`: true, `{"auth":"trust","more":1}`: false} {
 		db := &choristerv1alpha1.ChoDatabase{Status: choristerv1alpha1.ChoDatabaseStatus{Altered: []choristerv1alpha1.AlteredObject{*hid.DeepCopy()}}}
-		noteAltered(db, shows(is))
+		noteAltered(context.Background(), fake.NewClientBuilder().WithScheme(scheme.Scheme).Build(), db, shows(is))
 		if got := reflect.DeepEqual(db.Status.Altered[0], hid); got != same {
 			t.Errorf("%s in the status of a database: %+v", is, db.Status.Altered[0])
 		}
 		compute := &choristerv1alpha1.ChoCompute{Status: choristerv1alpha1.ChoComputeStatus{Altered: []choristerv1alpha1.AlteredObject{*hid.DeepCopy()}}}
 		m := newMaker(nil, compute)
 		m.found = append(m.found, shows(is))
-		m.finish(compute, &compute.Status.Conditions, ctrl.Result{})
+		m.finish(context.Background(), compute, &compute.Status.Conditions, ctrl.Result{})
 		if got := reflect.DeepEqual(compute.Status.Altered[0].Values, hid.Values); got != same {
 			t.Errorf("%s in the status of a component: %+v", is, compute.Status.Altered[0])
 		}

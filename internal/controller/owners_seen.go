@@ -155,7 +155,7 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 				addSecretChange(&found, last)
 				found.Since = last.Since
 			}
-			*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == found.Kind && o.Name == found.Name }), found)
+			*altered = withFinding(ctx, s.Client, s.db, *altered, found)
 		}
 	}
 	return func() {

@@ -227,7 +227,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	setCondition(&queue.Status.Conditions, cond)
 	reportNotEnforced(queue, &queue.Status.Conditions)
 	setCondition(&queue.Status.Conditions, where.condition)
-	res = made.finish(queue, &queue.Status.Conditions, res)
+	res = made.finish(ctx, queue, &queue.Status.Conditions, res)
 
 	if err := r.Status().Update(ctx, queue); err != nil {
 		return ctrl.Result{}, err

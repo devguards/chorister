@@ -215,6 +215,7 @@ var _ = Describe("A database with StackGres", func() {
 					one.Written = metav1.NewTime(time.Now().Add(-uneditedInterval))
 				}
 				if i == 0 {
+					putAlteredOnRecord(c, db)
 					Expect(c.Status().Update(ctx, db)).To(Succeed())
 				}
 			}
@@ -327,7 +328,7 @@ var _ = Describe("A database with StackGres", func() {
 			return one
 		}
 		compare := func(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured) {
-			(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]}, nil)
+			(&ChoDatabaseReconciler{Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()}).compareMade(ctx, db, one, one.GetName(), one.GetAnnotations()[versionAnnotation], map[string]any{"spec": one.Object["spec"]}, nil)
 		}
 		made := func() map[string]any {
 			return map[string]any{"mode": "session", "size": "1", "ini": map[string]any{"max_client_conn": "100", "auth_type": "md5"}, "users": []any{"a"}}
@@ -356,7 +357,7 @@ var _ = Describe("A database with StackGres", func() {
 			} {
 				db := &choristerv1alpha1.ChoDatabase{}
 				look := func(one *unstructured.Unstructured, declared map[string]any) {
-					(&ChoDatabaseReconciler{}).compareMade(db, one, one.GetName(), "1.19.8", filledIn(one, declared), declared)
+					(&ChoDatabaseReconciler{Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()}).compareMade(ctx, db, one, one.GetName(), "1.19.8", filledIn(one, declared), declared)
 				}
 				look(said(was), before)
 				look(said(limits), now)
@@ -1084,6 +1085,7 @@ var _ = Describe("A database with StackGres", func() {
 				w.db.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
 			}
 			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			putAlteredOnRecord(w.client, w.db)
 			Expect(secrets()).To(BeEmpty())
 			from := key.DeepCopy()
 			Expect(w.client.Get(ctx, client.ObjectKeyFromObject(key), from)).To(Succeed())

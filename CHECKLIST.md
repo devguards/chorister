@@ -106,9 +106,6 @@ Here is only what somebody would notice, the most important first. Finished line
       And with one that adds a volume with a random name: is `Pods loki` in the log once with its values, and is a second pod of Loki no news?
       Then a webhook with a `matchConditions` entry that leaves chorister's own account out: is one pod of Loki ended and not a second one, and do events go on?
 - [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** `kube-bench`, which isn't even put right.
-- [ ] **A second change of the same object hides the first, if the first isn't in the log yet** (seen in a test). `status.altered` has one entry for each object. If somebody changes it
-  again before chorister has written the event about the first change, for example while the log is away, only the second one gets there. Secrets keep both. It needs a list of earlier
-  changes in each entry, and with that a new field in all components and a new version of the seal of the ChoCluster.
 - [ ] **A pod that started with a changed address.** Whoever changes the Secret of a cache or a queue is in the log, and the Secret is right again at once. A pod that started in between
       keeps the other address as a variable until it starts again, and chorister doesn't say which pods these are.
 - [ ] **A changed login on a cluster.** Tried with an API server and without StackGres only: write another `password` and `host` into the Secret of a database and of a consumer in production, and see that the

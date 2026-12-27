@@ -57,6 +57,27 @@ type AlteredObject struct {
 	// left are the pods that still run what it said before it was right again.
 	// +optional
 	Left string `json:"left,omitempty"`
+
+	// earlier are changes of the same object from before this one that weren't on record for the audit log yet when this one came, the oldest
+	// first. The event about this one has them too. If there are more than chorister has room for, the last entry says so.
+	// +optional
+	Earlier []EarlierChange `json:"earlier,omitempty"`
+}
+
+// EarlierChange is what somebody else changed before the change that an AlteredObject is about, with the same fields as there. What is long is
+// shortened, and says so.
+type EarlierChange struct {
+	Fields []string `json:"fields"`
+
+	// +optional
+	Values []AlteredValue `json:"values,omitempty"`
+
+	By string `json:"by"`
+
+	// +optional
+	From *metav1.Time `json:"from,omitempty"`
+
+	Since metav1.Time `json:"since"`
 }
 
 // AlteredValue is what one field said and says now. Both are JSON. What may be a secret is hidden, and

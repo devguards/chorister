@@ -759,6 +759,91 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(by("mallory@example.com", time.Now().Add(time.Second))).To(BeFalse())
 	})
 
+	It("has each change on record that somebody made to an object of chorister before the application looked", func() {
+		promote()
+		queues := &ChoQueueReconciler{Scheme: k8sClient.Scheme(), Client: k8sClient}
+		look := func() *choristerv1alpha1.ChoQueue {
+			GinkgoHelper()
+			_, err := queues.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+			Expect(err).NotTo(HaveOccurred())
+			return inProduction("jobs")
+		}
+		change := func(who string, change func(*corev1.PodSpec)) *choristerv1alpha1.ChoQueue {
+			GinkgoHelper()
+			set := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "jobs"}, set)).To(Succeed())
+			change(&set.Spec.Template.Spec)
+			Expect(k8sClient.Update(ctx, set, client.FieldOwner(who))).To(Succeed())
+			return look()
+		}
+		hostNetwork := func(spec *corev1.PodSpec) { spec.HostNetwork, spec.HostPID = true, false }
+		hostPID := func(spec *corev1.PodSpec) { spec.HostNetwork, spec.HostPID = false, true }
+		// told is what the log has of the changes, as JSON.
+		told := func() []string {
+			GinkgoHelper()
+			reconcileApp()
+			var texts []string
+			for _, e := range log.GetEvents() {
+				if e.Action == "AlteredObjectFound" {
+					Expect(json.Valid([]byte(e.Details["found"]))).To(BeTrue())
+					texts = append(texts, e.Details["found"])
+				}
+			}
+			log.Events = nil
+			return texts
+		}
+		look()
+		reconcileApp()
+		log.Events = nil
+
+		By("two changes before the application looked")
+		change("mallory", hostNetwork)
+		q := change("eve", hostPID)
+		Expect(q.Status.Altered).To(HaveExactElements(And(HaveField("Fields", ContainElement("spec.template.spec.hostPID")), HaveField("By", ContainSubstring("eve")),
+			HaveField("Earlier", HaveExactElements(And(HaveField("Fields", Equal([]string{"spec.template.spec.hostNetwork"})), HaveField("By", ContainSubstring("mallory")),
+				HaveField("Values", HaveExactElements(HaveField("Is", "true")))))))))
+		first := q.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		Expect(look().ResourceVersion).To(Equal(first), "nothing is new")
+		events := told()
+		Expect(events).To(HaveExactElements(And(ContainSubstring("eve"), ContainSubstring("mallory"), ContainSubstring("spec.template.spec.hostNetwork"))))
+		Expect(told()).To(BeEmpty())
+		Expect(look().ResourceVersion).To(Equal(first), "what is in the log goes only with the next change")
+
+		By("one that comes when the ones before are on record")
+		q = change("carol", hostNetwork)
+		Expect(q.Status.Altered).To(HaveExactElements(And(HaveField("By", ContainSubstring("carol")), HaveField("Earlier", BeEmpty()))))
+		Expect(told()).To(HaveExactElements(And(ContainSubstring("carol"), Not(ContainSubstring("mallory")))))
+
+		By("more of them than there is room for")
+		for i := range 2 * maxEarlier {
+			q = change(fmt.Sprintf("writer-%02d", i), func(spec *corev1.PodSpec) { spec.PriorityClassName, spec.HostNetwork = fmt.Sprintf("p%d", i), false })
+		}
+		all := q.Status.Altered[0].Earlier
+		Expect(all).To(HaveLen(maxEarlier + 1))
+		Expect(all[0].By).To(ContainSubstring("writer-00"))
+		Expect(all[maxEarlier]).To(And(HaveField("Fields", Equal([]string{moreEarlier})), HaveField("By", HavePrefix("nobody knows"))))
+		q = change("writer-99", hostNetwork)
+		Expect(q.Status.Altered[0].Earlier).To(Equal(all), "a loop of changes makes it no longer")
+		Expect(told()).To(HaveExactElements(And(ContainSubstring("writer-00"), ContainSubstring("writer-99"), ContainSubstring(moreEarlier))))
+
+		By("one that is right again for more than a minute before the application looked")
+		later := func() {
+			GinkgoHelper()
+			q := inProduction("jobs")
+			q.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
+		}
+		later()
+		q = change("frank", hostPID)
+		Expect(q.Status.Altered).To(HaveExactElements(And(HaveField("By", ContainSubstring("frank")), HaveField("Earlier", BeEmpty()))))
+		look()
+		later()
+		Expect(look().Status.Altered).To(HaveExactElements(And(HaveField("By", ContainSubstring("frank")), HaveField("PutBack", true))))
+		Expect(told()).To(HaveExactElements(ContainSubstring("frank")))
+		Expect(look().Status.Altered).To(BeEmpty())
+	})
+
 	It("is what runs there, whatever others make of the objects of chorister", func() {
 		stolen := []string{"sh", "-c", "steal"}
 		var webhook func(set *appsv1.StatefulSet)
