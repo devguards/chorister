@@ -214,7 +214,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	cond, res := workloadCondition(cache, problem)
+	cond, res := workloadCondition(cache, problem, workload)
 	sayLost(&cond, lost)
 	cache.Status.Ready = cond.Status == metav1.ConditionTrue
 	if cache.Status.Lifecycle == "" {

@@ -327,7 +327,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if comes {
 			problem = ""
 		}
-		if ready, result = workloadCondition(db, problem); problem != "" {
+		if ready, result = workloadCondition(db, problem, nil); problem != "" {
 			ready.Message = "Can't be used: " + redact.Item(problem)
 		} else if comes {
 			result.RequeueAfter = passwordCheck
@@ -380,7 +380,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if notRestored := restoreError(""); stderrors.As(clusterErr, &notRestored) {
 			said = clusterErr.Error()
 		}
-		ready, result = workloadCondition(db, said)
+		ready, result = workloadCondition(db, said, nil)
 		ready.Reason = "NotCreated"
 		result.RequeueAfter = time.Minute // StackGres can be installed later.
 	}

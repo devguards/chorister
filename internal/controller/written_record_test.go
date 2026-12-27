@@ -472,6 +472,16 @@ var _ = Describe("What chorister wrote last", func() {
 		}
 		Expect(message(conditionAsWritten)).To(ContainSubstring("Deployment web is being deleted, so Kubernetes rolls out no new version of it"))
 		Expect(message("Ready")).To(ContainSubstring("Deployment web is being deleted, so Kubernetes rolls out no new version of it"))
+		Expect(meta.FindStatusCondition(web.Status.Conditions, conditionAsWritten).Message).To(And(ContainSubstring("Whoever put a finalizer on it has to take that off"), ContainSubstring("Break-glass")),
+			"an administrator can't without that")
+
+		By("also while its pods run")
+		get(d) // This test plays the controller of the Deployments.
+		d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1, ReadyReplicas: 1}
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+		_ = look()
+		Expect(message("Ready")).To(HavePrefix("Deployment web is being deleted, so Kubernetes rolls out no new version of it"))
+		Expect(web.Status.Ready).To(BeTrue(), "its pods answer")
 
 		By("it comes back within the minute")
 		edit(func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Command = []string{"mine"} })

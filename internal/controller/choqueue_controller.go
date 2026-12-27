@@ -208,7 +208,8 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	// Not read again before it is saved: if this look began with an old state, saving has to fail, or it would overwrite what was
 	// found since then and take what chorister wrote since then for somebody else's.
 	queue.Status.CredentialsSecretRef = secretName
-	problem, err := workloadProblem(ctx, r.Client, req.NamespacedName, &appsv1.StatefulSet{})
+	workload := &appsv1.StatefulSet{}
+	problem, err := workloadProblem(ctx, r.Client, req.NamespacedName, workload)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -216,7 +217,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	cond, res := workloadCondition(queue, problem)
+	cond, res := workloadCondition(queue, problem, workload)
 	sayLost(&cond, lost)
 	queue.Status.Ready = cond.Status == metav1.ConditionTrue
 	if queue.Status.Lifecycle == "" {

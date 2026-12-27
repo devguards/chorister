@@ -50,9 +50,6 @@ Here is only what somebody would notice, the most important first. Finished line
       The rules can't look whether an owner is there. For the logins of a database chorister deletes them itself, and the rule refuses it to Kubernetes. The same would do for these.
 - [ ] **While a database starts again after somebody deleted its StatefulSet, its own pod is reported as one that nobody can explain** (seen on a cluster). For seconds,
       `UnexplainedPodsFound` names the pod of the database.
-- [ ] **`Ready` says "Runs" for a component whose Deployment is being deleted** (seen on a cluster), until the Deployment is gone. STATUS.md promises something else.
-- [ ] **chorister advises something that its own rules refuse** (seen on a cluster). When a finalizer keeps what chorister made and somebody deleted, it says "Take its finalizer away", and an
-      administrator who tries that is refused.
 - [ ] **Two sentences of the evidence say more than is so** (seen on a cluster). What was there before a component reads "Somebody changed what chorister or StackGres made". And an event from before an
       application was made counts as wrong "until now" for that application too.
 - [ ] **After `kubectl replace --force`, a finding can say that something else was declared at the same time, though nothing was** (reported from an earlier test, not looked at again).

@@ -524,6 +524,9 @@ func isOnlyDeleted(one choristerv1alpha1.AlteredObject) bool {
 	return isDeletionFinding(one) && len(one.Fields) == 1
 }
 
+// takeFinalizerOff follows beingDeleted. In production the rules of chorister refuse that to an administrator too.
+const takeFinalizerOff = `Whoever put a finalizer on it has to take that off, and chorister makes it anew then. If a rule of chorister refuses that, see "Break-glass" in SECURITY_COMPLIANCE.md`
+
 // beingDeleted says what it means that an object is being deleted while something keeps it.
 func beingDeleted(kind, name string) string {
 	text := kind + " " + name + " is being deleted"
@@ -990,7 +993,7 @@ func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, 
 			}
 		}
 		if len(gone) > 0 {
-			message = joinMessages(gone) + ". Take its finalizer away, and chorister makes it anew. " + message
+			message = joinMessages(gone) + ". " + takeFinalizerOff + ". " + message
 		}
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reasonAltered, message+describeAltered(m.found)
 		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
@@ -1033,7 +1036,7 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	state := ""
 	switch {
 	case isDeletionFinding(one):
-		state = ". " + beingDeleted(one.Kind, one.Name) + ". Take its finalizer away, and chorister makes it anew"
+		state = ". " + beingDeleted(one.Kind, one.Name) + ". " + takeFinalizerOff
 	case one.PutBack && isOwnerFinding(one) && strings.Contains(one.By, deletedFor):
 	case one.PutBack && isOwnerFinding(one) && strings.HasPrefix(one.By, tookOwnerOff):
 		if state = ". chorister puts it back, at most once a minute"; len(one.Values) > 1 {

@@ -617,13 +617,16 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, made *maker, co
 	key := client.ObjectKeyFromObject(compute)
 	var problem string
 	var err error
+	var workload client.Object
 	switch variant {
 	case "long-running", "gpu":
 		deploy := &appsv1.Deployment{}
+		workload = deploy
 		problem, err = workloadProblem(ctx, r.Client, key, deploy)
 		compute.Status.ReadyReplicas = deploy.Status.ReadyReplicas
 	case "job":
 		job := &batchv1.Job{}
+		workload = job
 		problem, err = workloadProblem(ctx, r.Client, key, job)
 		switch {
 		case job.UID == "": // It isn't there yet.
@@ -642,10 +645,10 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, made *maker, co
 		compute.Status.CompiledWithRevision = r.ControllerRevision
 	}
 
-	cond, res := workloadCondition(compute, problem)
+	cond, res := workloadCondition(compute, problem, workload)
 	switch {
 	case variant == "job" && problem == "":
-		cond.Message = "Runs or has finished"
+		cond.Message += " or has finished"
 	case variant == "cronjob":
 		cond.Reason, cond.Message = "Scheduled", "Scheduled. Whether its runs work isn't checked"
 	}

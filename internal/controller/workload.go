@@ -268,8 +268,8 @@ func goneMachine(ctx context.Context, c client.Client, volume *corev1.Persistent
 const reasonNotRunning = "NotRunning"
 
 // workloadCondition is the condition Ready of a resource that runs pods, and when to
-// look at it again.
-func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctrl.Result) {
+// look at it again. workload is what runs them, or nil. If somebody deleted that, its pods can run for as long as a finalizer keeps it.
+func workloadCondition(obj client.Object, problem string, workload client.Object) (metav1.Condition, ctrl.Result) {
 	cond := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -278,6 +278,9 @@ func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctr
 		ObservedGeneration: obj.GetGeneration(),
 	}
 	if problem == "" {
+		if workload != nil && !workload.GetDeletionTimestamp().IsZero() {
+			cond.Message = beingDeleted(kindNameOf(workload), workload.GetName()) + ". Still runs"
+		}
 		return cond, ctrl.Result{}
 	}
 	cond.Status, cond.Reason = metav1.ConditionFalse, reasonNotRunning

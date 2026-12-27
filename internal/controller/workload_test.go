@@ -90,7 +90,7 @@ var _ = Describe("Workloads in a restricted namespace", func() {
 })
 
 func TestWorkloadConditionHidesLogin(t *testing.T) {
-	cond, _ := workloadCondition(&appsv1.Deployment{}, `pod p: InvalidImageName: Failed to apply default image tag "bob:hunter2@reg.example.com/app": invalid reference format`)
+	cond, _ := workloadCondition(&appsv1.Deployment{}, `pod p: InvalidImageName: Failed to apply default image tag "bob:hunter2@reg.example.com/app": invalid reference format`, nil)
 	if strings.Contains(cond.Message, "hunter2") || !strings.Contains(cond.Message, `"***@reg.example.com/app"`) {
 		t.Error(cond.Message)
 	}
