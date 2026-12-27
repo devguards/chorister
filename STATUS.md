@@ -73,7 +73,7 @@ means:
   connections and drops the user. The condition `DataLinks` of the consumer's application names the Secret and what it allows, or says that it
   isn't ready; the access matrix has the user; `status.consumers` of the ChoDatabase lists them. The audit log has `DatabaseLoginMade`,
   `DatabaseLoginChanged` and `DatabaseLoginGone`, with the promotion that put the database there and who asked for it.
-  `DatabaseLoginGone` has as `droppedAt` when chorister saw that PostgreSQL has dropped the user; it looks every ten seconds.
+  `DatabaseLoginGone` has as `droppedAt` when chorister saw that PostgreSQL has dropped the user, or that neither the SGCluster of an archived database nor a pod of it is there any more; it looks every ten seconds.
   The event itself comes later if the audit log is away.
   A new password works as for the owner's login: write `<domain>/<database>/<user>` into the annotation of the supplier's application.
   A program can change the password of its own user in SQL (`ALTER ROLE ... PASSWORD`). PostgreSQL lets every user do that, and has no right for it
@@ -783,7 +783,8 @@ means:
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace
     goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the
     database doesn't run, it waits for as long as it takes, and starts again five minutes after one failed. A database that can get none, for example without a
-    bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. An administrator gives a database up by name, in the
+    bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. They name the last backup that chorister made, and a later one that somebody made
+    by hand, which doesn't count: anybody could have written that it is complete. An administrator gives a database up by name, in the
     annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. That
     counts for the database that is there at that moment, and never for a later one with the same name. It takes the webhooks: without their note of who it was
     and of the UIDs, nobody has given up anything. For about a minute after

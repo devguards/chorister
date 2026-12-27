@@ -3100,6 +3100,36 @@ var _ = Describe("A database with StackGres", func() {
 			look()
 			Expect(db.Status.Consumers).To(BeEmpty())
 			Expect(events()[10:]).To(ConsistOf("DatabaseLoginGone shop.web read dana"))
+
+			By("archiving it again, while somebody deletes its SGCluster before that has dropped the user")
+			db.Status.Lifecycle = lifecycleActive
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			look()
+			runs()
+			look()
+			Expect(events()[11:]).To(ConsistOf("DatabaseLoginMade shop.web read dana"))
+			db.Status.Lifecycle = lifecycleArchived
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			look()
+			Expect(c.Delete(ctx, atWork(c, db).cluster)).To(Succeed())
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "patroni"}}}}
+			Expect(c.Create(ctx, pod)).To(Succeed())
+			look()
+			Expect(db.Status.Consumers).To(HaveExactElements(And(HaveField("Gone", true), HaveField("DroppedAt", BeNil()))), "PostgreSQL still runs and knows it")
+			Expect(events()).To(HaveLen(12))
+			Expect(c.Delete(ctx, pod)).To(Succeed())
+			log.broken = true
+			look()
+			dropped = metav1.Now()
+			nextSecond()
+			log.broken = false
+			look()
+			Expect(events()[12:]).To(ConsistOf("DatabaseLoginGone shop.web read dana"))
+			at, err = time.Parse(time.RFC3339, log.GetEvents()[12].Details["droppedAt"])
+			Expect(err).NotTo(HaveOccurred())
+			Expect(at).To(BeTemporally("<=", dropped.Time), "when the server was gone, and not when somebody deletes the ChoDatabase")
+			Expect(db.Status.Consumers).To(BeEmpty())
 		})
 
 		It("which approvers of a new size know beforehand, and one that the volume can't have is refused", func() {

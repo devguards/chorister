@@ -76,6 +76,9 @@ type found struct {
 	uids     []string // of its SGCluster and its volume claims, in this order
 	// backup is the last complete one of a database whose ChoDatabase is gone, with the status that would have it.
 	backup *choristerv1alpha1.DatabaseBackup
+	// byHand is the last one that says it is complete and that chorister didn't make, or nil. It saves nothing for sure: anybody could have written that.
+	byHand    *choristerv1alpha1.DatabaseBackup
+	namespace string
 }
 
 // all returns the UIDs of everything there is of it, with that of Database.UID as the first.
@@ -137,6 +140,13 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 			one.db = &list.Items[i]
 		}
 	}
+	for name, one := range there {
+		var err error
+		one.namespace = namespace
+		if one.byHand, err = lastOf(ctx, reader, namespace, name, func(uid string) bool { return uid == "" }); err != nil {
+			return nil, err
+		}
+	}
 	return there, nil
 }
 
@@ -196,9 +206,14 @@ func orphaned(ctx context.Context, reader client.Reader, app *choristerv1alpha1.
 			of = map[string]bool{component.UID: true}
 		}
 	}
+	return lastOf(ctx, reader, namespace, cluster, func(uid string) bool { return of[uid] })
+}
+
+// lastOf returns the last complete backup of the database with this SGCluster, or nil. ofDatabase chooses by the label with the UID, which is empty without one.
+func lastOf(ctx context.Context, reader client.Reader, namespace, cluster string, ofDatabase func(uid string) bool) (*choristerv1alpha1.DatabaseBackup, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "stackgres.io", Version: "v1", Kind: "SGBackupList"})
-	if err := reader.List(ctx, list, client.InNamespace(namespace), client.HasLabels{LabelDatabaseUID}); err != nil && !meta.IsNoMatchError(err) && !errors.IsNotFound(err) {
+	if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil && !meta.IsNoMatchError(err) && !errors.IsNotFound(err) {
 		return nil, fmt.Errorf("read the backups in %s: %w", namespace, err)
 	}
 	var last *choristerv1alpha1.DatabaseBackup
@@ -209,7 +224,7 @@ func orphaned(ctx context.Context, reader client.Reader, app *choristerv1alpha1.
 			return value
 		}
 		started, err := time.Parse(time.RFC3339, text("status", "process", "timing", "start"))
-		if err != nil || !of[one.GetLabels()[LabelDatabaseUID]] || text("spec", "sgCluster") != cluster || text("status", "process", "status") != "Completed" ||
+		if err != nil || !ofDatabase(one.GetLabels()[LabelDatabaseUID]) || text("spec", "sgCluster") != cluster || text("status", "process", "status") != "Completed" ||
 			last != nil && !started.After(last.StartedAt.Time) {
 			continue
 		}
@@ -293,6 +308,10 @@ func (e *Error) check(name string, there *found, asked time.Time) Database {
 	case d.Saved || Allowed(e.Object, name, d.UID):
 	case there.db == nil || !there.backedUp:
 		e.Unsaved = append(e.Unsaved, name)
+		if one := there.byHand; one != nil && (d.Backup != nil && one.StartedAt.After(d.Backup.StartedAt.Time) ||
+			d.Backup == nil && there.db != nil && !one.StartedAt.Before(&there.db.CreationTimestamp)) { // or it can be of an earlier database
+			e.byHand = append(e.byHand, fmt.Sprintf("SGBackup %s/%s of %s", there.namespace, one.Name, one.StartedAt.UTC().Format(time.RFC3339)))
+		}
 		if d.Backup != nil {
 			e.older = append(e.older, fmt.Sprintf("%s is of %s, in %s", name, d.Backup.StartedAt.UTC().Format(time.RFC3339), d.Backup.Path))
 		}
@@ -372,6 +391,7 @@ type Error struct {
 	Waiting []string
 	how     []string // the backups of those are
 	older   []string // and when the last one that there is of the unsaved ones began
+	byHand  []string // later ones of those, which chorister didn't make
 }
 
 // Refusal returns err unless that only says that chorister makes a last backup first. Then
@@ -391,7 +411,10 @@ func (e *Error) Error() string {
 		parts = append(parts, fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister can't make one, because it has no bucket for it "+
 			"or the database isn't complete any more, so save the data yourself if somebody needs it", redact.Join(e.Unsaved, ", ")))
 		if len(e.older) > 0 {
-			parts = append(parts, "The last complete backup of "+redact.Join(e.older, ", that of ")+". What somebody wrote after that is in none")
+			parts = append(parts, "The last complete backup that chorister made of "+redact.Join(e.older, ", that of ")+". What somebody wrote after that is in none of these")
+		}
+		if len(e.byHand) > 0 {
+			parts = append(parts, "There are later ones that chorister didn't make, so look yourself what is in them: "+redact.Join(e.byHand, ", "))
 		}
 	}
 	if len(e.Waiting) > 0 {
@@ -419,7 +442,7 @@ func Note(details map[string]string, app *choristerv1alpha1.ChoApplication, data
 func allowedBy(app *choristerv1alpha1.ChoApplication, d Database) string {
 	if e := permission(app, d.Name, d.UID); e != nil {
 		if d.Backup != nil {
-			return redact.Sprintf("%s: what changed after the backup in lastBackup is in none, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
+			return redact.Sprintf("%s: what changed after the backup in lastBackup is in none of chorister's, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
 		}
 		return redact.Sprintf("%s, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
 	}

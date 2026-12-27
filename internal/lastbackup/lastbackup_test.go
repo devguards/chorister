@@ -122,7 +122,9 @@ func TestTheBackupsOutliveTheDatabase(t *testing.T) {
 				"sgBackupConfig": map[string]any{"storage": map[string]any{"s3Compatible": map[string]any{"bucket": "safe"}}}}}}
 		b.SetNamespace("shop-pay")
 		b.SetName(name)
-		b.SetLabels(map[string]string{LabelDatabaseUID: uid})
+		if uid != "" {
+			b.SetLabels(map[string]string{LabelDatabaseUID: uid})
+		}
 		return b
 	}
 	promoted := func(status *choristerv1alpha1.ChoApplicationStatus) {
@@ -179,6 +181,10 @@ func TestTheBackupsOutliveTheDatabase(t *testing.T) {
 				backup("failed", "mine", "pay-main", "Failed", "2026-01-03T00:00:00Z"),
 				backup("before", "another", "pay-main", "Completed", "2026-01-04T00:00:00Z"),
 				backup("other", "mine", "pay-other", "Completed", "2026-01-05T00:00:00Z"),
+				backup("by-hand", "", "pay-main", "Completed", "2026-01-06T00:00:00Z"),
+				backup("by-hand-before", "", "pay-main", "Completed", "2026-01-05T00:00:00Z"),
+				backup("by-hand-running", "", "pay-main", "Running", "2026-01-07T00:00:00Z"),
+				backup("by-hand-of-other", "", "pay-other", "Completed", "2026-01-08T00:00:00Z"),
 			).Build()
 			all, err := Of(context.Background(), c, app, "pay")
 			if err == nil || len(all) != 1 || all[0].Saved || Refusal(err) == nil {
@@ -187,14 +193,52 @@ func TestTheBackupsOutliveTheDatabase(t *testing.T) {
 			details := map[string]string{}
 			Note(details, app, all...)
 			if tt.of == "" {
-				if strings.Contains(err.Error(), "The last complete backup") || details["lastBackup"] != "" {
+				if strings.Contains(err.Error(), "The last complete backup") || strings.Contains(err.Error(), "by-hand") || details["lastBackup"] != "" {
 					t.Errorf("says %q and %v", err, details)
 				}
 				return
 			}
-			if !strings.Contains(err.Error(), "The last complete backup of pay/main is of "+tt.of+", in s3://safe/folder/last. What somebody wrote after that is in none. ") ||
+			if !strings.Contains(err.Error(), "The last complete backup that chorister made of pay/main is of "+tt.of+", in s3://safe/folder/last. What somebody wrote after that is in none of these. "+
+				"There are later ones that chorister didn't make, so look yourself what is in them: SGBackup shop-pay/by-hand of 2026-01-06T00:00:00Z. ") ||
 				details["lastBackup"] != "pay/main of "+tt.of+" in s3://safe/folder/last" {
 				t.Errorf("says %q and %v", err, details)
+			}
+		})
+	}
+}
+
+// Whoever wants to delete a database reads of the backup that somebody made by hand after the last one of chorister.
+func TestABackupByHandIsNamed(t *testing.T) {
+	scheme := clientgoscheme.Scheme
+	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	made := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const names = "SGBackup shop-pay/by-hand of "
+	for name, tt := range map[string]struct {
+		last, byHand time.Duration // after the database was made, or 0 if there is none
+		says, not    string
+	}{
+		"later than the last":                 {last: time.Hour, byHand: 2 * time.Hour, says: names + "2026-01-01T02:00:00Z. "},
+		"before the last":                     {last: 2 * time.Hour, byHand: time.Hour, says: "is in none of these. ", not: names},
+		"the only one":                        {byHand: time.Hour, says: names + "2026-01-01T01:00:00Z. "},
+		"of a database with this name before": {byHand: -time.Hour, says: "no last backup", not: names},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hand := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "stackgres.io/v1", "kind": "SGBackup", "spec": map[string]any{"sgCluster": "pay-main"},
+				"status": map[string]any{"process": map[string]any{"status": "Completed", "timing": map[string]any{"start": made.Add(tt.byHand).Format(time.RFC3339)}}}}}
+			hand.SetNamespace("shop-pay")
+			hand.SetName("by-hand")
+			db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-pay", CreationTimestamp: metav1.NewTime(made)},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay"}}
+			if tt.last != 0 {
+				db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{StartedAt: metav1.NewTime(made.Add(tt.last)), Path: "s3://safe/folder"}
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(hand, db, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay"}},
+				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: "claim", Labels: map[string]string{clusterLabel: "pay-main"}}}).Build()
+			err := OfDatabase(context.Background(), c, db, "pay-main")
+			if err == nil || !strings.Contains(err.Error(), tt.says) || tt.not != "" && strings.Contains(err.Error(), tt.not) {
+				t.Errorf("says %v", err)
 			}
 		})
 	}

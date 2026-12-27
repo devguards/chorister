@@ -295,15 +295,29 @@ func (r *ChoDatabaseReconciler) endLogins(ctx context.Context, app *choristerv1a
 		if _, err := r.ensureSGScript(ctx, db, string(secret.Data["password"]), stay); err != nil {
 			return err
 		}
-		problem, err := consumersProblem(ctx, r.Client, db)
-		if err != nil {
+		var err error
+		if stopped, err = r.serverGone(ctx, db); err != nil {
 			return err
+		} else if !stopped {
+			problem, err := consumersProblem(ctx, r.Client, db)
+			if err != nil {
+				return err
+			}
+			stopped = problem == ""
 		}
-		stopped = problem == ""
 	}
 	before := db.DeepCopy()
 	_, err := r.settleLogins(ctx, app, db, stay, stopped)
 	return stderrors.Join(err, r.Status().Patch(ctx, db, client.MergeFrom(before)))
+}
+
+// serverGone says whether nothing is left that anybody could log in to: no SGCluster, and no pod that runs on after that.
+func (r *ChoDatabaseReconciler) serverGone(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (bool, error) {
+	if cluster, err := clusterNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}); cluster != nil || err != nil {
+		return false, err
+	}
+	_, runs, _, err := hasOldSize(ctx, r.Client, db)
+	return !runs, err
 }
 
 // recordLogin writes to the audit log that a consumer gets a login, another access, or has none any more:
