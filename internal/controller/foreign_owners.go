@@ -58,7 +58,8 @@ import (
 //   - What chorister made with maker.put, and namespaces and the like: chorister compares the owners there too.
 //   - The components of production, their volume claims and logins, and what StackGres has for a database: takeOwnersOff.
 //   - In chorister's own namespace the end of the audit log and the key of the seals: freeOwnParts.
-//   - Not yet: the ChoCluster, the applications and the like.
+//   - What people declare beside components: the ChoCluster, applications, ChoNetworks, memberships, sandboxes and promotion
+//     requests with freeDeclared, and requests to open something with freeOpenings.
 //
 // An owner with blockOwnerDeletion changes nothing: if somebody deletes that owner, it waits until this object is gone, or
 // until it doesn't name the owner any more.
@@ -243,16 +244,57 @@ func freeOf(ctx context.Context, c client.Client, obj, there client.Object, may 
 	if *auditSubjectOf(obj).audited == nil {
 		return nil
 	}
+	itself := obj == there
 	guard := &ownerGuard{Client: c, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
 		look := lookedAt{did: "was changed", fields: []changedField{{path: ownersPath, was: shownOwners(kept), is: shownOwners(append(slices.Clone(kept), foreign...))}}}
 		if last := ownerWriter(there, foreign); last != nil {
 			look.last = *last
 		}
-		return savePutRight(ctx, c, obj, there, there, schema.GroupVersionKind{Kind: kind}, look,
+		event := putRightEvent(obj, there, there, schema.GroupVersionKind{Kind: kind}, look,
 			"Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there")
+		if _, ofCluster := obj.(*choristerv1alpha1.ChoCluster); !ofCluster || itself { // Of the rest, people declare each one.
+			event.Action, event.Domain = actionTrapped, auditSubjectOf(obj).domain
+		}
+		return saveRepeated(ctx, c, obj, event)
 	}}
 	_, err := guard.check(ctx, there, may)
 	return err
+}
+
+// actionTrapped says that Kubernetes would have deleted for an owner what people declared.
+const actionTrapped = "ForeignOwnerFound"
+
+// freeDeclared does that for obj itself. The webhooks let nobody write an owner on one of these. An error other than a conflict
+// must not keep access from ending in time, and the next look tries again.
+func freeDeclared(ctx context.Context, c client.Client, obj client.Object) error {
+	return onlyConflict(ctx, obj, freeOf(ctx, c, obj, obj, nobody))
+}
+
+func onlyConflict(ctx context.Context, obj client.Object, err error) error {
+	if err == nil || errors.IsConflict(err) {
+		return err
+	}
+	ctrl.LoggerFrom(ctx).Error(err, "Failed to take a foreign owner off", "namespace", obj.GetNamespace(), "name", obj.GetName())
+	return nil
+}
+
+// freeOpenings does it for the requests to open something for an application. They go with it, so it owns them.
+func (r *ChoApplicationReconciler) freeOpenings(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	list := &choristerv1alpha1.ChoOpeningRequestList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		req := &list.Items[i]
+		// One from before belongs to an earlier application with this name, and Kubernetes is about to delete it.
+		if req.Spec.Application != app.Name || req.CreationTimestamp.Before(&app.CreationTimestamp) {
+			continue
+		}
+		if err := onlyConflict(ctx, req, freeOf(ctx, r.Client, app, req, only(app.UID))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // freeOwnParts does that for what chorister can't go on without: if the end of the audit log is lost, nothing shows any more what was cut off

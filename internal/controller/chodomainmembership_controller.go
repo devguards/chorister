@@ -134,6 +134,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	if err := patchFinalizer(ctx, r.Client, membership, membershipFinalizerName, controllerutil.AddFinalizer); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := freeDeclared(ctx, r.Client, membership); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Check membership expiry. spec stays what it is when a write of the status reads the object again.
 	spec := writtenSpec(membership)

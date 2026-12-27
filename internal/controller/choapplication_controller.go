@@ -181,6 +181,12 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 	}
+	if err := freeDeclared(ctx, r.Client, app); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.freeOpenings(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Build desired domain namespace set
 	desiredDomains := make(map[string]string, len(app.Spec.Domains))

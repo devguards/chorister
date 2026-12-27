@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -31,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -337,5 +339,96 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		}
 		Expect(r.freeOwnParts(ctx, cluster)).To(Succeed())
 		Expect(cluster.Status.Audited.Pending).To(HaveLen(2), "one event for each")
+	})
+
+	It("is taken off what people declare beside components, and the log says who wrote it", func() {
+		log := &switchLogger{}
+		name := fmt.Sprintf("trapped%d", time.Now().UnixNano())
+		meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "default"} }
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: meta(name), Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"olga@example.com"},
+			Policy:  choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}}}}
+		membership := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta(name + "-al"), Spec: choristerv1alpha1.ChoDomainMembershipSpec{
+			Application: name, Domain: "web", Identity: "al@example.com", Role: "developer"}}
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: meta(name + "-box"), Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "web", Name: "al", Owner: "al@example.com"}}
+		promotion := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta(name + "-up"), Spec: choristerv1alpha1.ChoPromotionRequestSpec{
+			Application: name, Domain: "web", Sandbox: "al", RequestedBy: "al@example.com"}}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: name + "-web"}, Spec: choristerv1alpha1.ChoNetworkSpec{Application: name, Domain: "web"}}
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		of := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		all := []struct {
+			object client.Object
+			by     reconcile.Reconciler
+		}{
+			{app, of},
+			{membership, &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+			{sandbox, &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+			{promotion, &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+			{network, &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+			{cluster, &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+		}
+		look := func(o client.Object, by reconcile.Reconciler) {
+			GinkgoHelper()
+			_, err := by.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(o)})
+			Expect(err).NotTo(HaveOccurred(), "%T", o)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+		}
+		found := func() (all []audit.Event) {
+			for _, e := range log.GetEvents() {
+				if e.Action == "ForeignOwnerFound" || e.Action == actionPutRight {
+					all = append(all, e)
+				}
+			}
+			log.Events = nil
+			return all
+		}
+		for _, one := range all {
+			Expect(k8sClient.Create(ctx, one.object)).To(Succeed())
+			DeferCleanup(func() {
+				one.object.SetFinalizers(nil)
+				_ = k8sClient.Update(ctx, one.object)
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, one.object))).To(Succeed())
+			})
+			look(one.object, one.by)
+			look(one.object, one.by)
+			Expect(*auditSubjectOf(one.object).audited).NotTo(BeNil(), "%T", one.object)
+			Expect(found()).To(BeEmpty(), "%T", one.object)
+
+			trap(k8sClient, one.object)
+			look(one.object, one.by)
+			Expect(one.object.GetOwnerReferences()).To(BeEmpty(), "%T", one.object)
+			events := found()
+			Expect(events).To(HaveLen(1), "%T", one.object)
+			kind, domain := auditSubjectOf(one.object).kind, auditSubjectOf(one.object).domain
+			Expect(events[0].Action).To(Equal("ForeignOwnerFound"))
+			Expect(events[0].Actor).To(Equal(auditActorUnknown))
+			Expect(events[0].Domain).To(Equal(domain))
+			Expect(events[0].Details["changed"]).To(HavePrefix(kind + " " + strings.TrimPrefix(one.object.GetNamespace()+"/", "/") + one.object.GetName() + " was changed. "))
+			Expect(events[0].Details["client"]).To(HavePrefix("kubectl-edit at "))
+			Expect(events[0].Details["values."+kind+"."+one.object.GetName()]).To(ContainSubstring("trap-uid"))
+			look(one.object, one.by)
+			Expect(found()).To(BeEmpty(), "%T: once is enough", one.object)
+		}
+
+		By("a request to open something, which the application owns")
+		ask := func(name string, owner types.UID) *choristerv1alpha1.ChoOpeningRequest {
+			req := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: meta(name), Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: app.Name, Checksum: "x",
+				Opens: []choristerv1alpha1.Opening{{Text: "x"}}, Wanted: "{}"}}
+			req.OwnerReferences = []metav1.OwnerReference{{APIVersion: choristerv1alpha1.GroupVersion.String(), Kind: "ChoApplication", Name: app.Name, UID: owner}}
+			Expect(k8sClient.Create(ctx, req, client.FieldOwner("kubectl-create"))).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, req)).To(Succeed()) })
+			return req
+		}
+		right, forged := ask(name+"-right", app.UID), ask(name+"-forged", "of-nobody")
+		trap(k8sClient, right)
+		look(app, of)
+		for _, req := range []*choristerv1alpha1.ChoOpeningRequest{right, forged} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(req), req)).To(Succeed())
+		}
+		Expect(right.OwnerReferences).To(ConsistOf(HaveField("UID", app.UID)))
+		Expect(forged.OwnerReferences).To(BeEmpty(), "the right name alone is not enough")
+		events := found()
+		Expect(events).To(ConsistOf(HaveField("Details", HaveKeyWithValue("client", HavePrefix("kubectl-edit at "))),
+			HaveField("Details", HaveKeyWithValue("client", HavePrefix("kubectl-create at ")))))
 	})
 })

@@ -1332,6 +1332,7 @@ func (s *summary) findForeign(f *findings) {
 	}
 	s.findChanges(f, events, "NetworkRulesChanged", "The network rules of chorister were changed")
 	s.findChanges(f, events, "MadeByChoristerChanged", "What chorister made was changed")
+	s.findChanges(f, events, "ForeignOwnerFound", "Kubernetes would have deleted what people declared")
 	s.findRefused(f, events)
 }
 
@@ -1738,6 +1739,7 @@ var protected = []struct{ rule, objects string }{
 	{"chorister-services", "Services and their endpoints"},
 	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
 	{"chorister-schemas", "what every declaration of chorister says, because its kinds could be changed"},
+	{"chorister-declarations", "whether an application, ChoNetwork, membership, sandbox or request has an owner that somebody wrote, because Kubernetes deletes it when that one is gone"},
 	{"chorister-monitoring", "the metrics of its components, because somebody could pose as the collector"},
 	{ownNamespaceRule, ""}, // not in the namespaces of an application
 }
@@ -1974,7 +1976,7 @@ func isSetup(events []audit.Record, end *audit.Record) bool {
 // rankOfMade says how bad it is that somebody changed something of this kind that chorister made.
 func rankOfMade(kind string) rank {
 	switch kind {
-	case "ResourceQuota", "LimitRange":
+	case "ResourceQuota", "LimitRange", "ChoCluster", "ChoApplication", "ChoNetwork", "ChoDomainMembership", "ChoSandbox", "ChoPromotionRequest", "ChoOpeningRequest":
 		return changeFailed
 	case "Role", "RoleBinding", "Secret":
 		return otherRights

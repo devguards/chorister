@@ -161,6 +161,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
+	if err := freeDeclared(ctx, r.Client, sandbox); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Look up parent ChoApplication for sandbox policies
 	app := r.lookupApplication(ctx, sandbox)

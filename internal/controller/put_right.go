@@ -531,7 +531,11 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 
 // savePutRight saves that event, which is written later.
 func savePutRight(ctx context.Context, home client.Client, obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) error {
-	event := putRightEvent(obj, declared, there, kind, look, then)
+	return saveRepeated(ctx, home, obj, putRightEvent(obj, declared, there, kind, look, then))
+}
+
+// saveRepeated saves an event about obj, which is written later, or not yet if it came many times.
+func saveRepeated(ctx context.Context, home client.Client, obj client.Object, event audit.Event) error {
 	next := *(*auditSubjectOf(obj).audited).DeepCopy()
 	repeated := &next.Repeated
 	switch obj.(type) {

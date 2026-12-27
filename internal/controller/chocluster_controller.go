@@ -183,6 +183,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 	if !deleting && !isNew {
+		if err := freeDeclared(ctx, r.Client, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.freeOwnParts(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}

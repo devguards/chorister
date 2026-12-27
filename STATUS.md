@@ -449,7 +449,9 @@ means:
   SGBackups, its StatefulSet, its volume claims and its Secrets, also while it is archived. The namespaces of chorister and the parts of the monitoring stack, Loki's volume claim too, are covered as well.
   Owners that StackGres and Kubernetes write there accuse nobody. Whether that is in time when the rules are off and the owner is gone already isn't sure: the garbage collector may be faster.
   An owner that says it is the SGCluster or StatefulSet of the same database, with a UID that never was, isn't on record: on a volume claim chorister takes it off without a word.
-  Not looked at: a ChoApplication, the ChoCluster, a ChoNetwork, memberships, sandboxes and requests, for which only the webhook refuses an owner.
+  For the ChoCluster, a ChoApplication, a ChoNetwork, memberships, sandboxes and requests the webhook refuses an owner, and the rule `chorister-declarations` refuses that Kubernetes deletes one of them
+  for an owner. An owner written while the webhooks were off is taken off, and `ForeignOwnerFound` in the audit log says who wrote it. That doesn't hold for a ChoVulnerabilityReport: the rule keeps it,
+  and the owner stays. Only a request to open something has an owner, its application. If that owner has the right name and a UID that never was, Kubernetes can delete the request before chorister looks.
   In chorister's own namespace the same holds for the ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`: chorister takes the owner off, `MadeByChoristerChanged` in the audit
   log says who wrote it, and the rule `chorister-own-namespace` refuses that Kubernetes deletes them for an owner. They still go with the namespace, and an administrator can delete them.
   Before the ChoCluster is on record for the first time, nothing takes it off. Not tried on a cluster with a garbage collector yet.

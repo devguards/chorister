@@ -90,6 +90,8 @@ replacements:
    targets:
      - select:
          kind: ValidatingAdmissionPolicy
+       reject:
+         - name: declarations # It is about Kubernetes alone.
        fieldPaths:
          - .spec.variables.[name=chorister].expression
        options: # "system:serviceaccounts:" + "cho-system" in ...

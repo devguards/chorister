@@ -104,6 +104,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	if err := patchFinalizer(ctx, r.Client, pr, choristerv1alpha1.PromotionFinalizer, controllerutil.AddFinalizer); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := freeDeclared(ctx, r.Client, pr); err != nil {
+		return ctrl.Result{}, err
+	}
 	production, cluster, unconnected := r.resolveProductionClient(ctx, pr)
 	var content promotionContent
 	var refusal error

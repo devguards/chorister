@@ -113,6 +113,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := patchFinalizer(ctx, r.Client, network, choristerv1alpha1.NetworkFinalizer, controllerutil.AddFinalizer); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := freeDeclared(ctx, r.Client, network); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	dns, err := compiler.ClusterDNS(ctx, r.Client)
 	if err != nil {

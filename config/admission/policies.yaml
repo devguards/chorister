@@ -891,3 +891,49 @@ metadata:
 spec:
   policyName: monitoring
   validationActions: [Deny]
+---
+# Kubernetes deletes an object when all that it names as its owners are gone, or never were, and the one who
+# wrote the owner isn't named then. The webhooks refuse such an owner, but they can be off for a while. So the garbage
+# collector deletes none of these for it. People delete them under their own name. When a namespace goes, another account of
+# Kubernetes deletes what is in it. A component in production has the rule "promotions" for this.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: declarations
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [chorister.dev]
+      apiVersions: ["*"]
+      operations: [DELETE]
+      resources:
+      - choapplications
+      - choclusters
+      - chodomainmemberships
+      - chonetworks
+      - choopeningrequests
+      - chopromotionrequests
+      - chosandboxes
+      - chovulnerabilityreports
+  matchConditions:
+  - name: garbage-collector
+    expression: >-
+      request.userInfo.username == "system:serviceaccount:kube-system:generic-garbage-collector" ||
+      request.userInfo.username == "system:kube-controller-manager" && oldObject.metadata.?ownerReferences.orValue([]).size() > 0
+  validations:
+  - expression: >-
+      namespaceObject != null && namespaceObject.metadata.?deletionTimestamp.hasValue() ||
+      request.resource.resource == "choopeningrequests" && oldObject.metadata.?ownerReferences.orValue([]).exists(r,
+      r.apiVersion.startsWith("chorister.dev/") && r.kind == "ChoApplication" && r.name == oldObject.spec.application)
+    reason: Forbidden
+    message: >-
+      chorister gives this no owner, so Kubernetes doesn't delete it for one. Whoever wants it deleted deletes it themselves
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: declarations
+spec:
+  policyName: declarations
+  validationActions: [Deny]
