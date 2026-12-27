@@ -229,7 +229,9 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 				if r != nil && e.Action != actionOpeningAsked { // It goes on, so whoever said that it was over may not be chorister.
 					next.asked, next.rejected, next.approvals, next.before = r.asked, r.rejected, slices.Clone(r.approvals), r.before
 					next.added = r.added
-					r.goesOn, next.wasInForce = true, r.wasInForce || r.ended != nil && r.ended.Action == actionInForce
+					// Nobody approves what is in force. So if that follows, nothing is sure about what said so.
+					forged := r.ended != nil && r.ended.Unproven && slices.Contains(asking, e.Action)
+					r.goesOn, next.wasInForce = true, r.wasInForce || r.ended != nil && r.ended.Action == actionInForce && !forged
 				} else if r != nil && e.Unproven {
 					next.before = slices.Concat(r.before, onlySure(r.approvals))
 				}
@@ -412,6 +414,11 @@ func (s *summary) findLostEnds(f *findings, requests []*openingRequest) {
 			until = r.next.Seq
 		}
 		lost := slices.DeleteFunc(s.lost(last, until), func(g audit.Gap) bool { return !g.Until.IsZero() && g.Until.Before(s.c.log.From) })
+		if len(lost) == 0 && over == nil && r.next != nil && r.next.Unproven {
+			// Whoever took out the line about its end can have written the one beside that anew. So this one shows no more than one that says
+			// how it ended, see howEnded.
+			loose, says = true, fmt.Sprintf("Event %d (%s) would show that it was over by then, but nothing shows that chorister wrote that", r.next.Seq, words(r.next.Action))
+		}
 		changes := r.changes
 		if n := len(lost); n > 0 {
 			// Who changed it after that had no part in what came into force.
@@ -489,6 +496,12 @@ func (s *summary) findOpenings(f *findings) {
 		unseen, count := ", "+by+", ", 0
 		for _, a := range approvals {
 			if !has(by, a.Actor) {
+				// chorister takes no approval by somebody who changed the application before. If the log has one all the same, and only a line
+				// beside a gap says that others approved it, somebody can have written that line to hide them.
+				if at := r.wrote[a.Actor]; e.Unproven && notWhole(e) == "" && at > 0 && at < a.Seq && slices.Contains(slices.Concat(r.authors, r.perhaps), a.Actor) {
+					f.doubt("Whether somebody approved a link that they declared", fmt.Sprintf("%s changed application %s (event %d) and approved request %s (event %d). Event %d says that %s approved it%s",
+						a.Actor, r.application, at, r.name, a.Seq, e.Seq, cmp.Or(by, "nobody"), besideGap), "part 2", "part 7")
+				}
 				continue
 			}
 			if at := strings.Index(unseen, ", "+a.Actor+", "); at >= 0 {
@@ -566,6 +579,9 @@ func (s *summary) findOpenings(f *findings) {
 				f.doubt("The audit log can't confirm the approval of a link", fmt.Sprintf("request %s of application %s is in force, see event %d: %s. But %s, and can have said it. It opened: %s",
 					r.name, r.application, e.Seq, says, lost, e.Details["opens"]), "part 2", "part 7")
 			} else {
+				if e.Unproven {
+					says += besideGap
+				}
 				add("A link is in force without an approval in the audit log", "%s", says)
 			}
 		}

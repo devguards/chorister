@@ -135,6 +135,69 @@ func TestAnHonestLinkHidesNoneBeforeIt(t *testing.T) {
 	}
 }
 
+// Whoever approved their own link took out the line that says so, and wrote one beside it anew that would show that the request was over before
+// that. Both stand before the gap, so the evidence names them and the request all the same, whatever the line says.
+func TestALineBesideTheGapHidesNobody(t *testing.T) {
+	const ben, cleo, first, second = "ben@example.com", "cleo@example.com", "shop-opens-1", "shop-opens-2"
+	about := func(actor, action, name string, details ...string) audit.Event {
+		return logged(actor, action, appShop, append([]string{"request", name, "opens", "a way of " + name}, details...)...)
+	}
+	other := logged("chorister", "Other", "ChoCluster/main")
+	changes := func(who, domains string) audit.Event {
+		return logged(who, actionApplicationChanged, appShop, "spec", spec(domains, ""))
+	}
+	events := []audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone+","+dataAlone, "")), changes(ben, webReads+","+dataAlone),
+		about(ben, actionOpeningAsked, first), other, about(ben, actionOpeningApproved, first), other, about("chorister", actionInForce, first, "approvedBy", ben, "writtenBy", ben), other,
+		changes(dana, webReads+","+dataSells), about(dana, actionOpeningAsked, second), about(cleo, actionOpeningApproved, second),
+		about("chorister", actionInForce, second, "approvedBy", cleo, "writtenBy", dana), other, other}
+	const end = 6
+	for name, anew := range map[string]audit.Event{
+		"nothing":                        other,
+		"another one was asked for":      about(dana, actionOpeningAsked, second),
+		"it was asked for again":         about(dana, actionOpeningAsked, first),
+		"another one came into force":    about("chorister", actionInForce, second, "approvedBy", cleo, "writtenBy", dana),
+		"it came into force by somebody": about("chorister", actionInForce, first, "approvedBy", cleo, "writtenBy", dana),
+		"it was replaced":                about("chorister", actionOpeningReplaced, first),
+		"it was deleted while it waited": about(ben, actionOpeningDeleted, first, "phase", "Pending"),
+		"the application was deleted":    logged(dana, actionApplicationDeleted, appShop),
+	} {
+		for _, at := range []int{3, 5} { // before the approval, and beside the line that is gone
+			for _, days := range []int{200, 100 - end} {
+				log, all := chainOf(t, days, events...), slices.Clone(events)
+				all[at] = anew
+				line := chainOf(t, 200, all...).Lines[at]
+				gone := func(l audit.Line) bool {
+					return audit.NumberOf(l.Text) == end+1 || audit.NumberOf(l.Text) == uint64(at+1)
+				}
+				steps := audit.Steps{}
+				for _, l := range chainOf(t, 200, events...).Lines {
+					if audit.NumberOf(l.Text) != end+1 {
+						steps.Add(l.Text)
+					}
+				}
+				log.Lines, log.Earlier = slices.DeleteFunc(log.Lines, gone), slices.DeleteFunc(log.Earlier, gone)
+				log.Connect(&steps)
+				if days == 200 {
+					log.Lines = append(log.Lines, line)
+				} else {
+					log.Earlier = append(log.Earlier, line)
+				}
+				f := foundIn(log, &content{})
+				if !slices.ContainsFunc(f.unknown, func(one finding) bool {
+					return one.title == "Whether somebody approved a link that they declared" && strings.Contains(one.detail, first) && strings.Contains(one.detail, ben)
+				}) {
+					t.Errorf("%s, event %d anew, %d days: want %s and %s, got wrong %+v\nnot checked %+v", name, at+1, days, ben, first, f.holds, f.unknown)
+				}
+				if slices.ContainsFunc(slices.Concat(f.holds, f.ended), func(one finding) bool {
+					return one.title != "The audit log is not intact" && !strings.Contains(one.detail, "nothing shows that chorister wrote them")
+				}) {
+					t.Errorf("%s, event %d anew, %d days: want no accusation but the gap, got %+v", name, at+1, days, slices.Concat(f.holds, f.ended))
+				}
+			}
+		}
+	}
+}
+
 // The other side: the line about the end of an honest link is gone. What part 1 says then has no word against those who approved it, also if one of
 // them changed the application afterwards, and nothing at all if the log says how it ended.
 func TestALostEndSaysNothingAgainstAnybody(t *testing.T) {
