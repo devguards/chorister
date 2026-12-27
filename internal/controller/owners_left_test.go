@@ -247,6 +247,9 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			}
 			disk := left(cluster+"-data-"+cluster+"-0", "disk", cluster)
 			others := []client.Object{left("notes", "notes", cluster), left("other-data-other-0", "other", "other")}
+			// The label is what puts one on record as the volume of a database, and anybody can write that. So each of these is on record.
+			byLabel := []client.Object{left("notes-1", "notes-1", cluster), left("data-"+cluster+"-copy", "copy", cluster), left(cluster+"-data-"+cluster+"-7", "relabelled", "other")}
+			others = append(others, byLabel...)
 			for _, one := range append(others, disk) {
 				Expect(c.Create(ctx, one)).To(Succeed())
 			}
@@ -262,6 +265,9 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			key := kindClaim + "/" + db.Namespace + "/"
 			app.Status.Volumes = map[string]choristerv1alpha1.PromotedVolume{key + disk.Name: theirs, key + "notes": {Component: mine, UID: "notes"},
 				key + "other-data-other-0": {Component: mine + "2", UID: "other"}}
+			for _, one := range byLabel {
+				app.Status.Volumes[key+one.GetName()] = choristerv1alpha1.PromotedVolume{Component: mine, UID: string(one.GetUID())}
+			}
 			Expect(c.Update(ctx, app)).To(Succeed())
 			if slices.Contains(app.Finalizers, "test/goes") {
 				Expect(c.Delete(ctx, app)).To(Succeed())
@@ -310,6 +316,10 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			Entry("but not if it is on record as the volume of something else", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
 				theirs.Component = "ChoQueue/bank-pay/main"
 			}),
+			Entry("but not if another component uses it", false, lifecycleDeletable, -time.Hour, func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedVolume) {
+				Expect(c.Create(ctx, &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "pay-main-data-pay-main-0", Namespace: db.Namespace},
+					Spec: choristerv1alpha1.ChoStorageSpec{Variant: "block"}})).To(Succeed())
+			}),
 			Entry("but not if it was left behind before, and its own time isn't over", false, lifecycleDeletable, -time.Hour, func(_ *choristerv1alpha1.ChoApplication, theirs *choristerv1alpha1.PromotedVolume) {
 				theirs.DeletableAfter = &metav1.Time{Time: time.Now().Add(time.Hour)}
 			}),
@@ -324,6 +334,46 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				db.Status.Owners = map[string][]string{kindClaim + "/pay-main-data-pay-main-0/disk": {}}
 			}),
 		)
+
+		It("isn't a new claim that a pod gets while its database is being deleted, as nobody knows what is on it", func() {
+			over := &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "default"}}
+			read(app)
+			app.Status.DomainNamespaces = map[string]string{"pay": db.Namespace}
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Request: "first", Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: db.Name}, UID: string(db.UID), DeletableAfter: over}}}}
+			Expect(c.Update(ctx, app)).To(Succeed())
+			name := cluster + "-data-" + cluster + "-0"
+			disk := func(uid types.UID) *corev1.PersistentVolumeClaim {
+				return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: db.Namespace, UID: uid, Labels: map[string]string{"stackgres.io/cluster-name": cluster}}}
+			}
+			Expect(c.Create(ctx, disk("disk"))).To(Succeed())
+			db.Status.Owners[ownersKey(kindClaim, disk("disk"))] = []string{}
+			db.Status.Lifecycle, db.Status.DeletableAfter = lifecycleDeletable, over
+			db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: "s3://safe/last", StartedAt: metav1.NewTime(time.Now().Add(time.Minute))}
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			made := false
+			c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+				if o.GetObjectKind().GroupVersionKind() == sgClusterGVK && !made { // This test plays the node that restarts the pod, and the StatefulSet.
+					made = true
+					Expect(c.Delete(ctx, disk(""))).To(Succeed())
+					Expect(c.Create(ctx, disk("new"))).To(Succeed())
+				}
+				there, asked := disk(""), (&client.DeleteOptions{}).ApplyOptions(opts) // The fake client doesn't compare the UID, as an API server does.
+				if want := asked.Preconditions; want != nil && want.UID != nil && o.GetName() == name && c.Get(ctx, client.ObjectKeyFromObject(there), there) == nil && there.UID != *want.UID {
+					return apierrors.NewConflict(corev1.Resource("persistentvolumeclaims"), name, errors.New("another UID"))
+				}
+				return c.Delete(ctx, o, opts...)
+			}})
+			for range 4 {
+				_, _ = (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			}
+			Expect(made).To(BeTrue())
+			Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(db), db))).To(BeTrue(), "it doesn't keep the database")
+			Expect(read(disk("")).GetUID()).To(BeEquivalentTo("new"))
+			Expect(collected).To(BeEmpty())
+		})
 
 		It("isn't two controllers, which no API server takes", func() {
 			write(claim, owned("stackgres.io/v1", sgClusterGVK.Kind, "the-cluster")) // It belongs there as well, so nothing is foreign.

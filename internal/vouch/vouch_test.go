@@ -360,6 +360,22 @@ func TestOnlyTheUselessKeyIsDeleted(t *testing.T) {
 	}
 }
 
+// A Secret without a good key can still say since when there is one, and what was there before. It isn't deleted if chorister has none to put there.
+func TestNothingIsDeletedWithoutAKeyInMemory(t *testing.T) {
+	Use(nil)
+	c := fake.NewClientBuilder().WithObjects(useless("short")).Build()
+	there := &corev1.Secret{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(useless("")), there); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PutInPlaceOf(t.Context(), c, there.DeepCopy()); err == nil {
+		t.Error("says nothing")
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(useless("")), there); err != nil {
+		t.Error(err)
+	}
+}
+
 // Without a ChoCluster nobody but the two choristers puts the key back. Both do it, and neither may end or undo what the other one did.
 func TestTwoChoristersPutTheSameKeyBack(t *testing.T) {
 	for name, there := range map[string][]client.Object{"deleted": nil, "too short": {useless("short")}} {

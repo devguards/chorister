@@ -128,7 +128,10 @@ func TestTheBackupsOutliveTheDatabase(t *testing.T) {
 	promoted := func(status *choristerv1alpha1.ChoApplicationStatus) {
 		component := choristerv1alpha1.PromotedComponent{UID: "mine"}
 		component.Kind, component.Name = "ChoDatabase", "main"
-		status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{component}}}
+		// A cache can have the name of the database, and another database has data of its own.
+		cache, second := component, component
+		cache.Kind, cache.UID, second.Name, second.UID = "ChoCache", "another", "other", "another"
+		status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{component, cache, second}}}
 	}
 	gone := func(status *choristerv1alpha1.ChoApplicationStatus) {
 		status.GoneDatabases = []choristerv1alpha1.GoneDatabase{{Database: "ChoDatabase/shop-pay/main", UIDs: []types.UID{"last", "mine"}}}
@@ -172,6 +175,7 @@ func TestTheBackupsOutliveTheDatabase(t *testing.T) {
 				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: "claim", Labels: map[string]string{clusterLabel: "pay-main"}}},
 				backup("first", "mine", "pay-main", "Completed", "2026-01-01T00:00:00Z"),
 				backup("last", "mine", "pay-main", "Completed", "2026-01-02T00:00:00.5Z"),
+				backup("later-in-the-list", "mine", "pay-main", "Completed", "2026-01-01T12:00:00Z"),
 				backup("failed", "mine", "pay-main", "Failed", "2026-01-03T00:00:00Z"),
 				backup("before", "another", "pay-main", "Completed", "2026-01-04T00:00:00Z"),
 				backup("other", "mine", "pay-other", "Completed", "2026-01-05T00:00:00Z"),
