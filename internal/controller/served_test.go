@@ -209,7 +209,8 @@ var _ = Describe("The kinds that the API server serves", func() {
 		Expect(guard.putBack(ctx)).To(Succeed())
 		Eventually(seal, 30*time.Second, 100*time.Millisecond).ShouldNot(BeEmpty())
 		Eventually(gate.isOpen, 30*time.Second, 100*time.Millisecond).Should(BeTrue())
-		Expect(before.IsStopped()).To(BeTrue(), "an API server that keeps the watch would never send the seals")
+		// It is told to stop before the gate opens, and says that it did when its last goroutine is done.
+		Eventually(before.IsStopped, 10*time.Second, 10*time.Millisecond).Should(BeTrue(), "an API server that keeps the watch would never send the seals")
 	})
 
 	It("let the webhooks write only what isn't dropped", func() {
