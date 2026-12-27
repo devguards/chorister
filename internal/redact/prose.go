@@ -54,10 +54,11 @@ var (
 	// shortSaid are the short ones. Two of them are also words for something else.
 	shortSaid = regexp.MustCompile(`^(?i:pass|pwd?|pin)$`)
 	unclear   = regexp.MustCompile(`^(?i:pass|pin)$`)
-	// nextSaid is such a name where the secret could be. What it says comes after it.
-	nextSaid = regexp.MustCompile(`^(?i:` + saidName + `)\\?["']?:`)
 	// changes is what somebody does who gives a password another value. Without it, "to dana1" is where it went.
 	changes = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:set|sets|setting|chang(?:e|es|ed|ing)|resets?|resetting|updat(?:e|es|ed|ing)|rotat(?:e|es|ed|ing))(?:[ \t]+[^\s.,:;]+){0,4}[ \t]*$`)
+
+	// another is what connects a password to the next one.
+	another = regexp.MustCompile(`^["'` + "`" + `]?(?:[ \t]*(?:->|=>|\x{2192}|/)|[ \t]+(?:or|to)|,[ \t]+(?:now|was))[ \t]+["']?`)
 
 	// ofObject is one of an object of Kubernetes, as in secret: main-credentials. A word with a number inside is none.
 	ofObject = regexp.MustCompile(`^(?:[a-z]+\d{0,3}|\d{1,3})(?:[-./]+(?:[a-z]+\d{0,3}|\d{1,3}))*$`)
@@ -138,14 +139,19 @@ func prose(text string) string {
 		if whose && (said.isPartOfName() || said.link == byColon && len(said.sign) == 1) { // main-credentials of 10:00
 			continue
 		}
-		hide := func(begin int) {
-			if start, end := said.value(text, begin); end > start {
+		hide := func(begin int) bool {
+			start, end := said.value(text, begin)
+			if end > start {
 				clean.WriteString(text[from:start] + Hidden)
 				from, at = end, end
 			}
+			return end > start
 		}
 		if said.link != byTo && said.link != byFrom {
-			hide(found[1])
+			for more, next := hide(found[1]), ""; more; more = next != "" && hide(at+len(next)) { // password: x -> y
+				next = another.FindString(text[at:min(len(text), at+maxSaid)])
+				said.link, said.sign = byShould, ""
+			}
 			continue
 		}
 		if !changes.MatchString(text[max(0, found[2]-maxSaid):found[2]]) && !changes.MatchString(text[found[5]:found[1]]) {
@@ -195,6 +201,9 @@ func (s saying) value(text string, at int) (start, end int) {
 	if mark := near[:len(near)-len(strings.TrimLeft(near, `\`))]; len(near) > len(mark) && strings.IndexByte(`"'`, near[len(mark)]) >= 0 {
 		mark += near[len(mark) : len(mark)+1]
 		is, _, closed := strings.Cut(near[len(mark):], mark)
+		if !closed && is != "" && isWordByte(is[0]) { // Nobody closed it, or it was cut. Before a sign, it is the end of something.
+			return s.value(text, at+len(mark))
+		}
 		if closed && !strings.ContainsAny(is, wordEnds+pieceLine+"'") && codeBehind(is, 0, "", valueEnds) == len(is) && s.isSecret(is, "", true) {
 			return at + len(mark), at + len(mark) + len(is)
 		}
@@ -203,9 +212,6 @@ func (s saying) value(text string, at int) (start, end int) {
 	is := near
 	if i := strings.IndexAny(near, wordEnds+pieceLine+pieceBegins+pieceEnds); i >= 0 {
 		is = near[:i]
-	}
-	if is == "" || noSaid.MatchString(is) || nextSaid.MatchString(is) {
-		return at, at
 	}
 	_, end = hiddenValue(text[:at+len(near)], at)
 	end = at + len(strings.TrimRight(text[at:min(end, at+len(is))], ".,;:?)]}'`"))
@@ -224,7 +230,7 @@ func (s saying) isSecret(is, rest string, quoted bool) bool {
 	low := lower(s.name)
 	number := isNumber.MatchString(is)
 	switch {
-	case !hasLetter.MatchString(is) && !number, strings.HasPrefix(is, Hidden), noSaid.MatchString(is), strings.HasPrefix(rest, "("):
+	case !hasLetter.MatchString(is) && !number, noSaid.MatchString(is): // or hidden already
 		return false
 	case shortSaid.MatchString(low) && (s.link >= inParentheses || s.before != "" && strings.IndexByte("_-./", lastByte(s.before)) < 0 || noSecret.MatchString(s.before+s.name) || strings.Contains(is, ":")):
 		return false // compass, proxy_pass, pin: sha256:...
@@ -246,13 +252,13 @@ func (s saying) isSecret(is, rest string, quoted bool) bool {
 	case isMadeUp(is) && (s.link < inParentheses || len(is) > 3 && (low != "token" || !strings.Contains(is, "-") || !isObject(is))):
 		return true
 	case s.link == byNothing || s.isPartOfName() && s.sign[0] == ':':
-		return quoted && s.link == byNothing && !refers && low != "token" && len(is) > 3
-	case s.link == byShould, s.link >= inParentheses, strings.Contains(s.sign, "\n"), isState.MatchString(is), strings.HasPrefix(rest, ":"): // password: open: no such file
+		return quoted && (low != "token" || s.link == byColon) && len(is) > 3
+	case s.link == byShould, s.link >= inParentheses, strings.Contains(s.sign, "\n"), isState.MatchString(is):
 		return false
 	case unclear.MatchString(low) && !s.isClear(): // the second pass: clean
 		return false
 	}
-	return quoted || s.link == byFrom || endsPhrase.MatchString(rest)
+	return s.link == byFrom || endsPhrase.MatchString(rest)
 }
 
 // isClear says whether pass or pin can only be a password: pass=x, or pass: x where a sentence begins.
@@ -274,7 +280,7 @@ func namesObject(before, is, rest string) bool {
 
 // isMadeUp says whether nobody finds the word in a dictionary.
 func isMadeUp(is string) bool {
-	return isNumber.MatchString(is) || hasLetter.MatchString(is) && strings.ContainsAny(is, "0123456789") || hasSign.MatchString(is)
+	return isNumber.MatchString(is) || strings.ContainsAny(is, "0123456789") || hasSign.MatchString(is)
 }
 
 var (
@@ -287,7 +293,7 @@ var (
 )
 
 // fewWords are those between a program and its option. An Item looks at no more, see lastOf.
-const fewWords = `(?:[^\s;|&]+[ \t]+){0,6}?`
+const fewWords = `(?:[^\s;|&]+[ \t]+){0,12}?`
 
 // commands hides the passwords behind what such a pattern finds.
 func commands(text string, before *regexp.Regexp) string {
@@ -304,7 +310,7 @@ func commands(text string, before *regexp.Regexp) string {
 		if i := strings.IndexAny(is, wordEnds+"'"); i >= 0 {
 			is = is[:i]
 		}
-		if is == "" || strings.HasPrefix(is, Hidden) || noSaid.MatchString(is) || !strings.HasSuffix(option, ":") && isState.MatchString(is) ||
+		if is == "" || noSaid.MatchString(is) || !strings.HasSuffix(option, ":") && isState.MatchString(is) ||
 			strings.HasSuffix(option, "-p") && longP.MatchString("-p"+is) {
 			continue
 		}

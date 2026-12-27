@@ -230,6 +230,17 @@ func TestSecretsByTheirPlace(t *testing.T) {
 		"mc admin policy attach s3 readwrite --user ada":     "mc admin policy attach s3 readwrite --user ada",
 		"redis-cli -h c ACL SETUSER app on '>@' '~*' '+GET'": `redis-cli -h c ACL SETUSER app on ">***" '~*' '+GET'`,
 		"redis-cli auth app @":                               "redis-cli auth app ***",
+		"rabbitmqctl add_user":                               "rabbitmqctl add_user",
+		"mcli admin user add s3 ada @":                       "mcli admin user add s3 ada ***",
+		"valkey-cli auth @":                                  "valkey-cli auth ***",
+		"/usr/bin/keydb-cli auth @":                          "/usr/bin/keydb-cli auth ***",
+		"htpasswd -nb":                                       "htpasswd -nb",
+		"htpasswd -nb admin":                                 "htpasswd -nb admin",
+		"rabbitmqctl change_password -n rabbit app @":        "rabbitmqctl change_password -n rabbit app ***",
+		"vault login @==":                                    "vault login ***",
+		"mc alias s --api S3v4 s3 https://s3 AKIAX @":        "mc alias s --api S3v4 s3 https://s3 AKIAX ***",
+		"mc config host a s3 https://s3 AKIAX @":             "mc config host a s3 https://s3 AKIAX ***",
+		"mc admin user add s3 ada @ readwrite":               "mc admin user add s3 ada *** readwrite",
 	} {
 		is := strings.ReplaceAll(script, "@", secret)
 		if got := fmt.Sprint(Command([]any{"sh", "-c"}, []any{is})); got != "["+want+"]" {
@@ -287,6 +298,10 @@ func TestSecretsInFreeText(t *testing.T) {
 		}
 	}
 	for text, want := range map[string]string{
+		"password: hunter2 -> hunter3": "password: *** -> ***", "password 'hunter2' or 'hunter3'": "password '***' or '***'", "the password was hunter2, now hunter3x.": "the password was ***, now ***.",
+		"password: hunter2 / hunter3 / hunter4": "password: *** / *** / ***", "password: hunter2 to dana": "password: *** to dana", "password: hunter2 -> gone": "password: *** -> gone",
+		"curl -X POST -H 'A: b' -d x -k -s -u ada:hunter2 x": "curl -X POST -H 'A: b' -d x -k -s -u ada:*** x", "password: 'hunter2 is wrong": "password: '*** is wrong", "the password is \"hunter2": "the password is \"***", "curl -u ada:rivate x": "curl -u ada:*** x", "curl -u ada:secret x": "curl -u ada:*** x", "redis-cli -a policy ping": "redis-cli -a *** ping",
+		"credentials: ada:sunshine": "credentials: ***", "x-token: 'sunshine' it was": "x-token: '***' it was", "X-Token is hunter2": "X-Token is ***", "token Ab1-9xYz2q": "token ***",
 		"password - Tr0ub4dor&3x": "password - ***", "password – Tr0ub4dor&3x": "password – ***", "PIN: 4711": "PIN: ***", "pin:4711": "pin:***", "the pin is 4711": "the pin is ***",
 		"password of token x1y2z3: gone": "password of token ***: gone",
 	} {
@@ -302,6 +317,8 @@ func TestSecretsInFreeText(t *testing.T) {
 		"tests pass=3 fail=0", "second pass: clean", "pin: sha256:0a1b2c3d", "credentials db:5432", "credentials main:password", "credentials shop/db1", "credentials app:v2", "image is identified by 'shop-api2'",
 		"sshpass -p $PASS ssh x", "sshpass -p is not safe", "curl -u admin:$PASS x", "curl -u admin x", "mysql -port x", "curl -s https://x.example/a", "password = ", "password -> ", "changed the password to",
 		"the password was changed from pod api2", "mysql -p shop2",
+		"could not write main-credentials of shop: node1x2 is down", "the second pass node12 made", "password (shop2 has one)", "password:\n  node12 is down", "password:\n  shop-db12\n", "password: kerberos",
+		"password - node12 asks for it", "db-password: shop", "main-credentials: 'shops' are gone", "token 'shopping' is a name", "PIN is loose", "shop/token is node12 now", "echo 'password ';x2=evil2;'x'", "env['token: '].node12",
 	} {
 		if got := Text(text); got != text {
 			t.Errorf("%q\nbecame %q", text, got)

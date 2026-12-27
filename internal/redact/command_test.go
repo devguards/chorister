@@ -204,7 +204,7 @@ func TestCommandsHideNoNeighbour(t *testing.T) {
 
 // Cleaning it once more changes nothing, and it doesn't take long, whatever somebody sends.
 func TestCommandInTime(t *testing.T) {
-	for _, part := range []string{"$(", "`", "'", "\"", "${", "(", "\\", "X_TOKEN=$(", "a=", "token:", "\"$(", "<<a\n", "<<a <<b\n", "echo a|", "sh -c '", "-p ", "a:b@", "PASSWORD '", "{\"", "X=(", "'\\''", "$(a) ", "$(a)", "eval \"a b\" ", "# x\n", "password(", "://a:"} {
+	for _, part := range []string{"$(", "`", "'", "\"", "${", "(", "\\", "X_TOKEN=$(", "a=", "token:", "\"$(", "<<a\n", "<<a <<b\n", "echo a|", "sh -c '", "-p ", "a:b@", "PASSWORD '", "{\"", "X=(", "'\\''", "$(a) ", "$(a)", "eval \"a b\" ", "# x\n", "password(", "://a:", "redis-cli auth "} {
 		start := time.Now()
 		text := strings.Repeat(part, 300_000/len(part))
 		_ = Command(nil, []any{"sh", "-c", text, text})
