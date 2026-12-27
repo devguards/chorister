@@ -50,7 +50,8 @@ import (
 //     may fill in more, without anybody writing) or its content (Kubernetes itself writes in annotations and
 //     scales, and some kinds have no generation).
 //   - Before chorister writes something else than before, it saves that it is about to. So a crash in
-//     between never becomes a line that blames somebody.
+//     between never becomes a line that blames somebody. That is also so before it makes something again. Another
+//     object in the place of chorister's is from somebody else, unless chorister had saved that it is about to.
 //   - Without a record, after a restore from a backup, only the note on the object is left to go by.
 
 // declaredMeanwhile is what the log says when a field can also differ because of the new declaration.
@@ -123,6 +124,14 @@ func (m *maker) about(ctx context.Context, kind schema.GroupVersionKind, declare
 	}
 	record := *m.record(kind.Kind, declared.GetName())
 	record.Writing = true
+	m.setRecord(record)
+	return m.save(ctx)
+}
+
+// aboutToMake saves that chorister is about to make again what isn't there any more. Without that, chorister
+// couldn't tell its own object from one that somebody else put there, if it can't save what it made.
+func (m *maker) aboutToMake(ctx context.Context, record choristerv1alpha1.WrittenObject, hash string) error {
+	record.Declared, record.Writing = hash, true
 	m.setRecord(record)
 	return m.save(ctx)
 }
@@ -314,13 +323,23 @@ func (m *maker) notOurs(ctx context.Context, declared, there client.Object, reco
 
 // noteFound keeps what a look found.
 func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, name string, found difference, there client.Object, written metav1.Time) error {
-	if found.deleted && lastWriter(there) == "" { // chorister made this one, and couldn't save that.
-		return m.noteDeleted(ctx, kind, m.record(kind.Kind, name), there)
+	record := m.record(kind.Kind, name)
+	// Only if chorister was about to make it, and it says nothing else, chorister made this one and couldn't
+	// save that. Who wrote it says nothing here: whoever writes an object chooses that too.
+	if found.deleted && record.Writing && len(found.fields) == 1 && lastWriter(there) == "" {
+		return m.noteDeleted(ctx, kind, record, there)
 	}
 	if err := m.note(ctx, kind, name, found.fields, there, written); err != nil {
 		return err
 	}
 	one := &m.found[len(m.found)-1]
+	if record != nil && lastWriter(there) == "" {
+		if left, err := m.asLeft(record, there); err != nil {
+			return err
+		} else if !left { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
+			one.By = somebodyUnknown
+		}
+	}
 	if found.deleted {
 		one.By += ". Somebody had deleted the one that chorister made"
 	}
@@ -366,7 +385,7 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 		if err != nil {
 			return err
 		}
-		if !left && !record.Writing {
+		if !left && (!record.Writing || record.UID != string(object.GetUID())) {
 			now, err := m.live(ctx, kind, object)
 			if err != nil {
 				return err
@@ -377,6 +396,9 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 				}
 				if !left {
 					found := difference{fields: []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
+					if found.deleted {
+						found.fields = []changedField{{path: "metadata.uid", was: record.UID, is: string(now.GetUID())}}
+					}
 					if err := m.noteFound(ctx, kind, object.GetName(), found, now, metav1.Now()); err != nil {
 						return err
 					}

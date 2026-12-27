@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -100,6 +102,10 @@ var _ = Describe("What chorister wrote last", func() {
 					return nil
 				}
 				return c.Get(ctx, key, o, options...)
+			},
+			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+				wrote = true
+				return c.Create(ctx, o, options...)
 			},
 			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
 				if _, ok := o.(*appsv1.Deployment); ok {
@@ -264,6 +270,98 @@ var _ = Describe("What chorister wrote last", func() {
 		web.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
 		Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
 		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf(command, "metadata.uid")), HaveField("By", And(HavePrefix(`who calls itself "mallory"`), ContainSubstring("had deleted"))), HaveField("PutBack", true))))
+	})
+
+	// replace puts another object in the place of the one that is there, and hides who did it: whoever writes an
+	// object also chooses what it says about its writers.
+	replace := func(there, another client.Object, manager string) {
+		GinkgoHelper()
+		Expect(k8sClient.Delete(ctx, there, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		Expect(k8sClient.Create(ctx, another, client.FieldOwner(manager))).To(Succeed())
+		if manager == "mallory" {
+			another.SetManagedFields([]metav1.ManagedFieldsEntry{{}})
+			Expect(k8sClient.Update(ctx, another, client.FieldOwner(manager))).To(Succeed())
+			Expect(another.GetManagedFields()).To(BeEmpty())
+		}
+	}
+	nobodyKnows := And(HavePrefix(somebodyUnknown), ContainSubstring("had deleted"), Not(ContainSubstring("chorister made it again")), Not(ContainSubstring("webhook")))
+
+	DescribeTable("names what another Deployment in its place says, also if that one doesn't say who made it", func(manager string) {
+		start(asBefore)
+		d := &appsv1.Deployment{}
+		get(d)
+		another := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: d.Name, Namespace: d.Namespace, Labels: d.Labels, Annotations: d.Annotations, OwnerReferences: d.OwnerReferences}, Spec: *d.Spec.DeepCopy()}
+		another.Spec.Template.Spec.Containers[0].Command = []string{"mine"}
+		replace(d, another, manager)
+		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf(command, "metadata.uid")), HaveField("PutBack", true), HaveField("By", nobodyKnows),
+			HaveField("Values", ContainElement(Equal(choristerv1alpha1.AlteredValue{Field: command, Was: notThere, Is: `["mine"]`}))))))
+
+		By("and one that says the same as chorister's")
+		get(d)
+		another = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: d.Name, Namespace: d.Namespace, Labels: d.Labels, Annotations: d.Annotations, OwnerReferences: d.OwnerReferences}, Spec: *d.Spec.DeepCopy()}
+		replace(d, another, manager)
+		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.uid")), HaveField("PutBack", true), HaveField("By", nobodyKnows))))
+	},
+		Entry("they take off who wrote it", "mallory"),
+		Entry("they call themselves as chorister does", filepath.Base(os.Args[0])),
+	)
+
+	It("names what another Job in its place runs, for as long as it is there", func() {
+		start(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Variant, spec.Port = "job", nil })
+		job := &batchv1.Job{}
+		get(job)
+		another := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: job.Name, Namespace: job.Namespace, Labels: job.Labels, Annotations: job.Annotations, OwnerReferences: job.OwnerReferences},
+			Spec: batchv1.JobSpec{Template: *job.Spec.Template.DeepCopy()}}
+		another.Spec.Template.Labels = map[string]string{"app": "web"}
+		another.Spec.Template.Spec.Containers[0].Command = []string{"mine"}
+		replace(job, another, "mallory")
+		for range 2 {
+			Expect(look()).To(ConsistOf(And(HaveField("Kind", "Job"), HaveField("Fields", ContainElements(command, "metadata.uid")), HaveField("PutBack", false), HaveField("By", nobodyKnows),
+				HaveField("Values", ContainElement(Equal(choristerv1alpha1.AlteredValue{Field: command, Was: notThere, Is: `["mine"]`}))))))
+		}
+	})
+
+	It("says that chorister made it again also if chorister couldn't save that", func() {
+		start(asBefore)
+		d := &appsv1.Deployment{}
+		get(d)
+		Expect(k8sClient.Delete(ctx, d)).To(Succeed())
+		statusDown = true
+		look()
+		statusDown = false
+		get(d)
+		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.uid")), HaveField("PutBack", true),
+			HaveField("By", And(HavePrefix("somebody who deleted it"), ContainSubstring("chorister made it again"))))))
+	})
+
+	It("says who put another one there, and not that somebody deleted it, if chorister had to make it anew and couldn't save that", func() {
+		start(asBefore)
+		d := &appsv1.Deployment{}
+		get(d)
+		another := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: d.Name, Namespace: d.Namespace, Labels: d.Labels, Annotations: d.Annotations, OwnerReferences: d.OwnerReferences}, Spec: *d.Spec.DeepCopy()}
+		another.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "mine"}}
+		another.Spec.Template.Labels = map[string]string{"app": "mine"}
+		replace(d, another, "eve")
+		statusDown = true
+		look()
+		statusDown = false
+		get(d)
+		Expect(d.Spec.Selector.MatchLabels).NotTo(HaveKeyWithValue("app", "mine"))
+		for range 2 {
+			Expect(look()).To(ConsistOf(And(HaveField("Fields", ContainElement("spec.selector.matchLabels[app]")), HaveField("PutBack", true), HaveField("By", HavePrefix(`who calls itself "eve"`)))))
+		}
+	})
+
+	It("tells of a deletion also if chorister couldn't save that it made the Job again, and another run is declared", func() {
+		start(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Variant, spec.Port = "job", nil })
+		job := &batchv1.Job{}
+		get(job)
+		Expect(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		statusDown = true
+		look()
+		statusDown = false
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second })
+		Expect(look()).To(ConsistOf(And(HaveField("Kind", "Job"), HaveField("Fields", ConsistOf("metadata.uid")), HaveField("By", HavePrefix("somebody who deleted it")))))
 	})
 
 	It("doesn't run a Job twice because somebody changes chorister's note on it", func() {

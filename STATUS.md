@@ -433,7 +433,9 @@ means:
   much. What chorister wrote last is in `status.written` of the component, which the admission rules let nobody else write, and not only in a note on the
   object: `kubectl replace` takes that off in the same step, and before, such a change was put right without a word. So it also counts when somebody only takes
   off the note or the owner, deletes the object (`metadata.uid`; chorister makes it again, and Kubernetes doesn't keep who it was) or changes it just when something else is declared (then
-  `by` says that a field can differ because of either, and what it said before is missing). A promotion, an edit or a new version of chorister accuses
+  `by` says that a field can differ because of either, and what it said before is missing). An object of somebody else in the place of chorister's is
+  on record with all that it says, also if it doesn't say who made it (`by` is then `somebody, and nobody knows who`): whoever writes an object chooses
+  that too. chorister saves that it is about to make something again, so it takes only that one for its own. A promotion, an edit or a new version of chorister accuses
   nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed.
   Not there: the values of variables, labels, annotations and headers, and what looks like a password in any other field
   (docs/evidence.md says what that is). A condition names 20 fields and says where all are. chorister puts it

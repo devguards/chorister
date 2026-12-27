@@ -542,6 +542,11 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, declared, written client.Object, hash string) error {
 	if d, ok := written.(*appsv1.Deployment); ok && !equality.Semantic.DeepEqual(d.Spec.Selector, declared.(*appsv1.Deployment).Spec.Selector) {
 		// Nobody can change that, so there has to be another one. A name that is taken again meanwhile is an error, and the next look sees it.
+		// The record goes first, as in drop: with it, the next look would say that somebody deleted the one before.
+		m.forgetRecord(kind.Kind, d.Name)
+		if err := m.save(ctx); err != nil {
+			return err
+		}
 		if err := m.Delete(ctx, d, client.Preconditions{UID: &d.UID, ResourceVersion: &d.ResourceVersion}); client.IgnoreNotFound(err) != nil {
 			return err
 		}
@@ -576,6 +581,11 @@ func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, decla
 // makeNew makes an object that isn't there. If chorister had made it before, somebody deleted it.
 func (m *maker) makeNew(ctx context.Context, kind schema.GroupVersionKind, declared client.Object, hash string) error {
 	record := m.record(kind.Kind, declared.GetName())
+	if record != nil {
+		if err := m.aboutToMake(ctx, *record, hash); err != nil {
+			return err
+		}
+	}
 	there := declared.DeepCopyObject().(client.Object)
 	if err := m.Create(ctx, there); err != nil {
 		return err
@@ -841,6 +851,9 @@ func lastOfOthers(object client.Object) *metav1.ManagedFieldsEntry {
 	}
 	return &last
 }
+
+// somebodyUnknown is who changed something when the object doesn't say it.
+const somebodyUnknown = "somebody, and nobody knows who"
 
 func onTheWay(webhooks []string) string {
 	text := "something that changes what chorister writes on its way into the cluster, such as a mutating webhook or a MutatingAdmissionPolicy"
