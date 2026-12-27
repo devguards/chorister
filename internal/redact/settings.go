@@ -432,11 +432,33 @@ func variable(text string) string {
 	if !strings.ContainsAny(text, " \t;") {
 		return word(text)
 	}
-	// It can be a sentence too: in "changed the password to x", a command would have "to" as the password.
-	seen := Text(text)
-	clean := script(seen, 0, false)
-	if strings.ReplaceAll(clean, " ", "") == strings.ReplaceAll(seen, " ", "") {
+	// It can be a sentence too: in "changed the password to x", a command would have "to" as the password. Both read the text as it is, because
+	// a sentence would end 'a b' at the blank, and what either of them hides is hidden.
+	seen, clean := Text(text), script(text, 0, false)
+	if strings.ReplaceAll(clean, " ", "") == strings.ReplaceAll(text, " ", "") {
 		return seen // Only spaces are new, which nobody needs here.
 	}
+	for _, value := range hiddenIn(text, seen) {
+		whole := regexp.MustCompile(`(^|[^\w])` + regexp.QuoteMeta(value) + `($|[^\w])`)
+		clean = whole.ReplaceAllString(clean, "${1}"+Hidden+"${2}")
+	}
 	return clean
+}
+
+// hiddenIn returns the parts of a text for which there is Hidden in clean.
+func hiddenIn(text, clean string) (values []string) {
+	parts := strings.Split(clean, Hidden)
+	rest, ok := strings.CutPrefix(text, parts[0])
+	for i := 1; ok && i < len(parts); i++ {
+		value := rest
+		if parts[i] != "" {
+			value, rest, ok = strings.Cut(rest, parts[i])
+		} else if i < len(parts)-1 {
+			continue // Two in a row are one.
+		}
+		if ok && value != "" && value != Hidden {
+			values = append(values, value)
+		}
+	}
+	return values
 }
