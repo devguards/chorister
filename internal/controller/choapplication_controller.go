@@ -323,9 +323,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if len(going) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "NamespaceGoes"
-		ready.Message = strings.Join(going, " and ") + " is being deleted. chorister makes a new one as soon as it is gone, and nobody has access there and nothing runs there until then. All else is in place"
+		ready.Message = redact.Join(going, " and ") + " is being deleted. chorister makes a new one as soon as it is gone, and nobody has access there and nothing runs there until then. All else is in place"
 		if len(going) > 1 {
-			ready.Message = strings.Join(going, " and ") + " are being deleted. chorister makes new ones as soon as they are gone, and nobody has access there and nothing runs there until then. All else is in place"
+			ready.Message = redact.Join(going, " and ") + " are being deleted. chorister makes new ones as soon as they are gone, and nobody has access there and nothing runs there until then. All else is in place"
 		}
 	} else if len(validationErrors) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "ValidationFailed"
