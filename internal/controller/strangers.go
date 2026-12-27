@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,6 +122,8 @@ const (
 	accountPath   = "/var/run/secrets/kubernetes.io/serviceaccount"
 	// accountMounted stands in a container for the volume with the token of its account, whose name is another one in each pod.
 	accountMounted = "mountsServiceAccount"
+	// ownName stands for the name of the pod. No name and hardly any value has it.
+	ownName = "<pod>"
 )
 
 // isAccountVolume tells whether a volume is the one that Kubernetes adds to each pod, with the
@@ -573,20 +576,48 @@ func kindOfPod(pod *corev1.Pod) (content map[string]any, kind string) {
 	if len(labels) > 0 {
 		content["matchLabels"] = labels // As in a policy: the log doesn't show what other labels say.
 	}
+	return content, shortHash(withoutOwnName(content, pod))
+}
+
+// withoutOwnName returns the content of a pod with ownName where the name of the pod is in what it alone has. A
+// StatefulSet gives the pod store-0 the claim data-store-0, and many operators do the like, also with a ConfigMap, a
+// Secret or a variable for each pod. What the pod has and how it is mounted stays, and so does what is named after another pod.
+func withoutOwnName(content map[string]any, pod *corev1.Pod) map[string]any {
 	owner := metav1.GetControllerOf(pod)
-	if owner == nil || owner.Kind != kindStatefulSet {
-		return content, shortHash(content)
+	if owner == nil {
+		return content
 	}
-	// Each pod of a StatefulSet has a claim of its own: data-store-0 for the pod store-0.
-	same := runtime.DeepCopyJSON(content)
-	volumes, _ := same["volumes"].([]any)
-	for _, item := range volumes {
-		volume, _ := item.(map[string]any)
-		if claim, _ := volume["persistentVolumeClaim"].(map[string]any); claim != nil && claim["claimName"] == fmt.Sprintf("%s-%s", volume["name"], pod.Name) {
-			claim["claimName"] = ""
+	name := regexp.MustCompile(`(^|[^A-Za-z0-9])` + regexp.QuoteMeta(pod.Name) + `($|[^A-Za-z0-9])`)
+	replace := func(object map[string]any, field string) {
+		if text, ok := object[field].(string); ok {
+			object[field] = name.ReplaceAllString(text, "${1}"+ownName+"${2}")
 		}
 	}
-	return content, shortHash(same)
+	same := runtime.DeepCopyJSON(content)
+	each := func(object map[string]any, field string, do func(item map[string]any)) {
+		list, _ := object[field].([]any)
+		for _, one := range list {
+			if item, ok := one.(map[string]any); ok {
+				do(item)
+			}
+		}
+	}
+	for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		each(same, field, func(container map[string]any) {
+			each(container, "env", func(variable map[string]any) { replace(variable, "value") })
+		})
+	}
+	// Whoever makes a pod can name it after the volume of a database. An owner names it after itself.
+	if strings.HasPrefix(pod.Name, owner.Name+"-") {
+		each(same, "volumes", func(volume map[string]any) {
+			for kind, field := range map[string]string{"persistentVolumeClaim": "claimName", "configMap": "name", "secret": "secretName"} {
+				if source, ok := volume[kind].(map[string]any); ok {
+					replace(source, field)
+				}
+			}
+		})
+	}
+	return same
 }
 
 // foundName is what a condition calls something that chorister didn't make.

@@ -177,3 +177,45 @@ func TestSecretsOfProbes(t *testing.T) {
 		}
 	}
 }
+
+// Many operators name what each pod has after the pod.
+func TestKindOfPodsWithTheirOwn(t *testing.T) {
+	kind := func(owner, name string, change func(*corev1.PodSpec)) string {
+		pod, _ := podOf()
+		pod.Name, pod.OwnerReferences = name, []metav1.OwnerReference{{APIVersion: "example.com/v1", Kind: "Cluster", Name: owner, Controller: ptr.To(true)}}
+		pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = name + "-wal"
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "conf", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "HOST", Value: "tcp://" + name + ".db:5432"}}
+		if change != nil {
+			change(&pod.Spec)
+		}
+		_, kind := kindOfPod(pod)
+		return kind
+	}
+	first := kind("db", "db-1", nil)
+	if kind("db", "db-2", nil) != first || kind("db", "db-10", nil) != first {
+		t.Error("the next pod is another kind")
+	}
+	claim := func(name string) func(*corev1.PodSpec) {
+		return func(p *corev1.PodSpec) { p.Volumes[0].PersistentVolumeClaim.ClaimName = name }
+	}
+	value := func(value string) func(*corev1.PodSpec) {
+		return func(p *corev1.PodSpec) { p.Containers[0].Env[0].Value = value }
+	}
+	for what, other := range map[string]string{
+		"the claim of the pod before": kind("db", "db-2", claim("db-1-wal")),
+		"the claim of another one":    kind("db", "db-1", claim("db-10-wal")),
+		"the claim of a database":     kind("db", "db-2", claim("auth-main-data-auth-main-0")),
+		// Whoever makes a pod chooses its name, so it says nothing if it isn't one that its owner gives.
+		"a name like the claim": kind("db", "auth-main-0", claim("auth-main-0-wal")),
+		"another value":         kind("db", "db-2", value("tcp://db-1.db:5432")),
+		"more rights":           kind("db", "db-2", func(p *corev1.PodSpec) { p.HostPID = true }),
+		"one more volume": kind("db", "db-2", func(p *corev1.PodSpec) {
+			p.Volumes = append(p.Volumes, corev1.Volume{Name: "db-2", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/db-2"}}})
+		}),
+	} {
+		if other == first {
+			t.Errorf("a pod with %s is the same kind", what)
+		}
+	}
+}

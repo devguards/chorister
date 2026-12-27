@@ -1135,6 +1135,22 @@ var _ = Describe("Changes by others", func() {
 		})
 		more("agent-i", `"matchLabels":{"app":"api"}`, func(p *corev1.Pod) { p.Labels = map[string]string{"app": "api", "x": "y"} })
 
+		By("but saying nothing about the next one of an operator that gives each pod a claim and a variable of its own, unless it has something else")
+		cluster := metav1.OwnerReference{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "db", UID: "of-the-cluster", Controller: ptr.To(true)}
+		for _, one := range []struct {
+			name, claim string
+			found       []string
+		}{
+			{"db-1", "db-1", []string{"UnexplainedPodsFound Pods of Cluster db"}}, {"db-2", "db-2", []string{}},
+			{"db-3", "auth-main-data-auth-main-0", []string{"UnexplainedPodsFound Pods of Cluster db"}},
+		} {
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: one.name, OwnerReferences: []metav1.OwnerReference{cluster}}, Spec: running("good:1")}
+			p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "POD_NAME", Value: p.Name}}
+			p.Spec.Volumes = []corev1.Volume{{Name: "pgdata", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: one.claim}}}}
+			put(p, nil)
+			Expect(pods()).To(ConsistOf(one.found), one.name)
+		}
+
 		By("but saying nothing about the next one of a StatefulSet, which has a claim of its own")
 		store := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "store"}, Spec: appsv1.StatefulSetSpec{Selector: selector, Template: template}}
 		put(store, nil)
