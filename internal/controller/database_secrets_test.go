@@ -108,6 +108,61 @@ var _ = Describe("The login of a database", func() {
 		Expect(look("", false, false)[0].Values).To(HaveLen(values), "and only once")
 	})
 
+	It("is on record too if whoever writes there takes the name of chorister's program", func() {
+		forge := func(change func(*corev1.Secret)) {
+			GinkgoHelper()
+			change(secret)
+			Expect(k8sClient.Update(ctx, secret, client.FieldOwner(ourName()))).To(Succeed())
+		}
+		password := And(HaveField("Kind", "Secret"), HaveField("Fields", ConsistOf("data[password]")), HaveField("By", HavePrefix(underOurName)),
+			HaveField("Values", HaveLen(1)), HaveField("Values", ContainElement(HaveField("Is", HavePrefix(itCounts)))))
+		forge(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden) })
+		Expect(look("", false, false)).To(ConsistOf(password))
+		Expect(look("", false, false)).To(ConsistOf(password), "and only once")
+
+		By("chorister starts again in between")
+		db.Status.Altered = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		forge(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden + "2") })
+		rememberedSecrets.Delete(secretID(secret))
+		Expect(look("", false, false)).To(ConsistOf(password))
+
+		By("and they write the note as it was")
+		db.Status.Altered = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		notes := secret.ManagedFields
+		forge(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden + "3") })
+		forge(func(s *corev1.Secret) { s.ManagedFields = notes })
+		Expect(claimedAt(secret)).NotTo(BeEmpty())
+		Expect(look("", false, false)).To(ConsistOf(password))
+
+		By("another address")
+		db.Status.Altered = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		forge(func(s *corev1.Secret) { s.Data["host"] = []byte("elsewhere.example.com") })
+		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf("data[host]")), HaveField("By", HavePrefix(underOurName)))))
+		Expect(secret.Data["host"]).NotTo(Equal([]byte("elsewhere.example.com")))
+	})
+
+	It("is on record if it was there before chorister made one, and accuses nobody after a restart", func() {
+		By("a restart, and a label of somebody's own meanwhile")
+		write(func(s *corev1.Secret) { s.Labels["team"] = "b" })
+		rememberedSecrets.Delete(secretID(secret))
+		Expect(look("", false, false)).To(BeEmpty())
+		By("chorister stops after it has made one")
+		db.Status.StackGres = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		Expect(look("", false, true)).To(BeEmpty())
+		rememberedSecrets.Delete(secretID(secret))
+		Expect(look("", false, false)).To(BeEmpty())
+		By("without a record")
+		db.Status.StackGres = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		rememberedSecrets.Delete(secretID(secret))
+		Expect(look("", false, false)).To(ConsistOf(And(HaveField("Fields", ConsistOf("data[password]")), HaveField("By", ContainSubstring("nobody knows who")))))
+	})
+
 	It("comes back if somebody deletes it, keeps it from being changed, or takes something out", func() {
 		write(func(s *corev1.Secret) {
 			delete(s.Data, "host")

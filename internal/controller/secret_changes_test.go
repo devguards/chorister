@@ -126,6 +126,15 @@ var _ = Describe("The Secret with the address of a cache or a queue", func() {
 		Expect(found[0].Values).To(ConsistOf(HaveField("Is", ContainSubstring("changed it back"))))
 		later()
 
+		By("the same under the name of chorister's program")
+		time.Sleep(1100 * time.Millisecond) // The API server notes seconds.
+		write(client.FieldOwner(ourName()), func(s *corev1.Secret) { s.Data["host"] = []byte("elsewhere") })
+		write(client.FieldOwner(ourName()), func(s *corev1.Secret) { s.Data["host"] = []byte(host) })
+		found = look()
+		Expect(found).To(HaveLen(1))
+		Expect(found[0]).To(And(HaveField("Fields", ConsistOf("data[host]")), HaveField("By", ContainSubstring("nobody knows who"))))
+		later()
+
 		By("a note of somebody's own, by the same program")
 		time.Sleep(1100 * time.Millisecond) // The API server notes seconds.
 		write("kubectl-edit", func(s *corev1.Secret) { metav1.SetMetaDataAnnotation(&s.ObjectMeta, "cost", "a") })

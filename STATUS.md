@@ -494,7 +494,9 @@ means:
   says what was changed, with which program and when, also if the quota isn't declared any more a moment later. A program isn't named for
   something that was only taken out, because the API server doesn't note that. The same amount written in another way (1000m and 1, 250000000 and
   250M, or less than a thousandth of a CPU, which the API server rounds up) is no change. One that somebody deleted and that a finalizer keeps still
-  limits, so it is put right like before, and if it isn't declared any more, chorister takes out what it limits. Tested with an API server, not on a cluster.
+  limits, so it is put right like before, and if it isn't declared any more, chorister takes out what it limits. Whoever writes under the name of
+  chorister's program is on record too, as somebody whom nobody knows: chorister goes by the time of its own last write, which it keeps in its status. Only
+  a Role or a RoleBinding that is changed and changed back under that name isn't noticed. Tested with an API server, not on a cluster.
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
   `DatabasesFromChorister` does the same for objects of StackGres that are there for no ChoDatabase, such as an SGStream, which copies a
   database elsewhere, or an SGDbOps (audit log: `ForeignDatabaseObjectFound`, `ForeignDatabaseObjectGone`). An SGBackup counts as chorister's
@@ -604,6 +606,8 @@ means:
     runs isn't started again, and a `cronjob` has the new password at its next run.
     **Changed by somebody else:** in production, whoever writes into the Secret of the login, into that of a consumer in another domain or into the one with the key of the bucket,
     or deletes one, is in `status.altered` of the ChoDatabase and in the log (`AlteredObjectFound`), with the entries, the program and the time, never with a value or a hash of one.
+    That is so too under the name of chorister's own program, because chorister keeps when it wrote last. While it runs it also remembers
+    what was in there. Only somebody who writes another password while chorister doesn't run, and then puts the notes of the API server back as they were, isn't noticed.
     Address, user and key are put right at once, and then once a minute until they stay that way. chorister keeps no password, so it can't put an earlier one back: the one that
     somebody wrote opens the database from then on, and the log says so. For a deleted login it makes a new password. If somebody puts a Secret of their own in the place of a consumer's,
     chorister says so and leaves it alone. Not noticed: a change by a program that calls itself like chorister's (`manager`), and one of the notes with `chorister.dev/password-...` taken off.

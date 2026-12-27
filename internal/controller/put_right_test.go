@@ -330,6 +330,39 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(events[0]).To(HaveKeyWithValue("changed", "LimitRange "+namespace+"/"+domainLimitRangeName+" was deleted. chorister makes it again"))
 		})
 
+		It("are on record too if whoever changes them takes the name of chorister's program", func() {
+			ours := client.FieldOwner(ourName())
+			nobody := And(HaveKeyWithValue("client", HavePrefix("somebody "+underOurName)), HaveKeyWithValue("changed", ContainSubstring("was changed")))
+			set := func(cpu string) {
+				GinkgoHelper()
+				q := quota()
+				q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse(cpu)
+				Expect(own.Update(ctx, q, ours)).To(Succeed())
+			}
+			set("200")
+			settle(app)
+			Expect(said()).To(ConsistOf(nobody))
+			By("changed and changed back")
+			time.Sleep(1100 * time.Millisecond) // The API server notes seconds.
+			set("200")
+			set("2")
+			settle(app)
+			Expect(said()).To(ConsistOf(And(nobody, HaveKeyWithValue("changed", ContainSubstring("changed it back")))))
+			By("somebody's own label")
+			q := quota()
+			q.Labels["team"] = "a"
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			By("one that was there before chorister made it")
+			declare(nil)
+			settle(app)
+			Expect(own.Create(ctx, &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: domainQuotaName, Namespace: namespace, Labels: map[string]string{labelApplication: app.Name}},
+				Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")}}}, ours)).To(Succeed())
+			settle(app)
+			Expect(said()).To(ConsistOf(HaveKeyWithValue("changed", ContainSubstring("chorister has no record that it made it"))))
+		})
+
 		It("come back too while a finalizer keeps what somebody deleted, and limit nothing once they aren't declared", func() {
 			const keep = "example.com/keep"
 			free := func(o client.Object) {

@@ -58,6 +58,8 @@ import (
 //     chorister still has every value it declares. After one that was changed back it takes them over again.
 //   - What was found is saved, together with the note that chorister is about to write, before it writes. So
 //     a crash in between neither hides a change nor blames anybody for what chorister did.
+//   - Who wrote says a name that anybody can choose, also that of chorister's program. So the time of chorister's own last note is on
+//     record too: with another one, somebody else wrote under that name, unless chorister had saved that it is about to write.
 //   - Of a Secret there are the names of its entries, and never a value or a hash of one.
 
 const (
@@ -248,7 +250,38 @@ func noted(declared, there client.Object) (state string, last metav1.ManagedFiel
 			last = entry
 		}
 	}
-	return shortHash(there.GetUID(), notes), last
+	return shortHash(there.GetUID(), notes) + "@" + oursAt(notes), last
+}
+
+// oursAt is when something was written last under the name of chorister's program, by the notes that noted has chosen.
+func oursAt(notes []any) string {
+	var last *metav1.Time
+	for _, note := range notes {
+		one := note.([]any)
+		if at, _ := one[2].(*metav1.Time); one[0] == ourName() && at != nil && (last == nil || last.Before(at)) {
+			last = at
+		}
+	}
+	if last == nil {
+		return ""
+	}
+	return last.UTC().Format("20060102T150405Z")
+}
+
+// isOurTime says whether nothing was written under chorister's name between these two states.
+func isOurTime(before, now string) bool {
+	_, was, _ := strings.Cut(before, "@")
+	_, is, _ := strings.Cut(now, "@")
+	return was == is
+}
+
+// isAccess is for what put_right_access.go looks after. It saves not each time that it is about to write.
+func isAccess(o client.Object) bool {
+	switch o.(type) {
+	case *rbacv1.Role, *rbacv1.RoleBinding:
+		return true
+	}
+	return false
 }
 
 // isOurs says whether the API server notes for all that is declared that chorister wrote it, perhaps with others.
@@ -316,6 +349,10 @@ func reclaim(ctx context.Context, c client.Client, declared client.Object, kind 
 	return object, c.Apply(ctx, client.ApplyConfigurationFromUnstructured(object), client.FieldOwner(ourName()), client.ForceOwnership)
 }
 
+// underOurName is who wrote something when the note has the name of chorister's program, and chorister doesn't have it on record: somebody
+// else, or chorister itself if a restored backup lacks the record.
+const underOurName = "who wrote under the name of chorister's program, of which chorister has no record, so nobody knows who,"
+
 // ourName is what chorister calls itself when it writes, as client-go does it.
 func ourName() string { return filepath.Base(os.Args[0]) }
 
@@ -348,12 +385,12 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 	ours := look.last.Manager == ourName()
 	switch {
 	case !known:
-		if look.write && !ours {
+		if look.write && (!ours || !isAccess(declared)) {
 			look.did = "was not as declared, and chorister has no record of what it wrote there"
 		}
 	case look.state == r.state && (r.mark != "" || look.meanwhile || !look.write): // chorister didn't get to it, or something else is declared.
-	case !look.write && isOurs(declared, there): // Whoever changes a value takes it over. This is about something else.
-	case ours && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
+	case !look.write && isOurs(declared, there) && (isAccess(declared) || isOurTime(r.state, look.state)): // Whoever changes a value takes it over. This is about something else.
+	case ours && (r.mark != "" || isAccess(declared)) && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
 	default:
 		look.did = "was changed"
 	}
@@ -450,7 +487,7 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 	}
 	if look.did != "" {
 		err = savePutRight(ctx, home, obj, declared, there, kind, look, saysThen(look, there))
-	} else if there != nil && !retried && r != next {
+	} else if !retried && r != next { // Also before it makes one: only so chorister knows afterwards that it was the one.
 		err = home.Status().Update(ctx, obj)
 	}
 	if err != nil {
@@ -525,6 +562,9 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 	if there != nil && look.last.Time != nil {
 		at := look.last.Time.UTC().Format(time.RFC3339)
 		details["from"], details["client"] = at, redact.Sprintf("%s at %s", look.last.Manager, at)
+		if look.last.Manager == ourName() {
+			details["client"] = "somebody " + underOurName + " at " + at
+		}
 	}
 	event := newAuditEvent(obj, actionPutRight, auditActorUnknown, auditResultSuccess, details)
 	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
@@ -589,6 +629,9 @@ func dropRight(ctx context.Context, home, target client.Client, obj, undeclared 
 		look, err := lookAtLeft(undeclared, there, r)
 		if err != nil {
 			return err
+		}
+		if there != nil && isOurs && !known && look.did == "" { // chorister saves it before it makes one.
+			look.did = "was there"
 		}
 		if held && look.did == "" && known && r.state != "" && r.mark != isRemoving { // chorister says that first.
 			look.did = wasDeleted

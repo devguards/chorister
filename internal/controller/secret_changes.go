@@ -67,6 +67,40 @@ func isWrittenByUs(object client.Object, part, name string) bool {
 	return slices.ContainsFunc(object.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return e.Manager == ourName() && hasWritten(e, part, name) })
 }
 
+// claimedAt is when chorister last claimed all that is in a Secret, see claimSecret. Nobody else can write there without another note: whoever
+// changes an entry takes it out of this one, also under chorister's name, and whoever claims it under that name leaves another time.
+// It is empty if chorister never did. So chorister keeps this time in a status, where nobody else writes.
+func claimedAt(secret client.Object) string {
+	for _, e := range secret.GetManagedFields() {
+		if e.Manager == ourName() && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == "" {
+			if e.Time == nil { // The API server notes none for a claim that changed no value.
+				return "claimed"
+			}
+			return e.Time.UTC().Format("20060102T150405Z")
+		}
+	}
+	return ""
+}
+
+// isClaimed says whether this is as chorister claimed it at this time. If chorister doesn't know when that was, or was about to
+// write, it goes by the name.
+func isClaimed(object client.Object, at, part, name string) bool {
+	if at == "" {
+		return isWrittenByUs(object, part, name)
+	}
+	return claimedAt(object) == at && slices.ContainsFunc(object.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool {
+		return e.Manager == ourName() && e.Operation == metav1.ManagedFieldsOperationApply && hasWritten(e, part, name)
+	})
+}
+
+// strangerOf is lastWriterOf, also for somebody who took chorister's name.
+func strangerOf(object client.Object, part, name string) string {
+	if by := lastWriterOf(object, part, name); by != "" || !isWrittenByUs(object, part, name) {
+		return by
+	}
+	return underOurName + redact.Sprintf(" before version %s of the Secret", object.GetResourceVersion())
+}
+
 // lastWriterOf names who else wrote this last and when, or returns nothing.
 func lastWriterOf(object client.Object, part, name string) string {
 	var last metav1.ManagedFieldsEntry
@@ -96,28 +130,47 @@ func secretContent(secret *corev1.Secret) map[string]any {
 // isChangedBack is what an entry says that somebody else wrote, and that is as chorister declares it.
 type isChangedBack struct{}
 
-// changedBack returns the entries that somebody else wrote and that aren't among the fields that differ.
-func changedBack(secret *corev1.Secret, differ []changedField) (fields []changedField) {
+// changedBack, with when chorister claimed the Secret, returns the entries that somebody else wrote and that aren't among the fields that differ.
+func changedBack(secret *corev1.Secret, at string, differ []changedField) (fields []changedField) {
 	for _, name := range slices.Sorted(maps.Keys(secret.Data)) {
 		field := changedField{path: "data" + itemName(name), was: "", is: isChangedBack{}}
-		if !isWrittenByUs(secret, "data", name) && !slices.ContainsFunc(differ, func(f changedField) bool { return isPartOf(field.path, f.path) }) {
+		if !isClaimed(secret, at, "data", name) && !slices.ContainsFunc(differ, func(f changedField) bool { return isPartOf(field.path, f.path) }) {
 			fields = append(fields, field)
 		}
 	}
 	return fields
 }
 
+// isAllClaimed says whether chorister needn't claim a Secret.
+func isAllClaimed(secret *corev1.Secret) bool {
+	at := claimedAt(secret)
+	for part, entries := range map[string]map[string]string{"labels": secret.Labels, "annotations": secret.Annotations} {
+		for name := range entries {
+			if strings.HasPrefix(name, labelPrefix) && !isPasswordNote(name) && !isClaimed(secret, at, "metadata/"+part, name) {
+				return false
+			}
+		}
+	}
+	for name := range secret.Data {
+		if !isClaimed(secret, at, "data", name) {
+			return false
+		}
+	}
+	return at != ""
+}
+
 // claimSecret makes chorister the one who wrote all that it looks after in a Secret, without changing it: writing what is there
 // already doesn't do that. Otherwise the next look, or the next note of somebody's own, would look like one more change.
 func claimSecret(ctx context.Context, c client.Client, secret *corev1.Secret) error {
+	if isAllClaimed(secret) {
+		return nil
+	}
 	metadata := map[string]any{"resourceVersion": secret.ResourceVersion} // Only if nobody was faster.
-	ours := true
 	for part, entries := range map[string]map[string]string{"labels": secret.Labels, "annotations": secret.Annotations} {
 		says := map[string]any{}
 		for name, value := range entries {
 			if strings.HasPrefix(name, labelPrefix) {
 				says[name] = value
-				ours = ours && isWrittenByUs(secret, "metadata/"+part, name)
 			}
 		}
 		metadata[part] = says
@@ -125,10 +178,6 @@ func claimSecret(ctx context.Context, c client.Client, secret *corev1.Secret) er
 	data := map[string]any{}
 	for name, value := range secret.Data {
 		data[name] = base64.StdEncoding.EncodeToString(value)
-		ours = ours && isWrittenByUs(secret, "data", name)
-	}
-	if ours {
-		return nil
 	}
 	object := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata, "data": data}}
 	object.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kindSecret))
@@ -138,6 +187,11 @@ func claimSecret(ctx context.Context, c client.Client, secret *corev1.Secret) er
 		return redact.Errorf("take over the Secret %s: %w", secret.Name, err)
 	}
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, secret)
+}
+
+// isPasswordNote is for what chorister writes on a login after it has claimed it.
+func isPasswordNote(annotation string) bool {
+	return annotation == passwordChangedAnnotation || annotation == passwordWorksAnnotation || annotation == passwordAskedByAnnotation
 }
 
 // secretEntry returns the name of the entry of a Secret that a field is about.
@@ -164,12 +218,12 @@ func secretValues(changed []changedField, there client.Object) []choristerv1alph
 		}
 		one := choristerv1alpha1.AlteredValue{Field: shownNames([]changedField{field})[0], Was: says(field.was), Is: says(field.is)}
 		if _, taken := field.is.(isTaken); taken {
-			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(lastWriterOf(there, "data", name), "without a name"))
+			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(strangerOf(there, "data", name), "without a name"))
 		} else if _, back := field.is.(isChangedBack); back {
-			by := lastWriterOf(there, "data", name)
+			by := strangerOf(there, "data", name)
 			one.Is += redact.Sprintf(" (what chorister wrote, so whoever wrote there changed it back: somebody %s)", cmp.Or(by, "without a name"))
 		} else if there != nil {
-			if by := lastWriterOf(there, "data", name); by != "" {
+			if by := strangerOf(there, "data", name); by != "" {
 				one.Is += redact.Sprintf(" (another value, but not shown, from somebody %s)", by)
 			} else {
 				one.Is += redact.Sprintf(" (seen in version %s of the Secret)", there.GetResourceVersion())

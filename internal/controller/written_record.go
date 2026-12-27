@@ -142,6 +142,9 @@ func (m *maker) about(ctx context.Context, kind schema.GroupVersionKind, declare
 		if record.Next, err = m.contentHash(asked); err != nil {
 			return err
 		}
+		if kind.Kind == kindSecret { // When chorister will claim it, nobody knows yet.
+			record.Next, _, _ = strings.Cut(record.Next, ".")
+		}
 	}
 	m.setRecord(record)
 	return m.save(ctx)
@@ -170,6 +173,11 @@ func (m *maker) contentHash(object client.Object) (string, error) {
 	}
 	if secret, ok := object.(*corev1.Secret); ok {
 		content["data"] = secretContent(secret)
+		claimed := "not claimed" // Somebody took an entry of it, perhaps under chorister's name.
+		if isAllClaimed(secret) {
+			claimed = claimedAt(secret)
+		}
+		return shortHash(content) + "." + claimed, nil
 	}
 	// `kubectl rollout restart` only starts new pods.
 	if annotations, _, _ := unstructured.NestedMap(content, "spec", "template", "metadata", "annotations"); len(annotations) > 0 {
@@ -278,7 +286,11 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 		return found, err
 	}
 	if secret, ok := there.(*corev1.Secret); ok && !left {
-		if again := changedBack(secret, fields); len(again) > 0 {
+		at := ""
+		if !record.Writing && record.UID == string(there.GetUID()) {
+			_, at, _ = strings.Cut(record.Content, ".")
+		}
+		if again := changedBack(secret, at, fields); len(again) > 0 {
 			fields = inOrder(append(fields, again...))
 			found.fields, found.content = fields, true
 		}

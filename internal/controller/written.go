@@ -469,7 +469,7 @@ func (m *maker) ofCluster() bool {
 
 // isKept says whether an object was deleted and is still there, and not because all of its namespace or its component goes.
 func (m *maker) isKept(ctx context.Context, kind schema.GroupVersionKind, there client.Object) (bool, error) {
-	if there.GetDeletionTimestamp().IsZero() || !m.component.GetDeletionTimestamp().IsZero() || kind.Kind == "PersistentVolumeClaim" && !m.ofCluster() { // volumes.go tells of those.
+	if there.GetDeletionTimestamp().IsZero() || !m.component.GetDeletionTimestamp().IsZero() || kind.Kind == kindClaim && !m.ofCluster() { // volumes.go tells of those.
 		return false, nil
 	}
 	now, err := m.live(ctx, kind, there)
@@ -732,6 +732,11 @@ func (m *maker) makeNew(ctx context.Context, kind schema.GroupVersionKind, decla
 	there := declared.DeepCopyObject().(client.Object)
 	if err := m.Create(ctx, there); err != nil {
 		return err
+	}
+	if secret, ok := there.(*corev1.Secret); ok {
+		if err := claimSecret(ctx, m.Client, secret); err != nil {
+			return err
+		}
 	}
 	if err := m.keep(kind, declared, there, hash); err != nil {
 		return err

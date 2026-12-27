@@ -19,10 +19,12 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -42,8 +44,11 @@ import (
 // somebody else did to one is saved in status.altered of the ChoDatabase before chorister writes there, and gets into the log
 // from there, like a change of an object of StackGres.
 //
-//   - Who wrote each entry last says whether it is as chorister wrote it, see secret_changes.go. So a new password or a new key
-//     of the bucket, which chorister wrote itself, accuses nobody, also if it stops right after writing.
+//   - Who wrote each entry last, and when, says whether it is as chorister wrote it, see secret_changes.go. Before chorister writes, it
+//     saves that it is about to. So a new password or a new key of the bucket, which chorister wrote itself, accuses nobody, also if it
+//     stops right after writing.
+//   - Such a note can be rewritten afterwards, and has only seconds. So chorister also remembers what was in there, but only in
+//     its memory: neither a password nor a hash of one belongs in a status.
 //   - status.stackGres has which Secret it was, by its UID, and a hash of the names of what chorister wrote there. Only that
 //     says that somebody deleted one, or took something out. It goes before chorister deletes one itself.
 //   - Nobody but PostgreSQL knows an earlier password, and that only as something to check one with. So chorister can't put
@@ -73,7 +78,35 @@ func secretKey(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) string 
 
 // notedSecret is what status.stackGres says about a Secret that chorister wrote.
 func notedSecret(secret *corev1.Secret, declared *corev1.Secret) string {
-	return string(secret.UID) + "." + namesInSecret(declared)
+	return string(secret.UID) + "." + namesInSecret(declared) + "." + claimedAt(secret)
+}
+
+// rememberedSecrets has the entries of each Secret as chorister saw them last, by secretID.
+var rememberedSecrets sync.Map
+
+func secretID(secret *corev1.Secret) string {
+	return secret.Namespace + "/" + secret.Name + "/" + string(secret.UID)
+}
+
+func remember(secret *corev1.Secret) {
+	entries := map[string][sha256.Size]byte{}
+	for name, value := range secret.Data {
+		entries[name] = sha256.Sum256(value)
+	}
+	rememberedSecrets.Store(secretID(secret), entries)
+}
+
+// remembered says whether an entry is as chorister saw it last, if it knows.
+func remembered(secret *corev1.Secret, name string) (same, known bool) {
+	entries, known := rememberedSecrets.Load(secretID(secret))
+	return known && entries.(map[string][sha256.Size]byte)[name] == sha256.Sum256(secret.Data[name]), known
+}
+
+// aboutToWrite saves that chorister writes a Secret or makes one.
+func (r *ChoDatabaseReconciler) aboutToWrite(ctx context.Context, db *choristerv1alpha1.ChoDatabase, declared, there *corev1.Secret) error {
+	rememberedSecrets.Delete(secretID(there)) // Without an answer nobody knows whether it was written.
+	setStackGres(db, secretKey(db, declared), string(there.UID)+"."+namesInSecret(declared)+"."+isWriting)
+	return r.saveSecrets(ctx, db)
 }
 
 func namesInSecret(declared *corev1.Secret) string {
@@ -88,10 +121,28 @@ func isSameSecret(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) bool
 
 // foreignInSecret returns what somebody else did to a Secret, by who wrote what is there, and by noted if it isn't.
 func foreignInSecret(declared, there *corev1.Secret, noted string) (fields []changedField) {
-	uid, names, known := strings.Cut(noted, ".")
-	known = known && uid == string(there.UID) && names == namesInSecret(declared)
+	uid, rest, known := strings.Cut(noted, ".")
+	names, at, _ := strings.Cut(rest, ".")
+	isIts, writes := known && uid == string(there.UID), at == isWriting
+	known = isIts && names == namesInSecret(declared)
+	if !isIts || writes {
+		at = ""
+	}
+	isOurs := func(part, name string) bool {
+		same, remembers := remembered(there, name)
+		inData := part == configData
+		switch {
+		case inData && name == "password" && !isIts && !writes: // chorister saves that it makes one, so this isn't from it, or the record is lost.
+			return false
+		case inData && !writes && remembers && !same:
+			return false
+		case !inData && (isPasswordNote(name) || !strings.HasPrefix(name, labelPrefix)): // claimSecret leaves these.
+			return isWrittenByUs(there, part, name)
+		}
+		return isClaimed(there, at, part, name)
+	}
 	add := func(part, path, name string, was, is any) {
-		if is == nil && known || is != nil && !isWrittenByUs(there, part, name) && (known || lastWriterOf(there, part, name) != "") {
+		if is == nil && known || is != nil && !isOurs(part, name) && (known || strangerOf(there, part, name) != "") {
 			fields = append(fields, changedField{path: path + itemName(name), was: was, is: is})
 		}
 	}
@@ -108,6 +159,10 @@ func foreignInSecret(declared, there *corev1.Secret, noted string) (fields []cha
 		case string(want) != string(has):
 			add("data", "data", name, "", "")
 		case name == "password":
+			if same, _ := remembered(there, name); same {
+				add("data", "data", name, "", isChangedBack{})
+				continue
+			}
 			add("data", "data", name, "", isTaken{})
 		default:
 			add("data", "data", name, "", isChangedBack{})
@@ -145,9 +200,9 @@ func alteredSecret(db *choristerv1alpha1.ChoDatabase, there *corev1.Secret, fiel
 	for _, field := range fields {
 		who := ""
 		if name, isEntry := secretEntry(field.path); isEntry {
-			who = lastWriterOf(there, "data", name)
+			who = strangerOf(there, "data", name)
 		} else if part, name, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(field.path, "metadata."), "]"), "["); ok {
-			who = lastWriterOf(there, "metadata/"+part, name)
+			who = strangerOf(there, "metadata/"+part, name)
 		}
 		if who != "" && !slices.Contains(by, who) {
 			by = append(by, who)
@@ -207,8 +262,14 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 				return nil, err
 			}
 		}
+		if err := r.aboutToWrite(ctx, db, declared, there); err != nil {
+			return nil, err
+		}
 		made := declared.DeepCopy()
 		if err := r.Create(ctx, made); err != nil {
+			return nil, err
+		}
+		if err := claimSecret(ctx, r.Client, made); err != nil {
 			return nil, err
 		}
 		return made, r.settleSecret(ctx, db, declared, made)
@@ -252,14 +313,22 @@ func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1al
 		if err := deleteAsSeen(ctx, r.Client, there); err != nil {
 			return nil, err
 		}
+		if err := r.aboutToWrite(ctx, db, declared, &corev1.Secret{}); err != nil {
+			return nil, err
+		}
 		next = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: next.Namespace, Name: next.Name, Labels: next.Labels, Annotations: next.Annotations,
 			OwnerReferences: next.OwnerReferences}, Type: next.Type, Data: next.Data}
 		if err := r.Create(ctx, next); err != nil {
 			return nil, err
 		}
-	} else if differs {
-		if err := r.Update(ctx, next); err != nil {
+	} else if differs || !isAllClaimed(there) {
+		if err := r.aboutToWrite(ctx, db, declared, there); err != nil {
 			return nil, err
+		}
+		if differs {
+			if err := r.Update(ctx, next); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := claimSecret(ctx, r.Client, next); err != nil {
@@ -276,6 +345,7 @@ func onlyTaken(fields []changedField) bool {
 // settleSecret keeps which Secret chorister has written, and looks whether something changed it on its way.
 func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, declared, written *corev1.Secret) error {
 	setStackGres(db, secretKey(db, declared), notedSecret(written, declared))
+	remember(written)
 	fields, err := alteredValues(declared, written)
 	if err != nil {
 		return err
