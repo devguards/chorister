@@ -31,10 +31,13 @@ var (
 	// quotation mark may be one that nobody ever closed, and then what runs in the lines after it would be hidden.
 	inFront = regexp.MustCompile(`^[\s{,"'-]*(?:(?:export|set|declare|local|readonly|const|let|var|final|static|string|def|val)\s+)*["']?$`)
 	heredoc = regexp.MustCompile(`^<<[-~]?["']?(\w+)["']?[ \t]*\r?\n`)
-	bare    = regexp.MustCompile(`^[^\s'",;]+`)
+	bare    = regexp.MustCompile(`^[^\s",;]+`)
+
+	// schemeFirst is the word in front of the secret in a header.
+	schemeFirst = regexp.MustCompile(`(?i)^(?:` + authSchemes + `)[ \t]+`)
 
 	// The name of a password in SQL, and what stands before the text with it.
-	sqlName     = regexp.MustCompile(`(?i)\b(?:password(?:\s+for\s+\S+)?|identified(?:\s+with\s+\S+)?\s+(?:by|as))(?:\s+password)?\s*[=(]?\s*(?:E|N|U&)?`)
+	sqlName     = regexp.MustCompile(`(?i)\b(?:password(?:\s+for\s+\S+)?|identified(?:\s+with\s+\S+)?\s+(?:by|as))(?:\s+password)?(?:\s|` + commentBegins + `\d+` + pieceLine + `*` + pieceEnds + `)*[=(]?\s*(?:E|N|U&)?`)
 	sqlFunction = regexp.MustCompile(`(?i)\b(?:password|crypt|hmac|encrypt|decrypt|pgp_\w+crypt\w*)\s*\(`)
 	sqlInsert   = regexp.MustCompile(`(?i)\binsert\s+into\s+[^\s(]+\s*\(([^()]*)\)\s*values\s*`)
 	dollarTag   = regexp.MustCompile(`^\$\w*\$`)
@@ -82,12 +85,19 @@ func (n *noEnd) quoted(text string, from int, escapes bool) int {
 		case text[at] != mark:
 		case at+1 < len(text) && text[at+1] == mark && at > from+1:
 			at++ // '' stands for one of them
-		case endsHere(text, at+1):
+		case endsHere(text, at+1), runsBehind(text[at+1:], mark):
 			return at + 1
 		}
 	}
 	n.never(mark)
 	return -1
+}
+
+// runsBehind says whether what comes behind a mark, up to the next one, is more than the rest of a word: a call, or a
+// statement. In SQL, 'x'SUPERUSER needs no blank.
+func runsBehind(text string, mark byte) bool {
+	before, _, found := strings.Cut(text, string(mark))
+	return found && strings.ContainsAny(before, " \t\n;(/"+pieceBegins)
 }
 
 func endsHere(text string, at int) bool {
@@ -170,7 +180,8 @@ func eachValue(text string, names *regexp.Regexp, ends func(name, at int) (end i
 			begin--
 		}
 		at = at + found[1]
-		if !soundsSecret(name) || begin >= len(text) || isHidden.MatchString(text[begin:min(len(text), begin+8)]) {
+		begin = whatItGets(text, begin)
+		if !soundsSecret(name) || begin >= len(text) || text[begin] == ')' || isHidden.MatchString(text[begin:min(len(text), begin+8)]) {
 			continue
 		}
 		end, hide := ends(start, begin)
@@ -187,7 +198,7 @@ func isEmpty(value string) bool { return strings.Trim(value, `"'`) == "" }
 
 // hiddenLines hides all of a value but how many lines it has.
 func hiddenLines(value string) string {
-	return Hidden + strings.Repeat("\n"+Hidden, strings.Count(strings.TrimRight(value, "\n"), "\n")) + value[len(strings.TrimRight(value, "\n")):]
+	return Hidden + strings.Repeat("\n"+Hidden, strings.Count(strings.TrimRight(value, "\n"), "\n")+strings.Count(value, pieceLine)) + value[len(strings.TrimRight(value, "\n")):]
 }
 
 // assigned hides the values of secrets with their name in front in the middle of a text.
@@ -195,13 +206,21 @@ func assigned(text string) string {
 	var never noEnd
 	return eachValue(text, withSign, func(name, at int) (int, bool) {
 		if end := never.end(text, at, false); end >= 0 {
-			return end, !strings.Contains(text[at:end], "\n") || beginsLine(text, name)
+			return end, !hasLines(text[at:end]) || beginsLine(text, name)
 		}
-		is := bare.FindString(strings.TrimLeft(text[at:], `'"`))
+		begin := at + len(text[at:]) - len(strings.TrimLeft(text[at:], `'"`))
+		is := bare.FindString(text[begin:])
 		if is == "" || isSwitch.MatchString(is) {
 			return -1, false
 		}
-		return at + strings.Index(text[at:], is) + len(is), true
+		if scheme := schemeFirst.FindString(text[begin:min(len(text), begin+maxBefore)]); scheme != "" { // Bearer x
+			begin += len(scheme)
+			is = bare.FindString(text[begin:])
+		}
+		if end := strings.IndexByte(is, ')'); end >= 0 && text[at-1] == '(' { // It is what a call gets.
+			is = is[:end]
+		}
+		return min(codeBehind(text, begin, " \t\r\n\",;", valueEnds), begin+len(is)), true
 	})
 }
 
@@ -260,7 +279,7 @@ func sql(text string) string {
 		if at < from || at == len(text) || text[at] != '\'' && text[at] != '$' {
 			continue
 		}
-		if end := never.end(text, at, text[at-1]|0x20 == 'e'); end >= 0 && !isEmpty(text[at:end]) && !strings.Contains(text[at:end], "\n") { // see inFront
+		if end := never.end(text, at, text[at-1]|0x20 == 'e'); end >= 0 && !isEmpty(text[at:end]) && !hasLines(text[at:end]) { // see inFront
 			clean.WriteString(text[from:at] + "'" + Hidden + "'")
 			from = end
 		}

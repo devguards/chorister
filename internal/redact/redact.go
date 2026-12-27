@@ -161,9 +161,45 @@ func secretsOf(at place, value any) any {
 	return value
 }
 
-// Path is an Item for the path of a field, such as env["token:"].valueFrom. A name in brackets hides nothing of the path either.
+// Path is an Item for the path of a field, such as env["token:"].valueFrom. No name in it hides another one, also if it has
+// no brackets, as in a.password=x.b: what is behind the next dot can then be the rest of a secret, but nobody puts
+// one into the name of a field, and else all fields in there would have the same name.
 func Path(path string) string {
-	return Item(inBrackets.ReplaceAllStringFunc(path, func(name string) string { return "[" + Item(name[1:len(name)-1]) + "]" }))
+	var clean strings.Builder
+	add := func(name string) {
+		name = Item(name)
+		if i := strings.LastIndex(name, "://"); i >= 0 && !strings.ContainsAny(name[i:], " \t\r\n\"") {
+			name += `"` // or the address would go on with the next name
+		}
+		clean.WriteString(name)
+	}
+	names := func(of string) {
+		for i, name := range strings.Split(of, ".") {
+			if i > 0 {
+				clean.WriteByte('.')
+			}
+			add(name)
+		}
+	}
+	from := 0
+	for _, at := range inBrackets.FindAllStringIndex(path, -1) {
+		names(path[from:at[0]])
+		clean.WriteByte('[')
+		add(path[at[0]+1 : at[1]-1])
+		clean.WriteByte(']')
+		from = at[1]
+	}
+	names(path[from:])
+	return Item(clean.String())
+}
+
+// Paths returns the Path of each. Those that differ only in what is hidden get a number.
+func Paths(paths []string) []string {
+	clean, names := make([]string, len(paths)), make(taken, len(paths))
+	for i, path := range paths {
+		clean[i] = names.add(Path(path))
+	}
+	return clean
 }
 
 // taken are the names of the fields in one object so far.
@@ -215,9 +251,6 @@ const authSchemes = `bearer|basic|token|digest|negotiate|apikey|bot`
 
 const secretWord = `(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|credentials?)`
 
-// value is the value of a secret without quotes. If it is hidden already, what ends the sentence stays.
-const value = `(?:\*\*\*(?P<end>[,;:.)\]]*(?:[\s"\\]|$))|[^\s"\\]+)`
-
 var (
 	// An address ends at a space or a quote. In JSON, a backslash can be before the quote.
 	address   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://(?:[^\s"\\]|\\[^"])+`)
@@ -259,17 +292,17 @@ var (
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []pattern{
-		{regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`), [][]string{words, {`"`}, {"=", ":"}}},
-		{regexp.MustCompile(`(?i)(` + secretWord + `=)` + value), [][]string{words, {"="}}},
-		{regexp.MustCompile(`(?i)((?:^|[^\w-])--?[a-z-]*` + secretWord + `\s+)` + value), [][]string{words, {"-"}, blank}},
-		{regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:` + authSchemes + `)\s+)?)` + value), [][]string{{"authorization"}, {"=", ":"}}},
-		{regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`), [][]string{{"bearer"}, blank}},
-		{regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`), [][]string{{"eyj"}, {"."}}},
-		{regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`), [][]string{tokens}},
+		{find: regexp.MustCompile(`(?i)(` + secretWord + `\\*"?[ \t]*[=:][ \t]*\\*")[^"\\\n]+`), needs: [][]string{words, {`"`}, {"=", ":"}}},
+		{find: regexp.MustCompile(`(?i)` + secretWord + `=`), needs: [][]string{words, {"="}}, value: true},
+		{find: regexp.MustCompile(`(?i)(?:^|[^\w-])--?[a-z-]*` + secretWord + `[ \t\f]+`), needs: [][]string{words, {"-"}, blank}, value: true},
+		{find: regexp.MustCompile(`(?i)authorization\\*"?[ \t]*[:=][ \t]*\\*"?(?:(?:` + authSchemes + `)[ \t]+)?`), needs: [][]string{{"authorization"}, {"=", ":"}}, value: true},
+		{find: regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`), needs: [][]string{{"bearer"}, blank}},
+		{find: regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`), needs: [][]string{{"eyj"}, {"."}}},
+		{find: regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`), needs: [][]string{tokens}},
 		// Whoever writes only its first line must not hide what others wrote after it. So a key ends where
 		// something stands that no key has. Its lines can stand in quotes, each on its own.
-		{regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----` +
-			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|(?:Version|Comment|Hash): ?[\w .()/-]*|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`), [][]string{{"private key"}}},
+		{find: regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----` +
+			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|(?:Version|Comment|Hash): ?[\w .()/-]*|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`), needs: [][]string{{"private key"}}},
 	}
 )
 
@@ -277,6 +310,29 @@ var (
 type pattern struct {
 	find  *regexp.Regexp
 	needs [][]string
+	// value says that the secret begins where the pattern ends, see hiddenValue.
+	value bool
+}
+
+// hide hides all that the pattern finds.
+func (p pattern) hide(text string) string {
+	if !p.value {
+		return p.find.ReplaceAllString(text, "${1}"+Hidden)
+	}
+	var clean strings.Builder
+	from := 0
+	for at := 0; at < len(text); {
+		found := p.find.FindStringIndex(text[at:])
+		if found == nil {
+			break
+		}
+		at += found[1]
+		if shown, end := hiddenValue(text, at); end > at {
+			clean.WriteString(text[from:at] + shown)
+			from, at = end, end
+		}
+	}
+	return clean.String() + text[from:]
 }
 
 // Text takes logins and the values of parameters out of the addresses in a text, and what
@@ -408,14 +464,14 @@ func plain(text string) string {
 		return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(low, part) })
 	}
 	if has(schemes...) {
-		text = address.ReplaceAllStringFunc(text, cleanAddress)
+		text = addresses(text)
 	}
 	if has("@") && has(":") && has("/") {
 		text = imageLogin.ReplaceAllString(text, "${1}"+Hidden+"${2}")
 	}
 	for _, secret := range secrets {
 		if !slices.ContainsFunc(secret.needs, func(parts []string) bool { return !has(parts...) }) {
-			text = secret.find.ReplaceAllString(text, "${1}"+Hidden+"${end}")
+			text = secret.hide(text)
 		}
 	}
 	return text

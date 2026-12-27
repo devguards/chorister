@@ -976,6 +976,9 @@ means:
   with it, and a spec that the evidence can't read is named in part 1 as not known.
   Where a text names several things (fields, people, rules), each is cleaned on its own first, and one that looks like the beginning of a password,
   such as a variable with the name `token:"`, gets a quotation mark at its end, so that it hides nothing after it (`redact.Join`, `redact.Sprintf`).
+  SQL is read piece by piece, so that a comment or a text in it such as `'password=x'` hides no statement after it. In a file of a ConfigMap that
+  is neither SQL nor a script for a shell, the rest of a line after such a name is hidden still, also if it is a program.
+  `echo x | sudo -S sh` hides x, although a shell may run it if sudo asks for no password.
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Started without the log it had (`--audit-sink=none`), or with another Loki that doesn't have the last event, chorister goes on as if

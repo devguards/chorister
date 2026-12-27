@@ -117,7 +117,17 @@ func inField(at place, text string) string {
 		text = parameter.ReplaceAllString(text, "${1}"+Hidden)
 	case hostKey.MatchString(field):
 		text = hideLogins(text)
+	case field == scriptField && !strings.HasPrefix(text, "#!"):
+		return Text(sqlText(text, 0))
 	}
+	return fieldText(text)
+}
+
+// scriptField is the field with the SQL that StackGres runs.
+const scriptField = "script"
+
+// fieldText is inField for a text whose field says nothing.
+func fieldText(text string) string {
 	text = formsOf(shareLogin.ReplaceAllString(text, "${1}"+Hidden+"@"))
 	return Text(assigned(knownToken.ReplaceAllString(text, Hidden)))
 }
@@ -187,7 +197,7 @@ func Setting(name, text string) string {
 	case isShellFile.MatchString(name), runsInShell.MatchString(text):
 		return Text(script(text, 0, false))
 	case isSQLFile.MatchString(name):
-		return inField(place{field: "script"}, text)
+		return inField(place{field: scriptField}, text)
 	case isConfig.MatchString(name):
 		return settings(text, holdsSecrets(isConfig.ReplaceAllString(name, "")))
 	}

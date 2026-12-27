@@ -62,8 +62,14 @@ type changedField struct {
 	wasUnknown bool
 }
 
-// name is the path without what may be a secret.
-func (f changedField) name() string { return redact.Path(cmp.Or(f.shown, f.path)) }
+// shownNames returns the path of each without what may be a secret.
+func shownNames(changed []changedField) []string {
+	paths := make([]string, len(changed))
+	for i, field := range changed {
+		paths[i] = cmp.Or(field.shown, field.path)
+	}
+	return redact.Paths(paths)
+}
 
 // arguments are those of a container with its command, which says what they mean: after sh -c they are a script.
 type arguments struct{ command, are any }
@@ -133,13 +139,13 @@ func inOrder(changed []changedField) []changedField {
 
 // namesOf returns the names of the fields, which are inOrder.
 func namesOf(changed []changedField) []string {
-	names := make([]string, 0, len(changed))
+	names, shown := make([]string, 0, len(changed)), shownNames(changed)
 	room := maxNames
 	for i, field := range changed {
 		if room -= len(field.path); room < 0 && i > 0 {
 			return append(names, others(changed[i:]))
 		}
-		names = append(names, field.name())
+		names = append(names, shown[i])
 	}
 	return names
 }
@@ -225,22 +231,20 @@ func loggedValue(path string, value any) (string, bool) {
 func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 	var all []choristerv1alpha1.AlteredValue
 	var lengths []int
-	for _, field := range changed {
+	names, unknown := shownNames(changed), map[string]bool{}
+	for i, field := range changed {
+		unknown[names[i]] = field.wasUnknown
 		was, shown := loggedValue(field.path, field.was)
 		is, alsoShown := loggedValue(field.path, field.is)
 		if !shown || !alsoShown {
 			continue
 		}
-		all = append(all, choristerv1alpha1.AlteredValue{Field: field.name(), Was: was, Is: is})
+		all = append(all, choristerv1alpha1.AlteredValue{Field: names[i], Was: was, Is: is})
 		// Without what stays the same. The names take room too.
 		was, is = diff.Brief(was, is, maxValues)
 		lengths = append(lengths, len(was)+len(field.path), len(is))
 	}
 	most, room := max(share(lengths, maxValues), leastValue), maxValues
-	unknown := map[string]bool{}
-	for _, field := range changed {
-		unknown[field.name()] = field.wasUnknown
-	}
 	for i := range all {
 		one := &all[i]
 		one.Was, one.Is = diff.Brief(one.Was, one.Is, most)

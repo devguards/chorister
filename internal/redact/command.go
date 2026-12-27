@@ -42,7 +42,7 @@ var (
 	// A switch such as SKIP_AUTH=true is no secret, and matters. Neither is the path of a file.
 	isSwitch = regexp.MustCompile(`^(?i:true|false)(?:$|[\s,;&"'})\]])`)
 	// isHidden is a value that cleanAddress has hidden.
-	isHidden   = regexp.MustCompile(`^\*\*\*(?:$|[\s,;&#"')}\]])`)
+	isHidden   = regexp.MustCompile("^\\*\\*\\*(?:$|[\\s,;&#\"')}\\]*/$|`])")
 	namesAFile = regexp.MustCompile(`(?i)(?:file|path|dir)$`)
 
 	// name:secret@ without a scheme, as in the address of a database for a program in Go.
@@ -201,13 +201,19 @@ type reader struct {
 	// letters are those of flags, and runs those of languages, of the last program with a name in there.
 	letters, runs                     string
 	known, openssl, isLanguage, shell bool
+	isSQL                             bool
 	sets, identified                  bool // after set, and after IDENTIFIED in SQL
 	isScript                          bool // the next word that is no option is a script
 }
 
 func hide(string) string { return Hidden }
 
-func (r *reader) inside(text string) string { return script(text, r.depth+1, false) }
+func (r *reader) inside(text string) string {
+	if r.isSQL && !strings.Contains(text, `\`) { // That begins a command of the program, such as \! for a shell.
+		return Text(sqlText(text, 0))
+	}
+	return script(text, r.depth+1, false)
+}
 
 // afterPassword knows SET PASSWORD FOR name = 'x'.
 func (r *reader) afterPassword(is string) string {
@@ -229,6 +235,7 @@ func (r *reader) plainWord(before, is string) string {
 	}
 	if its, ok := languages[program]; ok {
 		r.runs, r.isLanguage, r.shell = its, true, isShell(program)
+		r.isSQL = slices.Contains([]string{"psql", "mysql", "mariadb"}, program)
 	}
 	switch lower := strings.ToLower(is); {
 	case lower == "password":
@@ -365,7 +372,7 @@ func word(is string) string {
 	if isJSON(is) {
 		return jsonText(is, &naming{each: func(_ place, text string) string { return word(text) }, secret: soundsSecret})
 	}
-	is = address.ReplaceAllStringFunc(loginWithSpace.ReplaceAllString(is, "${1}"+Hidden+"@"), cleanAddress)
+	is = addresses(loginWithSpace.ReplaceAllString(is, "${1}"+Hidden+"@"))
 	// Before the others, because the secret goes on after quotation marks in it, and those after this end there.
 	if from := valueOfSecret(is); from >= 0 {
 		is = is[:from] + Hidden
@@ -441,6 +448,9 @@ type simpleCommand struct {
 	words, files, fed, bodies []*piece         // fed is what comes after <<<
 	from                      []*simpleCommand // what is piped to it
 	group                     []*simpleCommand // what is in the parentheses before it
+	// shared says that others in the same parentheses can read what is piped to it, follows that some of them come before
+	// it, and isRun that what it writes runs.
+	shared, follows, isRun bool
 }
 
 // groupsBy are the words that begin what others end.
@@ -485,7 +495,8 @@ func script(text string, depth int, makesSecret bool) string {
 	all := []*simpleCommand{now}
 	var waiting []*simpleCommand // for the lines of a heredoc
 	redirect := ""
-	var open []int // which command is the first in each of the parentheses
+	var open []int               // which command is the first in each of the parentheses
+	var piped [][]*simpleCommand // what is piped into each of them
 	for i := range pieces {
 		one := &pieces[i]
 		one.clean = one.raw
@@ -519,11 +530,13 @@ func script(text string, depth int, makesSecret bool) string {
 				case sign == "|", sign == "|&":
 					next.from = pipedBy(all)
 				case sign == "(":
-					next.from = now.from // for a subshell
-					open = append(open, len(all))
+					next.from, next.shared = now.from, true // for a subshell
+					open, piped = append(open, len(all)), append(piped, now.from)
 				case sign == ")" && len(open) > 0:
 					next.group = all[open[len(open)-1]:]
-					open = open[:len(open)-1]
+					open, piped = open[:len(open)-1], piped[:len(piped)-1]
+				case len(open) > 0:
+					next.from, next.shared, next.follows = piped[len(piped)-1], true, true
 				}
 				now, redirect = next, ""
 				all = append(all, now)
@@ -535,6 +548,9 @@ func script(text string, depth int, makesSecret bool) string {
 		if file := one.runsFile(); file != "" {
 			ran[file] = true
 		}
+	}
+	for _, one := range all {
+		one.findRun(ran)
 	}
 	for _, one := range all {
 		one.hide(depth, makesSecret, ran)
@@ -604,13 +620,32 @@ func (c *simpleCommand) hide(depth int, makesSecret bool, ran map[string]bool) {
 	switch {
 	case reads:
 		hidePiped(c.from, 0)
-	case runs:
+	case runs && (!c.follows || c.readsScript()):
 		for _, from := range c.from {
 			if !from.runs() {
 				from.readAsScript(depth)
 			}
 		}
 	}
+	if c.isRun && !runs {
+		c.readAsScript(depth)
+	}
+}
+
+// findRun marks what writes into a pipe that a shell reads: for tee, if the script runs its file, and for a shell that
+// stands in parentheses behind a program that reads a password, as in echo x | (passwd; sh).
+func (c *simpleCommand) findRun(ran map[string]bool) {
+	tee := slices.IndexFunc(c.words, func(one *piece) bool { return path.Base(one.value) == "tee" })
+	if tee >= 0 && slices.ContainsFunc(c.words[tee+1:], func(one *piece) bool { return ran[one.value] }) || c.shared && c.readsScript() {
+		for _, from := range c.from {
+			from.isRun = true
+		}
+	}
+}
+
+// readsScript says whether it is a shell that reads its script from what is piped to it, and not from a file.
+func (c *simpleCommand) readsScript() bool {
+	return isShell(path.Base(c.first())) && (c.runsFile() == "" || slices.ContainsFunc(c.words, func(one *piece) bool { return readsScript.MatchString(one.value) }))
 }
 
 // readAsScript is for a command such as echo or cat if a shell runs what it writes. Then only the secrets in it go.
@@ -668,6 +703,9 @@ func hidePiped(from []*simpleCommand, depth int) {
 	for _, c := range from {
 		if slices.ContainsFunc(from, func(other *simpleCommand) bool { return slices.Contains(other.from, c) }) {
 			continue // What it writes goes there, as in (echo x | sh) | passwd.
+		}
+		if c.isRun {
+			continue
 		}
 		c.hideWritten()
 		if !c.runs() && depth < maxDepth {

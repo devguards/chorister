@@ -141,6 +141,7 @@ func TestFieldsAsPeopleWriteThem(t *testing.T) {
 		{`{"credentials": {"username": "ada", "secretKeySelectors": {"accessKeyId": {"name": "s3-login", "key": "id"}}, "value": "Hunter2x"}}`, "ada|s3-login|\"id\""},
 		{`{"secret": {"secretName": "db-login", "items": [{"key": "password", "path": "a"}], "optional": true}}`, `db-login|"password"|"a"`},
 		{`{"databases": {"tokens": {"host": "evil.example.com", "port": 5432, "password": "Hunter2x"}}}`, "evil.example.com|5432"},
+		{`{"message": "GET https://a.example.com/: Authorization: Bearer Hunter2x is wrong"}`, "a.example.com|is wrong"},
 		{`{"script": "ALTER USER ada PASSWORD ''; DROP TABLE t"}`, "PASSWORD ''; DROP TABLE t"},
 		{`{"serviceAccountToken": {"audience": "vault", "expirationSeconds": 600, "path": "token"}}`, `vault|600|"token"`},
 		{`{"topologySpreadConstraints": [{"topologyKey": "zone", "matchLabelKeys": ["app"]}]}`, "zone|app"},
@@ -202,7 +203,7 @@ func TestAnOpenQuoteHidesNothing(t *testing.T) {
 // Somebody can write settings that are made to take long.
 func TestFormsInTime(t *testing.T) {
 	for _, part := range []string{"password='", "password='a ", "password='a 'b", "token=\"\"\"", "token=<<a\n", "token=$a$", "a_key=$a$ ", "password $b$ ", "insert into a(password) values ", "insert into a(password) values ('", "crypt(", "crypt('a ", "<password>", "<password><![CDATA[",
-		"<a password=\"", "<name>key</name><value>", "('token', '", "('token', 'a ", "a:1:b:c:", "\"a\" \"b\"\n", "tokens:\n", "tokens:\n a: b\n", " - ", "token = [\n", "password=\\\n", "https://hooks.a/b,", "https://hooks.a/b@", "$1$", "a ", "Private-Lines: 1\na\n", "(", "a.key.", "x: y: "} {
+		"<a password=\"", "<name>key</name><value>", "('token', '", "('token', 'a ", "a:1:b:c:", "\"a\" \"b\"\n", "tokens:\n", "tokens:\n a: b\n", " - ", "token = [\n", "password=\\\n", "https://hooks.a/b,", "https://hooks.a/b@", "$1$", "a ", "Private-Lines: 1\na\n", "(", "a.key.", "x: y: ", "/*", "/* */", "-- a\n", "'a' ", "\"a", "password=x;", "password=')", "https://a?b;", "password=abc(", "token=abc()"} {
 		text := strings.Repeat(part, 100_000/len(part))
 		for how, clean := range map[string]func(string){"Settings": func(text string) { Settings(text) }, "Setting": func(text string) { Setting("secrets.yaml", text+"'") }, "a field": func(text string) { Runs(map[string]any{"script": text + "'"}) }} {
 			start := time.Now()

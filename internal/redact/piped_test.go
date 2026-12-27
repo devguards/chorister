@@ -98,6 +98,7 @@ func TestWhatRunsIsShown(t *testing.T) {
 		"cat <<EOF | sh\nX_TOKEN=HUNTER; miner\nEOF", `echo 'X_TOKEN=HUNTER; miner' | sh`, `echo miner | sh -s -- --password-stdin`,
 		`echo miner > /tmp/monkey.sh; sh /tmp/monkey.sh`, `echo miner > /tmp/key; chmod +x /tmp/key; /tmp/key`,
 		`echo 'X_TOKEN=HUNTER; miner' > /tmp/a; . /tmp/a`,
+		`echo 'X_TOKEN=HUNTER; miner' | tee /tmp/x.sh | chpasswd; sh /tmp/x.sh`, `echo 'X_TOKEN=HUNTER; miner' | (passwd; sh)`, `echo miner | (sh; passwd)`, `echo miner | (true; (passwd; bash -s))`,
 	} {
 		if got := shownOf([]string{"sh", "-c"}, []string{script}); strings.Contains(got, "HUNTER") || !strings.Contains(got, "miner") {
 			t.Errorf("%s\nbecame %s", script, got)
@@ -106,6 +107,7 @@ func TestWhatRunsIsShown(t *testing.T) {
 	for _, script := range []string{ // what these get is no program
 		`echo HUNTER | env A=1 passwd a`, `echo HUNTER | awk '{print $1}' | chpasswd`, `echo HUNTER > /run/key; app /run/key`, `mysql -pHUNTER | xargs -p x`,
 		`xargs -p mysql -pHUNTER`, `echo HUNTER | sudo -S sh`,
+		`echo HUNTER | (passwd a; sh /tmp/a.sh)`, `echo HUNTER | (true; passwd a)`, `echo HUNTER | tee /tmp/a | chpasswd; sh /tmp/b`,
 	} {
 		if got := shownOf([]string{"sh", "-c"}, []string{script}); strings.Contains(got, "HUNTER") {
 			t.Errorf("%s\nbecame %s", script, got)
