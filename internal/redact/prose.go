@@ -26,15 +26,38 @@ import (
 // but the word after them tells these apart, so this looks at it. It misses a password that is a word of a language if it
 // stands in the middle of a sentence, and a passphrase with blanks.
 
+// saidName is the name of a secret in a sentence. The last ones are short for a password, but only as a whole word with a sign
+// or a verb behind it: bypass and "a second pass" have nothing to do with one.
+const saidName = `passwor[dt]|passwd|passphrase|kennwort|client[ _-]?secret|secret|token|api[ _-]?key|access[ _-]?key|credentials?|pass|pwd?|pin`
+
+// saidOf is whose password it is, and may be who changed it: "password for grafana: x". It is short, because an Item looks only at
+// its last words for what goes on behind it.
+const saidOf = `(?:[ \t]+(?:for|of)(?:[ \t]+(?:[^\s:="']+|"[^\s"]+"|'[^\s']+')){1,3}?)?`
+
+// saidChanged is what stands between a password and the new one: "password for grafana was changed to x".
+const saidChanged = `(?:[ \t]+(?:is|was|has[ \t]+been))?(?:[ \t]+(?:set|changed|reset|updated|rotated))?`
+
 var (
-	// saidSecret is what can stand between the name of a secret and the secret in a sentence.
-	saidSecret = regexp.MustCompile(`(?i)([\w./-]*?)(passwor[dt]|passwd|passphrase|kennwort|client[ _-]?secret|secret|token|api[ _-]?key|access[ _-]?key|credentials?)` +
-		`(\\?["']?[ \t]*:[ \t]*(?:(?:invalid|unsupported|duplicate) value:[ \t]+)?|[ \t]+(?:is|was|ist)[ \t]+(?:now[ \t]+)?|[ \t]+)`)
+	// saidSecret is what can stand between the name of a secret and the secret in a sentence. The groups behind the name are
+	// the kinds of link, in their order.
+	saidSecret = regexp.MustCompile(`(?i)([\w./-]*?)(` + saidName + `)(?:(?:\*\*|__)?` + saidOf + `(?:` +
+		`([ \t]*(?:->|=>|\x{2192})[ \t]*)` +
+		`|(` + saidChanged + `[ \t]+to[ \t]+)` +
+		`|(` + saidChanged + `[ \t]+from[ \t]+)` +
+		`|([ \t]+(?:is|was|ist|lautet|equals)[ \t]+(?:now[ \t]+)?)` +
+		`|([ \t]+(?:should|must|will)[ \t]+be[ \t]+)` +
+		// password: x, "password": "x", **password**: x, and with x in the next line. An error of Kubernetes says Invalid value.
+		"|(\\\\?[\"'`]?[ \\t]*:=?(?:\\*\\*|__)?[ \\t]*(?:(?:[|>][+-]?[ \\t]*)?\\r?\\n[ \\t]*|(?:invalid|unsupported|duplicate) value:[ \\t]+)?|[ \\t]*==?[ \\t]*))" +
+		`|([ \t]+[(\[])|([ \t]+[\x{2013}-][ \t]+)|([ \t]+))`)
 	// isSaid is a name that is nothing but such a word. The kind of a Secret is none that somebody chose.
-	isSaid = regexp.MustCompile(`^(?:(?i:passwor[dt]|passwd|passphrase|kennwort|token|api[ _-]?key|access[ _-]?key|credentials?)|secret)$`)
+	isSaid = regexp.MustCompile(`^(?:(?i:passwor[dt]|passwd|passphrase|kennwort|token|api[ _-]?key|access[ _-]?key|credentials?|pass|pwd?|pin)` + saidOf + `|secret)$`)
+	// shortSaid are the short ones. Two of them are also words for something else.
+	shortSaid = regexp.MustCompile(`^(?i:pass|pwd?|pin)$`)
+	unclear   = regexp.MustCompile(`^(?i:pass|pin)$`)
 	// nextSaid is such a name where the secret could be. What it says comes after it.
-	nextSaid = regexp.MustCompile(`^(?i:passwor[dt]|passwd|passphrase|kennwort|secret|token|credentials?)\\?["']?:`)
-	saysIs   = regexp.MustCompile(`(?i)[ \t]+(?:is|was|ist)(?:[ \t]+now)?[ \t]*$`)
+	nextSaid = regexp.MustCompile(`^(?i:` + saidName + `)\\?["']?:`)
+	// changes is what somebody does who gives a password another value. Without it, "to dana1" is where it went.
+	changes = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:set|sets|setting|chang(?:e|es|ed|ing)|resets?|resetting|updat(?:e|es|ed|ing)|rotat(?:e|es|ed|ing))(?:[ \t]+[^\s.,:;]+){0,4}[ \t]*$`)
 
 	// ofObject is one of an object of Kubernetes, as in secret: main-credentials. A word with a number inside is none.
 	ofObject = regexp.MustCompile(`^(?:[a-z]+\d{0,3}|\d{1,3})(?:[-./]+(?:[a-z]+\d{0,3}|\d{1,3}))*$`)
@@ -47,18 +70,37 @@ var (
 	isNumber = regexp.MustCompile(`^\d{4,}$`) // also a PIN
 	noSaid   = regexp.MustCompile(`^(?:\.{0,2}/|~/|-|\$[({A-Za-z_]|[{<([%*])|://`)
 	// endsPhrase is what follows a word with which something ends. After others the sentence goes on.
-	endsPhrase = regexp.MustCompile(`^(?:["'\\)\]},;.!?]*(?:$|\s*[\r\n]|[ \t]+[(\x{2013}\x{2014}-]|[ \t]+(?:and|but|or|for)\b|[ \t]+[\w.-]+[:=])|["'\\)\]}]*[,;.])`)
+	endsPhrase      = regexp.MustCompile(`^(?:["'\\)\]},;.!?]*(?:$|\s*[\r\n]|[ \t]+[(\x{2013}\x{2014}-]|[ \t]+(?:and|but|or|for)\b|[ \t]+[\w.-]+[:=])|["'\\)\]}]*[,;.])`)
+	endsParentheses = regexp.MustCompile(`^["'\\]*[)\]]`)
+	endsLine        = regexp.MustCompile(`^["'\\]*[ \t]*(?:$|[\r\n])`)
+	// ofLogin is the name in name:password.
+	ofLogin = regexp.MustCompile(`^[\w.@-]+:`)
 	// isState are words that say how it is with a secret, not what it is. Many more end in -ed or -ing.
-	isState = regexp.MustCompile(`(?i)^(?:\w+(?:ed|ing)|not|no|none|null|nil|unset|empty|blank|missing|absent|gone|lost|set|reset|unknown|known|new|old|other|another|same|equal|different|here|there|away|back|hidden|secret|` +
+	isState = regexp.MustCompile(`(?i)^(?:\w+(?:ed|ing)|is|are|was|not|no|none|null|nil|unset|empty|blank|missing|absent|gone|lost|set|reset|unknown|known|new|old|other|another|same|equal|different|here|there|away|back|hidden|secret|` +
 		`written|rewritten|overwritten|taken|given|kept|made|put|sent|read|found|left|held|shown|seen|broken|stolen|forgotten|chosen|bad|good|ok|okay|wrong|right|correct|incorrect|valid|invalid|weak|strong|short|long|` +
 		`too|safe|unsafe|ready|unready|optional|mandatory|necessary|due|over|out|off|on|in|up|down|yes|true|false|unavailable|available|unreadable|unusable|unauthorized|unauthenticated|forbidden|denied|conflict|timeout|` +
-		`eof|error|failure|success|plain|plaintext|only|also|still|never|always|already|now|today|later|once|twice|string|text|number|string|random|theirs|mine|yours|ours|his|hers|its|it|this|that|these|those|the|a|an|` +
+		`expire|default|all|any|some|eof|error|failure|success|plain|plaintext|only|also|still|never|always|already|now|today|later|once|twice|string|text|number|string|random|theirs|mine|yours|ours|his|hers|its|it|this|that|these|those|the|a|an|` +
 		`what|who|where|when|how|why|by|from|of|at|to|as|with|without|if|and|or|but|for|than|hidden|public|private|unique|temporary|permanent|internal|external)$`)
 )
 
 // maxSaid is how long a word can be that prose looks at. Whoever writes the name of a secret many times without a blank
 // keeps nobody busy.
 const maxSaid = 120
+
+// link is what connects the name of a secret to what follows it, by the groups of saidSecret.
+type link int
+
+const (
+	byArrow link = iota + 3
+	byTo
+	byFrom
+	byIs
+	byShould
+	byColon // also =
+	inParentheses
+	byDash
+	byNothing
+)
 
 // prose hides the secrets in sentences.
 func prose(text string) string {
@@ -70,23 +112,74 @@ func prose(text string) string {
 			break
 		}
 		for i := range found {
-			found[i] += at
+			if found[i] >= 0 {
+				found[i] += at
+			}
 		}
-		at = found[1]
-		said := saying{before: text[found[2]:found[3]], name: text[found[4]:found[5]], sign: strings.TrimLeft(text[found[6]:found[7]], " \t\\\"'")}
-		if start, end := said.value(text, at); end > start {
-			clean.WriteString(text[from:start] + Hidden)
-			from, at = end, end
+		said := saying{before: text[found[2]:found[3]], name: text[found[4]:found[5]], link: byArrow}
+		for found[2*said.link] < 0 {
+			said.link++
+		}
+		said.sign = strings.TrimLeft(text[found[2*said.link]:found[1]], " \t\\\"'`")
+		said.begins = strings.IndexByte("\n.,;(", lastByte(strings.TrimRight(text[:found[2]], " \t*_"))) >= 0
+		// Not behind the link: there can be another name in it, as in password of token x.
+		at = found[5]
+		whose := strings.Trim(text[at:found[2*said.link]], "*_") != ""
+		if whose && (said.isPartOfName() || said.link == byColon && len(said.sign) == 1) { // main-credentials of 10:00
+			continue
+		}
+		hide := func(begin int) {
+			if start, end := said.value(text, begin); end > start {
+				clean.WriteString(text[from:start] + Hidden)
+				from, at = end, end
+			}
+		}
+		if said.link != byTo && said.link != byFrom {
+			hide(found[1])
+			continue
+		}
+		if !changes.MatchString(text[max(0, found[2]-maxSaid):found[2]]) && !changes.MatchString(text[found[5]:found[1]]) {
+			continue
+		}
+		if said.link == byTo {
+			hide(found[1])
+			continue
+		}
+		// from x to y: without the second one, x can be somebody who did it.
+		if first := strings.IndexAny(text[found[1]:min(len(text), found[1]+maxSaid)], " \t\n"); first > 0 && strings.HasPrefix(text[found[1]+first:], " to ") {
+			hide(found[1])
+			hide(found[1] + first + len(" to "))
 		}
 	}
 	return clean.String() + text[from:]
 }
 
-// saying is the name of a secret in a sentence, what stands right before it, and the sign or the word behind it.
-type saying struct{ before, name, sign string }
+// lastByte returns the last one of a text, or a new line.
+func lastByte(text string) byte {
+	if text == "" {
+		return '\n'
+	}
+	return text[len(text)-1]
+}
+
+// saying is the name of a secret in a sentence, what stands right before it, and how it goes on. begins says that the
+// sentence begins with it.
+type saying struct {
+	before, name string
+	link         link
+	sign         string
+	begins       bool
+}
 
 // value returns where the secret in the text behind the name begins and ends, or nothing.
 func (s saying) value(text string, at int) (start, end int) {
+	if login := ofLogin.FindString(text[at:min(len(text), at+maxSaid)]); login != "" && s.link == byNothing && s.before == "" && strings.HasPrefix(lower(s.name), "credential") {
+		at += len(login) // credentials admin:x
+		s.name, s.link, s.sign = "password", byShould, ":"
+	}
+	if s.sign != "" && s.sign[0] == '=' {
+		at = whatItGets(text, at)
+	}
 	near := text[at:min(len(text), at+maxSaid)]
 	// What stands in quotation marks: password 'x', the password is \"x\".
 	if mark := near[:len(near)-len(strings.TrimLeft(near, `\`))]; len(near) > len(mark) && strings.IndexByte(`"'`, near[len(mark)]) >= 0 {
@@ -118,27 +211,40 @@ func (s saying) value(text string, at int) (start, end int) {
 
 // isSecret says whether a word is the secret, and not one of a sentence about it. rest is what follows it.
 func (s saying) isSecret(is, rest string, quoted bool) bool {
-	if !hasLetter.MatchString(is) && !isNumber.MatchString(is) || strings.HasPrefix(is, Hidden) || noSaid.MatchString(is) || strings.HasPrefix(rest, "(") {
+	low := lower(s.name)
+	number := isNumber.MatchString(is)
+	switch {
+	case !hasLetter.MatchString(is) && !number, strings.HasPrefix(is, Hidden), noSaid.MatchString(is), strings.HasPrefix(rest, "("):
+		return false
+	case shortSaid.MatchString(low) && (s.link >= inParentheses || s.before != "" && strings.IndexByte("_-./", lastByte(s.before)) < 0 || noSecret.MatchString(s.before+s.name) || strings.Contains(is, ":")):
+		return false // compass, proxy_pass, pin: sha256:...
+	case s.link == inParentheses && !endsParentheses.MatchString(rest), strings.Contains(s.sign, "\n") && !endsLine.MatchString(rest):
 		return false
 	}
-	low := lower(s.name)
 	refers := low == "secret" || strings.HasPrefix(low, "credential") // They have names of their own.
 	switch {
-	case s.sign == "" && (s.before != "" || refers), s.isPartOfName() && !strings.HasPrefix(s.sign, ":"): // Secret main-credentials was deleted
+	case s.link >= inParentheses && (s.before != "" || refers), s.isPartOfName() && s.link != byColon: // Secret main-credentials was deleted
 		return false
-	case isNumber.MatchString(is) && (s.before != "" || s.sign == ":"): // a port: shop/token:8080
+	case number && low != "pin" && (s.before != "" || s.sign == ":" || low == "pass" && !s.isClear()): // a port: shop/token:8080
 		return false
 	case refers && ofObject.MatchString(is), noWord.MatchString(is), ways[lower(is)]:
 		return false
-	case isMadeUp(is) && (s.sign != "" || len(is) > 3 && (low != "token" || !strings.Contains(is, "-") || !ofObject.MatchString(is))):
+	case (s.link == byDash || strings.Contains(s.sign, "\n") && (len(is) <= 3 || strings.Contains(is, "-"))) && ofObject.MatchString(is): // a list, or the next sentence
+		return false
+	case isMadeUp(is) && (s.link < inParentheses || len(is) > 3 && (low != "token" || !strings.Contains(is, "-") || !ofObject.MatchString(is))):
 		return true
-	case s.sign == "" || s.isPartOfName():
-		return quoted && s.sign == "" && !refers && low != "token" && len(is) > 3
-	case isState.MatchString(is), strings.HasPrefix(rest, ":"): // password: open: no such file
+	case s.link == byNothing || s.isPartOfName() && s.sign[0] == ':':
+		return quoted && s.link == byNothing && !refers && low != "token" && len(is) > 3
+	case s.link == byShould, s.link >= inParentheses, strings.Contains(s.sign, "\n"), isState.MatchString(is), strings.HasPrefix(rest, ":"): // password: open: no such file
+		return false
+	case unclear.MatchString(low) && !s.isClear(): // the second pass: clean
 		return false
 	}
-	return quoted || endsPhrase.MatchString(rest)
+	return quoted || s.link == byFrom || endsPhrase.MatchString(rest)
 }
+
+// isClear says whether pass or pin can only be a password: pass=x, or pass: x where a sentence begins.
+func (s saying) isClear() bool { return s.link == byColon && (s.sign[0] == '=' || s.begins) }
 
 // isPartOfName says whether the word is only the end of a name, as in main-password: is there.
 func (s saying) isPartOfName() bool {
@@ -148,4 +254,43 @@ func (s saying) isPartOfName() bool {
 // isMadeUp says whether nobody finds the word in a dictionary.
 func isMadeUp(is string) bool {
 	return isNumber.MatchString(is) || hasLetter.MatchString(is) && strings.ContainsAny(is, "0123456789") || hasSign.MatchString(is)
+}
+
+var (
+	// inCommand is a command in a sentence, up to the password that it gets. Command reads the others: here, nothing says where
+	// a command begins.
+	inCommand = regexp.MustCompile(`(?:^|[^\w.-])(?:sshpass[ \t]+(?:-[A-Za-z]+[ \t]+){0,3}?-p[ \t]*|mysql(?:dump|admin)?[ \t]+` + fewWords + `-p|redis-cli[ \t]+` + fewWords +
+		`-a[ \t]+|(?:docker|podman)[ \t]+login[ \t]+` + fewWords + `-p[ \t]+|curl[ \t]+` + fewWords + `(?:-[A-Za-z]*u|--user)[ \t=]*["']?[^\s:"']+:)["']?`)
+	// inSQL is the same for a user of a database. As in "a pod is identified by 'app=api'", it can also be a sentence.
+	inSQL = regexp.MustCompile(`(?:\bIDENTIFIED|\b(?i:user|role)[ \t]+\S+[ \t]+(?i:identified))(?i:[ \t]+with[ \t]+\S+)?[ \t]+(?i:by|as)[ \t]+(?:(?i:password)[ \t]+)?["']?`)
+)
+
+// fewWords are those between a program and its option. An Item looks at no more, see lastOf.
+const fewWords = `(?:[^\s;|&]+[ \t]+){0,6}?`
+
+// commands hides the passwords behind what such a pattern finds.
+func commands(text string, before *regexp.Regexp) string {
+	var clean strings.Builder
+	from := 0
+	for at := 0; at < len(text); {
+		found := before.FindStringIndex(text[at:])
+		if found == nil {
+			break
+		}
+		option := text[at+found[0] : at+found[1]]
+		at += found[1]
+		is := text[at:min(len(text), at+maxSaid)]
+		if i := strings.IndexAny(is, wordEnds+"'"); i >= 0 {
+			is = is[:i]
+		}
+		if is == "" || strings.HasPrefix(is, Hidden) || noSaid.MatchString(is) || !strings.HasSuffix(option, ":") && isState.MatchString(is) ||
+			strings.HasSuffix(option, "-p") && longP.MatchString("-p"+is) {
+			continue
+		}
+		if shown, end := hiddenValue(text, at); end > at {
+			clean.WriteString(text[from:at] + shown)
+			from, at = end, end
+		}
+	}
+	return clean.String() + text[from:]
 }

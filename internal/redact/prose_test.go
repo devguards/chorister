@@ -213,3 +213,90 @@ func TestSecretsByTheirPlace(t *testing.T) {
 		}
 	}
 }
+
+// The other ways in which people write a password down where nothing but they themselves read it, they think.
+func TestSecretsInFreeText(t *testing.T) {
+	// Behind these also a word of a language is one: nothing else can stand there.
+	for _, form := range []string{
+		"password = @", "password =@", "password = get('@')", "password := @", "db-password = @", "user=admin pass=@", "user=admin, pass = @", "pass: @", "login ada, pass: @", "pw: @", "pwd: @", "PIN: @",
+		"db.pass: @", "password -> @", "password => @", "password → @", "**password**: @", "**password:** @", "`password`: @", "password equals @", "das Passwort lautet @",
+		"password for grafana: @", "password of the database: @", "password for \"app\": @", "The new password for grafana is @", "password for shop/db = @",
+		"set the password to @", "dana changed the password to @, then left", "reset password to @", "changed the password of the database to @", "the password was changed to @", "password reset to @",
+		"changed the password from old to @", "changed the password from @ to @", "the password of app was changed from @ to @.", "sshpass -p @ ssh x", "sshpass -p@ ssh x", "sshpass -v -p '@' ssh x", "curl -u admin:@ https://x.example", "ran curl -s -u 'admin:@' x",
+		"curl --user admin:@ x", "mysql -u root -p@ shop", "redis-cli -h c -a @ ping", "docker login -u ada -p @",
+		"CREATE USER app IDENTIFIED BY '@'", "IDENTIFIED BY @", "create user app identified by '@'", "ALTER USER app IDENTIFIED WITH caching_sha2_password BY '@'",
+	} {
+		for _, secret := range []string{"Tr0ub4dor&3x", "hunter2", "Zebra!Mond", "sunshine"} {
+			text, want := strings.ReplaceAll(form, "@", secret), strings.ReplaceAll(form, "@", Hidden)
+			if got := Text(text); got != want {
+				t.Errorf("%s\nbecame %s", text, got)
+			}
+			if got := Text(want); got != want {
+				t.Errorf("a second time changes %s to %s", want, got)
+			}
+		}
+	}
+	// Here it can be a word about the password, or the name of something, so only what is made up goes.
+	for _, form := range []string{
+		"password should be @", "password must be @", "the password will be @ from May", "password (@)", "password [@]", "password:\n  @", "Password: \n@\nuser: dana", "password: |\n  @\n",
+		"credentials admin:@", "log in with credentials admin:@, then ask", "tests pass: @",
+	} {
+		for _, secret := range []string{"Tr0ub4dor&3x", "hunter2", "Zebra!Mond"} {
+			text, want := strings.ReplaceAll(form, "@", secret), strings.ReplaceAll(form, "@", Hidden)
+			if got := Text(text); got != want {
+				t.Errorf("%s\nbecame %s", text, got)
+			}
+		}
+		if text := strings.ReplaceAll(form, "@", "sunshine"); Text(text) != text {
+			t.Errorf("%s\nbecame %s", text, Text(text))
+		}
+	}
+	for text, want := range map[string]string{
+		"password - Tr0ub4dor&3x": "password - ***", "password – Tr0ub4dor&3x": "password – ***", "PIN: 4711": "PIN: ***", "pin:4711": "pin:***", "the pin is 4711": "the pin is ***",
+		"password of token x1y2z3: gone": "password of token ***: gone",
+	} {
+		if got := Text(text); got != want {
+			t.Errorf("%s\nbecame %s\nwant   %s", text, got, want)
+		}
+	}
+	// This is about a password, or about something else.
+	for _, text := range []string{
+		"password for db1 was changed", "password for app: open /x: no such file", "password for app2: not set", "password of consumer shop2 is rotated", "password for app: timeout", "gave the password to dana1",
+		"dana1 changed the app; eve sent the password to dana1", "set the password to expire", "password (db1)", "password (optional)", "password - db1 asks for it", "token - expired", "no password:\n  db1\n  shop-db1",
+		"no password:\n  shop\n", "password:\n  secretKeyRef: x1", "password must be stronger", "password should be alphanumeric.", "the password will be rotated", "compass: north2", "spin: x2y3z4", "proxy_pass = web1x2", "pass 2 of 3",
+		"tests pass=3 fail=0", "second pass: clean", "pin: sha256:0a1b2c3d", "credentials db:5432", "credentials main:password", "credentials shop/db1", "credentials app:v2", "image is identified by 'shop-api2'",
+		"sshpass -p $PASS ssh x", "sshpass -p is not safe", "curl -u admin:$PASS x", "curl -u admin x", "mysql -port x", "curl -s https://x.example/a", "password = ", "password -> ", "changed the password to",
+		"the password was changed from pod api2", "mysql -p shop2",
+	} {
+		if got := Text(text); got != text {
+			t.Errorf("%q\nbecame %q", text, got)
+		}
+	}
+}
+
+// Who chooses a name or writes a note must not be able to hide what others write behind it.
+func TestFreeTextHidesNothingBehindIt(t *testing.T) {
+	for _, begins := range []string{
+		"pass", "PIN", "pw", "password =", "pass=", "pw:", "password ->", "password →", "**password**:", "password for grafana:", "password of the big old database is", "password for x",
+		"password should be", "password equals", "changed the password to", "changed all the big old password of the big database to", "password was changed to", "changed the password from",
+		"credentials", "sshpass -p", "sshpass -v -p", "redis-cli -h a -a", "docker login -u ada -p", "IDENTIFIED BY", "create user x identified by", "IDENTIFIED BY '", "curl -u admin:", "password (", "password -",
+	} {
+		for _, format := range []string{"%s %s", "%s %q", "%s (%s)", "%s, %s", "%s; %s", "%s by %s", "%s is %s", "%s -> %s", "%s = %s", "%s to %s"} {
+			for _, name := range []string{"dana12", "Aa1bcdef2", "eve"} {
+				if got := Text(Sprintf(format, begins, name)); !strings.Contains(got, name) {
+					t.Errorf("%q and %s in %q: %s", begins, name, format, got)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"main-credentials", "db-password", "DB_PASSWORD", "shop/db-token", "compass", "pin-1"} { // they are everywhere in the log
+		if got := Item(name); got != name {
+			t.Errorf("%s became %s", name, got)
+		}
+	}
+	for _, name := range []string{"password", "pass", "PIN"} {
+		if got := Text(Sprintf("%s: %s", name, "dana12")); !strings.HasSuffix(got, "dana12") {
+			t.Error(got)
+		}
+	}
+}

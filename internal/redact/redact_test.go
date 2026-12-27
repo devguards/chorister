@@ -85,7 +85,7 @@ func TestText(t *testing.T) {
 
 // A webhook reads what somebody sends before the schema limits how long it is.
 func TestTextInTime(t *testing.T) {
-	for _, part := range []string{"a://b:c@", "a://b:c", "a://", "https://user:pw@host/path?a=b&", "a", "@", "--token ", "password=", "password:", "password ", "token is ", "password: x1 ", "-----BEGIN PRIVATE KEY-----", "a:b@c/", `["`, `\"`} {
+	for _, part := range []string{"a://b:c@", "a://b:c", "a://", "https://user:pw@host/path?a=b&", "a", "@", "--token ", "password=", "password:", "password ", "token is ", "password: x1 ", "password for a b ", "set password to ", "password from a ", "password = ", "pass", "pin:\n", "curl a ", "mysql -p", "sshpass -p x1 ", "role a identified by ", "-----BEGIN PRIVATE KEY-----", "a:b@c/", `["`, `\"`} {
 		start := time.Now()
 		text := strings.Repeat(part, 1_000_000/len(part))
 		if got := Text(text); strings.Contains(got, "b:c@") {

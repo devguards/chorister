@@ -306,13 +306,14 @@ var (
 	words   = []string{"password", "passwort", "passwd", "passphrase", "kennwort", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential"}
 	schemes = []string{"://"}
 	tokens  = []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox"}
-	needed  = slices.Concat(words, schemes, tokens, []string{"credentials", "api key", "access key", "authorization", "bearer", "@", "eyj", "private key"})
+	inProse = []string{"api key", "access key", "pass", "pw", "pin"}
+	needed  = slices.Concat(words, schemes, tokens, inProse, []string{"credentials", "authorization", "bearer", "@", "eyj", "private key", "curl", "sshpass", "mysql", "redis-cli", "login", "identified"})
 	blank   = []string{" ", "\t", "\n", "\r", "\f"}
 	// What can come after an item: a word, a name in quotes, the end of a string, the next item. It is long enough for a token.
 	whatFollowsInCode = []string{" " + strings.Repeat("a", 40), ` "a"`, `",a`, ", a", "]: a", ")"}
 	// In a sentence, a word that nobody finds in a dictionary counts too, see prose.
 	whatFollows       = append([]string{" Aa1bcdef2", ` "aaaa"`}, whatFollowsInCode...)
-	whatFollowsName   = append([]string{": Aa1bcdef2"}, whatFollows...)
+	whatFollowsName   = append([]string{": Aa1bcdef2", " is Aa1bcdef2", " to Aa1bcdef2", " = Aa1bcdef2", " -> Aa1bcdef2", " (Aa1bcdef2)"}, whatFollows...)
 	whatFollowsInJSON = []string{`",a`, `": 1, "a"`}
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
@@ -413,11 +414,11 @@ func item(text string, whatFollows []string) string {
 // longestLast is how much of a text Item tries out with what can follow.
 const longestLast = 4 << 10
 
-// lastOf returns the last words of a text, which are all that a pattern can go on from: none has more than three with
-// blanks between them, such as "authorization: bearer ". What stands in quotes, or an address, ends there too.
+// lastOf returns the last words of a text, which are all that a pattern can go on from: none has more than so many with
+// blanks between them, such as "changed the password of the database to ". What stands in quotes, or an address, ends there too.
 func lastOf(text string) string {
 	at := len(text)
-	for range 3 {
+	for range 16 {
 		at = len(strings.TrimRight(text[:at], " \t\n\f\r\\\"=:*"))
 		for at > 0 {
 			i := strings.LastIndexAny(text[:at], " \t\n\f\r\"")
@@ -485,7 +486,7 @@ func isJSON(text string) bool {
 
 // mayGoOn is false for most texts that no pattern goes on from into what comes next, without trying all patterns.
 func mayGoOn(text string) bool {
-	text = saysIs.ReplaceAllString(lower(text), "")
+	text = lower(text)
 	if i := strings.LastIndex(text, "://"); i >= 0 && !strings.ContainsAny(text[i:], " \t\n\f\r\"") {
 		return true
 	}
@@ -494,6 +495,9 @@ func mayGoOn(text string) bool {
 		if i := strings.LastIndex(text, part); i >= 0 {
 			last = max(last, i+len(part))
 		}
+	}
+	if last >= 0 && len(text)-last < maxSaid { // password for grafana is, or curl -s -u ada:
+		return true
 	}
 	return last >= 0 && strings.Trim(authScheme.ReplaceAllString(text[last:], ""), " \t\n\f\r\\\"=:*") == ""
 }
@@ -518,7 +522,13 @@ func plain(text string) string {
 			text = secret.hide(text)
 		}
 	}
-	if has(words...) || has("api key", "access key") {
+	if has("curl", "sshpass", "mysql", "redis-cli", "login") {
+		text = commands(text, inCommand)
+	}
+	if has("identified") {
+		text = commands(text, inSQL)
+	}
+	if has(words...) || has(inProse...) {
 		text = prose(text)
 	}
 	return text
