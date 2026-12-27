@@ -409,6 +409,12 @@ const setOwnsClaim = "Kubernetes writes that one itself if somebody has the Stat
 
 // explain adds to who wrote these owners why one with the right name doesn't count.
 func (s *ownersSeen) explain(kind string, there client.Object, foreign []metav1.OwnerReference, by string) string {
+	// If somebody takes chorister's finalizer off a component past the rules, its Secret stays, and nobody did anything to that one.
+	if own, err := apiutil.GVKForObject(s.component, s.Scheme()); err == nil && by == itsWayOrNot && slices.ContainsFunc(foreign, func(o metav1.OwnerReference) bool {
+		return o.Kind == own.Kind && o.APIVersion == own.GroupVersion().String() && o.Name == s.component.GetName() && o.UID != s.component.GetUID()
+	}) {
+		return earlierOrNot
+	}
 	if kind == kindClaim && s.db == nil && slices.ContainsFunc(foreign, func(o metav1.OwnerReference) bool {
 		return o.Kind == kindStatefulSet && o.Name == s.component.GetName()
 	}) {

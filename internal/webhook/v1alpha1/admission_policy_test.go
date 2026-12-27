@@ -812,20 +812,19 @@ var _ = Describe("Admission policies", Ordered, func() {
 			return &choristerv1alpha1.ChoOpeningRequest{Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "guard", Checksum: "x", Opens: []choristerv1alpha1.Opening{{Text: "x"}}, Wanted: "{}"}}
 		}
 		// The webhooks take this account for chorister, and let nobody else write an owner.
-		refusedDeclared := beRefused("chorister gives this no owner")
+		refusedDeclared := beRefused("Kubernetes doesn't delete this for an owner")
 		for _, declared := range []client.Object{
 			own(&choristerv1alpha1.ChoSandbox{Spec: choristerv1alpha1.ChoSandboxSpec{Application: "guard", Domain: "pay", Name: "trapped", Owner: "al@example.com"}}, "trapped", someones),
 			own(request(), "trapped", someones),
 			own(request(), "of-another", metav1.OwnerReference{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoApplication", Name: "other", UID: "x"}),
+			// It can look like the right one, and chorister deletes it itself before its application is gone.
+			own(request(), "asked", metav1.OwnerReference{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoApplication", Name: "guard", UID: "x"}),
 		} {
 			Expect(k8sClient.Create(ctx, declared)).To(Succeed(), "%T", declared)
 			Expect(collector.Delete(ctx, declared, client.DryRunAll)).To(refusedDeclared, "%T", declared)
 			Expect(as("system:kube-controller-manager").Delete(ctx, declared, client.DryRunAll)).To(refusedDeclared, "%T", declared)
 			Expect(k8sClient.Delete(ctx, declared)).To(Succeed(), "%T", declared)
 		}
-		asked := own(request(), "asked", metav1.OwnerReference{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoApplication", Name: "guard", UID: "x"})
-		Expect(k8sClient.Create(ctx, asked)).To(Succeed())
-		Expect(collector.Delete(ctx, asked)).To(Succeed(), "it goes with its application")
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "trapped", OwnerReferences: []metav1.OwnerReference{someones}}}
 		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
 		Expect(collector.Delete(ctx, cluster, client.DryRunAll)).To(refusedDeclared)
@@ -1067,7 +1066,9 @@ var _ = Describe("Admission policies", Ordered, func() {
 			{secret(production, "pay--database--main-credentials", nil), by("chorister.dev/v1alpha1", "ChoDatabase"), refused},
 			{secret(production, "pay--database--main-backups", own), by("chorister.dev/v1alpha1", "ChoDatabase"), refused},
 			{secret(production, "pay--from--shop-auth--main-credentials", own), by("chorister.dev/v1alpha1", "ChoDatabase"), refused},
-			{secret(production, "pay--cache--main-credentials", own), by("chorister.dev/v1alpha1", "ChoCache"), Succeed()},
+			{secret(production, "pay--cache--main-credentials", own), by("chorister.dev/v1alpha1", "ChoCache"), refused},
+			{secret(production, "pay--queue--main-credentials", own), by("chorister.dev/v1alpha1", "ChoQueue"), refused},
+			{secret(production, "pay-settings", own), by("chorister.dev/v1alpha1", "ChoCache"), Succeed()},
 			{backup, by("stackgres.io/v1", "SGCluster"), Or(refused, refusedStackGres)},
 		} {
 			Expect(controller.Create(ctx, one.object)).To(Succeed())

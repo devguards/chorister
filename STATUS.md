@@ -501,10 +501,13 @@ means:
   came and went while chorister wasn't running is on record too, and `by` names StackGres or Kubernetes then. An SGBackup has no owner: neither chorister nor the script of StackGres gives it one.
   The login of a consumer (`<domain>--from--...`) is looked at in the same way. The rule `chorister-parts` lets Kubernetes delete neither that one, nor an SGBackup, nor the login of a database or the key
   of its backups for an owner: chorister deletes the last two itself when the database goes. If somebody takes chorister's finalizer off a ChoDatabase past the rules, they stay.
-  The address of a cache or a queue is different: with an owner of `chorister.dev` that never was, Kubernetes may delete it before chorister looks. chorister makes it again, and says who wrote the owner if it was running.
+  The same holds for the address of a cache or a queue: the rule can't look whether an owner is there, so it lets Kubernetes delete it for none, and chorister deletes it itself when the cache or the queue goes. The other parts
+  of a component are different: with an owner of `chorister.dev` that never was, Kubernetes may delete the settings of a queue before chorister looks. chorister makes them again, and says who wrote the owner if it was running.
+  Not tried on a cluster yet.
   For the ChoCluster, a ChoApplication, a ChoNetwork, memberships, sandboxes and requests the webhook refuses an owner, and the rule `chorister-declarations` refuses that Kubernetes deletes one of them
   for an owner. An owner written while the webhooks were off is taken off, and `ForeignOwnerFound` in the audit log says who wrote it. For a ChoVulnerabilityReport the
-  owner stays until the log has taken that event. Only a request to open something has an owner, its application. If that owner has the right name and a UID that never was, Kubernetes can delete the request before chorister looks.
+  owner stays until the log has taken that event. Only a request to open something has an owner, its application. chorister deletes it itself before its application is gone, so Kubernetes may
+  delete it for no owner, also not for one with the right name and a UID that never was. If somebody takes chorister's finalizer off an application past the rules, its requests stay, and open nothing for the next one with this name.
   In chorister's own namespace the same holds for the ConfigMap `chorister-audit-head` and the Secret `chorister-seal-key`: chorister takes the owner off, `MadeByChoristerChanged` in the audit
   log says who wrote it, and the rule `chorister-own-namespace` refuses that Kubernetes deletes them for an owner. They still go with the namespace, and an administrator can delete them.
   Before the ChoCluster is on record for the first time, nothing takes it off.

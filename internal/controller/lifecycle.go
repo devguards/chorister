@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -195,7 +196,37 @@ func finishDeletion(ctx context.Context, c client.Client, obj client.Object, fin
 	} else if waits {
 		return ctrl.Result{RequeueAfter: deletionCheckInterval}, nil
 	}
+	if err := deleteAddress(ctx, c, obj); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, client.IgnoreNotFound(patchFinalizer(ctx, c, obj, finalizer, controllerutil.RemoveFinalizer))
+}
+
+// deleteAddress deletes the Secret with the address of a queue or a cache that is being deleted. The garbage collector would do that too, but
+// the rule "parts" doesn't let it: it can't tell a queue that is gone from one that somebody only wrote on the Secret.
+func deleteAddress(ctx context.Context, c client.Client, obj client.Object) error {
+	secret := &corev1.Secret{}
+	switch o := obj.(type) {
+	case *choristerv1alpha1.ChoQueue:
+		secret.Name = queueSecret(o)
+	case *choristerv1alpha1.ChoCache:
+		secret.Name = cacheSecret(o)
+	default:
+		return nil
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: secret.Name}, secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	made := slices.ContainsFunc(*recordsIn(obj), func(o choristerv1alpha1.WrittenObject) bool {
+		return o.Kind == kindSecret && o.Name == secret.Name && o.UID == string(secret.UID)
+	})
+	if !made && !metav1.IsControlledBy(secret, obj) {
+		return nil // It isn't from chorister.
+	}
+	if err := c.Delete(ctx, secret, client.Preconditions{UID: &secret.UID}); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("delete the Secret %s: %w", secret.Name, err)
+	}
+	return nil
 }
 
 // patchFinalizer adds or removes a finalizer and saves that, if there is a difference. It

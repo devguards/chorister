@@ -471,6 +471,83 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 		}
 	})
 
+	// The rule "parts" doesn't let Kubernetes delete the address for an owner, as in the tests of the rules, and here no garbage collector runs either.
+	It("is on no address of a queue or a cache that is gone: chorister deletes that itself, and no other Secret", func() {
+		namespace := homeOf("addresses", "pay")
+		called := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: namespace} }
+		for name, r := range map[string]reconcile.Reconciler{"queue": &ChoQueueReconciler{Client: k8sClient, Scheme: scheme.Scheme}, "cache": &ChoCacheReconciler{Client: k8sClient, Scheme: scheme.Scheme}} {
+			declare := func() client.Object {
+				if name == "queue" {
+					return &choristerv1alpha1.ChoQueue{ObjectMeta: called("one"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "addresses", Domain: "pay", Type: "nats"}}
+				}
+				return &choristerv1alpha1.ChoCache{ObjectMeta: called("one"), Spec: choristerv1alpha1.ChoCacheSpec{Application: "addresses", Domain: "pay", Size: "small"}}
+			}
+			look := func(o client.Object) {
+				GinkgoHelper()
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(o)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			address := &corev1.Secret{ObjectMeta: called("pay--" + name + "--one-credentials")}
+			read := func(o client.Object) client.Object {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+				return o
+			}
+			again := func(expected OmegaMatcher) { // reads the address
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(address), address)).To(expected)
+			}
+			gone := WithTransform(apierrors.IsNotFound, BeTrue())
+			for what, change := range map[string]func(){
+				"as chorister made it": func() {},
+				"with the owner of somebody": func() {
+					address.OwnerReferences = []metav1.OwnerReference{keeper}
+					Expect(k8sClient.Update(ctx, address)).To(Succeed())
+				},
+				"gone already": func() { Expect(k8sClient.Delete(ctx, address)).To(Succeed()) },
+				"from somebody else": func() {
+					Expect(k8sClient.Delete(ctx, address)).To(Succeed())
+					address.ObjectMeta = called(address.Name)
+					Expect(k8sClient.Create(ctx, address)).To(Succeed())
+				},
+			} {
+				By(name + ": " + what)
+				o := declare()
+				Expect(k8sClient.Create(ctx, o)).To(Succeed())
+				look(o)
+				again(Succeed())
+				Expect(metav1.IsControlledBy(address, read(o))).To(BeTrue())
+				change()
+				Expect(k8sClient.Delete(ctx, o)).To(Succeed())
+				look(o)
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(gone)
+				if what != "from somebody else" {
+					again(gone)
+					continue
+				}
+				again(Succeed())
+				Expect(k8sClient.Delete(ctx, address)).To(Succeed())
+			}
+
+			By(name + ": somebody took chorister's finalizer off, so the address stayed, and the next one with this name has it")
+			before, next := declare(), declare()
+			Expect(k8sClient.Create(ctx, before)).To(Succeed())
+			look(before)
+			Expect(k8sClient.Patch(ctx, before, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			Expect(k8sClient.Delete(ctx, before)).To(Succeed())
+			set := &appsv1.StatefulSet{ObjectMeta: called("one")}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, set))).To(Succeed()) // The rules let Kubernetes do that.
+			Expect(k8sClient.Create(ctx, next)).To(Succeed())
+			look(next)
+			again(Succeed())
+			Expect(metav1.IsControlledBy(address, read(next))).To(BeTrue())
+			Expect(*alteredIn(next)).To(ContainElement(And(HaveField("Kind", kindSecret), HaveField("By", earlierOrNot))), "nobody did anything to it")
+			Expect(k8sClient.Delete(ctx, next)).To(Succeed())
+			look(next)
+			again(gone)
+		}
+	})
+
 	It("isn't the storage that had this name before, or a StatefulSet that is going", func() {
 		namespace := homeOf("owners-left", "pay")
 		var collected []string

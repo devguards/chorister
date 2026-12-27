@@ -46,8 +46,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A change of the Role that StackGres makes for one backup isn't in the log** (read in the code). chorister knows its RoleBinding by its
       owner, an SGBackup, and each backup can have its own. For the pods of a database chorister compares the Role with what it was at first. Not on a cluster yet: whether StackGres
       puts such a Role back itself, and whether a new version of it changes the Role without changing the version that the SGCluster names.
-- [ ] **A forged owner of `chorister.dev` can still have the address of a cache or a queue deleted, or a request to open something, without its writer being named** (by reading).
-      The rules can't look whether an owner is there. For the logins of a database chorister deletes them itself, and the rule refuses it to Kubernetes. The same would do for these.
 - [ ] **While a database starts again after somebody deleted its StatefulSet, its own pod is reported as one that nobody can explain** (seen on a cluster). For seconds,
       `UnexplainedPodsFound` names the pod of the database.
 - [ ] **A sentence of the evidence says more than is so** (seen on a cluster). An event from before an application was made counts as wrong "until now" for that application too. Not found again: what was over by then is in a part of its own.

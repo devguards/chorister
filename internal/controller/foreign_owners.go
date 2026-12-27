@@ -498,7 +498,7 @@ func (r *ChoApplicationReconciler) freeOpenings(ctx context.Context, app *choris
 	}
 	for i := range list.Items {
 		req := &list.Items[i]
-		// One from before belongs to an earlier application with this name, and Kubernetes is about to delete it.
+		// One from before belongs to an earlier application with this name. It opens nothing for this one.
 		if req.Spec.Application != app.Name || req.CreationTimestamp.Before(&app.CreationTimestamp) {
 			continue
 		}

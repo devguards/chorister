@@ -526,13 +526,13 @@ spec:
   # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
   # they count only for an object that such a deletion can be about. An SGCluster and an SGBackup never have an owner, nor
   # has what chorister makes in StackGres, nor the login of a consumer, whose database is in another namespace. The
-  # Secrets of a database have the ChoDatabase, but chorister deletes them itself before that one is gone. The rest has
+  # Secrets of a database, a cache or a queue have that one, but chorister deletes them itself before it is gone. The rest has
   # an owner of chorister or StackGres. Any other owner is from somebody who wants Kubernetes to delete it.
   - name: ownerless
     expression: >-
       request.resource.resource in ["sgclusters", "sgbackups"] ||
       variables.stackgres && oldObject.metadata.?labels[?"chorister.dev/managed-by"].orValue("") == "chodatabase-controller" ||
-      request.resource.resource == "secrets" && request.name.matches("^.+--(database--.+-(credentials|backups)|from--.+-credentials)$")
+      request.resource.resource == "secrets" && request.name.matches("^.+--(database--.+-(credentials|backups)|(queue|cache|from)--.+-credentials)$")
   - name: cleanup
     expression: >-
       request.operation == "DELETE" && (
@@ -900,7 +900,8 @@ spec:
 ---
 # Kubernetes deletes an object when all that it names as its owners are gone, or never were, and the one who
 # wrote the owner isn't named then. The webhooks refuse such an owner, but they can be off for a while. So the garbage
-# collector deletes none of these for it. People delete them under their own name. When a namespace goes, another account of
+# collector deletes none of these for it. Only a request to open something has an owner, its application, and chorister deletes it before
+# that one is gone. This rule can't look whether an owner was ever there. People delete all of these under their own name. When a namespace goes, another account of
 # Kubernetes deletes what is in it. A component in production has the rule "promotions" for this.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -929,12 +930,10 @@ spec:
       request.userInfo.username == "system:kube-controller-manager" && oldObject.metadata.?ownerReferences.orValue([]).size() > 0
   validations:
   - expression: >-
-      namespaceObject != null && namespaceObject.metadata.?deletionTimestamp.hasValue() ||
-      request.resource.resource == "choopeningrequests" && oldObject.metadata.?ownerReferences.orValue([]).exists(r,
-      r.apiVersion.startsWith("chorister.dev/") && r.kind == "ChoApplication" && r.name == oldObject.spec.application)
+      namespaceObject != null && namespaceObject.metadata.?deletionTimestamp.hasValue()
     reason: Forbidden
     message: >-
-      chorister gives this no owner, so Kubernetes doesn't delete it for one. Whoever wants it deleted deletes it themselves
+      Kubernetes doesn't delete this for an owner, because anybody may have written that one. Whoever wants it deleted deletes it themselves
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
