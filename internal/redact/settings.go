@@ -432,8 +432,10 @@ func variable(text string) string {
 	if !strings.ContainsAny(text, " \t;") {
 		return word(text)
 	}
-	seen, clean := Text(text), script(text, 0, false)
-	if strings.ReplaceAll(clean, " ", "") == strings.ReplaceAll(text, " ", "") {
+	// It can be a sentence too: in "changed the password to x", a command would have "to" as the password.
+	seen := Text(text)
+	clean := script(seen, 0, false)
+	if strings.ReplaceAll(clean, " ", "") == strings.ReplaceAll(seen, " ", "") {
 		return seen // Only spaces are new, which nobody needs here.
 	}
 	return clean

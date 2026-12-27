@@ -84,10 +84,14 @@ func TestSecretsInFields(t *testing.T) {
 // Approvers have to judge a variable, and see all of it but the secret.
 func TestSecretsInVariables(t *testing.T) {
 	for is, want := range map[string]string{
-		"-Xmx1g -Dpass=x1 -Dx=y":             "-Xmx1g -Dpass=*** -Dx=y",
-		"--token x1 --fast":                  "--token *** --fast",
-		"ada:x1@tcp(db:3306)/shop":           "***@tcp(db:3306)/shop",
-		"Server=db;Password=x1;Database=y":   "Server=db;Password=*** ;Database=y",
+		"-Xmx1g -Dpass=x1 -Dx=y":           "-Xmx1g -Dpass=*** -Dx=y",
+		"--token x1 --fast":                "--token *** --fast",
+		"ada:x1@tcp(db:3306)/shop":         "***@tcp(db:3306)/shop",
+		"Server=db;Password=x1;Database=y": "Server=db;Password=***;Database=y",
+		// A sentence in a variable is shown as in a note, and "to" isn't the password.
+		"changed the password to hunter2x":         "changed the password *** ***",
+		"the password is hunter2x":                 "the password *** ***",
+		"the password was changed to hunter2x now": "the password *** changed to *** now",
 		"a:1;b:2|c":                          "a:1;b:2|c",
 		"https://x.example.com/?a=x1":        "https://x.example.com/?a=***",
 		"it's (a|b)*":                        "it's (a|b)*",
