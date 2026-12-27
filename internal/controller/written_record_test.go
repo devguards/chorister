@@ -28,10 +28,15 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -146,11 +151,53 @@ var _ = Describe("What chorister wrote last", func() {
 		start(asBefore)
 		edit(func(d *appsv1.Deployment) { delete(d.Annotations, writtenAnnotation) })
 		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.annotations["+writtenAnnotation+"]")), HaveField("PutBack", true))))
-		edit(func(d *appsv1.Deployment) { d.OwnerReferences = nil })
-		Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.ownerReferences")), HaveField("PutBack", true))))
 		d := &appsv1.Deployment{}
 		get(d)
-		Expect(metav1.IsControlledBy(d, web)).To(BeTrue())
+		owners := d.OwnerReferences
+		Expect(owners).To(HaveLen(1))
+		for _, change := range []func(d *appsv1.Deployment){
+			func(d *appsv1.Deployment) { d.OwnerReferences = nil },
+			// Kubernetes takes such an owner for the same or for none, but these wake nobody.
+			func(d *appsv1.Deployment) { d.OwnerReferences[0].Name = "another" },
+			func(d *appsv1.Deployment) { d.OwnerReferences[0].Kind = "ChoCache" },
+			func(d *appsv1.Deployment) { d.OwnerReferences[0].APIVersion = "example.com/v1" },
+			func(d *appsv1.Deployment) { d.OwnerReferences[0].Controller = nil },
+		} {
+			edit(change)
+			Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.ownerReferences")), HaveField("PutBack", true))))
+			get(d)
+			Expect(d.OwnerReferences).To(Equal(owners))
+		}
+	})
+
+	It("wakes chorister after somebody gave the owner another name", func() {
+		noName := true // Another test may have used the name of this controller.
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: k8sClient.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+			Controller: config.Controller{SkipNameValidation: &noName}, Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{web.Namespace: {}}}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect((&ChoComputeReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr)).To(Succeed())
+		running, stop := context.WithCancel(ctx)
+		stopped := make(chan error, 1)
+		go func() { stopped <- mgr.Start(running) }()
+		defer func() { stop(); Expect(<-stopped).To(Succeed()) }()
+		web.Spec = choristerv1alpha1.ChoComputeSpec{Application: app, Domain: "api", Image: "example.com/web:1", Port: ptr.To(int32(80))}
+		Expect(k8sClient.Create(ctx, web)).To(Succeed())
+		service := &corev1.Service{}
+		change := func(f func()) {
+			GinkgoHelper()
+			Eventually(func() error {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(web), service); err != nil {
+					return err
+				}
+				f()
+				return k8sClient.Update(ctx, service, client.FieldOwner("mallory"))
+			}, "20s").Should(Succeed())
+		}
+		change(func() { service.OwnerReferences[0].Name = "another" })
+		Eventually(func() string { get(service); return service.OwnerReferences[0].Name }, "20s").Should(Equal("web"))
+		change(func() { service.Spec.Selector = map[string]string{"app": "mine"} })
+		// It came back within the minute, so chorister says it now and puts it right then.
+		Eventually(func() []choristerv1alpha1.AlteredObject { get(web); return web.Status.Altered }, "20s").Should(ContainElement(HaveField("Fields", ContainElement("spec.selector.app"))))
 	})
 
 	It("accuses nobody because something else is declared", func() {

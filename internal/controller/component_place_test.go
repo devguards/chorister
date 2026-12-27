@@ -141,6 +141,27 @@ var _ = Describe("A component that names another application than that of its na
 		})
 	}
 
+	It("wakes a database for its SGCluster, also if somebody gave that one an owner", func() {
+		ctx := context.Background()
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "main"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay", Engine: "postgres", Size: "small"}}
+		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(db).Build()
+		woken := func(name string, owner *metav1.OwnerReference) []reconcile.Request {
+			cluster := &unstructured.Unstructured{}
+			cluster.SetGroupVersionKind(sgClusterGVK)
+			cluster.SetNamespace(db.Namespace)
+			cluster.SetName(name)
+			if owner != nil {
+				cluster.SetOwnerReferences([]metav1.OwnerReference{*owner})
+			}
+			return (&ChoDatabaseReconciler{Client: c}).databaseOf(ctx, cluster)
+		}
+		its := ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		Expect(woken(sgClusterName(db), nil)).To(its)
+		Expect(woken(sgClusterName(db)+"-0", &metav1.OwnerReference{Kind: "StatefulSet", Name: sgClusterName(db), Controller: ptr.To(true)})).To(its)
+		Expect(woken(sgClusterName(db), &metav1.OwnerReference{Kind: "StatefulSet", Name: "another", Controller: ptr.To(true)})).To(its)
+		Expect(woken("another", nil)).To(BeEmpty())
+	})
+
 	It("doesn't take the SGCluster of another database, whose name it would make too", func() {
 		ctx := context.Background()
 		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(&choristerv1alpha1.ChoDatabase{}).Build()

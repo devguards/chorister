@@ -783,14 +783,16 @@ func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.O
 		logf.FromContext(ctx).Error(err, "Failed to list databases for an object of StackGres")
 		return nil
 	}
-	name := cluster.GetName()
+	// Its own name counts too: whoever may change an SGCluster can also give it an owner.
+	names := []string{cluster.GetName()}
 	if owner := metav1.GetControllerOf(cluster); owner != nil && (owner.Kind == sgClusterGVK.Kind || owner.Kind == kindStatefulSet) {
-		name = owner.Name
+		names = append(names, owner.Name)
 	}
+	var requests []reconcile.Request
 	for i := range list.Items {
-		if sgClusterName(&list.Items[i]) == name {
-			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}}
+		if slices.Contains(names, sgClusterName(&list.Items[i])) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}
-	return nil
+	return requests
 }

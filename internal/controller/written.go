@@ -387,9 +387,11 @@ func setMetadata(existing, declared client.Object) {
 	}
 }
 
+// isOwnedBy goes by all that says which owner it is, not only by the UID: a change of an object wakes the
+// controller of its owner by kind and name. With another name there nobody would see the next change.
 func isOwnedBy(object client.Object, owner *metav1.OwnerReference) bool {
 	has := metav1.GetControllerOf(object)
-	return has != nil && has.UID == owner.UID
+	return has != nil && has.UID == owner.UID && has.Name == owner.Name && has.Kind == owner.Kind && has.APIVersion == owner.APIVersion
 }
 
 // maker writes the objects of one component, and keeps what others did to them.
