@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -68,6 +69,8 @@ const (
 	isAltered = "altered"
 	// isRemoving says that chorister deletes it, perhaps to make it anew.
 	isRemoving = "removing"
+
+	wasDeleted = "was deleted"
 
 	labelPrefix    = "chorister.dev/"
 	podSecurityKey = "pod-security.kubernetes.io/"
@@ -328,7 +331,7 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 	if there == nil {
 		look.write = true
 		if known && r.state != "" && r.mark != isRemoving {
-			look.did = "was deleted"
+			look.did = wasDeleted
 		}
 		return look, nil
 	}
@@ -349,7 +352,17 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 	default:
 		look.did = "was changed"
 	}
+	if isTakenAway(look.fields, there) {
+		look.last = metav1.ManagedFieldsEntry{}
+	}
 	return look, nil
+}
+
+// isTakenAway says whether somebody only took something out of what chorister wrote. The API server doesn't note
+// who did that, and the last note is about something else, perhaps by chorister.
+func isTakenAway(fields []changedField, there client.Object) bool {
+	return len(fields) > 0 && !slices.ContainsFunc(fields, func(f changedField) bool { return f.is != nil || f.path == "metadata.ownerReferences" }) &&
+		slices.ContainsFunc(there.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return e.Manager == ourName() })
 }
 
 // lookFor reads what is there of what is declared, and compares it. It returns nil if there is nothing.
@@ -409,9 +422,22 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 		return nil
 	}
 
+	if look.did == wasDeleted {
+		// Kubernetes deletes everything in a namespace that goes, and the cache may not know yet that it does.
+		if goes, err := isGoing(ctx, target, declared.GetNamespace()); err != nil {
+			return err
+		} else if goes {
+			look.did = ""
+		}
+	}
+
 	next := objectRecord{declared: hash, state: look.state}
 	if look.write {
-		next.mark = isWriting
+		if next.mark = isWriting; there != nil && isFixed(declared, there) {
+			next.mark = isRemoving
+		}
+	} else if look.did != "" {
+		next.mark = isWriting // See reclaim.
 	}
 	// Each look writes it once more, and the log has it already that something changes it on its way in.
 	retried := look.did == "" && r.mark == isAltered && !look.meanwhile
@@ -431,6 +457,7 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 			return err
 		}
 		next.state, _ = noted(declared, there)
+		next.mark = ""
 		recordObject(obj, key, next)
 		return nil
 	}
@@ -509,8 +536,108 @@ func savePutRight(ctx context.Context, home client.Client, obj, declared, there 
 	return saveChange(ctx, home, obj, next, calm(obj, repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event})...)
 }
 
+// isGoing says whether a namespace is gone or goes, by the API server.
+func isGoing(ctx context.Context, c client.Client, name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	ns, err := (&maker{Client: c}).live(ctx, corev1.SchemeGroupVersion.WithKind("Namespace"), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	return err == nil && (ns == nil || !ns.GetDeletionTimestamp().IsZero()), err
+}
+
+// dropRight deletes what isn't declared for obj any more, and puts on record what somebody else did to it before.
+// The labels of undeclared are what chorister takes it for its own by.
+func dropRight(ctx context.Context, home, target client.Client, obj, undeclared client.Object) error {
+	kind, err := apiutil.GVKForObject(undeclared, target.Scheme())
+	if err != nil {
+		return err
+	}
+	key, isOnRecord := objectKey(kind.Kind, undeclared), *auditSubjectOf(obj).audited != nil
+	var r objectRecord
+	var known bool
+	if isOnRecord {
+		r, known = recordedObject(obj, key)
+	}
+	if !known {
+		cached := reflect.New(reflect.TypeOf(undeclared).Elem()).Interface().(client.Object)
+		if err := target.Get(ctx, client.ObjectKeyFromObject(undeclared), cached); err != nil || !hasLabels(cached, undeclared.GetLabels()) {
+			return client.IgnoreNotFound(err)
+		}
+	}
+	there, err := (&maker{Client: target}).live(ctx, kind, undeclared)
+	if err != nil {
+		return err
+	}
+	isOurs := there != nil && hasLabels(there, undeclared.GetLabels())
+	if there != nil && !there.GetDeletionTimestamp().IsZero() || !known && !isOurs {
+		return nil
+	}
+	if isOnRecord {
+		look, err := lookAtLeft(undeclared, there, r)
+		if err != nil {
+			return err
+		}
+		then := "It isn't declared any more"
+		switch {
+		case there == nil:
+			if goes, err := isGoing(ctx, target, undeclared.GetNamespace()); err != nil {
+				return err
+			} else if goes {
+				look.did = ""
+			}
+		case !isOurs:
+			for label, value := range undeclared.GetLabels() {
+				if valueOf(there.GetLabels(), label) != value {
+					look.fields = append(look.fields, changedLabel(label, value, valueOf(there.GetLabels(), label)))
+				}
+			}
+			then += ", and doesn't say any more that it is from chorister, so chorister leaves it"
+		case !known && look.did != "":
+			look.did, then = "was there, and chorister has no record that it made it", "It isn't declared, so chorister deletes it"
+		default:
+			then += ", so chorister deletes it"
+		}
+		next := objectRecord{declared: r.declared, state: look.state, mark: isRemoving}
+		recordObject(obj, key, next)
+		if look.did != "" {
+			err = savePutRight(ctx, home, obj, undeclared, there, kind, look, then)
+		} else if there != nil && r != next {
+			err = home.Status().Update(ctx, obj)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if isOurs {
+		if err := deleteAsSeen(ctx, target, there); err != nil {
+			return err
+		}
+	}
+	if isOnRecord {
+		forgetObjects(obj, func(k, namespace, name string) bool { return strings.Join([]string{k, namespace, name}, "/") == key })
+	}
+	return nil
+}
+
+// deleteAsSeen deletes an object only if it is still what chorister looked at.
+func deleteAsSeen(ctx context.Context, c client.Client, there client.Object) error {
+	return client.IgnoreNotFound(c.Delete(ctx, there, client.Preconditions{UID: ptr.To(there.GetUID()), ResourceVersion: ptr.To(there.GetResourceVersion())}))
+}
+
+// isFixed says whether there differs in something that nobody can change, so that chorister has to make it anew.
+func isFixed(declared, there client.Object) bool {
+	quota, ok := there.(*corev1.ResourceQuota)
+	return ok && !equality.Semantic.DeepEqual(quota.Spec.Scopes, declared.(*corev1.ResourceQuota).Spec.Scopes)
+}
+
 // writeObject makes there say what declared says, or creates it if there is none, and returns what the API server has then.
 func writeObject(ctx context.Context, c client.Client, declared, there client.Object) (client.Object, error) {
+	if there != nil && isFixed(declared, there) {
+		if err := deleteAsSeen(ctx, c, there); err != nil {
+			return nil, err
+		}
+		there = nil
+	}
 	if there == nil {
 		made := declared.DeepCopyObject().(client.Object)
 		return made, c.Create(ctx, made)

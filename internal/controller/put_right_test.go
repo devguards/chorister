@@ -29,6 +29,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
@@ -240,6 +241,180 @@ var _ = Describe("What chorister puts right", func() {
 			settle(sandbox)
 			Expect(said()).To(HaveLen(1))
 			Expect(ns(sandbox.Status.Namespace).Labels).To(HaveKeyWithValue(version, "latest"))
+		})
+	})
+
+	Describe("the limits of a domain", func() {
+		var namespace string
+		quota := func() *corev1.ResourceQuota {
+			GinkgoHelper()
+			q := &corev1.ResourceQuota{}
+			Expect(own.Get(ctx, client.ObjectKey{Namespace: namespace, Name: domainQuotaName}, q)).To(Succeed())
+			return q
+		}
+		defaults := func() *corev1.LimitRange {
+			GinkgoHelper()
+			l := &corev1.LimitRange{}
+			Expect(own.Get(ctx, client.ObjectKey{Namespace: namespace, Name: domainLimitRangeName}, l)).To(Succeed())
+			return l
+		}
+		declare := func(quotas *choristerv1alpha1.QuotaPolicy) {
+			GinkgoHelper()
+			app.Spec.Policy.Quotas = quotas
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+		}
+		BeforeEach(func() {
+			// The API server writes the first as 2, and rounds the storage up.
+			app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{
+				CPU: resource.MustParse("2000m"), Memory: resource.MustParse("2048Mi"), Storage: resource.MustParse("10.0001")}}
+			namespace = app.Name + "-pay"
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			Expect(said()).To(BeEmpty())
+		})
+
+		It("come back, and the log says who changed them to what", func() {
+			By("more CPU than declared")
+			q := quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			settle(app)
+			Expect(quota().Spec.Hard[corev1.ResourceLimitsCPU]).To(Equal(resource.MustParse("2")))
+			events := said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(And(HaveKeyWithValue("changed", "ResourceQuota "+namespace+"/"+domainQuotaName+" was changed. chorister puts it back"),
+				HaveKeyWithValue("namespace", namespace), HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")),
+				HaveKeyWithValue("values.ResourceQuota."+domainQuotaName, And(ContainSubstring("limits.cpu"), ContainSubstring(`\"200\"`), ContainSubstring(`\"2\"`)))))
+
+			By("no limit at all for the memory: nothing says who took that out, and the last note is chorister's")
+			q = quota()
+			delete(q.Spec.Hard, corev1.ResourceLimitsMemory)
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			settle(app)
+			Expect(quota().Spec.Hard).To(HaveKey(corev1.ResourceLimitsMemory))
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(And(HaveKeyWithValue("altered.ResourceQuota."+domainQuotaName, "spec.hard.limits.memory"), Not(HaveKey("client")), Not(HaveKey("from"))))
+
+			By("another default for the containers that name none")
+			l := defaults()
+			l.Spec.Limits[0].Default[corev1.ResourceMemory] = resource.MustParse("64Gi")
+			Expect(own.Update(ctx, l, kubectl)).To(Succeed())
+			settle(app)
+			Expect(defaults().Spec.Limits[0].Default[corev1.ResourceMemory]).To(Equal(resource.MustParse("512Mi")))
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(HaveKeyWithValue("values.LimitRange."+domainLimitRangeName, And(ContainSubstring("64Gi"), ContainSubstring("512Mi"))))
+
+			By("a quota that somebody deleted and made again so that it counts almost nothing")
+			q = quota()
+			delete(q.Spec.Hard, corev1.ResourceRequestsStorage) // Such a one can't have that.
+			Expect(own.Delete(ctx, q)).To(Succeed())
+			Expect(own.Create(ctx, &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: q.Name, Namespace: q.Namespace, Labels: q.Labels},
+				Spec: corev1.ResourceQuotaSpec{Hard: q.Spec.Hard, Scopes: []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeTerminating}}}, kubectl)).To(Succeed())
+			_ = reconciled(app) // Nobody can change the scopes of a quota, so chorister makes it anew.
+			settle(app)
+			Expect(quota().Spec.Scopes).To(BeEmpty())
+			events = said()
+			Expect(events).NotTo(BeEmpty())
+			Expect(events[0]).To(HaveKeyWithValue("altered.ResourceQuota."+domainQuotaName, ContainSubstring("spec.scopes")))
+
+			By("one that is gone")
+			Expect(own.Delete(ctx, defaults())).To(Succeed())
+			settle(app)
+			defaults()
+			events = said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(HaveKeyWithValue("changed", "LimitRange "+namespace+"/"+domainLimitRangeName+" was deleted. chorister makes it again"))
+		})
+
+		It("accuse nobody when something else is declared, or nothing", func() {
+			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("8")}})
+			settle(app)
+			Expect(quota().Spec.Hard).To(HaveLen(2))
+			declare(nil)
+			settle(app)
+			Expect(errors.IsNotFound(own.Get(ctx, client.ObjectKey{Namespace: namespace, Name: domainQuotaName}, &corev1.ResourceQuota{}))).To(BeTrue())
+			Expect(errors.IsNotFound(own.Get(ctx, client.ObjectKey{Namespace: namespace, Name: domainLimitRangeName}, &corev1.LimitRange{}))).To(BeTrue())
+			Expect(said()).To(BeEmpty())
+			for key := range app.Status.Audited.Objects {
+				Expect(key).To(HavePrefix("Namespace/"))
+			}
+			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("8")}})
+			settle(app)
+			quota()
+			Expect(said()).To(BeEmpty())
+		})
+
+		It("are on record too when somebody changed them just before they aren't declared any more", func() {
+			q := quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			l := defaults()
+			delete(l.Labels, labelApplication)
+			Expect(own.Update(ctx, l, kubectl)).To(Succeed())
+			declare(nil)
+			stops := true
+			c = interceptor.NewClient(own, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				err := c.Delete(ctx, o, options...)
+				if _, ok := o.(*corev1.ResourceQuota); ok && stops && err == nil {
+					stops = false
+					return fmt.Errorf("chorister stops")
+				}
+				return err
+			}})
+			Expect(reconciled(app)).To(MatchError(ContainSubstring("chorister stops")))
+			settle(app)
+			events := said()
+			Expect(events).To(HaveLen(2))
+			Expect(events[0]).To(And(HaveKeyWithValue("changed", "ResourceQuota "+namespace+"/"+domainQuotaName+" was changed. It isn't declared any more, so chorister deletes it"),
+				HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), HaveKeyWithValue("values.ResourceQuota."+domainQuotaName, ContainSubstring(`\"200\"`))))
+			Expect(events[1]["changed"]).To(HaveSuffix("was changed. It isn't declared any more, and doesn't say any more that it is from chorister, so chorister leaves it"))
+			Expect(events[1]).To(And(HaveKeyWithValue("altered.LimitRange."+domainLimitRangeName, ContainSubstring(labelApplication)), Not(HaveKey("client"))))
+			defaults()
+		})
+
+		It("are on record too when somebody took something out of them before that", func() {
+			q := quota()
+			delete(q.Spec.Hard, corev1.ResourceLimitsMemory)
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			declare(nil)
+			settle(app)
+			events := said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(And(HaveKeyWithValue("changed", HavePrefix("ResourceQuota "+namespace+"/"+domainQuotaName+" was changed. ")), Not(HaveKey("client"))))
+		})
+
+		It("name whoever puts one there that chorister never made", func() {
+			declare(nil)
+			settle(app)
+			Expect(own.Create(ctx, &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: domainQuotaName, Namespace: namespace, Labels: map[string]string{labelApplication: app.Name}},
+				Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")}}}, kubectl)).To(Succeed())
+			settle(app)
+			Expect(errors.IsNotFound(own.Get(ctx, client.ObjectKey{Namespace: namespace, Name: domainQuotaName}, &corev1.ResourceQuota{}))).To(BeTrue())
+			events := said()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0]).To(HaveKeyWithValue("changed", "ResourceQuota "+namespace+"/"+domainQuotaName+
+				" was there, and chorister has no record that it made it. It isn't declared, so chorister deletes it"))
+		})
+
+		It("are not called deleted when their namespace goes", func() {
+			Expect(own.Delete(ctx, quota())).To(Succeed())
+			ns := &corev1.Namespace{}
+			Expect(own.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+			before := ns.DeepCopy()
+			Expect(own.Delete(ctx, ns)).To(Succeed())
+			c = interceptor.NewClient(own, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if ns, ok := o.(*corev1.Namespace); ok && key.Name == namespace { // The cache doesn't know yet.
+					before.DeepCopyInto(ns)
+					return nil
+				}
+				return c.Get(ctx, key, o, options...)
+			}})
+			Expect(reconciled(app)).NotTo(Succeed())
+			Expect(said()).To(BeEmpty())
 		})
 	})
 

@@ -32,7 +32,6 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -422,6 +421,12 @@ func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app 
 		hard[corev1.ResourceRequestsStorage] = quota.Storage
 	}
 
+	for name, value := range hard { // As the API server does, or this would differ at each look.
+		value = value.DeepCopy()
+		value.RoundUp(resource.Milli)
+		hard[name] = value
+	}
+
 	desired := &corev1.ResourceQuota{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      domainQuotaName,
@@ -435,30 +440,15 @@ func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app 
 		},
 	}
 
-	existing := &corev1.ResourceQuota{}
-	err := r.Get(ctx, types.NamespacedName{Name: domainQuotaName, Namespace: nsName}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec.Hard, desired.Spec.Hard) {
-		existing.Spec.Hard = desired.Spec.Hard
-		existing.Labels = desired.Labels
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return putRight(ctx, r.Client, r.Client, app, desired)
 }
 
 // dropLimit deletes what a quota that isn't declared any more left behind.
 func (r *ChoApplicationReconciler) dropLimit(ctx context.Context, app *choristerv1alpha1.ChoApplication, nsName, name string, limit client.Object) error {
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: nsName}, limit)
-	if err != nil || limit.GetLabels()[labelApplication] != app.Name {
-		return client.IgnoreNotFound(err)
-	}
-	return client.IgnoreNotFound(r.Delete(ctx, limit))
+	limit.SetNamespace(nsName)
+	limit.SetName(name)
+	limit.SetLabels(map[string]string{labelApplication: app.Name})
+	return dropRight(ctx, r.Client, r.Client, app, limit)
 }
 
 // ensureLimitRange creates a LimitRange in the domain namespace if quotas are configured.
@@ -503,21 +493,7 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 		},
 	}
 
-	existing := &corev1.LimitRange{}
-	err := r.Get(ctx, types.NamespacedName{Name: domainLimitRangeName, Namespace: nsName}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
-		existing.Spec = desired.Spec
-		existing.Labels = desired.Labels
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return putRight(ctx, r.Client, r.Client, app, desired)
 }
 
 // deleteDependents deletes the memberships, promotion requests and sandboxes that name the

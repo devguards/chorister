@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -107,12 +108,12 @@ func (r *ChoDomainMembershipReconciler) lookAtAccess(ctx context.Context, m *cho
 	var errs []error
 	var changedBack []client.Object
 	for _, key := range slices.Sorted(maps.Keys(due)) {
-		found, saves, err := r.lookAtOne(ctx, m, key, due[key])
+		found, isBack, saves, err := r.lookAtOne(ctx, m, key, due[key])
 		if found != nil {
 			events = append(events, *found)
-			if record, _ := recordedObject(m, key); due[key] != nil && record.mark == "" {
-				changedBack = append(changedBack, due[key])
-			}
+		}
+		if isBack {
+			changedBack = append(changedBack, due[key])
 		}
 		mustSave = mustSave || saves
 		errs = append(errs, err)
@@ -139,53 +140,55 @@ func (r *ChoDomainMembershipReconciler) lookAtAccess(ctx context.Context, m *cho
 }
 
 // lookAtOne looks at one Role or RoleBinding. declared is nil if it isn't due any more. saves says that chorister
-// is about to write or delete it, which has to be saved before.
-func (r *ChoDomainMembershipReconciler) lookAtOne(ctx context.Context, m *choristerv1alpha1.ChoDomainMembership, key string, declared client.Object) (e *audit.Event, saves bool, err error) {
+// is about to write or delete it, which has to be saved before, and isBack that somebody changed it and changed it back.
+func (r *ChoDomainMembershipReconciler) lookAtOne(ctx context.Context, m *choristerv1alpha1.ChoDomainMembership, key string, declared client.Object) (e *audit.Event, isBack, saves bool, err error) {
 	record, known := recordedObject(m, key)
 	there := emptyAccess(key)
 	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(there), there); errors.IsNotFound(err) {
 		if there = nil; known {
 			if gone, err := r.wentWithNamespace(ctx, emptyAccess(key).GetNamespace()); err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			} else if gone {
 				delete(m.Status.Audited.Objects, key)
-				return nil, false, nil
+				return nil, false, false, nil
 			}
 		}
 	} else if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	var look lookedAt
 	next, then := objectRecord{declared: record.declared, mark: isRemoving}, "It isn't due any more"
 	if declared != nil {
 		if there != nil && !known && !hasLabels(there, map[string]string{labelMembership: m.Name, labelMembershipNamespace: m.Namespace}) {
-			return nil, false, nil // Somebody else's, see hasBinding.
+			return nil, false, false, nil // Somebody else's, see hasBinding.
 		}
 		if next.declared, err = declaredObject(declared); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if look, err = lookAtObject(declared, there, record, known, next.declared); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		next.state, then = look.state, saysThen(look, there)
 		_, isBinding := declared.(*rbacv1.RoleBinding)
 		switch {
 		case !look.write:
-			next.mark = ""
+			if isBack, next.mark = look.did != "", ""; isBack {
+				next.mark = isWriting // See reclaim.
+			}
 		case there != nil && !isBinding && hasLabels(there, declared.GetLabels()):
 			next.mark = isWriting
 		}
 		if there == nil && !known {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		if look.did == "" && record.mark == isAltered && !look.meanwhile {
-			return nil, false, nil // The log has that something changes it on its way in.
+			return nil, false, false, nil // The log has that something changes it on its way in.
 		}
 	} else {
 		declared = emptyAccess(key)
 		declared.SetLabels(membershipLabels(m))
 		if look, err = lookAtLeft(declared, there, record); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if next.state = look.state; there != nil {
 			then += ", so chorister takes it away"
@@ -194,11 +197,11 @@ func (r *ChoDomainMembershipReconciler) lookAtOne(ctx context.Context, m *choris
 	recordObject(m, key, next)
 	saves = next != record && next.mark != "" && there != nil
 	if look.did == "" {
-		return nil, saves, nil
+		return nil, false, saves, nil
 	}
 	found := putRightEvent(m, declared, there, kindOfAccess(declared), look, then)
 	found.ID = incidentPrefix + rand.Text() // It can go to the log before it is saved.
-	return &found, saves, nil
+	return &found, isBack, saves, nil
 }
 
 // lookAtLeft is lookAtObject for what isn't declared any more. What it was, chorister doesn't know.
@@ -211,8 +214,10 @@ func lookAtLeft(declared, there client.Object, r objectRecord) (look lookedAt, e
 		return look, nil
 	}
 	look.state, look.last = noted(declared, there)
-	if look.state == r.state || look.last.Manager == ourName() {
+	if ours := look.last.Manager == ourName(); look.state == r.state || ours && (r.mark != "" || r.state == "") {
 		return look, nil
+	} else if ours { // Nothing notes who took something out.
+		look.last = metav1.ManagedFieldsEntry{}
 	}
 	look.did = "was changed"
 	content, err := madeContent(there)
