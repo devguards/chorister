@@ -41,8 +41,9 @@ func (s *summary) gaps() []audit.Gap {
 }
 
 // lacks says which events between two others aren't in the log as chorister wrote them, or nothing. With 0 for the last one it goes up to the end.
-func (s *summary) lacks(after, until uint64) string {
-	var lost []audit.Gap
+func (s *summary) lacks(after, until uint64) string { return lostLines(s.lost(after, until)) }
+
+func (s *summary) lost(after, until uint64) (lost []audit.Gap) {
 	for _, g := range s.gaps() {
 		g.First = max(g.First, after+1)
 		if until > 0 {
@@ -52,7 +53,7 @@ func (s *summary) lacks(after, until uint64) string {
 			lost = append(lost, g)
 		}
 	}
-	return lostLines(lost)
+	return lost
 }
 
 // lacksAt is the same for an event about something that was then. chorister writes it soon after, or once it can write again.
