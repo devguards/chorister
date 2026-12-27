@@ -55,6 +55,7 @@ var _ = Describe("Access monitor", func() {
 		auditMode  string
 		logCut     bool
 		started    []corev1.ContainerStatus
+		pods       []corev1.Pod // also
 	)
 	restart := func() {
 		monitor = &AccessMonitor{Client: c, now: func() time.Time { return now }, AgentLogs: &access.AgentLogs{
@@ -96,7 +97,7 @@ var _ = Describe("Access monitor", func() {
 		run++
 		now = time.Now().Add(-24 * time.Hour).Truncate(time.Second)
 		log, unreadable, noAgent, conflict, auditMode = &switchLogger{}, nil, false, false, "false"
-		logCut, started = false, nil
+		logCut, started, pods = false, nil, nil
 		own := rest.CopyConfig(cfg)
 		own.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cho-system:chorister-controller-manager",
 			Groups: []string{"system:serviceaccounts:cho-system", "system:masters"},
@@ -116,6 +117,7 @@ var _ = Describe("Access monitor", func() {
 						l.Items = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "cilium", Namespace: "kube-system", Labels: map[string]string{"k8s-app": "cilium"}},
 							Spec: corev1.PodSpec{HostNetwork: true, NodeName: "n1"}, Status: corev1.PodStatus{ContainerStatuses: started, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}}
 					}
+					l.Items = append(l.Items, pods...)
 					return nil
 				case *unstructured.UnstructuredList:
 					if l.GetKind() == "CiliumEndpointList" {
@@ -161,6 +163,7 @@ var _ = Describe("Access monitor", func() {
 			Spec: choristerv1alpha1.ChoApplicationSpec{
 				Owners: []string{"a@example.com"},
 				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+					Network:   &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}, {Host: "b.example.com", Port: 443}}}},
 					Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
 				Domains: []choristerv1alpha1.DomainSpec{
 					{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
@@ -297,6 +300,38 @@ var _ = Describe("Access monitor", func() {
 	})
 
 	// Whoever gives the policy another name and port each minute, has the way out all the time.
+	It("accuses nobody of what waits for the audit log, and still names what is shut meanwhile", func() {
+		approved(app)
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app.Name + "-pay"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: app.Name, Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.example.com"}}}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		DeferCleanup(func() {
+			network.Finalizers = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, network))).To(Succeed())
+		})
+		pods = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: network.Namespace,
+			Labels: map[string]string{"app": "api", labelApplication: app.Name, labelDomain: "pay"}}, Status: corev1.PodStatus{Phase: corev1.PodPending}}}
+		for range 4 { // The log is away, so its controller opens nothing.
+			round()
+		}
+		Expect(said()).To(BeEmpty())
+		Expect(condition()).To(HaveField("Reason", "AsDeclared"))
+
+		By("the log having it, while no policy lets it out")
+		network.Status.Audited = &choristerv1alpha1.AuditedState{Generation: network.Generation, Facts: []string{"open=" + app.Name + "/pay to api.example.com:443"}}
+		Expect(k8sClient.Status().Update(ctx, network)).To(Succeed())
+		By("somebody editing it while the log is away again")
+		network.Spec.Egress.Allowlist = append(network.Spec.Egress.Allowlist, "b.example.com")
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		round()
+		Expect(said()).To(BeEmpty())
+		round()
+		Expect(said()).To(ConsistOf(actionAccessDiffers + " " + string(access.Closed) + " declared from " + app.Name + "-pay by ChoNetwork " + app.Name + "-pay/out egress, allowlist of the application"))
+		Expect(condition()).To(HaveField("Reason", "DeclaredButClosed"))
+		Expect(condition().Message).To(ContainSubstring("api.example.com"))
+	})
+
 	It("counts a path that is open twice, whatever opens it", func() {
 		first, _ := openPolicy("first", world)
 		round()

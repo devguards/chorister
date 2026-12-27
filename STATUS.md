@@ -904,7 +904,8 @@ means:
   somebody else writes there doesn't count, and the audit log gets `CiliumSettingsRefused`. The controller compares every
   application about once a minute (`AccessMonitor`): condition `AccessAsDeclared`, `status.access`, and
   `AccessDifferenceFound` / `AccessDifferenceGone` in the audit log, once for each reason and not
-  for what is over within a minute or two. It reads the cluster once for all of them. With 50
+  for what is over within a minute or two, nor for a path that chorister itself keeps closed until the audit log
+  has what declares it. It reads the cluster once for all of them. With 50
   applications of 5 domains and 750 pods a round took 1.5 s and 1.6 s of CPU time. It grows with the
   square of the number of applications, and never takes more than a tenth of the time.
 - **Evidence bundle**: `admin evidence collect --app X` writes the access matrix,

@@ -19,12 +19,17 @@ package access
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // clusterOf is the cluster of an input, where chorister has on record what it wrote.
@@ -139,5 +144,81 @@ func TestCauseIsOnlyThePolicy(t *testing.T) {
 	row := Row{Verdict: NotDeclared, AllowedBy: []string{"NetworkPolicy web/allow"}}
 	if got := row.Cause(func(string) bool { return true }); got != "NetworkPolicy web/allow" {
 		t.Errorf("cause %q", got)
+	}
+}
+
+// After a restart of Loki, chorister opens nothing before the audit log has it. Nobody closed that, so it is no difference.
+func TestWhatTheLogDoesNotHaveYetIsNoDifference(t *testing.T) {
+	const hostClosed = "declared from shop-payments by ChoNetwork shop-payments/api egress, allowlist of the application"
+	audited := func(facts ...string) *choristerv1alpha1.AuditedState {
+		return &choristerv1alpha1.AuditedState{Generation: 1, Facts: facts}
+	}
+	both := []string{"open=shop/payments to api.example.com:443", "open=internet to shop/payments:8080/open without a login"}
+	restored := func(in *Input) { // Its isolation is still on record, and in place.
+		in.Networks[0].Status.Audited = audited(both...)
+		in.App.Generation, in.App.Status.Audited = 1, audited("payments")
+		in.CiliumPolicies = append(in.CiliumPolicies, *compiler.CompileIsolated(in.App, "payments").(*unstructured.Unstructured))
+	}
+	for _, c := range []struct {
+		name   string
+		change func(in *Input)
+		named  bool
+	}{
+		{"nothing of it is on record", func(in *Input) {}, false},
+		{"its event waits", func(in *Input) {
+			in.Networks[0].Status.Audited = audited("opening=shop/payments to api.example.com:443")
+			in.Networks[0].Status.Audited.Pending = []string{"{}"}
+		}, false},
+		{"it is on record", func(in *Input) { in.Networks[0].Status.Audited = audited(both...) }, true},
+		{"it is on record, and somebody edited the ChoNetwork since", func(in *Input) {
+			in.Networks[0].Status.Audited, in.Networks[0].Generation = audited(both...), 2
+		}, true},
+		{"the log has all, but not that it opened", func(in *Input) { in.Networks[0].Status.Audited = audited() }, true},
+		{"it changed although nobody edited it", func(in *Input) {
+			in.Networks[0].Status.Audited, in.Networks[0].Generation = audited(), 2
+			in.Networks[0].Status.Audited.Unedited = map[string]string{"egress": "x"}
+		}, true},
+		{"the allowlist of the application is new", func(in *Input) {
+			in.Networks[0].Status.Audited = audited()
+			in.App.Generation, in.App.Status.Audited = 2, audited()
+		}, false},
+		{"somebody deletes the ChoNetwork", func(in *Input) {
+			in.Networks[0].Status.Audited, in.Networks[0].DeletionTimestamp = audited(both...), &metav1.Time{Time: time.Now()}
+		}, false},
+		{"its domain is no longer isolated", restored, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := shop(t, nil)
+			in.Networks[0].Generation = 1
+			in.CiliumPolicies = slices.DeleteFunc(in.CiliumPolicies, func(p unstructured.Unstructured) bool { return p.GetName() == "api-egress" })
+			if c.name != "nothing of it is on record" {
+				in.App.Generation, in.App.Status.Audited = 1, audited()
+			}
+			c.change(in)
+			_, causes := clusterOf(in).Compare(in.App)
+			i := slices.IndexFunc(causes, func(cause Cause) bool { return cause.Reason == hostClosed })
+			if i < 0 {
+				t.Fatalf("the path is closed, and nothing says so: %v", causes)
+			}
+			if causes[i].Unrecorded == c.named {
+				t.Errorf("Unrecorded is %t: %v", causes[i].Unrecorded, causes[i].Paths)
+			}
+		})
+	}
+
+	in := shop(t, nil)
+	restored(in)
+	_, causes := clusterOf(in).Compare(in.App)
+	for _, cause := range causes {
+		if !cause.Unrecorded {
+			t.Errorf("chorister itself keeps the domain closed until the log has the end of its isolation: %v", cause)
+		}
+	}
+	if len(causes) < 3 {
+		t.Errorf("the isolation closes more than that: %v", causes)
+	}
+	in.NetworkPolicies = slices.DeleteFunc(in.NetworkPolicies, func(p networkingv1.NetworkPolicy) bool { return p.Name == "allow-same-namespace" })
+	if _, causes = clusterOf(in).Compare(in.App); !slices.ContainsFunc(causes, func(c Cause) bool { return !c.Unrecorded && strings.Contains(c.Reason, "same domain") }) {
+		t.Errorf("an isolation closes nothing within the domain: %v", causes)
 	}
 }

@@ -153,6 +153,8 @@ type Row struct {
 	isolated bool
 	// waits says that it is closed because the database doesn't know the login of the consumer yet.
 	waits bool
+	// unrecorded says that it is closed because the audit log doesn't have yet what declares it.
+	unrecorded bool
 }
 
 // anywhere is the other end of a pod that no policy applies to.
@@ -557,6 +559,8 @@ func judgeRow(out, in finding, to *party, declared []*declaration, protocol stri
 			row.Why, row.isolated = reason, true
 		} else if !slices.ContainsFunc(expected, func(d *declaration) bool { return !d.waits }) {
 			row.Why, row.waits = "chorister opens it when the database knows the login of the consumer", true
+		} else if !slices.ContainsFunc(expected, func(d *declaration) bool { return !d.unrecorded }) {
+			row.Why, row.unrecorded = "chorister keeps it closed until the audit log has the latest change of what declares it", true
 		}
 		return row, true
 	}

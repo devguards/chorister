@@ -26,6 +26,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -42,6 +43,8 @@ type declaration struct {
 	suspended string
 	// waits says that chorister keeps the path closed until the database knows the login of the consumer.
 	waits bool
+	// unrecorded says that chorister keeps the path closed until the audit log has what declares it.
+	unrecorded bool
 }
 
 func (d *declaration) matches(from, to *party) bool {
@@ -273,7 +276,8 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		for _, object := range objects {
 			if object.GetKind() == kindCiliumPolicy && network.Spec.Ingress != nil && object.GetName() == network.Name+"-ingress" {
 				declared = append(declared, declaration{from: peer{entity: "ingress"}, to: pods(network.Namespace, network.Name),
-					ports: []portRange{port("TCP", network.Spec.Ingress.Port)}, by: name + " ingress", suspended: suspended})
+					ports: []portRange{port("TCP", network.Spec.Ingress.Port)}, by: name + " ingress", suspended: suspended,
+					unrecorded: waitsForLog(app, network, publishes(network)...)})
 			}
 		}
 		if network.Spec.Egress == nil || app.Spec.Policy.Network == nil || app.Spec.Policy.Network.Egress == nil {
@@ -287,7 +291,7 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			from.selector.add(ownership.LabelApplication, metav1.LabelSelectorOpIn, app.Name)
 			from.selector.add(ownership.LabelDomain, metav1.LabelSelectorOpIn, network.Spec.Domain)
 			declared = append(declared, declaration{from: from, to: peer{host: target.Host}, ports: []portRange{port("TCP", target.Port)},
-				by: name + " egress, allowlist of the application", suspended: suspended})
+				by: name + " egress, allowlist of the application", suspended: suspended, unrecorded: waitsForLog(app, network, compiler.EgressPath(network, target))})
 			lookups[network.Namespace] = addOnce(lookups[network.Namespace], lookupOf(target.Host))
 		}
 	}
@@ -318,7 +322,72 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			}
 		}
 	}
+	restored := map[string]bool{}
+	for _, a := range append(slices.Clone(in.Applications), *app) {
+		for _, domain := range a.Spec.Domains {
+			if a.Namespace == app.Namespace && waitsToOpen(&a, domain.Name) {
+				restored[a.Name+"-"+domain.Name] = true
+			}
+		}
+	}
+	for i := range declared {
+		// An isolation closes nothing within the domain.
+		if d := &declared[i]; d.from.namespace() != d.to.namespace() && (restored[d.from.namespace()] || restored[d.to.namespace()]) {
+			d.unrecorded = true
+		}
+	}
 	return declared, notAgreed
+}
+
+// namespace returns the only one that the pods can be in, or nothing.
+func (p peer) namespace() string {
+	if p.selector != nil {
+		for _, r := range p.selector.terms {
+			if r.key == namespaceLabel && r.operator == metav1.LabelSelectorOpIn && len(r.values) == 1 {
+				return r.values[0]
+			}
+		}
+	}
+	return ""
+}
+
+func publishes(network *choristerv1alpha1.ChoNetwork) (paths []string) {
+	for _, path := range compiler.PublicPaths(network.Spec.Ingress) {
+		paths = append(paths, compiler.IngressPath(network, path))
+	}
+	return paths
+}
+
+// waitsForLog says that chorister itself keeps these paths of a ChoNetwork closed for now: it opens none before the audit
+// log has it, and closes all when somebody deletes the object. One that was on record is open also while the log is away, whatever
+// somebody edits next to it. And what changed although nobody edited it waits for a person and not for the log.
+func waitsForLog(app *choristerv1alpha1.ChoApplication, network *choristerv1alpha1.ChoNetwork, paths ...string) bool {
+	if !network.DeletionTimestamp.IsZero() {
+		return true
+	}
+	audited := network.Status.Audited
+	if audited != nil {
+		if len(audited.Unedited) > 0 || slices.ContainsFunc(audited.Facts, func(fact string) bool {
+			path, open := strings.CutPrefix(fact, compiler.OpenFact)
+			return open && slices.Contains(paths, path)
+		}) {
+			return false
+		}
+	}
+	return !audited.Covers(network.Generation) || waitsToOpen(app, network.Spec.Domain) ||
+		(app.Status.Audited == nil || len(app.Status.Audited.Unedited) == 0) && !app.Status.Audited.Covers(app.Generation)
+}
+
+// waitsToOpen says that somebody ended the isolation of a domain, and that the audit log doesn't have that yet. chorister
+// keeps the domain closed until then.
+func waitsToOpen(app *choristerv1alpha1.ChoApplication, domain string) bool {
+	audited := app.Status.Audited
+	if audited == nil || app.IsIsolated(domain) {
+		return false
+	}
+	return slices.Contains(audited.Facts, domain) || slices.ContainsFunc(edits.Of(app), func(e edits.Edit) bool {
+		return e.Seq > audited.Edits && (e.What == edits.Isolated+domain || e.What == edits.Restored+domain)
+	})
 }
 
 // toBucket returns the way of the databases in a domain to the bucket for their backups. If that is

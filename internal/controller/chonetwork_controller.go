@@ -120,7 +120,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	app, err := ownership.ApplicationOf(ctx, r.Client, network)
 	allowed := app
-	if app != nil && sandboxOf(network) == "" {
+	if app != nil && compiler.SandboxOf(network) == "" {
 		allowed = opening.InForce(app) // What is in a sandbox isn't production, and needs nobody's approval.
 	}
 	refused := ownership.IsRefused(err)

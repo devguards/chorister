@@ -43,6 +43,8 @@ type Cause struct {
 	Between []string
 	// Waits says that chorister itself keeps the paths closed until a database knows a login.
 	Waits bool
+	// Unrecorded says that chorister keeps the paths closed until the audit log has what declares them.
+	Unrecorded bool
 }
 
 // Compare compares one application. It returns the number of paths that are open as
@@ -82,6 +84,7 @@ func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, caus
 				path += ": " + r.Why
 			}
 			cause := add(r.Verdict, r.waits, r.Cause(func(policy string) bool { return written[policy] }), path)
+			cause.Unrecorded = r.unrecorded && (len(cause.Paths) == 1 || cause.Unrecorded)
 			if between := place(r.From) + " -> " + place(r.To); !slices.Contains(cause.Between, between) {
 				cause.Between = append(cause.Between, between)
 			}

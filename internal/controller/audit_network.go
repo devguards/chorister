@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,35 +38,10 @@ import (
 // ahead of the log, so a closed path is "closing=" until there is an event about that.
 // Without this it would look open, and open again without waiting.
 const (
-	openFact    = "open="
+	openFact    = compiler.OpenFact
 	openingFact = "opening="
 	closingFact = "closing="
 )
-
-// sandboxOf returns the name of the sandbox that the ChoNetwork is in, or nothing if it is in production.
-func sandboxOf(network *choristerv1alpha1.ChoNetwork) string {
-	name, ok := strings.CutPrefix(network.Namespace, SandboxNamespace(network.Spec.Application, network.Spec.Domain, ""))
-	if !ok {
-		return ""
-	}
-	return name
-}
-
-func egressPath(network *choristerv1alpha1.ChoNetwork, target choristerv1alpha1.EgressTarget) string {
-	from := network.Spec.Application + "/" + network.Spec.Domain
-	if sandbox := sandboxOf(network); sandbox != "" {
-		from = "sandbox " + sandbox + " of " + from
-	}
-	return fmt.Sprintf("%s to %s:%d", from, target.Host, target.Port)
-}
-
-func ingressPath(network *choristerv1alpha1.ChoNetwork, urlPath string) string {
-	if sandbox := sandboxOf(network); sandbox != "" {
-		return fmt.Sprintf("route to sandbox %s of %s/%s:%d%s, which has no gateway: nothing reaches it from the internet",
-			sandbox, network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
-	}
-	return fmt.Sprintf("internet to %s/%s:%d%s without a login", network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
-}
 
 // openedBy returns the paths that the rules of a ChoNetwork open.
 func openedBy(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication, rules []*unstructured.Unstructured) []string {
@@ -76,12 +50,12 @@ func openedBy(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoA
 		switch {
 		case rule.GetKind() == httpRouteKind.Kind:
 			for _, public := range compiler.PublicPaths(network.Spec.Ingress) {
-				paths = append(paths, ingressPath(network, public))
+				paths = append(paths, compiler.IngressPath(network, public))
 			}
 		case rule.GetName() == network.Name+"-egress":
 			for _, target := range app.Spec.Policy.Network.Egress.Allowlist {
 				if slices.Contains(network.Spec.Egress.Allowlist, target.Host) {
-					paths = append(paths, egressPath(network, target))
+					paths = append(paths, compiler.EgressPath(network, target))
 				}
 			}
 		}
@@ -97,14 +71,14 @@ func onlyPaths(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.Cho
 	if ingress := network.Spec.Ingress; ingress != nil {
 		public := compiler.PublicPaths(ingress)
 		ingress.Routes = slices.DeleteFunc(ingress.Routes, func(route choristerv1alpha1.NetworkRouteSpec) bool {
-			return slices.Contains(public, route.Path) && !slices.Contains(paths, ingressPath(network, route.Path))
+			return slices.Contains(public, route.Path) && !slices.Contains(paths, compiler.IngressPath(network, route.Path))
 		})
 	}
 	if app != nil && app.Spec.Policy.Network != nil && app.Spec.Policy.Network.Egress != nil {
 		app = app.DeepCopy()
 		egress := app.Spec.Policy.Network.Egress
 		egress.Allowlist = slices.DeleteFunc(egress.Allowlist, func(target choristerv1alpha1.EgressTarget) bool {
-			return !slices.Contains(paths, egressPath(network, target))
+			return !slices.Contains(paths, compiler.EgressPath(network, target))
 		})
 	}
 	return network, app

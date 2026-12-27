@@ -298,6 +298,9 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 		d := choristerv1alpha1.AccessDifference{Verdict: string(cause.Verdict), Cause: cause.Reason, Paths: firstPaths(cause.Paths), Since: now}
 		key := accessKey(d.Verdict, d.Cause)
 		_, isKnown := known[key]
+		if cause.Unrecorded && !isKnown {
+			continue // Nobody closed it. After a restart of Loki, chorister opens nothing new for a while.
+		}
 		if cause.Waits && !isKnown {
 			waits := accessKey("waits for a login", d.Cause)
 			since, ok := before[waits]
