@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -104,6 +105,71 @@ func TestOf(t *testing.T) {
 			Note(details, app, all...)
 			if older := all[0].Backup != nil; !tt.goes && (!strings.Contains(details["withoutBackup"], "allowed by dana") || strings.Contains(details["withoutBackup"], "lastBackup") != older) {
 				t.Errorf("the event with a permission says %v", details)
+			}
+		})
+	}
+}
+
+// Somebody deletes the ChoDatabase, and with it goes the status that says of when its last backup is. The SGBackups are there still.
+func TestTheBackupsOutliveTheDatabase(t *testing.T) {
+	scheme := clientgoscheme.Scheme
+	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	backup := func(name, uid, cluster, status, start string) client.Object {
+		b := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "stackgres.io/v1", "kind": "SGBackup", "spec": map[string]any{"sgCluster": cluster},
+			"status": map[string]any{"backupPath": "folder/" + name, "process": map[string]any{"status": status, "timing": map[string]any{"start": start}},
+				"sgBackupConfig": map[string]any{"storage": map[string]any{"s3Compatible": map[string]any{"bucket": "safe"}}}}}}
+		b.SetNamespace("shop-pay")
+		b.SetName(name)
+		b.SetLabels(map[string]string{LabelDatabaseUID: uid})
+		return b
+	}
+	promoted := func(status *choristerv1alpha1.ChoApplicationStatus) {
+		component := choristerv1alpha1.PromotedComponent{UID: "mine"}
+		component.Kind, component.Name = "ChoDatabase", "main"
+		status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{component}}}
+	}
+	gone := func(status *choristerv1alpha1.ChoApplicationStatus) {
+		status.GoneDatabases = []choristerv1alpha1.GoneDatabase{{Database: "ChoDatabase/shop-pay/main", UIDs: []types.UID{"last", "mine"}}}
+	}
+	for name, tt := range map[string]struct {
+		change func(status *choristerv1alpha1.ChoApplicationStatus)
+		of     string // the time of the backup that it names
+	}{
+		"missing in production":             {promoted, "2026-01-02T00:00:00Z"},
+		"gone after its time":               {gone, "2026-01-02T00:00:00Z"},
+		"not on record, as nobody knows it": {func(*choristerv1alpha1.ChoApplicationStatus) {}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "x", DeletionTimestamp: &metav1.Time{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}}}}
+			tt.change(&app.Status)
+			claim := ownership.ForDomain(app, "pay")
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", Labels: claim.Labels, Annotations: map[string]string{ownership.Annotation: claim.Owner}}},
+				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: "claim", Labels: map[string]string{clusterLabel: "pay-main"}}},
+				backup("first", "mine", "pay-main", "Completed", "2026-01-01T00:00:00Z"),
+				backup("last", "mine", "pay-main", "Completed", "2026-01-02T00:00:00.5Z"),
+				backup("failed", "mine", "pay-main", "Failed", "2026-01-03T00:00:00Z"),
+				backup("before", "another", "pay-main", "Completed", "2026-01-04T00:00:00Z"),
+				backup("other", "mine", "pay-other", "Completed", "2026-01-05T00:00:00Z"),
+			).Build()
+			all, err := Of(context.Background(), c, app, "pay")
+			if err == nil || len(all) != 1 || all[0].Saved || Refusal(err) == nil {
+				t.Fatalf("%+v, %v", all, err)
+			}
+			details := map[string]string{}
+			Note(details, app, all...)
+			if tt.of == "" {
+				if strings.Contains(err.Error(), "The last complete backup") || details["lastBackup"] != "" {
+					t.Errorf("says %q and %v", err, details)
+				}
+				return
+			}
+			if !strings.Contains(err.Error(), "The last complete backup of pay/main is of "+tt.of+", in s3://safe/folder/last. What somebody wrote after that is in none. ") ||
+				details["lastBackup"] != "pay/main of "+tt.of+" in s3://safe/folder/last" {
+				t.Errorf("says %q and %v", err, details)
 			}
 		})
 	}

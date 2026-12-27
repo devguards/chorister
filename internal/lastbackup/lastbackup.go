@@ -31,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,7 +44,13 @@ import (
 	"github.com/chorister-dev/chorister/internal/redact"
 )
 
-const clusterLabel = "stackgres.io/cluster-name"
+const (
+	clusterLabel = "stackgres.io/cluster-name"
+
+	// LabelDatabaseUID is on an SGBackup of chorister, with the UID of the ChoDatabase that it is of. StackGres only
+	// knows the name, and the next database with that has other data.
+	LabelDatabaseUID = "chorister.dev/database-uid"
+)
 
 // Name is what a database is called in the annotation and in messages: domain/name.
 // cluster is the name of its SGCluster.
@@ -67,6 +74,8 @@ type found struct {
 	backedUp bool // Its SGCluster has a bucket.
 	db       *choristerv1alpha1.ChoDatabase
 	uids     []string // of its SGCluster and its volume claims, in this order
+	// backup is the last complete one of a database whose ChoDatabase is gone, with the status that would have it.
+	backup *choristerv1alpha1.DatabaseBackup
 }
 
 // all returns the UIDs of everything there is of it, with that of Database.UID as the first.
@@ -152,6 +161,43 @@ func AskedAt(app *choristerv1alpha1.ChoApplication, domain string) time.Time {
 	return time.Now().Add(-unknownSince)
 }
 
+// orphaned returns the last complete backup that chorister made of a database whose ChoDatabase somebody deleted, or nil. It goes by the UID that
+// app has on record for that one: a database with the same name before it had other data.
+func orphaned(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApplication, domain, cluster string) (*choristerv1alpha1.DatabaseBackup, error) {
+	const kind = "ChoDatabase"
+	name, namespace := strings.TrimPrefix(cluster, domain+"-"), app.Name+"-"+domain
+	of := map[string]bool{}
+	for _, component := range app.Status.Promoted[domain].Resources {
+		of[component.UID] = of[component.UID] || component.Kind == kind && component.Name == name
+	}
+	for _, gone := range app.Status.GoneDatabases {
+		for _, uid := range gone.UIDs {
+			of[string(uid)] = of[string(uid)] || gone.Database == kind+"/"+namespace+"/"+name
+		}
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "stackgres.io", Version: "v1", Kind: "SGBackupList"})
+	if err := reader.List(ctx, list, client.InNamespace(namespace), client.HasLabels{LabelDatabaseUID}); err != nil && !meta.IsNoMatchError(err) && !errors.IsNotFound(err) {
+		return nil, fmt.Errorf("read the backups in %s: %w", namespace, err)
+	}
+	var last *choristerv1alpha1.DatabaseBackup
+	for i := range list.Items {
+		one := &list.Items[i]
+		text := func(path ...string) string {
+			value, _, _ := unstructured.NestedString(one.Object, path...)
+			return value
+		}
+		started, err := time.Parse(time.RFC3339, text("status", "process", "timing", "start"))
+		if err != nil || !of[one.GetLabels()[LabelDatabaseUID]] || text("spec", "sgCluster") != cluster || text("status", "process", "status") != "Completed" ||
+			last != nil && !started.After(last.StartedAt.Time) {
+			continue
+		}
+		last = &choristerv1alpha1.DatabaseBackup{Name: one.GetName(), StartedAt: metav1.NewTime(started),
+			Path: "s3://" + text("status", "sgBackupConfig", "storage", "s3Compatible", "bucket") + "/" + strings.Trim(text("status", "backupPath"), "/")}
+	}
+	return last, nil
+}
+
 // Of returns the databases with data in these domains. If there are some whose data isn't saved, and
 // nobody has allowed to delete them like that, then err is an *Error. A namespace that belongs to
 // somebody else is left out.
@@ -169,6 +215,11 @@ func Of(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApp
 			return nil, err
 		}
 		for _, cluster := range slices.Sorted(maps.Keys(there)) {
+			if one := there[cluster]; one.db == nil {
+				if one.backup, err = orphaned(ctx, reader, app, domain, cluster); err != nil {
+					return nil, err
+				}
+			}
 			all = append(all, unsaved.check(Name(domain, cluster), there[cluster], AskedAt(app, domain)))
 		}
 	}
@@ -212,14 +263,18 @@ func OfDatabase(ctx context.Context, reader client.Reader, db *choristerv1alpha1
 // check adds to e the database with this name, if its data would be gone.
 func (e *Error) check(name string, there *found, asked time.Time) Database {
 	d := Database{Name: name, UID: types.UID(there.all()[0])}
-	if there.db != nil {
+	if d.Backup = there.backup; there.db != nil {
 		d.Backup = there.db.Status.LastBackup
 	}
-	d.Saved = d.Backup != nil && !asked.IsZero() && !d.Backup.StartedAt.Time.Before(asked)
+	// Without the ChoDatabase, chorister doesn't know what somebody wrote after the backup.
+	d.Saved = d.Backup != nil && there.db != nil && !asked.IsZero() && !d.Backup.StartedAt.Time.Before(asked)
 	switch {
 	case d.Saved || Allowed(e.Object, name, d.UID):
 	case there.db == nil || !there.backedUp:
 		e.Unsaved = append(e.Unsaved, name)
+		if d.Backup != nil {
+			e.older = append(e.older, fmt.Sprintf("%s is of %s, in %s", name, d.Backup.StartedAt.UTC().Format(time.RFC3339), d.Backup.Path))
+		}
 	default:
 		e.Waiting = append(e.Waiting, name)
 		if c := meta.FindStatusCondition(there.db.Status.Conditions, "BackedUp"); c != nil && !asked.IsZero() {
@@ -295,6 +350,7 @@ type Error struct {
 	// Waiting are those that chorister makes a last backup of once somebody asks for the deletion.
 	Waiting []string
 	how     []string // the backups of those are
+	older   []string // and when the last one that there is of the unsaved ones began
 }
 
 // Refusal returns err unless that only says that chorister makes a last backup first. Then
@@ -313,6 +369,9 @@ func (e *Error) Error() string {
 	if len(e.Unsaved) > 0 {
 		parts = append(parts, fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister can't make one, because it has no bucket for it "+
 			"or the database isn't complete any more, so save the data yourself if somebody needs it", redact.Join(e.Unsaved, ", ")))
+		if len(e.older) > 0 {
+			parts = append(parts, "The last complete backup of "+redact.Join(e.older, ", that of ")+". What somebody wrote after that is in none")
+		}
 	}
 	if len(e.Waiting) > 0 {
 		parts = append(parts, redact.Join(append([]string{fmt.Sprintf("the last backup of database %s has to be complete first, and chorister makes it", redact.Join(e.Waiting, ", "))}, e.how...), ". "))

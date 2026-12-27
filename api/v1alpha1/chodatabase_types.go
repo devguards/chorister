@@ -229,7 +229,7 @@ type ChoDatabaseStatus struct {
 	// +optional
 	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
 
-	// lostBackup is a later one that StackGres made, and that isn't in the bucket any more, or not all of it. Then
+	// lostBackup is a later one that StackGres made, and that isn't in the bucket any more, or not all of it, or whose SGBackup is gone. Then
 	// lastBackup is the one that a restored database would begin with, if there is one. A new backup ends that.
 	// +optional
 	LostBackup *DatabaseBackup `json:"lostBackup,omitempty"`

@@ -123,6 +123,8 @@ Here is only what somebody would notice, the most important first. Finished line
       And a database from an older version: its StatefulSet gets the limits, and its pod only at its next start.
 - [ ] **The backup pods of a deleted production database, with StackGres.** Delete one that has a scheduled backup and one made with kubectl, in the foreground and in the background: no
       `UnexplainedPodsFound` afterwards, for as long as the ended pods are there?
+- [ ] **The SGBackups that somebody deletes, with StackGres.** Delete the last one: `BackedUp` says `BackupMissing` and `lostBackup` has it, and a new one begins? Delete the ChoDatabase by hand
+      (rules off), then the application: what it says names the last complete backup?
 - [ ] **Who the SGCluster went for, with StackGres.** Delete a ChoDatabase in production before its time: `ProductionDatabaseLost` names who deleted it, with `choristerDeletedAt`, also
       in the evidence? Then the same, and delete the SGCluster by hand while the last backup runs: the event says "unknown"?
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and

@@ -695,6 +695,8 @@ means:
     listed, and as many bytes of data as StackGres counted. It opens no file, so it doesn't notice one that was changed. If the backup is gone, `BackedUp` is `False` with the reason
     `BackupMissing`, `status.lostBackup` names it, everything counts from the latest one before it that is there, and chorister starts another one, at most
     one an hour. If only its data is gone, or none is left, nobody can restore the database until then, and both conditions say so.
+    The same when somebody deletes the SGBackup, which StackGres needs to restore from it: it stays on record as `lostBackup` and never reads as "no backup yet". If somebody deleted
+    the ChoDatabase by hand and then the application goes, chorister still says that there is no last backup, and names the last complete one that StackGres has of it. Neither is tried on a cluster.
     Tried on 2026-12-26 with the whole backup deleted, and with only its data: noticed within 70 seconds each time. Tried too, with six minutes in
     place of the hour: the next backup began by itself when they were over. And with an application that was gone: a restore doesn't start while the latest backup is still listed without its
     data, and begins with the one before once that note is deleted too, with all 8116 confirmed rows. When what was written five minutes

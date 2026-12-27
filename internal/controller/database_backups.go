@@ -281,6 +281,7 @@ type backups struct {
 	complete   []sgBackup // The newest first.
 	last       *choristerv1alpha1.DatabaseBackup
 	lost       *choristerv1alpha1.DatabaseBackup // a later one that isn't in the bucket any more
+	unlisted   bool                              // The SGBackup of that is gone, not only what is in the bucket.
 	lastStart  string                            // The first file with changes that the last one needs.
 	lastGiven  time.Duration                     // How long the last one could have taken.
 	unfinished *sgBackup
@@ -288,9 +289,7 @@ type backups struct {
 	outdated   []sgBackup
 }
 
-// labelDatabaseUID is on an SGBackup, with the UID of the ChoDatabase that it is of. StackGres only
-// knows the name, and the next database with that has other data.
-const labelDatabaseUID = "chorister.dev/database-uid"
+const labelDatabaseUID = lastbackup.LabelDatabaseUID
 
 // sgBackup is what chorister reads of an SGBackup.
 type sgBackup struct {
@@ -364,6 +363,18 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 		if listed {
 			return // A restored database takes the last one that is listed, and fails with this.
 		}
+	}
+}
+
+// remember has b.lost be the last backup that chorister noted if its SGBackup is gone: then nothing but that note says that there was one. One in a
+// bucket that the database doesn't use any more doesn't count.
+func (b *backups) remember(db *choristerv1alpha1.ChoDatabase, bucket string) {
+	for _, was := range []*choristerv1alpha1.DatabaseBackup{db.Status.LastBackup, db.Status.LostBackup} {
+		if was == nil || !strings.HasPrefix(was.Path, "s3://"+bucket+"/") || slices.ContainsFunc(b.complete, func(one sgBackup) bool { return one.Name == was.Name }) ||
+			b.last != nil && !was.StartedAt.After(b.last.StartedAt.Time) || b.lost != nil && !was.StartedAt.After(b.lost.StartedAt.Time) {
+			continue
+		}
+		b.lost, b.unlisted = was, true
 	}
 }
 
@@ -646,6 +657,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return "", err
 	}
 	r.lookForBackup(ctx, db, plan, have)
+	have.remember(db, plan.bucket.Bucket)
 	db.Status.LastBackup, db.Status.LostBackup = have.last, have.lost
 	if err := r.saveChanges(ctx, db, plan, have.lastStart); err != nil {
 		return "", err
@@ -684,6 +696,9 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		of := have.lost.StartedAt.UTC().Format(time.RFC3339)
 		if have.last == nil {
 			last = fmt.Sprintf("Nobody can restore it: its last backup, of %s, isn't in %s any more, or not all of it", of, have.lost.Path)
+			if have.unlisted {
+				last = fmt.Sprintf("Nobody can restore it: SGBackup %s, its last backup, of %s, was deleted, and StackGres can't restore one without that. Its files may still be in %s", have.lost.Name, of, have.lost.Path)
+			}
 		} else {
 			last += fmt.Sprintf(". The one of %s isn't there any more", of)
 		}

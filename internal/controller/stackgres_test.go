@@ -894,6 +894,54 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(list(w, sgBackupGVK)).To(HaveLen(3), "one at a time")
 			})
 
+			It("stays on record when somebody deletes its SGBackup, also if there is no other one", func() {
+				w := two(2 * time.Hour)
+				_, condition := round(w)
+				Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+				forget := func(name string) {
+					GinkgoHelper()
+					b := &unstructured.Unstructured{}
+					b.SetGroupVersionKind(sgBackupGVK)
+					Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: name}, b)).To(Succeed())
+					Expect(w.client.Delete(ctx, b)).To(Succeed())
+				}
+				at := w.db.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339)
+				forget("two")
+				said, condition := round(w)
+				Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{metav1.ConditionFalse, "BackupMissing"}))
+				Expect(said).To(And(HavePrefix("Its last backup is of "), ContainSubstring(". The one of "+at+" isn't there any more")))
+				Expect(w.db.Status.LastBackup.Name).To(Equal("one"))
+				Expect(w.db.Status.LostBackup.Name).To(Equal("two"))
+
+				forget("one")
+				for _, b := range list(w, sgBackupGVK) { // The one that chorister asked for because of that isn't complete.
+					Expect(b.GetName()).To(HavePrefix("pay-main-"))
+				}
+				for range 2 {
+					said, condition = round(w)
+					Expect(condition.Reason).To(Equal("BackupMissing"))
+					Expect(said).To(HavePrefix("Nobody can restore it: SGBackup two, its last backup, of " + at + ", was deleted, and StackGres can't restore one without that. Its files may still be in s3://safe/folder"))
+					Expect(w.db.Status.LastBackup).To(BeNil())
+					Expect(w.db.Status.LostBackup.Name).To(Equal("two"))
+					// As it is after a restart.
+					Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+					Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				}
+
+				By("a new one, which ends that")
+				b := backup("three", time.Minute, done())
+				Expect(w.client.Create(ctx, b)).To(Succeed())
+				said, condition = round(w)
+				Expect(condition.Status).To(Equal(metav1.ConditionTrue), said)
+				Expect(w.db.Status.LostBackup).To(BeNil())
+
+				By("one in a bucket that it doesn't use any more")
+				w.db.Status.LastBackup.Path = "s3://before/folder/three"
+				Expect(w.client.Delete(ctx, b)).To(Succeed())
+				said, _ = round(w)
+				Expect(said).To(HavePrefix("It has no backup yet"))
+			})
+
 			DescribeTable("can't be restored", func(gone string) {
 				w := two(2 * time.Hour)
 				remove(gone)
