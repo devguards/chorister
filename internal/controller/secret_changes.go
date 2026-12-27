@@ -163,7 +163,9 @@ func secretValues(changed []changedField, there client.Object) []choristerv1alph
 			return redact.Hidden
 		}
 		one := choristerv1alpha1.AlteredValue{Field: shownNames([]changedField{field})[0], Was: says(field.was), Is: says(field.is)}
-		if _, back := field.is.(isChangedBack); back {
+		if _, taken := field.is.(isTaken); taken {
+			one.Is = redact.Sprintf("%s (from somebody %s. chorister can't know the one before, so it can't put that back)", itCounts, cmp.Or(lastWriterOf(there, "data", name), "without a name"))
+		} else if _, back := field.is.(isChangedBack); back {
 			by := lastWriterOf(there, "data", name)
 			one.Is += redact.Sprintf(" (what chorister wrote, so whoever wrote there changed it back: somebody %s)", cmp.Or(by, "without a name"))
 		} else if there != nil {

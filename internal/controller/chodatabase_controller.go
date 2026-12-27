@@ -246,7 +246,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			asked, askedBy, waits, password = nil, "", getsPassword+"when StackGres takes it", ""
 		}
 	}
-	secret, err := r.ensureLogin(ctx, db, secretName, password)
+	secret, err := r.ensureLogin(ctx, db, secretName, password, production.app == nil)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -416,6 +416,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 	}
+	settleDropped(db)
 	result = (&maker{found: db.Status.Altered}).finish(db, &db.Status.Conditions, result)
 
 	if err := r.Status().Update(ctx, db); err != nil {

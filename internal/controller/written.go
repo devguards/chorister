@@ -851,6 +851,8 @@ func describeAltered(all []choristerv1alpha1.AlteredObject) string {
 func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	state := ""
 	switch {
+	case one.Kind == kindSecret && one.PutBack && slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool { return strings.HasPrefix(v.Is, itCounts) }):
+		state = ", put right except for the password: the one that somebody wrote opens the database from now on. If that isn't meant to be, ask for a new one"
 	case one.Kept && one.PutBack:
 		state = ", and it is what counts for chorister again"
 	case one.Kept:

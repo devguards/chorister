@@ -20,7 +20,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,7 +27,6 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -37,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -162,18 +159,14 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 		}
 		return plan, nil
 	}
-	credentials := plan.key
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
-		if secret.Labels == nil {
-			secret.Labels = map[string]string{}
-		}
-		maps.Copy(secret.Labels, map[string]string{labelApplication: db.Spec.Application, labelDomain: db.Spec.Domain})
-		if !equality.Semantic.DeepEqual(secret.Data, credentials) {
-			secret.Data = credentials
-		}
-		return controllerutil.SetControllerReference(db, secret, r.Scheme)
-	}); err != nil {
+	secret, err := r.secretOf(db, db.Namespace, compiler.BackupSecretName(db), db.Spec.Application, db.Spec.Domain)
+	if err != nil {
+		return nil, err
+	}
+	secret.Data = plan.key
+	if there, err := r.readSecret(ctx, db.Namespace, secret.Name); err != nil {
+		return nil, err
+	} else if _, err := r.putSecret(ctx, db, secret, there, false); err != nil {
 		return nil, fmt.Errorf("copy the key of the bucket: %w", err)
 	}
 	keyOf := func(field string) any { return map[string]any{"name": secret.Name, "key": field} }
@@ -196,16 +189,17 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 // the backups of all databases. What is in the bucket stays, and so do the SGBackups that say where.
 func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
 	storage := ofStackGres(db, sgObjectStorageGVK, nil)
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
-	var there []client.Object
-	for _, one := range []client.Object{storage, secret} {
-		if err := r.Get(ctx, client.ObjectKeyFromObject(one), one); err == nil {
-			there = append(there, one)
-		} else if !errors.IsNotFound(err) && !isNoMatchError(err) {
-			return fmt.Errorf("look for what is left of the bucket: %w", err)
-		}
+	hasStorage := true
+	if err := r.Get(ctx, client.ObjectKeyFromObject(storage), storage); errors.IsNotFound(err) || isNoMatchError(err) {
+		hasStorage = false
+	} else if err != nil {
+		return fmt.Errorf("look for what is left of the bucket: %w", err)
 	}
-	if len(there) == 0 {
+	secret, err := r.readSecret(ctx, db.Namespace, compiler.BackupSecretName(db))
+	if err != nil {
+		return fmt.Errorf("look for what is left of the bucket: %w", err)
+	}
+	if _, known := db.Status.StackGres[secretKey(db, secret)]; !hasStorage && !known && secret.ResourceVersion == "" {
 		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName())
 		return nil
 	}
@@ -223,10 +217,13 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 	} else if !errors.IsNotFound(err) && !isNoMatchError(err) {
 		return fmt.Errorf("read the database: %w", err)
 	}
-	for _, one := range there {
-		if err := r.Delete(ctx, one); client.IgnoreNotFound(err) != nil {
+	if hasStorage {
+		if err := r.Delete(ctx, storage); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete what is left of the bucket: %w", err)
 		}
+	}
+	if err := r.dropSecret(ctx, db, secret); err != nil {
+		return fmt.Errorf("delete what is left of the bucket: %w", err)
 	}
 	return nil
 }

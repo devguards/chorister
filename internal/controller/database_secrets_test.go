@@ -1,0 +1,134 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// With a real API server, which notes who wrote what.
+var _ = Describe("The login of a database", func() {
+	const (
+		kubectl = client.FieldOwner("kubectl-edit")
+		hidden  = "madeup-Pa55"
+	)
+	var (
+		ctx    = context.Background()
+		db     *choristerv1alpha1.ChoDatabase
+		r      *ChoDatabaseReconciler
+		secret *corev1.Secret
+	)
+	// look writes the login as a round does, and returns what is on record. With crash, nothing is saved at the end of it.
+	look := func(password string, inSandbox, crash bool) []choristerv1alpha1.AlteredObject {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		var err error
+		secret, err = r.ensureLogin(ctx, db, loginSecret(db), password, inSandbox)
+		Expect(err).NotTo(HaveOccurred())
+		if !crash {
+			Expect(r.notePassword(ctx, secret, "2026-12-27T00:00:00Z", "", false)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		all, err := json.Marshal(db)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(all)).NotTo(Or(ContainSubstring(hidden), ContainSubstring(string(secret.Data["password"]))))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+		return db.Status.Altered
+	}
+	write := func(change func(*corev1.Secret)) {
+		GinkgoHelper()
+		change(secret)
+		Expect(k8sClient.Update(ctx, secret, kubectl)).To(Succeed())
+	}
+	BeforeEach(func() {
+		db = &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("logins", "pay"), GenerateName: "main"},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "logins", Domain: "pay", Engine: "postgres", Size: "small"}}
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, db))).To(Succeed()) })
+		r = &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		Expect(look("", false, false)).To(BeEmpty())
+		Expect(look("", false, false)).To(BeEmpty())
+	})
+
+	It("accuses nobody of what chorister does, also if it stops in between", func() {
+		Expect(look("chosen-by-chorister", false, true)).To(BeEmpty())
+		Expect(look("", false, false)).To(BeEmpty())
+		Expect(secret.Data).To(HaveKeyWithValue("password", []byte("chosen-by-chorister")))
+		By("a note of somebody's own")
+		write(func(s *corev1.Secret) { s.Annotations["cost"], s.Labels["team"] = "a", "b" })
+		Expect(look("", false, false)).To(BeEmpty())
+	})
+
+	It("is on record with each change, also if chorister stops right after", func() {
+		write(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden) })
+		found := look("", false, true)
+		Expect(found).To(ConsistOf(And(HaveField("Fields", ConsistOf("data[password]")), HaveField("By", ContainSubstring(`"kubectl-edit"`)),
+			HaveField("Values", ConsistOf(HaveField("Is", HavePrefix(itCounts)))))))
+		Expect(look("", false, false)[0].Values).To(HaveLen(1), "once")
+		Expect(secret.Data).To(HaveKeyWithValue("password", []byte(hidden)))
+
+		By("the same program with another one a second later, which also takes away who wrote it")
+		time.Sleep(1100 * time.Millisecond)
+		write(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden + "2") })
+		Expect(look("", false, false)[0].Values).To(HaveLen(2))
+		write(func(s *corev1.Secret) {
+			s.Data["password"] = []byte(hidden + "3")
+			s.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+		})
+		Expect(secret.ManagedFields).To(BeEmpty())
+		found = look("", false, false)
+		Expect(found[0].Values).To(ContainElement(HaveField("Is", ContainSubstring("without a name"))))
+		values := len(found[0].Values)
+		Expect(look("", false, false)[0].Values).To(HaveLen(values), "and only once")
+	})
+
+	It("comes back if somebody deletes it, keeps it from being changed, or takes something out", func() {
+		write(func(s *corev1.Secret) {
+			delete(s.Data, "host")
+			delete(s.Labels, labelDomain)
+			s.Immutable = ptr.To(true)
+		})
+		uid := secret.UID
+		found := look("", false, false)
+		Expect(found).To(ConsistOf(HaveField("Fields", ConsistOf("data[host]", "immutable", "metadata.labels["+labelDomain+"]"))))
+		Expect(secret.UID).NotTo(Equal(uid))
+		Expect(secret.Data).To(HaveKey("host"))
+		Expect(look("", false, false)).To(Equal(found), "chorister deleted that one itself")
+
+		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		Expect(look("", false, false)[0].Fields).To(ContainElement(allDeleted))
+	})
+
+	It("isn't on record in a sandbox if somebody chooses a password there or deletes it for a new one", func() {
+		write(func(s *corev1.Secret) { s.Data["password"] = []byte(hidden) })
+		Expect(look("", true, false)).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		Expect(look("", true, false)).To(BeEmpty())
+	})
+})

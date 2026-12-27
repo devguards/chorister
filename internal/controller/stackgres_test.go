@@ -18,7 +18,9 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,7 +81,11 @@ func withStackGres(writes *int, objects ...client.Object) client.Client {
 	}
 	return fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).
 		WithStatusSubresource(&choristerv1alpha1.ChoDatabase{}, &choristerv1alpha1.ChoCompute{}).
+		WithReturnManagedFields().
 		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				return c.Patch(ctx, o, patch, append([]client.PatchOption{client.FieldOwner(ourName())}, opts...)...)
+			},
 			// The tests save the status of the application with the rest of it.
 			SubResourceUpdate: func(ctx context.Context, c client.Client, name string, o client.Object, opts ...client.SubResourceUpdateOption) error {
 				if _, ok := o.(*choristerv1alpha1.ChoApplication); ok {
@@ -94,6 +100,7 @@ func withStackGres(writes *int, objects ...client.Object) client.Client {
 				return c.SubResource(name).Patch(ctx, o, patch, opts...)
 			},
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+				opts = append([]client.CreateOption{client.FieldOwner(ourName())}, opts...)
 				u, ok := o.(*unstructured.Unstructured)
 				if ok && u.GetCreationTimestamp() == (metav1.Time{}) {
 					u.SetCreationTimestamp(metav1.Now()) // as an API server does
@@ -115,6 +122,7 @@ func withStackGres(writes *int, objects ...client.Object) client.Client {
 				return c.Create(ctx, u, opts...)
 			},
 			Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+				opts = append([]client.UpdateOption{client.FieldOwner(ourName())}, opts...)
 				if u, ok := o.(*unstructured.Unstructured); ok {
 					*writes++
 					if config, _, _ := unstructured.NestedString(u.Object, "spec", "configurations", "sgPostgresConfig"); u.GroupVersionKind() == sgClusterGVK && config == "" {
@@ -687,7 +695,7 @@ var _ = Describe("A database with StackGres", func() {
 				if db, ok := o.(*choristerv1alpha1.ChoDatabase); ok {
 					db.Status.StackGres = nil // as while the watch leaves out a new field
 				}
-				if one, ok := o.(*unstructured.Unstructured); ok { // The fake client leaves them out.
+				if one, ok := o.(*unstructured.Unstructured); ok && one.GetKind() != kindSecret { // of what StackGres makes
 					at := metav1.Now()
 					one.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl-edit", Time: &at, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:cpu":{}}}`)}}})
 				}
@@ -858,6 +866,109 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(condition.Reason).To(Equal("BackupMissing"))
 				Expect(list(w, sgBackupGVK)).To(HaveLen(2))
 			})
+		})
+
+		It("has it on record when somebody changes the Secret of its login or of its backups, and what a new password means", func() {
+			w := start(same, bucket, key)
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: "bank"}, app)).To(Succeed())
+			app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1}
+			promoted, err := promotionContent{{kindDatabase, w.db}}.summary()
+			Expect(err).NotTo(HaveOccurred())
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: promoted.Resources[0], Request: "req-7"}}}}
+			sealRecord(app)
+			Expect(w.client.Update(ctx, app)).To(Succeed())
+			again := func() {
+				GinkgoHelper()
+				_, err := (&ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			change := func(name string, change func(*corev1.Secret)) {
+				GinkgoHelper()
+				secret := &corev1.Secret{}
+				Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: name}, secret)).To(Succeed())
+				change(secret)
+				Expect(w.client.Update(ctx, secret, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			}
+			// secrets returns what the log gets about Secrets, by name, and makes sure that it has nothing out of one.
+			secrets := func() map[string]string {
+				GinkgoHelper()
+				again()
+				Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				found, err := findAltered(ctx, w.client, []string{"bank-pay"})
+				Expect(err).NotTo(HaveOccurred())
+				all, err := json.Marshal([]any{w.db, found})
+				Expect(err).NotTo(HaveOccurred())
+				list := &corev1.SecretList{}
+				Expect(w.client.List(ctx, list, client.InNamespace("bank-pay"))).To(Succeed())
+				values := make([][]byte, 0, 2+3*len(list.Items))
+				values = append(values, []byte("madeup-Pa55"), []byte("evil.example.com"))
+				for _, secret := range list.Items {
+					values = append(values, secret.Data["password"], secret.Data["uri"], secret.Data["secretAccessKey"])
+				}
+				for _, value := range values {
+					if len(value) == 0 || string(value) == "secret" { // The made-up key of the bucket is a word that is there anyway.
+						continue
+					}
+					sum := sha256.Sum256(value)
+					for _, form := range []string{string(value), base64.StdEncoding.EncodeToString(value), hex.EncodeToString(sum[:8]), base64.StdEncoding.EncodeToString(sum[:]), shortHash(string(value))} {
+						Expect(string(all)).NotTo(ContainSubstring(form))
+					}
+				}
+				says := map[string]string{}
+				for _, o := range found {
+					if o.GetKind() != kindAltered+kindSecret { // This StackGres names its own configuration whatever chorister asked for.
+						continue
+					}
+					data, err := json.Marshal(o.Object["spec"])
+					Expect(err).NotTo(HaveOccurred())
+					says[o.GetName()] = string(data)
+				}
+				return says
+			}
+			const login, backups = "pay--database--main-credentials", "pay--database--main-backups"
+			again()
+			Expect(secrets()).To(BeEmpty())
+
+			By("another password and another address")
+			change(login, func(s *corev1.Secret) {
+				s.Data["password"], s.Data["host"] = []byte("madeup-Pa55"), []byte("evil.example.com")
+			})
+			Expect(secrets()).To(And(HaveLen(1), HaveKeyWithValue(login, And(ContainSubstring("data[host], data[password]"), ContainSubstring("kubectl-edit"), ContainSubstring(itCounts)))))
+			secret := &corev1.Secret{}
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: login}, secret)).To(Succeed())
+			Expect(secret.Data).To(And(HaveKeyWithValue("password", []byte("madeup-Pa55")), HaveKeyWithValue("host", []byte("pay-main.bank-pay.svc"))))
+
+			By("another key for the bucket, which is put right")
+			change(backups, func(s *corev1.Secret) { s.Data["secretAccessKey"] = []byte("madeup-Pa55") })
+			Expect(secrets()).To(And(HaveLen(2), HaveKeyWithValue(backups, And(ContainSubstring("data[secretAccessKey]"), ContainSubstring("kubectl-edit")))))
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: backups}, secret)).To(Succeed())
+			Expect(secret.Data).To(HaveKeyWithValue("secretAccessKey", []byte("secret")))
+
+			By("a new key from the administrator, which is nobody's change")
+			for i := range w.db.Status.Altered {
+				w.db.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			}
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			Expect(secrets()).To(BeEmpty())
+			from := key.DeepCopy()
+			Expect(w.client.Get(ctx, client.ObjectKeyFromObject(key), from)).To(Succeed())
+			from.Data["accessKeyId"] = []byte("another")
+			Expect(w.client.Update(ctx, from)).To(Succeed())
+			Expect(secrets()).To(BeEmpty())
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: backups}, secret)).To(Succeed())
+			Expect(secret.Data).To(HaveKeyWithValue("accessKeyId", []byte("another")))
+
+			By("deleting the login")
+			Expect(w.client.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: login}})).To(Succeed())
+			Expect(secrets()).To(And(HaveLen(1), HaveKeyWithValue(login, ContainSubstring("it was deleted"))))
+
+			By("no bucket any more, right after somebody changed the key")
+			change(backups, func(s *corev1.Secret) { s.Data["accessKeyId"] = []byte("madeup-Pa55") })
+			Expect(w.client.Delete(ctx, bucket.DeepCopy())).To(Succeed())
+			Expect(secrets()).To(HaveKeyWithValue(backups, And(ContainSubstring("data[accessKeyId]"), ContainSubstring("chorister deletes it"))))
+			Expect(client.IgnoreNotFound(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: backups}, secret))).To(Succeed())
+			Expect(secrets()).To(HaveLen(2), "its own deletion is no news")
 		})
 
 		It("is backed up to the bucket, at once and only once", func() {
@@ -2661,6 +2772,24 @@ var _ = Describe("A database with StackGres", func() {
 			runs()
 			Expect(look()).To(Equal(first))
 			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Works", true), HaveField("Admitted", true), HaveField("Secret", "web--from--bank-pay--main-credentials"))))
+			Expect(db.Status.Altered).To(BeEmpty())
+
+			By("somebody changing the Secret of one of them")
+			theirs := &corev1.Secret{}
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-web", Name: "web--from--bank-pay--main-credentials"}, theirs)).To(Succeed())
+			theirs.Data["password"], theirs.Data["uri"] = []byte("madeup-Pa55"), []byte("postgresql://elsewhere")
+			delete(theirs.Annotations, loginOfAnnotation)
+			Expect(c.Update(ctx, theirs, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			first = look()
+			Expect(first).To(HaveKeyWithValue("bank-web", "madeup-Pa55"), "it counts from now on")
+			Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", kindSecret), HaveField("Name", "web--from--bank-pay--main-credentials (in bank-web)"),
+				HaveField("By", ContainSubstring(`"kubectl-edit"`)), HaveField("Fields", ConsistOf("data[password]", "data[uri]", "metadata.annotations["+loginOfAnnotation+"]")))))
+			altered, err := json.Marshal(db.Status)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(altered)).NotTo(Or(ContainSubstring("madeup-Pa55"), ContainSubstring("elsewhere")))
+			runs()
+			Expect(look()).To(Equal(first))
+			Expect(db.Status.Consumers).To(HaveEach(HaveField("Works", true)))
 
 			By("a new password for one of them")
 			edit := func(change func()) {

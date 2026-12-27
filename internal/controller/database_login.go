@@ -33,13 +33,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
@@ -53,37 +50,23 @@ import (
 //
 // The user and the database in PostgreSQL have the name of the SGCluster. With its "-", it is
 // never one that PostgreSQL or StackGres uses itself ("postgres", "pgbouncer_admin", "pg_...").
-func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1alpha1.ChoDatabase, secretName, password string) (*corev1.Secret, error) {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: db.Namespace}}
-	// Not from the cache: that can still have the password from before.
-	err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(secret), secret)
-	if client.IgnoreNotFound(err) != nil {
+func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name, password string, inSandbox bool) (*corev1.Secret, error) {
+	there, err := r.readSecret(ctx, db.Namespace, name)
+	if err != nil {
 		return nil, err
 	}
-	isNew := errors.IsNotFound(err)
-	before := secret.DeepCopy()
-
-	password = cmp.Or(password, string(secret.Data["password"]))
+	password = cmp.Or(password, string(there.Data["password"]))
 	if !usablePassword.MatchString(password) {
 		if password, err = generatePassword(24); err != nil {
 			return nil, fmt.Errorf("generating password: %w", err)
 		}
 	}
-	setLogin(secret, sgClusterName(db), db.Namespace, sgClusterName(db), password)
-	if secret.Labels == nil {
-		secret.Labels = map[string]string{}
-	}
-	maps.Copy(secret.Labels, map[string]string{labelApplication: db.Spec.Application, labelDomain: db.Spec.Domain})
-	if err := controllerutil.SetControllerReference(db, secret, r.Scheme); err != nil {
+	secret, err := r.secretOf(db, db.Namespace, name, db.Spec.Application, db.Spec.Domain)
+	if err != nil {
 		return nil, err
 	}
-	if isNew {
-		return secret, r.Create(ctx, secret)
-	}
-	if equality.Semantic.DeepEqual(before, secret) {
-		return secret, nil
-	}
-	return secret, r.Update(ctx, secret)
+	setLogin(secret, sgClusterName(db), db.Namespace, sgClusterName(db), password)
+	return r.putSecret(ctx, db, secret, there, inSandbox)
 }
 
 // setLogin writes into secret what opens the database called name in namespace.

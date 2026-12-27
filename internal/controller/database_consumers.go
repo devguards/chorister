@@ -20,7 +20,6 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -115,10 +114,15 @@ func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv
 // deleteLogin deletes the Secret of a consumer. Its namespace may be gone, or belong to somebody else by now.
 func (r *ChoDatabaseReconciler) deleteLogin(ctx context.Context, db *choristerv1alpha1.ChoDatabase, one *choristerv1alpha1.DatabaseConsumer) error {
 	secret, err := r.consumerSecret(ctx, db, one)
-	if err != nil || secret.Annotations[loginOfAnnotation] != db.Namespace+"/"+db.Name {
+	if err != nil || secret.ResourceVersion != "" && !isLoginTo(db, secret) {
 		return err
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, secret))
+	return r.dropSecret(ctx, db, secret)
+}
+
+// isLoginTo says whether chorister made this Secret for a consumer of db. It says so itself, but whoever may write there can take that off.
+func isLoginTo(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) bool {
+	return secret.Annotations[loginOfAnnotation] == db.Namespace+"/"+db.Name || isSameSecret(db, secret)
 }
 
 // consumerSecret reads the Secret of a consumer. Without one it has only its name.
@@ -140,7 +144,10 @@ func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1a
 			if login.secret, err = r.consumerSecret(ctx, db, &one); err != nil {
 				return err
 			}
-			if login.secret.ResourceVersion != "" && login.secret.Annotations[loginOfAnnotation] != db.Namespace+"/"+db.Name {
+			if login.secret.ResourceVersion != "" && !isLoginTo(db, login.secret) {
+				if err := r.noteOtherLogin(ctx, db, login.secret); err != nil {
+					return err
+				}
 				return fmt.Errorf("secret %s in %s isn't the login to this database", login.secret.Name, login.secret.Namespace)
 			}
 			if one.Secret == "" {
@@ -186,28 +193,21 @@ func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1a
 // PostgreSQL knows them.
 func (r *ChoDatabaseReconciler) writeLogins(ctx context.Context, db *choristerv1alpha1.ChoDatabase, logins []*consumerLogin) error {
 	for _, login := range logins {
-		secret, before := login.secret, login.secret.DeepCopy()
-		if password := []byte(login.password); string(secret.Data["password"]) != login.password {
-			secret.Data = map[string][]byte{"password": password}
+		there := login.secret
+		secret, err := r.secretOf(db, there.Namespace, there.Name, login.status.Application, login.status.Domain)
+		if err != nil {
+			return err
+		}
+		secret.Annotations = map[string]string{loginOfAnnotation: db.Namespace + "/" + db.Name}
+		if string(there.Data["password"]) != login.password {
 			changed := time.Now().UTC().Format(time.RFC3339)
-			metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordChangedAnnotation, changed)
-			delete(secret.Annotations, passwordAskedByAnnotation)
+			secret.Annotations[passwordChangedAnnotation] = changed
 			if login.askedBy != "" {
 				notePasswordAsker(secret, changed, login.askedBy)
 			}
 		}
 		setLogin(secret, sgClusterName(db), db.Namespace, login.status.User, login.password)
-		if secret.Labels == nil {
-			secret.Labels = map[string]string{}
-		}
-		maps.Copy(secret.Labels, map[string]string{labelApplication: login.status.Application, labelDomain: login.status.Domain})
-		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, loginOfAnnotation, db.Namespace+"/"+db.Name)
-		var err error
-		if secret.ResourceVersion == "" {
-			err = r.Create(ctx, secret)
-		} else if !equality.Semantic.DeepEqual(before, secret) {
-			err = r.Update(ctx, secret)
-		}
+		login.secret, err = r.putSecret(ctx, db, secret, there, false)
 		if err != nil {
 			return redact.Errorf("write the login of %s: %w", login.status.User, err)
 		}

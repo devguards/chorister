@@ -464,8 +464,7 @@ means:
   StatefulSet at one that isn't ready; if that one still runs the altered version, chorister deletes it, one at a time. One that is ready while another pod
   with the right version isn't stays, and stays on record. The runs of a CronJob that began before aren't looked at. A Job and a claim can't be changed any more: delete
   them, and chorister makes new ones. The defaults of Kubernetes don't count; they are a list in `written.go`, and a new version
-  of Kubernetes with another default would be reported until the list has it. Not compared: the size and class of claims, the Secrets with
-  logins, the SGCluster of a database and what else chorister writes for one, fields that this version of chorister doesn't know, and annotations
+  of Kubernetes with another default would be reported until the list has it. Not compared: the size and class of claims, the SGCluster of a database and what else chorister writes for one, fields that this version of chorister doesn't know, and annotations
   other than those of the pods. A network rule of chorister that something changes on its way in is written again once a minute and is `ForeignNetworkPolicyFound` with the
   changed fields (`altered`) and what they said and say (`values`), and `NetworkIsolated` is False. When chorister puts a rule back, `NetworkRulesChanged` has both too.
   Events about network rules, roles, pods and objects of others have all that these say, up to 64 KiB each and 256 KiB for all that one look finds. Whoever makes
@@ -596,6 +595,11 @@ means:
     24. More pods take about four such rounds (not measured). A pod that starts for another reason just before gets the new password too early and is
     refused until the database has it. So a program should try again when it can't connect, and end open work when it is told to stop. A `job` that
     runs isn't started again, and a `cronjob` has the new password at its next run.
+    **Changed by somebody else:** in production, whoever writes into the Secret of the login, into that of a consumer in another domain or into the one with the key of the bucket,
+    or deletes one, is in `status.altered` of the ChoDatabase and in the log (`AlteredObjectFound`), with the entries, the program and the time, never with a value or a hash of one.
+    Address, user and key are put right at once, and then once a minute until they stay that way. chorister keeps no password, so it can't put an earlier one back: the one that
+    somebody wrote opens the database from then on, and the log says so. For a deleted login it makes a new password. If somebody puts a Secret of their own in the place of a consumer's,
+    chorister says so and leaves it alone. Not noticed: a change by a program that calls itself like chorister's (`manager`), and one of the notes with `chorister.dev/password-...` taken off.
     In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters, anything else is
     replaced, and so is what somebody writes into its other keys. Queues and caches have no password.
   - **Backups, in production only:** `spec.databaseBackups` of the ChoCluster names a bucket that speaks the protocol of S3, and a Secret in the
