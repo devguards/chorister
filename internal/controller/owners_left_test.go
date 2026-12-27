@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -375,6 +376,17 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			Expect(collected).To(BeEmpty())
 		})
 
+		It("stays on what is being deleted already, because it can be why", func() {
+			owner := owned("v1", "ConfigMap", "trap")
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(pooling), pooling)).To(Succeed())
+			pooling.SetFinalizers([]string{"example.com/backup"})
+			Expect(c.Update(ctx, pooling)).To(Succeed())
+			write(pooling, owner)
+			Expect(c.Delete(ctx, pooling)).To(Succeed())
+			Expect(look()).To(Succeed())
+			Expect(read(pooling).GetOwnerReferences()).To(ConsistOf(owner))
+		})
+
 		It("isn't off a volume as long as chorister can't read it, or if it came just then", func() {
 			dead := owned("apps/v1", kindStatefulSet, "dead")
 			write(claim, dead)
@@ -505,6 +517,28 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			} else {
 				Expect(claim.OwnerReferences).To(BeEmpty())
 			}
+		}
+	})
+
+	It("isn't off a request of an earlier application with the same name, which Kubernetes deletes for that one", func() {
+		now := time.Now().Truncate(time.Second)
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "home", UID: "this-one", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))}}
+		app.Status.Audited = &choristerv1alpha1.AuditedState{}
+		owner := func(name string, uid types.UID) metav1.OwnerReference {
+			return metav1.OwnerReference{APIVersion: choristerv1alpha1.GroupVersion.String(), Kind: "ChoApplication", Name: name, UID: uid}
+		}
+		request := func(name string, ago time.Duration, owner metav1.OwnerReference) *choristerv1alpha1.ChoOpeningRequest {
+			return &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "home", CreationTimestamp: metav1.NewTime(now.Add(-ago)),
+				OwnerReferences: []metav1.OwnerReference{owner}}, Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "shop"}}
+		}
+		earlier, right := request("earlier", 2*time.Hour, owner("shop", "the-one-before")), request("right", 0, owner("shop", app.UID))
+		// Kubernetes looks for an application with the name beside the UID, and takes it for gone.
+		renamed := request("renamed", 0, owner("shops", app.UID))
+		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(app).WithObjects(app, earlier, right, renamed).Build()
+		Expect((&ChoApplicationReconciler{Client: c, Scheme: scheme.Scheme}).freeOpenings(ctx, app)).To(Succeed())
+		for req, owners := range map[*choristerv1alpha1.ChoOpeningRequest]int{earlier: 1, right: 1, renamed: 0} {
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(req), req)).To(Succeed())
+			Expect(req.OwnerReferences).To(HaveLen(owners), req.Name)
 		}
 	})
 
