@@ -1397,6 +1397,9 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 	if state := e.detail("state"); state != "" {
 		text += ". It " + state
 	}
+	if client := e.detail("client"); client != "" {
+		text += ". Somebody had written an owner on it that isn't there, with " + client + ", and Kubernetes deletes what only has such owners"
+	}
 	text += stillOn(e.detail)
 	what := "The volume of a component"
 	if isCluster {

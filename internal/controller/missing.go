@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -74,6 +75,8 @@ type loss struct {
 	volume    *choristerv1alpha1.PromotedVolume // if it is about a volume of the component
 	claims    []string                          // that chorister deletes with it
 	backup    *choristerv1alpha1.DatabaseBackup // the last one of an expired database
+	last      string                            // the UID of what came in place of volume and is what went now
+	again     bool                              // That went and something else came, so the state is the same.
 }
 
 // componentsLost is what a look at production found, by the keys of status.missing.
@@ -282,7 +285,7 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			owner = one.volume.Component
 		}
 		still := lost.claimsStill(owner)
-		if app.Status.Missing[key] != one.state {
+		if app.Status.Missing[key] != one.state || one.again {
 			action := actionMissing
 			if one.volume != nil {
 				action = actionVolumeLost
@@ -293,6 +296,9 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			event := r.lossEvent(app, action, key, &one)
 			if still != "" {
 				event.Details["dataStillOn"] = still
+			}
+			if action == actionDatabaseLost {
+				noteWent(ctx, event.Details, strings.TrimPrefix(key, sgClusterGVK.Kind+"/"))
 			}
 			events = append(events, event)
 		}
@@ -434,6 +440,9 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	if one.volume != nil {
 		details[holderDetail(key)], details["component"] = ruleName(key), ruleName(one.volume.Component)
 		details["uid"] = one.volume.UID
+		if one.last != "" {
+			details["uid"], details["lostBefore"] = one.last, one.volume.UID
+		}
 		if one.volume.Volume != "" {
 			details["volume"] = one.volume.Volume
 		}
@@ -460,6 +469,23 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	event := newAuditEvent(app, action, actor, auditResultSuccess, details, key, details["uid"], one.state)
 	event.Domain = one.domain
 	return event
+}
+
+// noteWent adds how the SGCluster with the UID in details went, as far as chorister knows, and who had written an owner there that Kubernetes
+// deleted it for. That one is what the writer calls itself, and so not the actor.
+func noteWent(ctx context.Context, details map[string]string, name string) {
+	namespace, name, _ := strings.Cut(name, "/")
+	last := deleted.of(ctx, sgClusterGVK.Kind, namespace, name, details["uid"])
+	how, foreign := last.goneText(nobody)
+	details["went"] = how
+	if len(foreign) == 0 {
+		return
+	}
+	shown, _ := json.Marshal(shownOwners(foreign)) // plain values can't fail
+	details["owners"] = string(shown)
+	if by := ownerWriter(last.meta, foreign); by != nil {
+		details["client"] = redact.Sprintf("%s at %s", by.Manager, by.Time.UTC().Format(time.RFC3339))
+	}
 }
 
 const actorNotAskedReason = "chorister has no note about who did this. The webhook that makes such notes may not have been running, or not asked. " +
@@ -519,7 +545,7 @@ func (l *componentsLost) forgetDeletions(app *choristerv1alpha1.ChoApplication) 
 	needed := map[string]bool{}
 	for _, one := range l.losses {
 		if one.volume != nil {
-			needed[one.volume.UID] = !one.expired
+			needed[one.volume.UID], needed[one.last] = !one.expired, !one.expired
 		} else {
 			needed[one.component.UID] = !one.expired
 		}

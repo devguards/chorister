@@ -1095,6 +1095,84 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 	})
 
+	It("is reported with the very SGCluster that was lost, also the second time, and with who wrote the owner that it went for", func() {
+		clusters := map[client.ObjectKey]types.UID{}
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+			if u, ok := o.(*unstructured.Unstructured); ok && u.GroupVersionKind() == sgClusterGVK {
+				if clusters[key] == "" {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: "sgclusters"}, key.Name)
+				}
+				u.SetName(key.Name)
+				u.SetNamespace(key.Namespace)
+				u.SetUID(clusters[key])
+				return nil
+			}
+			return c.Get(ctx, key, o, options...)
+		}})
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		key := client.ObjectKey{Namespace: production, Name: "api-main"}
+		lost := func() (all []map[string]string) {
+			GinkgoHelper()
+			reconcileApp()
+			for _, e := range log.GetEvents() {
+				if e.Action == "ProductionDatabaseLost" {
+					Expect(e.Actor).To(Equal(auditActorUnknown))
+					all = append(all, e.Details)
+				}
+			}
+			log.Events = nil
+			return all
+		}
+		uid := func(name string) types.UID { return types.UID(name + "-" + string(app.UID)) }
+		goes := func(name string, owners ...metav1.OwnerReference) {
+			o := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: "SGCluster"}, ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, UID: uid(name), OwnerReferences: owners}}
+			for _, owner := range owners {
+				o.ManagedFields = append(o.ManagedFields, metav1.ManagedFieldsEntry{Manager: "kubectl-patch", Operation: metav1.ManagedFieldsOperationUpdate, Time: ptr.To(metav1.Now()),
+					FieldsV1: &metav1.FieldsV1{Raw: fmt.Appendf(nil, `{"f:metadata":{"f:ownerReferences":{".":{},"k:{\"uid\":\"%s\"}":{}}}}`, owner.UID)}})
+			}
+			Expect(seesDeletions.Delete(event.DeleteEvent{Object: o})).To(BeTrue())
+			delete(clusters, key)
+		}
+		clusters[key] = uid("one")
+		promote()
+		Expect(lost()).To(BeEmpty())
+
+		goes("one", foreignOwner)
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("one"))), HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")),
+			HaveKeyWithValue("went", ContainSubstring("It had an owner that somebody wrote there")), HaveKeyWithValue("owners", ContainSubstring("trap-uid")), Not(HaveKey("lostBefore")))))
+		clusters[key] = uid("two")
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("one"))), HaveKeyWithValue("state", missingReplaced), HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")))))
+		version := app.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		Expect(lost()).To(BeEmpty())
+		Expect(app.ResourceVersion).To(Equal(version))
+
+		By("the one that came in its place")
+		goes("two")
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("two"))), HaveKeyWithValue("lostBefore", string(uid("one"))), Not(HaveKey("client")),
+			HaveKeyWithValue("went", ContainSubstring("somebody deleted it who left no name")))))
+		clusters[key] = uid("three")
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("two"))), HaveKeyWithValue("state", missingReplaced))))
+
+		By("one that was replaced between two looks")
+		goes("three", foreignOwner)
+		clusters[key] = uid("four")
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("three"))), HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")))))
+		Expect(lost()).To(BeEmpty())
+
+		By("a record of an older version, which doesn't say which one came in its place")
+		volume := app.Status.Volumes["SGCluster/"+production+"/api-main"]
+		Expect(volume.Last).To(Equal(string(uid("four"))))
+		volume.Last = ""
+		app.Status.Volumes["SGCluster/"+production+"/api-main"] = volume
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(lost()).To(BeEmpty(), "that accuses nobody")
+		Expect(app.Status.Volumes["SGCluster/"+production+"/api-main"].Last).To(Equal(string(uid("four"))))
+	})
+
 	It("is reported when the SGCluster of a database goes, although the database stays", func() {
 		// There is no StackGres here, so this says which SGClusters there are.
 		clusters, database := map[client.ObjectKey]types.UID{}, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},

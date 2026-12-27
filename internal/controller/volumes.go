@@ -180,7 +180,9 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 				}
 				if one.state == volumeDeleted && said == missingReplaced && deletesItself(obj, key) {
 					one.state = said // What came in its place is what goes now. It is on record as lost already.
+					was.Last = ""
 				}
+				one.second(claims[key], &was, said)
 				one.domain = domain
 				l.losses[key] = *one
 			} else if anew { // It outlived the other one, so from now on it is a loss of this one.
@@ -356,6 +358,17 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 		return nil
 	}
 	return one
+}
+
+// second says which one the loss is about if it isn't the one on record, but what came in its place, and keeps on record what is there now.
+func (one *loss) second(claim client.Object, was *choristerv1alpha1.PromotedVolume, said string) {
+	one.last = was.Last
+	if one.state != missingReplaced || claim == nil {
+		return
+	}
+	now := string(claim.GetUID())
+	one.again = was.Last != "" && was.Last != now && said == missingReplaced // It went and the next one came between two looks.
+	was.Last = now
 }
 
 // promotedInto returns the application that a namespace is a domain of, and which, or nil. It

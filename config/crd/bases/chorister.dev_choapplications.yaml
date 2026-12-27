@@ -1325,6 +1325,11 @@ spec:
                       minItems: 1
                       pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
+                    last:
+                      description: |-
+                        last is the UID of what has this name since the one with uid was lost. If that goes too, it is another
+                        loss. It is missing if nothing came in its place, or if chorister deleted that itself.
+                      type: string
                     request:
                       description: |-
                         request is the promotion request that had last copied the component when this was

@@ -669,6 +669,12 @@ func TestFindingsFromEvents(t *testing.T) {
 				"Its data was still on PersistentVolumeClaim shop-web/data when chorister noticed. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)",
 			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main of ChoDatabase shop-web/main. It was deleted. " +
 				"Its data was still on PersistentVolumeClaim shop-web/data when chorister noticed. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"}},
+		"a database that Kubernetes deleted for an owner that somebody wrote": {events: []audit.Event{
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "state", "was deleted", "client", "kubectl-patch at 2026-01-01T00:59:55Z"),
+		}, holds: []string{
+			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. It was deleted. " +
+				"Somebody had written an owner on it that isn't there, with kubectl-patch at 2026-01-01T00:59:55Z, and Kubernetes deletes what only has such owners. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"what somebody deleted, with a name": {events: []audit.Event{
 			{Action: "ProductionVolumeLost", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
 				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z", "state": "was deleted"}},

@@ -675,6 +675,11 @@ type PromotedVolume struct {
 	// database: when that began. One that anybody else had deleted before doesn't get it.
 	// +optional
 	DeletedAt *metav1.Time `json:"deletedAt,omitempty"`
+
+	// last is the UID of what has this name since the one with uid was lost. If that goes too, it is another
+	// loss. It is missing if nothing came in its place, or if chorister deleted that itself.
+	// +optional
+	Last string `json:"last,omitempty"`
 }
 
 // Same tells whether other is the same object.
