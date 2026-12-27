@@ -134,7 +134,7 @@ func componentsDashboard() (string, error) {
 
 // reconcileGrafanaConfig writes the data source and the dashboards of Grafana to their ConfigMap, and returns what
 // Grafana reads only at its start. It looks for dashboards again every few seconds.
-func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, namespace string) (string, error) {
+func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, m *maker, cluster *choristerv1alpha1.ChoCluster, namespace string) (string, error) {
 	dashboard, err := componentsDashboard()
 	if err != nil {
 		return "", err
@@ -143,11 +143,11 @@ func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, clust
 	if err := r.addDashboards(ctx, &cluster.Status.Conditions, cluster.Generation, files); err != nil {
 		return "", err
 	}
-	return grafanaDataSources + grafanaDashboards, r.ensureConfigMap(ctx, namespace, grafanaConfigMap, "grafana", files)
+	return m.putConfig(ctx, grafanaDataSources+grafanaDashboards, stackConfigMap(namespace, grafanaConfigMap, "grafana", files))
 }
 
-// ensureGrafanaLogin makes the Secret with the login of Grafana's administrator, and returns the
-// password. The image's own login is admin/admin.
+// ensureGrafanaLogin makes the Secret with the login of Grafana's administrator, and returns which
+// one it is. That gets into the status of the ChoCluster as a hash, so it is nothing of the password. The image's own login is admin/admin.
 //
 // Grafana reads it only at its start, and has no volume. So an administrator gets a new password by
 // deleting the Secret: chorister makes another one and starts Grafana again.
@@ -169,7 +169,7 @@ func (r *ChoClusterReconciler) ensureGrafanaLogin(ctx context.Context, namespace
 	if err != nil {
 		return "", fmt.Errorf("make the login of Grafana: %w", err)
 	}
-	return string(secret.Data["password"]), nil
+	return string(secret.UID) + "." + secret.ResourceVersion, nil
 }
 
 // grafanaPod returns the pod that shows the metrics. It gets no token for the Kubernetes API.

@@ -36,6 +36,10 @@ type AlteredObject struct {
 	// by says who changed it, as far as chorister can tell.
 	By string `json:"by"`
 
+	// from is when somebody else wrote it, if Kubernetes says that. chorister may have seen it later.
+	// +optional
+	From *metav1.Time `json:"from,omitempty"`
+
 	// since is when chorister first saw it.
 	Since metav1.Time `json:"since"`
 
@@ -87,6 +91,11 @@ type WrittenObject struct {
 	// content is a hash of what the API server made of it. After a dot it says how many pods there should
 	// be, unless an autoscaler decides that.
 	Content string `json:"content,omitempty"`
+
+	// repaired is the version that somebody else had made of it when chorister last put it right. What
+	// reads it only once has to start again after that.
+	// +optional
+	Repaired string `json:"repaired,omitempty"`
 
 	// run is which run of a job a Job is for.
 	// +optional

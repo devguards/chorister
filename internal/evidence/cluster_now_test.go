@@ -35,21 +35,24 @@ import (
 // called wrong now that isn't there, and what is there is named also without an event.
 func TestWhatIsNextToTheAuditLogNow(t *testing.T) {
 	const cluster = "ChoCluster/default"
+	const part = "Somebody changed what the audit log and the metrics are stored or read with"
 	const guest, own, content = "Something next to the audit log and the metrics that is not from chorister",
 		"A network policy that is not from chorister", "The content of an object changed, and nobody edited it"
 	log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop),
 		audit.AsLogged(logged("unknown", "MonitoringGuestFound", cluster, ofGuest, "CiliumNetworkPolicy "+redact.Item(`cho-monitoring/token:"`), "found", "{}")),
+		logged("unknown", "MonitoringPartAltered", cluster, ofPart, "Deployment cho-monitoring/loki", "found", "{}"),
 		logged("unknown", "ForeignNetworkPolicyFound", cluster, ofPolicy, "NetworkPolicy cho-monitoring/loki", "found", "{}"),
 		logged("unknown", "SpecChangedWithoutEdit", cluster, ofObject, "ChoCluster default", "changed", "dns"))
-	there := &clusterNow{Guests: []string{`CiliumNetworkPolicy cho-monitoring/token:"`}, Policies: []string{"NetworkPolicy cho-monitoring/loki"}, Unedited: []string{"ChoCluster default"}}
+	there := &clusterNow{Guests: []string{`CiliumNetworkPolicy cho-monitoring/token:"`}, Policies: []string{"NetworkPolicy cho-monitoring/loki"},
+		Parts: []string{"Deployment cho-monitoring/loki"}, Unedited: []string{"ChoCluster default"}}
 	for name, c := range map[string]struct {
 		now         *clusterNow
 		holds, over []string
 	}{
-		"a bundle of an older version": {nil, []string{guest, own, content}, nil},
-		"all is there":                 {there, []string{guest, own, content}, nil},
-		"nothing is there any more":    {&clusterNow{Guests: []string{}, Policies: []string{}, Unedited: []string{}}, nil, []string{guest, own, content}},
-		"nobody knows about one":       {&clusterNow{Guests: []string{}, Unedited: []string{}}, []string{own}, []string{guest, content}},
+		"a bundle of an older version": {nil, []string{guest, own, part, content}, nil},
+		"all is there":                 {there, []string{guest, own, part, content}, nil},
+		"nothing is there any more":    {&clusterNow{Guests: []string{}, Policies: []string{}, Parts: []string{}, Unedited: []string{}}, nil, []string{guest, own, part, content}},
+		"nobody knows about one":       {&clusterNow{Guests: []string{}, Unedited: []string{}}, []string{own, part}, []string{guest, content}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := foreign()
@@ -69,7 +72,8 @@ func TestWhatIsNextToTheAuditLogNow(t *testing.T) {
 	}
 	now := foreign()
 	now.declared.Cluster = there
-	if f := foundIn(chainOf(t, 200, logged(ada, actionApplicationCreated, appShop)), now); !named(f.holds, guest, "No event in the bundle says since when") {
+	if f := foundIn(chainOf(t, 200, logged(ada, actionApplicationCreated, appShop)), now); !named(f.holds, guest, "No event in the bundle says since when") ||
+		!named(f.holds, part, "No event in the bundle says since when") {
 		t.Errorf("want what is there and in no event, got %+v", f.holds)
 	}
 }
@@ -88,11 +92,19 @@ func TestCollectWhatTheClusterSaysNow(t *testing.T) {
 	}
 	cluster.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{"other", compiler.GuestFact + "CiliumNetworkPolicy/cho-monitoring/mine 4.a.b"}, Unedited: map[string]string{"dns": "x"}}
 	now := collect()
-	if now == nil || now.Policies != nil || !slices.Equal(now.Guests, []string{"CiliumNetworkPolicy cho-monitoring/mine"}) || !slices.Equal(now.Unedited, []string{"ChoCluster default"}) {
+	if now == nil || now.Policies != nil || now.Parts != nil || !slices.Equal(now.Guests, []string{"CiliumNetworkPolicy cho-monitoring/mine"}) || !slices.Equal(now.Unedited, []string{"ChoCluster default"}) {
 		t.Errorf("got %+v", now)
 	}
 	cluster.Status.Rules = &choristerv1alpha1.NetworkRules{Foreign: map[string]string{"NetworkPolicy/cho-monitoring/loki": "a", "CiliumClusterwideNetworkPolicy//all": "b"}}
 	if now := collect(); now == nil || !slices.Equal(now.Policies, []string{"CiliumClusterwideNetworkPolicy all", "NetworkPolicy cho-monitoring/loki"}) {
+		t.Errorf("got %+v", now)
+	}
+	cluster.Status.Monitoring = &choristerv1alpha1.MonitoringRecord{Namespace: "cho-monitoring"}
+	if now := collect(); now == nil || now.Parts == nil || len(now.Parts) > 0 {
+		t.Errorf("want no part that somebody changed, got %+v", now)
+	}
+	cluster.Status.Audited.Facts = append(cluster.Status.Audited.Facts, compiler.StackFact+"Deployment/cho-monitoring/loki 4.a.b")
+	if now := collect(); now == nil || !slices.Equal(now.Parts, []string{"Deployment cho-monitoring/loki"}) {
 		t.Errorf("got %+v", now)
 	}
 }

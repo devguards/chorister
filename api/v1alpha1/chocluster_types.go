@@ -298,10 +298,25 @@ type ChoClusterStatus struct {
 	// +optional
 	AuditLogSince *metav1.Time `json:"auditLogSince,omitempty"`
 
-	// seal shows that chorister itself wrote audited and auditLogSince. Without it, chorister
-	// doesn't go by them.
+	// seal shows that chorister itself wrote audited, auditLogSince, written, altered and monitoring.
+	// Without it, chorister doesn't go by them.
 	// +optional
 	Seal string `json:"seal,omitempty"`
+
+	// written is what chorister wrote last of the monitoring stack. Whatever differs from that is
+	// from somebody else.
+	// +listType=atomic
+	// +optional
+	Written []WrittenObject `json:"written,omitempty"`
+
+	// altered is what somebody else changed of the monitoring stack, through which the audit log is stored.
+	// +listType=atomic
+	// +optional
+	Altered []AlteredObject `json:"altered,omitempty"`
+
+	// monitoring is what chorister has to remember about the monitoring stack.
+	// +optional
+	Monitoring *MonitoringRecord `json:"monitoring,omitempty"`
 
 	// phase is the cluster lifecycle state.
 	// +optional
@@ -331,6 +346,20 @@ type ChoClusterStatus struct {
 	// say so only at the beginning of their logs, and that is gone after a while.
 	// +optional
 	Cilium *CiliumStatus `json:"cilium,omitempty"`
+}
+
+// MonitoringRecord is what chorister remembers about the monitoring stack.
+type MonitoringRecord struct {
+	// namespace is where it is. What written says is about the objects there.
+	Namespace string `json:"namespace"`
+
+	// auditRetention is how long Loki keeps audit events, for example 730d. It never goes down by itself.
+	// +optional
+	AuditRetention string `json:"auditRetention,omitempty"`
+
+	// logsOnDisk says that Loki began on its own disk. It stays there, also if there is a bucket later.
+	// +optional
+	LogsOnDisk bool `json:"logsOnDisk,omitempty"`
 }
 
 // CiliumStatus is what chorister remembers about the agents of Cilium that run now.

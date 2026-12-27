@@ -28,7 +28,8 @@ import (
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
-// status.audited of the ChoCluster is what tells that a rule was away for a while (rules.go).
+// status.audited of the ChoCluster is what tells that a rule was away for a while (rules.go), and
+// status.written that somebody changed the monitoring stack (monitoring_stack.go).
 // While the webhooks are off, somebody could write there that the rules of now are the ones on
 // record, and the gap would never show. So this record has a seal. The other objects have
 // none, but the gap is what says that they need a look.
@@ -43,7 +44,7 @@ func isOurRecord(obj client.Object) bool {
 	return !ok || audit.IsClusterRecord(cluster)
 }
 
-// sealRecord puts the seal on status.audited, if obj is a ChoCluster.
+// sealRecord puts the seal on what the ChoCluster has on record, if obj is a ChoCluster.
 func sealRecord(obj client.Object) {
 	if cluster, ok := obj.(*choristerv1alpha1.ChoCluster); ok {
 		cluster.Status.Seal = vouch.Seal(audit.ClusterRecordParts(cluster))
@@ -70,6 +71,11 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 		}
 		action, reason, generation = "ClusterRecordMissing", "the ChoCluster has no record of chorister, though the audit log has events already: "+
 			"it is a new one, or its record was taken away", 0
+	}
+	if generation == recordRefused && (cluster.Status.Written != nil || cluster.Status.Altered != nil || cluster.Status.Monitoring != nil) {
+		// Whoever wrote there can have hidden what they did to the monitoring stack.
+		reason += ". So chorister doesn't know any more what it wrote of the monitoring stack, and what somebody changed there before can be missing in the log"
+		cluster.Status.Written, cluster.Status.Altered, cluster.Status.Monitoring = nil, nil, nil
 	}
 	next := &choristerv1alpha1.AuditedState{Generation: generation}
 	if old := cluster.Status.Audited; old != nil {

@@ -289,6 +289,8 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "loki-restricted-cluster"}}
 			cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: namespace}
+			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+			DeferCleanup(func() { deleteCluster(cluster) })
 			reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
 			Expect(reconciler.reconcileObservability(ctx, cluster, false)).To(Succeed())
 

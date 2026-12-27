@@ -26,9 +26,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/yaml"
 
@@ -46,17 +48,43 @@ func newLokiReconciler(t *testing.T, objects ...client.Object) *ChoClusterReconc
 		t.Fatal(err)
 	}
 	return &ChoClusterReconciler{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&choristerv1alpha1.ChoCluster{}).
+			WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+				o.SetUID(uuid.NewUUID()) // as the API server does it
+				return c.Create(ctx, o, opts...)
+			}}).Build(),
 		Scheme:      scheme,
 		AuditLogger: audit.NewNoopLogger(),
 	}
+}
+
+// reconcileStack runs the observability part for a cluster, which chorister saves the status of.
+func reconcileStack(ctx context.Context, r *ChoClusterReconciler, cluster *choristerv1alpha1.ChoCluster, onlyLoki bool) error {
+	there := &choristerv1alpha1.ChoCluster{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), there); errors.IsNotFound(err) {
+		there = cluster.DeepCopy()
+		there.ResourceVersion, there.Status = "", choristerv1alpha1.ChoClusterStatus{}
+		if err := r.Create(ctx, there); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if cluster.UID != there.UID {
+		cluster.UID, cluster.Status = there.UID, there.Status
+	}
+	cluster.ResourceVersion = there.ResourceVersion
+	if err := r.reconcileObservability(ctx, cluster, onlyLoki); err != nil {
+		return err
+	}
+	return r.Status().Update(ctx, cluster)
 }
 
 func deployStack(t *testing.T, spec choristerv1alpha1.ChoClusterSpec) *ChoClusterReconciler {
 	t.Helper()
 	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}})
 	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: spec}
-	if err := r.reconcileObservability(context.Background(), cluster, false); err != nil {
+	if err := reconcileStack(context.Background(), r, cluster, false); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -101,7 +129,7 @@ type lokiSettings struct {
 func reconcileLoki(t *testing.T, r *ChoClusterReconciler, cluster *choristerv1alpha1.ChoCluster) (lokiSettings, string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
+	if err := reconcileStack(ctx, r, cluster, false); err != nil {
 		t.Fatal(err)
 	}
 	cm := &corev1.ConfigMap{}
@@ -212,7 +240,7 @@ func TestLokiGoesByNoRetentionThatNobodyWrote(t *testing.T) {
 	}
 
 	r := newLokiReconciler(t, without("7y", ""))
-	if err := r.reconcileObservability(ctx, cluster, false); err == nil || !strings.Contains(err.Error(), "nobody knows how long") {
+	if err := reconcileStack(ctx, r, cluster, false); err == nil || !strings.Contains(err.Error(), "nobody knows how long") {
 		t.Errorf("with nothing that says what it was: %v", err)
 	}
 	if err := r.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: monitoringNS}, &corev1.ConfigMap{}); !errors.IsNotFound(err) {
@@ -224,7 +252,7 @@ func TestLokiRefusesRetentionItCannotStartWith(t *testing.T) {
 	for _, logs := range []string{"two weeks", "0", "12h", "-3d"} {
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
 		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Retention: &choristerv1alpha1.RetentionSpec{Logs: logs}}
-		if err := newLokiReconciler(t).reconcileObservability(context.Background(), cluster, false); err == nil {
+		if err := reconcileStack(context.Background(), newLokiReconciler(t), cluster, false); err == nil {
 			t.Errorf("retention.logs %q was accepted", logs)
 		}
 	}

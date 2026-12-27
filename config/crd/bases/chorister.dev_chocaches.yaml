@@ -177,6 +177,14 @@ spec:
                       items:
                         type: string
                       type: array
+                    from:
+                      description: from is when somebody else wrote it, if Kubernetes
+                        says that. chorister may have seen it later.
+                      format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                      type: string
                     kept:
                       description: kept says that chorister can't put it right, because
                         StackGres made it and not chorister.
@@ -479,6 +487,11 @@ spec:
                     kind:
                       type: string
                     name:
+                      type: string
+                    repaired:
+                      description: |-
+                        repaired is the version that somebody else had made of it when chorister last put it right. What
+                        reads it only once has to start again after that.
                       type: string
                     run:
                       description: run is which run of a job a Job is for.

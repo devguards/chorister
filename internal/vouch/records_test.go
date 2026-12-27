@@ -62,7 +62,7 @@ var records = map[string]string{
 	"chorister.dev/expired":               "none: that a time is over, which is compared with the status",
 	"chorister.dev/unwatched-since":       "none: on a Lease in chorister's namespace, since when nobody looks",
 	"chorister.dev/owner":                 "none: compared with the UID in the status of the owner",
-	"chorister.dev/audit-retention":       "none: a setting",
+	"chorister.dev/audit-retention":       "none: a wish of people, and the log has each. status.monitoring of the ChoCluster is what counts",
 	"chorister.dev/login-of":              "none: whose login a Secret has",
 	"chorister.dev/job-run":               "none: which run. status.written of the ChoCompute is what counts, and this only without that",
 	"chorister.dev/rev":                   "none: which version",
@@ -140,6 +140,9 @@ var records = map[string]string{
 
 	"ChoCluster.status.audited":                 "seal: package audit, in seal",
 	"ChoCluster.status.auditLogSince":           "seal: package audit, in seal",
+	"ChoCluster.status.written":                 "seal: package audit, in seal",
+	"ChoCluster.status.altered":                 "seal: package audit, in seal",
+	"ChoCluster.status.monitoring":              "seal: package audit, in seal",
 	"ChoCluster.status.seal":                    "seal: this is it",
 	"ChoCluster.status.cilium":                  "seal: package access",
 	"ChoCluster.status.rules":                   "open: as for an application",

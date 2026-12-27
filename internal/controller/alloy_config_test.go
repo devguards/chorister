@@ -53,7 +53,7 @@ func TestCollectorAsksWhoDeclaredMetrics(t *testing.T) {
 		other := app.DeepCopy() // The same names in another namespace: the domain isn't its.
 		other.Namespace, other.Annotations = "default", nil
 		r := newLokiReconciler(t, []client.Object{app, other, namespace, api, silent, sandbox, posing}...)
-		if err := r.reconcileObservability(context.Background(), &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}, false); err != nil {
+		if err := reconcileStack(context.Background(), r, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}, false); err != nil {
 			t.Fatal(err)
 		}
 		config := &corev1.ConfigMap{}

@@ -402,6 +402,21 @@ type maker struct {
 	// records is what status.written should say, see written_record.go. seen are those that count, as "kind/name".
 	records []choristerv1alpha1.WrittenObject
 	seen    map[string]bool
+	// first says that chorister kept no record yet, so what has no note can be from an earlier version of it.
+	first bool
+}
+
+func (m *maker) ofCluster() bool {
+	_, ok := m.component.(*choristerv1alpha1.ChoCluster)
+	return ok
+}
+
+// repairs keeps that chorister puts an object right, or made it again, see WrittenObject.Repaired.
+func (m *maker) repairs(kind, name string, there client.Object) {
+	if record := m.record(kind, name); record != nil {
+		record.Repaired = string(there.GetUID()) + "." + there.GetResourceVersion()
+		m.setRecord(*record)
+	}
 }
 
 func alteredIn(component client.Object) *[]choristerv1alpha1.AlteredObject {
@@ -492,6 +507,12 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 		if err := m.noteFound(ctx, kind, declared.GetName(), found, there, metav1.Now()); err != nil {
 			return err
 		}
+		if found.content || found.deleted {
+			if err := m.keep(kind, declared, there, hash); err != nil {
+				return err
+			}
+			m.repairs(kind.Kind, declared.GetName(), there)
+		}
 		if err := m.about(ctx, kind, declared, there, hash); err != nil {
 			return err
 		}
@@ -519,7 +540,16 @@ func (m *maker) putOnce(ctx context.Context, kind schema.GroupVersionKind, decla
 
 // rewrite makes an object that is there say what it should.
 func (m *maker) rewrite(ctx context.Context, kind schema.GroupVersionKind, declared, written client.Object, hash string) error {
-	if err := m.Update(ctx, written); errors.IsConflict(err) {
+	if d, ok := written.(*appsv1.Deployment); ok && !equality.Semantic.DeepEqual(d.Spec.Selector, declared.(*appsv1.Deployment).Spec.Selector) {
+		// Nobody can change that, so there has to be another one. A name that is taken again meanwhile is an error, and the next look sees it.
+		if err := m.Delete(ctx, d, client.Preconditions{UID: &d.UID, ResourceVersion: &d.ResourceVersion}); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		written = declared.DeepCopyObject().(client.Object)
+		if err := m.Create(ctx, written); err != nil {
+			return err
+		}
+	} else if err := m.Update(ctx, written); errors.IsConflict(err) {
 		return goerrors.Join(errOvertaken, err)
 	} else if err != nil {
 		return err
@@ -559,9 +589,10 @@ func (m *maker) makeNew(ctx context.Context, kind schema.GroupVersionKind, decla
 		return err
 	case !m.component.GetDeletionTimestamp().IsZero(): // Kubernetes deletes what belongs to it.
 		return nil
-	case kind.Kind == "PersistentVolumeClaim": // missing.go tells of those.
+	case kind.Kind == "PersistentVolumeClaim" && !m.ofCluster(): // missing.go tells of those.
 		return nil
 	}
+	m.repairs(kind.Kind, record.Name, there)
 	return m.noteDeleted(ctx, kind, record, there)
 }
 
@@ -664,8 +695,9 @@ func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
 // has just written it itself.
 func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []changedField, there client.Object, written metav1.Time) error {
 	by := ""
+	var from *metav1.Time
 	if there != nil {
-		by = lastWriter(there)
+		by, from = lastWriter(there), writtenByOthers(there)
 	}
 	if by == "" {
 		plural, _ := meta.UnsafeGuessKindToResource(kind)
@@ -675,9 +707,12 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 		}
 		by = onTheWay(webhooks)
 	}
-	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, Since: metav1.Now(), Written: written}
+	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: namesOf(fields), Values: valuesOf(fields), By: by, From: from, Since: metav1.Now(), Written: written}
 	if last := m.last(kind.Kind, name); last != nil {
 		one.Since = last.Since
+		if last.From != nil {
+			one.From = last.From
+		}
 	}
 	m.found = slices.DeleteFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name })
 	m.found = append(m.found, one)
@@ -694,10 +729,15 @@ func (m *maker) save(ctx context.Context) error {
 		}
 	}
 	*alteredIn(component), *recordsIn(component) = altered, slices.Clone(m.records)
+	sealRecord(component)
 	if err := m.Status().Update(ctx, component); err != nil {
 		return err
 	}
 	m.component.SetResourceVersion(component.GetResourceVersion())
+	if cluster, ok := m.component.(*choristerv1alpha1.ChoCluster); ok { // Its status is saved also if something fails later.
+		cluster.Status.Altered, cluster.Status.Written = altered, slices.Clone(m.records)
+		sealRecord(cluster)
+	}
 	return nil
 }
 
@@ -705,16 +745,34 @@ func (m *maker) save(ctx context.Context) error {
 // when to look again.
 func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
 	*alteredIn(component), *recordsIn(component) = m.found, m.recordsSeen()
+	sealRecord(component)
 	condition := metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: "Same",
 		Message: "What chorister made for this says what it should", ObservedGeneration: component.GetGeneration()}
 	if len(m.found) > 0 {
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reasonAltered, alteredMessage+describeAltered(m.found)
+		message := alteredMessage
+		if m.ofCluster() {
+			message = stackAlteredMessage
+		}
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reasonAltered, message+describeAltered(m.found)
 		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
 			res.RequeueAfter = uneditedInterval
 		}
 	}
 	setCondition(conditions, condition)
 	return res
+}
+
+// putConfig is put for the files of a pod. It returns what has to be in the hash of the pod: with
+// another one, it starts again and reads them again. That is also so if somebody else had changed
+// the files for a while, because a pod that started meanwhile goes on with those.
+func (m *maker) putConfig(ctx context.Context, reads string, declared *corev1.ConfigMap) (string, error) {
+	if err := m.put(ctx, declared); err != nil {
+		return "", err
+	}
+	if record := m.record("ConfigMap", declared.Name); record != nil {
+		reads += record.Repaired
+	}
+	return reads, nil
 }
 
 const (
@@ -752,6 +810,22 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 // lastWriter names who last wrote an object as Kubernetes has it, or nothing if that was chorister.
 // The name is what the writer calls itself.
 func lastWriter(object client.Object) string {
+	last := lastOfOthers(object)
+	if last == nil {
+		return ""
+	}
+	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+}
+
+// writtenByOthers is when that was.
+func writtenByOthers(object client.Object) *metav1.Time {
+	if last := lastOfOthers(object); last != nil {
+		return last.Time
+	}
+	return nil
+}
+
+func lastOfOthers(object client.Object) *metav1.ManagedFieldsEntry {
 	var last metav1.ManagedFieldsEntry
 	us := filepath.Base(os.Args[0]) // as client-go does it
 	for _, entry := range object.GetManagedFields() {
@@ -763,9 +837,9 @@ func lastWriter(object client.Object) string {
 		}
 	}
 	if last.Time == nil || last.Manager == us {
-		return ""
+		return nil
 	}
-	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return &last
 }
 
 func onTheWay(webhooks []string) string {
@@ -794,28 +868,30 @@ func findAltered(ctx context.Context, c client.Reader, namespaces []string) ([]*
 				continue
 			}
 			for _, one := range *alteredIn(r.object) {
-				says := map[string]any{"fields": redact.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)}
-				// It is another finding when other fields differ or say something else, and not when it is put right.
-				state := []any{one.Fields}
-				if len(one.Values) > 0 {
-					says["values"] = valuesForLog(one.Values)
-					state = append(state, one.Values)
-				}
-				o := &unstructured.Unstructured{Object: map[string]any{
-					"spec":        says,
-					"text":        describeOne(one, fmt.Sprintf("in status.altered of %s %s and in the audit log", r.kind, r.object.GetName())),
-					programsField: shortHash(state...),
-				}}
-				o.SetAPIVersion("v1")
-				o.SetKind(kindAltered + one.Kind)
-				o.SetNamespace(namespace)
-				o.SetName(one.Name)
+				o := alteredObject(one, namespace, fmt.Sprintf("in status.altered of %s %s and in the audit log", r.kind, r.object.GetName()))
 				o.SetUID(r.object.GetUID())
 				found = append(found, o)
 			}
 		}
 	}
 	return found, nil
+}
+
+// alteredObject is something altered as the audit log has it. where is where all fields are.
+func alteredObject(one choristerv1alpha1.AlteredObject, namespace, where string) *unstructured.Unstructured {
+	says := map[string]any{"fields": redact.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)}
+	// It is another finding when other fields differ or say something else, and not when it is put right.
+	state := []any{one.Fields}
+	if len(one.Values) > 0 {
+		says["values"] = valuesForLog(one.Values)
+		state = append(state, one.Values)
+	}
+	o := &unstructured.Unstructured{Object: map[string]any{"spec": says, "text": describeOne(one, where), programsField: shortHash(state...)}}
+	o.SetAPIVersion("v1")
+	o.SetKind(kindAltered + one.Kind)
+	o.SetNamespace(namespace)
+	o.SetName(one.Name)
+	return o
 }
 
 func hasAltered(component client.Object) bool {

@@ -105,6 +105,9 @@ func (m *maker) keep(kind schema.GroupVersionKind, declared, there client.Object
 	if isJob(declared) {
 		record.Run = declared.GetAnnotations()[jobRunAnnotation]
 	}
+	if old := m.record(record.Kind, record.Name); old != nil {
+		record.Repaired = old.Repaired
+	}
 	// Some kinds get another resourceVersion all the time, and that alone is no reason to save.
 	if old := m.record(record.Kind, record.Name); old != nil && there.GetGeneration() == 0 && old.UID == record.UID && old.Content == record.Content {
 		record.Version = old.Version
@@ -190,7 +193,7 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 	}
 	if record == nil {
 		// One without a note isn't from chorister. Without the labels alone it is nothing to tell of.
-		found.foreign = len(fields) > 0 && note == hash || found.content && note == ""
+		found.foreign = len(fields) > 0 && note == hash || found.content && note == "" && !m.first
 		return found, nil
 	}
 	left, err := m.asLeft(record, there)

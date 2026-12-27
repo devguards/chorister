@@ -60,7 +60,7 @@ func TestMimirGetsNoVolumeBeforeTheAuditLogWorks(t *testing.T) {
 	claim := func(name string) error {
 		return r.Get(ctx, types.NamespacedName{Name: name, Namespace: monitoringNS}, &corev1.PersistentVolumeClaim{})
 	}
-	if err := r.reconcileObservability(ctx, cluster, true); err != nil {
+	if err := reconcileStack(ctx, r, cluster, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := claim("loki-data"); err != nil {
@@ -69,7 +69,7 @@ func TestMimirGetsNoVolumeBeforeTheAuditLogWorks(t *testing.T) {
 	if err := claim("mimir-data"); !errors.IsNotFound(err) {
 		t.Errorf("mimir-data before the audit log works: %v", err)
 	}
-	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
+	if err := reconcileStack(ctx, r, cluster, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := claim("mimir-data"); err != nil {

@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -24,7 +25,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -62,9 +62,8 @@ const (
 	// monitoringUser is the user and group of Loki's image. Mimir's has none of its own.
 	monitoringUser = int64(10001)
 
-	// auditRetentionAnnotation, on Loki's ConfigMap, remembers how long audit
-	// events are kept. It never goes down by itself: deleting an application
-	// must not delete the evidence about it.
+	// auditRetentionAnnotation, on Loki's ConfigMap, says how long audit events are kept. An administrator
+	// who wants another period writes it there, and that is on record, see askedRetention.
 	auditRetentionAnnotation = "chorister.dev/audit-retention"
 
 	// minAuditRetention applies when no application asks for more.
@@ -176,13 +175,13 @@ func lokiDays(d time.Duration) string {
 
 // auditRetention returns how long Loki has to keep audit events: the longest of
 // what the applications ask for, the log retention, the minimum, and what
-// was promised before.
+// was promised before: deleting an application must not delete the evidence about it.
 func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Duration, before string) (time.Duration, error) {
 	longest := max(logs, minAuditRetention)
 	if before != "" {
 		d, err := validation.ParseRetentionDuration(before)
 		if err != nil {
-			return 0, fmt.Errorf("annotation %s on ConfigMap %s: %w", auditRetentionAnnotation, lokiConfigMap, err)
+			return 0, fmt.Errorf("how long the audit log was kept until now: %w", err)
 		}
 		longest = max(longest, d)
 	}
@@ -218,25 +217,33 @@ func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Dur
 }
 
 // reconcileLokiConfig writes Loki's configuration to its ConfigMap and returns it.
-func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespace string, storage objectStorage, logsRetention string) (string, error) {
+func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, m *maker, cluster *choristerv1alpha1.ChoCluster, storage objectStorage, logsRetention string) (string, error) {
 	logs, err := validation.ParseStackRetention(logsRetention)
 	if err != nil {
 		return "", fmt.Errorf("observability.retention.logs %w", err)
 	}
 
-	cm := &corev1.ConfigMap{}
-	err = r.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: namespace}, cm)
-	missing := errors.IsNotFound(err)
-	if err != nil && !missing {
-		return "", err
+	known := cluster.Status.Monitoring
+	if known.AuditRetention == "" {
+		cm := &corev1.ConfigMap{}
+		if err := r.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: known.Namespace}, cm); client.IgnoreNotFound(err) != nil {
+			return "", err
+		}
+		// After a restore from a backup, only the ConfigMap still says it.
+		known.AuditRetention, known.LogsOnDisk = auditRetentionIn(cm.Data[lokiConfigFile]), strings.Contains(cm.Data[lokiConfigFile], "object_store: filesystem")
 	}
 	// Loki doesn't move its data. A cluster that gets a bucket later would lose
 	// sight of the audit log on the disk, so Loki stays there.
-	if strings.Contains(cm.Data[lokiConfigFile], "object_store: filesystem") {
+	if known.LogsOnDisk {
 		storage = objectStorage{}
 	}
 
-	keep, err := r.auditRetention(ctx, logs, cm.Annotations[auditRetentionAnnotation])
+	asked, by, err := askedRetention(ctx, m, known)
+	if err != nil {
+		return "", err
+	}
+	before := *known
+	keep, err := r.auditRetention(ctx, logs, cmp.Or(asked, known.AuditRetention))
 	if err != nil {
 		return "", err
 	}
@@ -244,24 +251,81 @@ func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespac
 	if err != nil {
 		return "", err
 	}
-	if cm.Data[lokiConfigFile] == config && cm.Annotations[auditRetentionAnnotation] == lokiDays(keep) {
-		return config, nil
+	known.AuditRetention, known.LogsOnDisk = lokiDays(keep), storage.provider == ""
+	if by != "" {
+		var next choristerv1alpha1.AuditedState
+		if cluster.Status.Audited != nil {
+			next = *cluster.Status.Audited.DeepCopy()
+		}
+		sealRecord(cluster)
+		if err := saveChange(ctx, r.Client, cluster, next, newAuditEvent(cluster, "AuditRetentionAsked", auditActorUnknown, auditResultSuccess, map[string]string{
+			"asked": cmp.Or(asked, notThere), "was": before.AuditRetention, "now": known.AuditRetention, "by": by, actorUnknownDetail: actorNotSeenReason,
+		}, by, asked, before.AuditRetention)); err != nil {
+			*known = before
+			return "", err
+		}
 	}
-
-	cm.Data = map[string]string{lokiConfigFile: config}
-	metav1.SetMetaDataAnnotation(&cm.ObjectMeta, auditRetentionAnnotation, lokiDays(keep))
-	if missing {
-		cm.Name, cm.Namespace = lokiConfigMap, namespace
-		cm.Labels = map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: "loki"}
-		return config, r.Create(ctx, cm)
+	saved := cluster.ResourceVersion
+	declared := stackConfigMap(known.Namespace, lokiConfigMap, "loki", map[string]string{lokiConfigFile: config})
+	declared.Annotations = map[string]string{auditRetentionAnnotation: known.AuditRetention}
+	reads, err := m.putConfig(ctx, config, declared)
+	if err == nil && by != "" { // Nothing else has to differ.
+		patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, auditRetentionAnnotation, known.AuditRetention)
+		err = r.Patch(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lokiConfigMap, Namespace: known.Namespace}}, client.RawPatch(types.MergePatchType, patch))
 	}
-	return config, r.Update(ctx, cm)
+	if err != nil && by == "" && cluster.ResourceVersion == saved {
+		*known = before // Otherwise the annotation of now would look like a wish of somebody.
+	}
+	return reads, err
 }
 
-// ensureVolume creates the volume of Loki or Mimir. It is never changed or deleted here: it holds
-// the audit log, or the metrics.
-func (r *ChoClusterReconciler) ensureVolume(ctx context.Context, namespace, component, size string) error {
-	claim := &corev1.PersistentVolumeClaim{
+// askedRetention returns the period that somebody else wrote into auditRetentionAnnotation, and who did, or
+// nothing. What nobody can read as a period, or an annotation that was taken away, has a writer and no period.
+func askedRetention(ctx context.Context, m *maker, known *choristerv1alpha1.MonitoringRecord) (asked, by string, err error) {
+	record := m.record("ConfigMap", lokiConfigMap)
+	if record == nil || record.Writing || known.AuditRetention == "" {
+		return "", "", nil
+	}
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lokiConfigMap, Namespace: known.Namespace}}
+	if err := m.Get(ctx, client.ObjectKeyFromObject(config), config); err != nil {
+		return "", "", client.IgnoreNotFound(err)
+	}
+	if string(config.UID) != record.UID || config.Annotations[auditRetentionAnnotation] == known.AuditRetention {
+		return "", "", nil
+	}
+	now, err := m.live(ctx, corev1.SchemeGroupVersion.WithKind("ConfigMap"), config) // The cache may be behind chorister itself.
+	if err != nil || now == nil || string(now.GetUID()) != record.UID {
+		return "", "", err
+	}
+	asked = now.GetAnnotations()[auditRetentionAnnotation]
+	if asked == known.AuditRetention {
+		return "", "", nil
+	}
+	if _, err := validation.ParseRetentionDuration(asked); err != nil {
+		asked = ""
+	}
+	return asked, cmp.Or(lastWriter(now), "nobody knows who"), nil
+}
+
+// auditRetentionIn returns how long a configuration of Loki keeps audit events, or nothing if it doesn't say so.
+func auditRetentionIn(config string) string {
+	var says struct {
+		Limits struct {
+			Streams []struct {
+				Period string `json:"period"`
+			} `json:"retention_stream"`
+		} `json:"limits_config"`
+	}
+	if err := yaml.Unmarshal([]byte(config), &says); err != nil || len(says.Limits.Streams) == 0 {
+		return ""
+	}
+	return says.Limits.Streams[0].Period
+}
+
+// ensureVolume creates the volume of Loki or Mimir. It is never deleted here: it holds the audit log,
+// or the metrics. Whoever enlarges it does what the condition about its room says.
+func ensureVolume(ctx context.Context, m *maker, namespace, component, size string) error {
+	return m.put(ctx, &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      dataClaim(component),
 			Namespace: namespace,
@@ -273,12 +337,7 @@ func (r *ChoClusterReconciler) ensureVolume(ctx context.Context, namespace, comp
 				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)},
 			},
 		},
-	}
-	err := r.Get(ctx, client.ObjectKeyFromObject(claim), &corev1.PersistentVolumeClaim{})
-	if !errors.IsNotFound(err) {
-		return err
-	}
-	return r.Create(ctx, claim)
+	})
 }
 
 // dataClaim is the name of the volume of Loki or Mimir.

@@ -98,7 +98,7 @@ func TestVolumesSayHowFullTheyAre(t *testing.T) {
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
 		// Also when the log doesn't work, and only Loki is repaired: a full volume can be the reason.
 		for _, onlyLoki := range []bool{false, true} {
-			if err := r.reconcileObservability(context.Background(), cluster, onlyLoki); err != nil {
+			if err := reconcileStack(context.Background(), r, cluster, onlyLoki); err != nil {
 				t.Fatal(err)
 			}
 			for kind, want := range map[string]string{"AuditLogHasRoom": tt.log, "MetricsHaveRoom": tt.metrics} {
@@ -118,7 +118,7 @@ func TestVolumesSayHowFullTheyAre(t *testing.T) {
 
 		// Switched off, nobody looks any more.
 		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)}
-		if err := r.reconcileObservability(context.Background(), cluster, false); err != nil {
+		if err := reconcileStack(context.Background(), r, cluster, false); err != nil {
 			t.Fatal(err)
 		}
 		if c := meta.FindStatusCondition(cluster.Status.Conditions, "AuditLogHasRoom"); c != nil {
@@ -148,7 +148,7 @@ func TestAuditLogAsksForRoom(t *testing.T) {
 				Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"}})
 		asked := 0
 		answer := podsAnswering(tt.says)
-		ask := AuditRoom(r.Client, func(ctx context.Context, address string) (net.Conn, error) { asked++; return answer(ctx, address) })
+		ask := AuditRoom(r.Client, r.Client, func(ctx context.Context, address string) (net.Conn, error) { asked++; return answer(ctx, address) })
 		for range 3 { // Many events at once must not ask each time.
 			if err := ask(t.Context(), tt.url); (err != nil) != tt.stops || tt.stops && !strings.Contains(err.Error(), "Enlarge PersistentVolumeClaim loki-data in cho-monitoring") {
 				t.Errorf("%s: got %v, want an error: %t", name, err, tt.stops)

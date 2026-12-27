@@ -74,7 +74,7 @@ A Loki of your own (`--loki-url`) needs `max_line_size` of at least 100 KB, and 
 
 ## How long events are kept
 
-Loki deletes logs after `observability.retention.logs` (14 days by default). Audit events have their own period: the longest `policy.auditRetention` of all applications, and at least 2 years. It only ever grows, so deleting an application doesn't delete the evidence about it. To shorten it, lower the annotation `chorister.dev/audit-retention` on ConfigMap `loki-config` in the monitoring namespace.
+Loki deletes logs after `observability.retention.logs` (14 days by default). Audit events have their own period: the longest `policy.auditRetention` of all applications, and at least 2 years. It only ever grows, so deleting an application doesn't delete the evidence about it. To shorten it, lower the annotation `chorister.dev/audit-retention` on ConfigMap `loki-config` in the monitoring namespace. The audit log then has `AuditRetentionAsked` with the period before and now. What counts is kept in `status.monitoring` of the ChoCluster, so deleting the ConfigMap shortens nothing.
 
 ## Where Loki keeps its data
 
@@ -144,6 +144,12 @@ What it can't tell: whether someone who can change both Loki and the ConfigMap r
 Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only the controller gets in. Grafana doesn't, because whoever may use Grafana could read the log through it. People read the log with `chorister admin audit` through `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
 
 The admission rule `chorister-monitoring` keeps others from running a pod there under the label of a part of the stack. This still leaves a way in for whoever may create policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. The check `audit-log-access` in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, or when another one opens Loki too, and is Unknown when it can't tell. The condition `MonitoringClosed` of the ChoCluster names every policy and RoleBinding there that chorister didn't make, and the audit log has `MonitoringGuestFound`. It also asks the Cilium agents, like `chorister admin access`: it fails when they enforce nothing, and is Unknown when nobody can tell.
+
+## If somebody changes Loki itself
+
+chorister puts right what others change of the Deployments, Services, ConfigMaps and volume claims of the monitoring stack. The audit log has `MonitoringPartAltered` with what was changed and who wrote it, as far as Kubernetes knows, and later `MonitoringPartRestored`. The evidence of every application names it, because the log went through something that somebody else had in their hands. Until then the ChoCluster has the condition `AsWritten=False`.
+
+While Loki isn't the one that chorister wrote, nothing is sent there. What has to be in the log waits, as if Loki was down. If something changes Loki again each time that chorister writes it, such as a mutating webhook, events go on, and the condition stays until somebody takes it away.
 
 ## The login of Grafana
 

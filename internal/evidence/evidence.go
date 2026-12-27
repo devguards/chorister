@@ -197,6 +197,8 @@ type clusterNow struct {
 	Guests []string `json:"guests"`
 	// Policies are those of chorister in there that are not as it wrote them.
 	Policies []string `json:"policies"`
+	// Parts are those of the monitoring stack that somebody changed and that aren't right again.
+	Parts []string `json:"parts"`
 	// Unedited are the ChoClusters with content that changed although nobody edited it.
 	Unedited []string `json:"unedited"`
 }

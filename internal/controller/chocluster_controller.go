@@ -200,6 +200,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.checkGrafanaLogin(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.checkStack(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
@@ -255,6 +258,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.checkStack(ctx, cluster); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Phase 12.3: Validate StorageClass for encryption
 	r.validateStorageClass(ctx, cluster)
@@ -294,6 +300,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	again := requirementsInterval // Nothing tells the controller when somebody removes Cilium, or installs StackGres.
 	if next := nextRelease(cluster.Status.Audited.Repeated); next > 0 {
 		again = min(again, next)
+	}
+	if len(cluster.Status.Altered) > 0 {
+		again = min(again, uneditedInterval)
 	}
 	again = lookAgain(cluster, ctrl.Result{RequeueAfter: again}).RequeueAfter
 	// Components whose availability has not been observed yet keep the
@@ -442,6 +451,13 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		cluster.Status.ObservabilityReady = false
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionMonitoringRunning)
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionDashboards)
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionAsWritten)
+		if !isOurRecord(cluster) {
+			return errNotOurRecord
+		}
+		// Whoever takes it away now does nothing wrong. How long the audit log is kept stays.
+		cluster.Status.Written, cluster.Status.Altered = nil, nil
+		sealRecord(cluster)
 		noVolumes(cluster)
 		return nil
 	}
@@ -472,30 +488,35 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return fmt.Errorf("observability.retention.metrics %w", err)
 	}
 
-	lokiConf, err := r.reconcileLokiConfig(ctx, monNs, objectStorageFor(cluster, "logs"), retention.Logs)
+	m, err := r.stackMaker(cluster, monNs)
+	if err != nil {
+		return err
+	}
+	defer sealRecord(cluster) // Whatever comes of it, the caller saves the status.
+	lokiConf, err := r.reconcileLokiConfig(ctx, m, cluster, objectStorageFor(cluster, "logs"), retention.Logs)
 	if err != nil {
 		return err
 	}
 
-	if err := r.ensureVolume(ctx, monNs, "loki", lokiVolumeSize); err != nil {
+	if err := ensureVolume(ctx, m, monNs, "loki", lokiVolumeSize); err != nil {
 		return err
 	}
 	if !onlyLoki {
-		if err := r.ensureVolume(ctx, monNs, "mimir", mimirVolumeSize); err != nil {
+		if err := ensureVolume(ctx, m, monNs, "mimir", mimirVolumeSize); err != nil {
 			return err
 		}
 	}
 
-	alloyConf, err := r.reconcileAlloyConfig(ctx, monNs)
+	alloyConf, err := r.reconcileAlloyConfig(ctx, m, monNs)
 	if err != nil {
 		return err
 	}
 
-	grafanaConf, err := r.reconcileGrafanaConfig(ctx, cluster, monNs)
+	grafanaConf, err := r.reconcileGrafanaConfig(ctx, m, cluster, monNs)
 	if err != nil {
 		return err
 	}
-	grafanaPassword, err := r.ensureGrafanaLogin(ctx, monNs)
+	grafanaLogin, err := r.ensureGrafanaLogin(ctx, monNs)
 	if err != nil {
 		return err
 	}
@@ -507,17 +528,16 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{name: "mimir", port: 9009, strategy: oneByOne,
 			pod: mimirPod(inVersion(mimirImage, versions.Mimir), mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention))},
 		{name: "alloy", port: 12345, config: alloyConf, pod: alloyPod(inVersion(alloyImage, versions.Alloy))},
-		// The Deployment gets a hash over the files and the password. Nobody can guess 24 random characters from that.
-		{name: "grafana", port: 3000, config: grafanaConf + grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
+		{name: "grafana", port: 3000, config: grafanaConf + grafanaLogin, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
 	}
 
 	var problems []string
 	for _, comp := range components {
 		if !onlyLoki || comp.name == "loki" {
-			if err := r.ensureComponentDeployment(ctx, monNs, comp); err != nil {
+			if err := ensureComponentDeployment(ctx, m, monNs, comp); err != nil {
 				return err
 			}
-			if err := r.ensureComponentService(ctx, monNs, comp.name, comp.port); err != nil {
+			if err := ensureComponentService(ctx, m, monNs, comp.name, comp.port); err != nil {
 				return err
 			}
 		}
@@ -530,6 +550,11 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 			problems = append(problems, comp.name+": "+redact.Item(problem))
 		}
 	}
+
+	if onlyLoki {
+		m.keepOthers()
+	}
+	m.finish(cluster, &cluster.Status.Conditions, ctrl.Result{}) // Reconcile looks again after a minute.
 
 	// Seen to run in the version that was applied, not merely applied.
 	cluster.Status.ObservabilityReady = len(problems) == 0
@@ -588,11 +613,11 @@ func componentPod(name, image string, args ...string) corev1.PodSpec {
 	return corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: image, Args: args}}}
 }
 
-// podHashAnnotation, on the pod template, is a hash of what the controller asked
-// for. Kubernetes fills in defaults, so the template itself can't be compared.
+// podHashAnnotation, on the pod template, is a hash of what the pod reads only when it starts, so
+// that another one starts when that changes.
 const podHashAnnotation = "chorister.dev/pod-hash"
 
-func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, namespace string, comp observabilityComponent) error {
+func ensureComponentDeployment(ctx context.Context, m *maker, namespace string, comp observabilityComponent) error {
 	comp.pod.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: comp.port, Protocol: corev1.ProtocolTCP}}
 
 	podJSON, err := json.Marshal(comp.pod)
@@ -608,65 +633,43 @@ func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, na
 		Spec:       comp.pod,
 	}
 
-	deploy := &appsv1.Deployment{}
-	err = r.Get(ctx, types.NamespacedName{Name: comp.name, Namespace: namespace}, deploy)
-	if errors.IsNotFound(err) {
-		deploy = &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      comp.name,
-				Namespace: namespace,
-				Labels: map[string]string{
-					clusterLabelManagedBy: "chocluster",
-					clusterLabelComponent: comp.name,
-					"app":                 comp.name,
-				},
+	return m.put(ctx, &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      comp.name,
+			Namespace: namespace,
+			Labels: map[string]string{
+				clusterLabelManagedBy: "chocluster",
+				clusterLabelComponent: comp.name,
+				"app":                 comp.name,
 			},
-			Spec: appsv1.DeploymentSpec{
-				Replicas: &replicas,
-				Selector: &metav1.LabelSelector{MatchLabels: labels},
-				Strategy: comp.strategy,
-				Template: template,
-			},
-		}
-		return r.Create(ctx, deploy)
-	}
-	if err != nil {
-		return err
-	}
-
-	current := deploy.Spec.Template
-	if current.Annotations[podHashAnnotation] == hash &&
-		len(current.Spec.Containers) > 0 && current.Spec.Containers[0].Image == comp.pod.Containers[0].Image {
-		return nil
-	}
-	deploy.Spec.Strategy = comp.strategy
-	deploy.Spec.Template = template
-	return r.Update(ctx, deploy)
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Strategy: comp.strategy,
+			Template: template,
+		},
+	})
 }
 
-func (r *ChoClusterReconciler) ensureComponentService(ctx context.Context, namespace, name string, port int32) error {
-	svc := &corev1.Service{}
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, svc)
-	if errors.IsNotFound(err) {
-		svc = &corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: namespace,
-				Labels: map[string]string{
-					clusterLabelManagedBy: "chocluster",
-					clusterLabelComponent: name,
-				},
+func ensureComponentService(ctx context.Context, m *maker, namespace, name string, port int32) error {
+	return m.put(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			Labels: map[string]string{
+				clusterLabelManagedBy: "chocluster",
+				clusterLabelComponent: name,
 			},
-			Spec: corev1.ServiceSpec{
-				Selector: map[string]string{"app": name},
-				Ports: []corev1.ServicePort{
-					{Port: port, TargetPort: intstr.FromInt32(port), Protocol: corev1.ProtocolTCP},
-				},
+		},
+		Spec: corev1.ServiceSpec{
+			Type:     corev1.ServiceTypeClusterIP,
+			Selector: map[string]string{"app": name},
+			Ports: []corev1.ServicePort{
+				{Port: port, TargetPort: intstr.FromInt32(port), Protocol: corev1.ProtocolTCP},
 			},
-		}
-		return r.Create(ctx, svc)
-	}
-	return err
+		},
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -849,6 +852,11 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest),
 			builder.WithPredicates(predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == grafanaLoginSecret })))).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(dashboardsChanged)).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackChanges)).
+		// What others change of the monitoring stack is put right at once.
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackChanges)).
+		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackChanges)).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest), builder.WithPredicates(stackChanges)).
 		// For the condition EncryptedStorageAvailable.
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Named("chocluster").

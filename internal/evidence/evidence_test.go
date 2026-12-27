@@ -555,6 +555,13 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("MonitoringGuestGone", "guest", "NetworkPolicy cho-monitoring/x")}, ended: []string{
 			"From 2026-01-01 01:00:00 to 02:00:00: **Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x opened nothing. " +
 				"Rules like this one can let others reach them, so look at who made it. The check audit-log-access says whether the network is open now (see events 1 and 2)"}},
+		"a Loki that somebody changed for a while": {events: []audit.Event{
+			event("MonitoringPartAltered", "part", "Deployment cho-monitoring/loki", "from", "2026-01-01T00:30:00Z", "found",
+				`{"spec":{"fields":"spec.template.spec.containers[loki].command","by":"who calls itself \"eve\", at 2026-01-01T00:30:00Z","since":"2026-01-01T01:00:00Z"}}`),
+			event("MonitoringPartRestored", "part", "Deployment cho-monitoring/loki")}, ended: []string{
+			"From 2026-01-01 00:30:00 to 02:00:00: **Somebody changed what the audit log and the metrics are stored or read with**: Deployment cho-monitoring/loki differed from what chorister made in " +
+				"spec.template.spec.containers\\[loki\\].command, changed by who calls itself \"eve\", at 2026-01-01T00:30:00Z. The log of this time went through something that somebody else had in their hands. " +
+				"Its events are in one chain, so the check of the log finds one that is missing or changed, but not one that never got there (see events 1 and 2)"}},
 		"rights and components": {events: []audit.Event{
 			event("UnpromotedComponentFound", "component", "ChoCompute shop-web/api", "found", "{}"),
 			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[{"name":"eve"}]}}`),

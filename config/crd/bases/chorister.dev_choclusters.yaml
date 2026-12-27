@@ -350,6 +350,99 @@ spec:
           status:
             description: ChoClusterStatus defines the observed state of ChoCluster.
             properties:
+              altered:
+                description: altered is what somebody else changed of the monitoring
+                  stack, through which the audit log is stored.
+                items:
+                  description: |-
+                    AlteredObject is something that chorister made for a component, like a Deployment, and
+                    that came out differently or was changed by somebody else.
+                  properties:
+                    by:
+                      description: by says who changed it, as far as chorister can
+                        tell.
+                      type: string
+                    fields:
+                      description: |-
+                        fields are the names of all that differs, those first that decide what runs and what it may do.
+                        If they have no room here, the last entry says how many more there are, and of what.
+                      items:
+                        type: string
+                      type: array
+                    from:
+                      description: from is when somebody else wrote it, if Kubernetes
+                        says that. chorister may have seen it later.
+                      format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                      type: string
+                    kept:
+                      description: kept says that chorister can't put it right, because
+                        StackGres made it and not chorister.
+                      type: boolean
+                    kind:
+                      type: string
+                    left:
+                      description: left are the pods that still run what it said before
+                        it was right again.
+                      type: string
+                    name:
+                      type: string
+                    putBack:
+                      description: putBack says that it is right again. It stays here
+                        for a while, in case it comes back.
+                      type: boolean
+                    since:
+                      description: since is when chorister first saw it.
+                      format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                      type: string
+                    values:
+                      description: |-
+                        values are what these fields said and say now, in the same order. Those of variables, labels and
+                        annotations are left out.
+                      items:
+                        description: |-
+                          AlteredValue is what one field said and says now. Both are JSON. What may be a secret is hidden, and
+                          a long value says how much of it is missing.
+                        properties:
+                          field:
+                            type: string
+                          is:
+                            description: is is what somebody else made of it, or "not
+                              there" without quotation marks.
+                            type: string
+                          was:
+                            description: |-
+                              was is what chorister wrote, or "not there" without quotation marks. It is missing if
+                              chorister doesn't know.
+                            type: string
+                        required:
+                        - field
+                        - is
+                        type: object
+                      type: array
+                    written:
+                      description: written is when chorister last tried to put it
+                        right.
+                      format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                      type: string
+                  required:
+                  - by
+                  - fields
+                  - kind
+                  - name
+                  - since
+                  - written
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               auditLogSince:
                 description: |-
                   auditLogSince is when chorister began to write into an audit log in this cluster. From then
@@ -595,6 +688,25 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              monitoring:
+                description: monitoring is what chorister has to remember about the
+                  monitoring stack.
+                properties:
+                  auditRetention:
+                    description: auditRetention is how long Loki keeps audit events,
+                      for example 730d. It never goes down by itself.
+                    type: string
+                  logsOnDisk:
+                    description: logsOnDisk says that Loki began on its own disk.
+                      It stays there, also if there is a bucket later.
+                    type: boolean
+                  namespace:
+                    description: namespace is where it is. What written says is about
+                      the objects there.
+                    type: string
+                required:
+                - namespace
+                type: object
               observabilityReady:
                 description: observabilityReady indicates whether the monitoring stack
                   is operational.
@@ -720,9 +832,58 @@ spec:
                 type: object
               seal:
                 description: |-
-                  seal shows that chorister itself wrote audited and auditLogSince. Without it, chorister
-                  doesn't go by them.
+                  seal shows that chorister itself wrote audited, auditLogSince, written, altered and monitoring.
+                  Without it, chorister doesn't go by them.
                 type: string
+              written:
+                description: |-
+                  written is what chorister wrote last of the monitoring stack. Whatever differs from that is
+                  from somebody else.
+                items:
+                  description: |-
+                    WrittenObject is something that chorister made for a component, as it was when chorister last
+                    wrote it. It is here and not only on the object, because others may write that.
+                  properties:
+                    content:
+                      description: |-
+                        content is a hash of what the API server made of it. After a dot it says how many pods there should
+                        be, unless an autoscaler decides that.
+                      type: string
+                    declared:
+                      description: declared is a hash of what chorister meant to write.
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    repaired:
+                      description: |-
+                        repaired is the version that somebody else had made of it when chorister last put it right. What
+                        reads it only once has to start again after that.
+                      type: string
+                    run:
+                      description: run is which run of a job a Job is for.
+                      type: string
+                    uid:
+                      description: uid is the UID of the object. Another one says
+                        that somebody deleted it.
+                      type: string
+                    version:
+                      description: version is the generation of the object, or its
+                        resourceVersion if its kind has none.
+                      type: string
+                    writing:
+                      description: |-
+                        writing says that chorister was about to write what declared says. The other fields say what
+                        was there before.
+                      type: boolean
+                  required:
+                  - declared
+                  - kind
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         type: object
     served: true

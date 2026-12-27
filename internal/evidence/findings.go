@@ -797,6 +797,8 @@ const (
 	ofStackGres = "databaseObject"
 	// ofGuest is the detail that names what others put next to the audit log.
 	ofGuest = "guest"
+	// ofPart is the detail that names a part of the monitoring stack that somebody changed.
+	ofPart = "part"
 	// ofObject is the detail that names an object of chorister.
 	ofObject = "object"
 	// ofItself stands for the detail "problems" in the events about what chorister itself needs.
@@ -817,6 +819,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"MonitoringGuestFound", "MonitoringGuestGone", ofGuest},
+	{"MonitoringPartAltered", "MonitoringPartRestored", ofPart},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
 	{"AlteredObjectFound", "AlteredObjectGone", ofAltered},
@@ -1169,6 +1172,8 @@ func (s *summary) clusterHas(detail string) []string {
 		return s.c.declared.Cluster.Guests
 	case ofPolicy:
 		return s.c.declared.Cluster.Policies
+	case ofPart:
+		return s.c.declared.Cluster.Parts
 	case ofObject:
 		return s.c.declared.Cluster.Unedited
 	}
@@ -1184,14 +1189,14 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 		there[inLog(name)] = append(there[inLog(name)], name)
 	}
 	inCluster := s.clusterHas(detail)
-	if detail == ofGuest {
+	if detail == ofGuest || detail == ofPart {
 		for _, name := range inCluster {
 			there[inLog(name)] = append(there[inLog(name)], name)
 		}
 	}
 	isGone := func(e *episode) bool {
 		name := e.name
-		if e.ofTheCluster() && (detail == ofPolicy || detail == ofGuest || detail == ofObject) {
+		if e.ofTheCluster() && (detail == ofPolicy || detail == ofGuest || detail == ofPart || detail == ofObject) {
 			return inCluster != nil && !slices.ContainsFunc(inCluster, func(there string) bool { return inLog(there) == name })
 		}
 		switch detail {
@@ -1270,19 +1275,15 @@ func (s *summary) findForeign(f *findings) {
 				found.about = []string{name}
 				f.add(found)
 			case ofAltered:
-				var seen struct {
-					Spec struct {
-						Fields, By string
-						Values     []alteredValue
-					}
-				}
-				_ = json.Unmarshal([]byte(e.detail("found")), &seen) // Without it, the name is all there is.
-				text := strings.TrimPrefix(name, "Altered ") + where
-				if seen.Spec.Fields != "" {
-					text += " differed from what was promoted in " + e.start(seen.Spec.Fields, maxNamesShown) + ", changed by " + seen.Spec.By + e.became(seen.Spec.Values)
-				}
+				text := strings.TrimPrefix(name, "Altered ") + where + e.differed("what was promoted")
 				found := e.finding(notPromoted, "Somebody changed what chorister or StackGres made for a component in production", text)
 				found.about = []string{name}
+				f.add(found)
+			case ofPart:
+				found := e.finding(pathOpen, "Somebody changed what the audit log and the metrics are stored or read with", name+e.differed("what chorister made"))
+				found.about = []string{name}
+				found.advice = "The log of this time went through something that somebody else had in their hands. Its events are in one chain, so the check of the log " +
+					"finds one that is missing or changed, but not one that never got there"
 				f.add(found)
 			case ofLimit:
 				found := e.finding(notPromoted, "Something that is not from chorister scales or limits production", name+where)
@@ -1324,6 +1325,21 @@ func (s *summary) findForeign(f *findings) {
 	}
 	s.findChanges(f, events)
 	s.findRefused(f, events)
+}
+
+// differed says how something that chorister made differed from what it should be, and who changed it.
+func (e *episode) differed(from string) string {
+	var seen struct {
+		Spec struct {
+			Fields, By string
+			Values     []alteredValue
+		}
+	}
+	_ = json.Unmarshal([]byte(e.detail("found")), &seen) // Without it, the name is all there is.
+	if seen.Spec.Fields == "" {
+		return ""
+	}
+	return " differed from " + from + " in " + e.start(seen.Spec.Fields, maxNamesShown) + ", changed by " + seen.Spec.By + e.became(seen.Spec.Values)
 }
 
 // addPolicy adds a network policy that isn't from chorister. findPaths and findDifferences go on with it.

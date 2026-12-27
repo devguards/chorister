@@ -58,14 +58,28 @@ const (
 func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) vouch.Parts {
 	audited, _ := json.Marshal(cluster.Status.Audited) // plain values can't fail
 	since, _ := json.Marshal(cluster.Status.AuditLogSince)
-	return vouch.Parts{{"record of the cluster", string(cluster.UID), string(audited), string(since)}}
+	return vouch.Parts{{"record of the cluster", string(cluster.UID), string(audited), string(since)}, {monitoringRecord(&cluster.Status)}}
+}
+
+// monitoringRecord is what the ChoCluster says about the monitoring stack, or nothing.
+func monitoringRecord(status *choristerv1alpha1.ChoClusterStatus) string {
+	if len(status.Written) == 0 && len(status.Altered) == 0 && status.Monitoring == nil {
+		return ""
+	}
+	record, _ := json.Marshal(struct { // An empty list is the same as none.
+		Written    []choristerv1alpha1.WrittenObject   `json:"written,omitempty"`
+		Altered    []choristerv1alpha1.AlteredObject   `json:"altered,omitempty"`
+		Monitoring *choristerv1alpha1.MonitoringRecord `json:"monitoring,omitempty"`
+	}{status.Written, status.Altered, status.Monitoring})
+	return string(record)
 }
 
 // IsClusterRecord tells whether chorister wrote what the ChoCluster has on record. A new one
 // has neither a record nor a seal.
 func IsClusterRecord(cluster *choristerv1alpha1.ChoCluster) bool {
 	status := &cluster.Status
-	return status.Audited == nil && status.AuditLogSince == nil && status.Seal == "" || vouch.Good(status.Seal, ClusterRecordParts(cluster))
+	isNew := status.Audited == nil && status.AuditLogSince == nil && status.Seal == "" && monitoringRecord(status) == ""
+	return isNew || vouch.Good(status.Seal, ClusterRecordParts(cluster))
 }
 
 // earlierLog is what the ChoClusters say about the log.

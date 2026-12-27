@@ -145,7 +145,7 @@ func metricsOf(object client.Object) *choristerv1alpha1.MetricsSpec {
 }
 
 // reconcileAlloyConfig writes the configuration of the collector to its ConfigMap and returns it.
-func (r *ChoClusterReconciler) reconcileAlloyConfig(ctx context.Context, namespace string) (string, error) {
+func (r *ChoClusterReconciler) reconcileAlloyConfig(ctx context.Context, m *maker, namespace string) (string, error) {
 	computes, err := r.collected(ctx, namespace)
 	if err != nil {
 		return "", err
@@ -155,17 +155,16 @@ func (r *ChoClusterReconciler) reconcileAlloyConfig(ctx context.Context, namespa
 		return "", err
 	}
 	config := alloyConfig(computes, dns.ClusterDomain)
-	return config, r.ensureConfigMap(ctx, namespace, alloyConfigMap, "alloy", map[string]string{alloyConfigFile: config})
+	return m.putConfig(ctx, config, stackConfigMap(namespace, alloyConfigMap, "alloy", map[string]string{alloyConfigFile: config}))
 }
 
-// ensureConfigMap writes a ConfigMap for a part of the monitoring stack.
-func (r *ChoClusterReconciler) ensureConfigMap(ctx context.Context, namespace, name, component string, files map[string]string) error {
-	return ensureUnstructured(ctx, r.Client, toUnstructured(&corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+// stackConfigMap is a ConfigMap for a part of the monitoring stack.
+func stackConfigMap(namespace, name, component string, files map[string]string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace,
 			Labels: map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: component}},
 		Data: files,
-	}))
+	}
 }
 
 // alloyPod returns the pod that collects the metrics. It gets no token for the Kubernetes API.

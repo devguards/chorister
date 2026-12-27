@@ -71,7 +71,7 @@ func TestDashboardsOfPeopleComeFromConfigMaps(t *testing.T) {
 	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
 	look := func() map[string]string {
 		t.Helper()
-		if err := r.reconcileObservability(ctx, cluster, false); err != nil {
+		if err := reconcileStack(ctx, r, cluster, false); err != nil {
 			t.Fatal(err)
 		}
 		files, _ := grafanaFiles(t, r)
@@ -134,7 +134,7 @@ func TestDashboardsOfPeopleComeFromConfigMaps(t *testing.T) {
 	look()
 	off := false
 	cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: &off}
-	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
+	if err := reconcileStack(ctx, r, cluster, false); err != nil {
 		t.Fatal(err)
 	}
 	if condition() != nil {
@@ -149,7 +149,7 @@ func TestDashboardsAreThereAfterANewStartAndBesideBadOnes(t *testing.T) {
 	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
 	look := func() map[string]string {
 		t.Helper()
-		if err := r.reconcileObservability(ctx, cluster, false); err != nil {
+		if err := reconcileStack(ctx, r, cluster, false); err != nil {
 			t.Fatal(err)
 		}
 		files, _ := grafanaFiles(t, r)

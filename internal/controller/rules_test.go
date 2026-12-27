@@ -373,20 +373,29 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"}}
 			_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: head.Namespace}})
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, head))).To(Succeed())
+			gone := func() {
+				cluster.Status.Written, cluster.Status.Altered, cluster.Status.Monitoring = nil, nil, nil
+				save(nil, "")
+			}
 			away()
-			save(nil, "")
+			gone()
 			look()
 			Expect(all()).To(Equal([]string{"ClusterCreated", "WebhooksRecorded"}))
 
 			head.Data = map[string]string{"head": `{"chain":"c","seq":1,"hash":"h","began":"2026-01-01T00:00:00Z"}`}
 			Expect(k8sClient.Create(ctx, head)).To(Succeed())
 			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, head)).To(Succeed()) })
-			save(nil, "")
+			gone()
 			look()
 			Expect(log.GetEvents()[0].Action).To(Equal("ClusterRecordMissing"))
 			log.Events = nil
 			look()
 			Expect(all()).To(BeEmpty())
+
+			By("refusing what is left if somebody took away only a part of it")
+			save(nil, "")
+			look()
+			Expect(log.GetEvents()[0].Action).To(Equal("ClusterRecordRefused"))
 		})
 
 		It("shows the gap also after an old record of chorister itself was put back", func() {

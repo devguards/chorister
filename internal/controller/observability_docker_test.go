@@ -396,7 +396,7 @@ func TestOtherImages(t *testing.T) {
 func TestCollectorImage(t *testing.T) {
 	app, namespace, api := withMetrics()
 	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}}, app, namespace, api)
-	if err := r.reconcileObservability(context.Background(), &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}, false); err != nil {
+	if err := reconcileStack(context.Background(), r, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	network := containerPrefix + "metrics"

@@ -106,13 +106,19 @@ func (r *ChoClusterReconciler) checkVolumes(ctx context.Context, cluster *choris
 }
 
 // AuditRoom returns what the audit log asks before each event: an error if the volume of the Loki at
-// that address has less than auditReserve left. If nobody can tell, it is none: AuditLogHasRoom says
-// so, and Loki itself counts what it couldn't write. dial is for tests.
-func AuditRoom(c client.Reader, dial func(context.Context, string) (net.Conn, error)) func(ctx context.Context, lokiURL string) error {
+// that address has less than auditReserve left, or if somebody else changed that Loki. If nobody can tell, it
+// is none: AuditLogHasRoom says so, and Loki itself counts what it couldn't write. cache is what is asked
+// each time, and c before chorister goes by that. dial is for tests.
+func AuditRoom(c, cache client.Reader, dial func(context.Context, string) (net.Conn, error)) func(ctx context.Context, lokiURL string) error {
 	var last error
 	var looked time.Time
 	var at string
 	return func(ctx context.Context, lokiURL string) error { // The audit log calls it once at a time.
+		if err := lokiAlteredAt(ctx, cache, lokiURL); err != nil { // The cache can be behind what chorister itself wrote.
+			if err := lokiAlteredAt(ctx, c, lokiURL); err != nil {
+				return err
+			}
+		}
 		if at == lokiURL && time.Since(looked) < lookAtRoom {
 			return last
 		}

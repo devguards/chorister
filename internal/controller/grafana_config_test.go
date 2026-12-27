@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -35,7 +36,7 @@ func TestGrafanaGetsItsOwnPassword(t *testing.T) {
 	ctx := context.Background()
 	again := func() {
 		t.Helper()
-		if err := r.reconcileObservability(ctx, &choristerv1alpha1.ChoCluster{}, false); err != nil {
+		if err := reconcileStack(ctx, r, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}, false); err != nil {
 			t.Fatal(err)
 		}
 	}

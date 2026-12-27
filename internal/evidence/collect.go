@@ -205,7 +205,7 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 	if err := c.List(ctx, clusters); err != nil || len(clusters.Items) == 0 {
 		return nil
 	}
-	now := &clusterNow{Guests: []string{}, Policies: []string{}, Unedited: []string{}}
+	now := &clusterNow{Guests: []string{}, Policies: []string{}, Parts: []string{}, Unedited: []string{}}
 	named := func(key string) string {
 		kind, name, _ := strings.Cut(key, "/")
 		return kind + " " + strings.TrimPrefix(name, "/")
@@ -221,6 +221,13 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 				key, _, _ := strings.Cut(guest, " ")
 				now.Guests = append(now.Guests, named(key))
 			}
+			if part, ok := strings.CutPrefix(fact, compiler.StackFact); ok && now.Parts != nil {
+				key, _, _ := strings.Cut(part, " ")
+				now.Parts = append(now.Parts, named(key))
+			}
+		}
+		if cluster.Status.Monitoring == nil {
+			now.Parts = nil // It hasn't looked at them yet, or its record was refused.
 		}
 		if rules := cluster.Status.Rules; rules == nil {
 			now.Policies = nil
