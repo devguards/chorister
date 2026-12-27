@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -254,14 +255,12 @@ func TestOnlyTheLogShowsADeletion(t *testing.T) {
 			log.Lines = log.Lines[5:]
 			return log
 		}(), "shpo", "goes back to 2025-03-06 12:00:00"},
-		"gone without an event":       {chainOf(t, 120, founded(life[:4])...), shop, "has no deletion of it either. The last event about it is event 2"},
-		"one with its name elsewhere": {chainOf(t, 120, founded(life[:4], []audit.Event{other})...), shop, "has no deletion of it either"},
-		"deleted before the period":   {chainOf(t, 50, founded(life)...), shop, "was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15). That is before the period, so this log doesn't show it safely. Use --since 100d"},
-		"a log with a gap after it":   {gapAfter(chainOf(t, 120, founded(life, life)...)), shop, "the audit log is not intact"},
-		// So no approval that somebody wrote before a gap can stand in the bundle of an application that is gone.
-		"an approval from before a gap in it": {withoutAfter(t, 6, founded(life)...), shop, "the audit log is not intact"},
-		"deleted while the log was read":      {readTooEarly(chainOf(t, 120, founded(life)...)), shop, "event 15 is not checked yet. Collect again"},
-		"made again, and gone without event":  {chainOf(t, 120, founded(life, life[:1])...), shop, "has no deletion of it either. The last event about it is event 16"},
+		"gone without an event":              {chainOf(t, 120, founded(life[:4])...), shop, "has no deletion of it either. The last event about it is event 2"},
+		"one with its name elsewhere":        {chainOf(t, 120, founded(life[:4], []audit.Event{other})...), shop, "has no deletion of it either"},
+		"deleted before the period":          {chainOf(t, 50, founded(life)...), shop, "was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15). That is before the period, so this log doesn't show it safely. Use --since 100d"},
+		"a log with a gap after it":          {beforeGap(t, founded(life)), shop, "The audit log is not intact either"},
+		"deleted while the log was read":     {readTooEarly(chainOf(t, 120, founded(life)...)), shop, "event 15 is not checked yet. Collect again"},
+		"made again, and gone without event": {chainOf(t, 120, founded(life, life[:1])...), shop, "has no deletion of it either. The last event about it is event 16"},
 	} {
 		if _, err := collectDeleted(t, c.log, c.application, 0); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", name, c.want, err)
@@ -270,6 +269,19 @@ func TestOnlyTheLogShowsADeletion(t *testing.T) {
 	if _, err := collectDeleted(t, chainOf(t, 120, founded(life)...), shop, 14); err == nil || !strings.Contains(err.Error(), "event 14 of the audit log doesn't say") {
 		t.Errorf("another event: got %v", err)
 	}
+	// The second one was deleted after the gap, and the first one before it.
+	twice := gapAfter(chainOf(t, 120, founded(life, life)...))
+	if _, err := collectDeleted(t, twice, shop, 15); err == nil || !strings.Contains(err.Error(), "nothing shows that chorister wrote it") {
+		t.Errorf("the one before the gap: got %v", err)
+	}
+	if _, err := collectDeleted(t, twice, shop, 29); err != nil {
+		t.Errorf("the one after the gap: got %v", err)
+	}
+}
+
+func gapAt(log *audit.Excerpt, event int) *audit.Excerpt {
+	log.Lines = slices.Delete(log.Lines, event-1, event)
+	return log
 }
 
 func gapAfter(log *audit.Excerpt) *audit.Excerpt {
@@ -687,4 +699,143 @@ func TestAuthorsAfterTheEndOfASandbox(t *testing.T) {
 	summary, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 4")
 	expectText(t, summary, []string{"### Request before\n\n- Authors: bob@example.com made ChoNetwork/out (event ", "### Request between\n\n- Authors: the sandbox had been deleted already\n",
 		"### Request after\n\n- Authors: erin@example.com made ChoNetwork/out (event ", "### Request last\n\n- Authors: the sandbox had been deleted already\n"}, []string{cleaner})
+}
+
+// putInto adds the line of an event that somebody wrote into Loki, with this number and a hash that fits.
+func putInto(t *testing.T, log *audit.Excerpt, number int, e audit.Event) *audit.Excerpt {
+	t.Helper()
+	e.Timestamp = firstDay.AddDate(0, 0, number)
+	all := slices.Repeat([]audit.Event{e}, number)
+	log.Lines = append(log.Lines, chainOf(t, 200, all...).Lines[number-1])
+	return log
+}
+
+// Everybody who gets to Loki can write a line into it, and nobody can take it out again. The end of the log in the cluster shows which
+// lines are real, so one that isn't must not stop the evidence about all applications that are gone.
+func TestAnInventedLineDoesNotStopTheEvidenceOfADeletion(t *testing.T) {
+	life := founded(aLife())
+	for name, invented := range map[string]struct {
+		number int
+		event  audit.Event
+	}{
+		"a number that exists":          {9, logged(evil, "Invented", "ChoCluster/main")},
+		"the number of the deletion":    {15, logged(evil, actionApplicationDeleted, appShop)},
+		"it was made again":             {15, logged(evil, actionApplicationCreated, appShop)},
+		"a number that was never given": {400, logged(evil, actionApplicationCreated, appShop)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, err := collectDeleted(t, putInto(t, chainOf(t, 120, life...), invented.number, invented.event), shop, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectText(t, string(b.Files[SummaryFile]), []string{"deleted at 2025-03-15 12:00:00 by ada@example.com (event 15)", "**The audit log is not intact**", "things were wrong in the period"},
+				[]string{"newer application", "deleted at 2025-03-15 12:00:00 by eve"})
+			// Whoever checks the bundle reads of the line, and that the deletion is real all the same.
+			r := Verify(b.Files, Trust{Digest: b.Digest()})
+			if len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "the audit log is not intact") {
+				t.Errorf("want only that the log isn't intact, got %q", r.Problems)
+			}
+			expectText(t, strings.Join(r.Shown, "\n"), []string{"shop was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15)"}, nil)
+		})
+	}
+}
+
+// Nothing that somebody writes into Loki makes evidence of an application that never was, and what isn't proven is no deletion.
+func TestAnInventedDeletionGivesNoBundle(t *testing.T) {
+	life := founded(aLife())
+	other := func(action string) audit.Event {
+		e := logged(evil, action, "ChoApplication/ghost")
+		e.Application = "ghost"
+		return e
+	}
+	added := putInto(t, putInto(t, chainOf(t, 120, life...), 3, other(actionApplicationCreated)), 9, other(actionApplicationDeleted))
+	noHead := chainOf(t, 120, life...)
+	noHead.Head, noHead.After = nil, nil
+	for name, c := range map[string]struct {
+		log         *audit.Excerpt
+		application string
+		want        []string
+	}{
+		"numbers that exist": {added, "ghost", []string{"no application ghost now", "has no deletion of one", "The audit log is not intact either", `"ApplicationDeleted" on "ChoApplication/ghost" by "eve@example.com"`}},
+		"from before a gap": {beforeGap(t, slices.Concat(life[:3], []audit.Event{other(actionApplicationCreated), other(actionApplicationDeleted)})), "ghost",
+			[]string{"event 5 says that an application ghost was deleted", "nothing shows that chorister wrote it"}},
+		"the log has no end": {noHead, shop, []string{"event 15 says that an application shop was deleted", "nothing shows that chorister wrote it"}},
+		"a gap after a true": {beforeGap(t, life), shop, []string{"event 15 says that an application shop was deleted", "nothing shows that chorister wrote it", "event 16 is not in the log"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := collectDeleted(t, c.log, c.application, 0)
+			for _, want := range c.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("want %q, got %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// deletedAfterGap is the log of an application that was deleted, in which the line after the first events is gone.
+func deletedAfterGap(t *testing.T, events ...audit.Event) *audit.Excerpt {
+	return beforeGap(t, slices.Concat(founded(), events), logged(ada, actionApplicationDeleted, appShop))
+}
+
+// A gap before the deletion takes nothing from that, but nothing shows any more that the approvals before it are real. The bundle says so.
+func TestDeletedApplicationWithAGapBefore(t *testing.T) {
+	b := mustCollectDeleted(t, gapAt(chainOf(t, 120, slices.Insert(founded(aLife()), 6, logged("chorister", "Other", appShop))...), 7), 0)
+	const only = "**Whether production was changed without an approval**: request first for domain web. Event 8 says that it was carried out, and event 6 that olga@example.com approved it. " +
+		"But lines after that one are missing in the log or were changed, so nothing shows that chorister wrote it"
+	expectText(t, string(b.Files[SummaryFile]), []string{"**The audit log is not intact**", "event 7 is not in the log", "approved by olga@example.com (org-admin) at 2025-03-06 12:00:00 (event 6, not proven)",
+		"dana@example.com (event 5, not proven)", "ada@example.com (event 3, not proven)", only}, []string{"has no approval"})
+}
+
+// Whoever takes a line out can write before the gap that the application was deleted and made again. What was wrong before that is still named.
+func TestAForgedLifeBeforeAGapHidesNothing(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	for name, test := range wrongs() {
+		t.Run(name, func(t *testing.T) {
+			find := func(log *audit.Excerpt) *findings {
+				all, found, err := findDeletion(log, shop, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{log.From, log.Read}, Deleted: all[found].deletion()}, &content{log: log}).f
+			}
+			at := func(f *findings) []finding { return slices.Concat(f.holds, f.ended, f.allowed) }
+			about := test.person
+			for _, one := range at(find(chainOf(t, 200, slices.Concat(founded(), test.events, []audit.Event{logged(ada, actionApplicationDeleted, appShop)})...))) {
+				for _, subject := range []string{"RoleBinding shop-web/helper", "web/miner", "web/api", "chorister-rights", "zoe", "mia@example.com", "shop-opens-1"} {
+					if one.title == test.title && about == "" && strings.Contains(one.detail+strings.Join(one.about, " "), subject) {
+						about = subject
+					}
+				}
+			}
+			if about == "" {
+				t.Skip("only the cluster shows this")
+			}
+			says := func(f *findings) bool {
+				return slices.ContainsFunc(append(at(f), f.unknown...), func(f finding) bool { return strings.Contains(f.detail+strings.Join(f.about, " "), about) })
+			}
+			if !says(find(deletedAfterGap(t, test.events...))) {
+				t.Skip("the gap alone hides this")
+			}
+			again := []audit.Event{logged(evil, actionApplicationDeleted, appShop), logged(evil, actionApplicationCreated, appShop)}
+			tries := make([][]audit.Event, 0, 62)
+			tries = append(tries, append(slices.Clone(test.events), again...), append(slices.Clone(test.events), again[1]))
+			for range 60 {
+				all := slices.Clone(test.events)
+				for range 1 + r.Intn(3) {
+					e := inventions(r, test.events)
+					if e.Timestamp.Before(firstDay) {
+						e.Timestamp = firstDay
+					}
+					all = slices.Insert(all, r.Intn(len(all)+1), e)
+				}
+				tries = append(tries, all)
+			}
+			for _, all := range tries {
+				if f := find(deletedAfterGap(t, all...)); !says(f) {
+					t.Fatalf("nothing says any more what was about %q because of %+v\nwrong %+v\nbefore %+v\nnot known %+v", about, all, at(f), f.earlier, f.unknown)
+				}
+			}
+		})
+	}
 }

@@ -93,8 +93,8 @@ func TestBundleHasBigEventsWhole(t *testing.T) {
 	}
 
 	less := excerpt(append(texts[:4:4], texts[5:]...))
-	if _, err := collectDeleted(t, less, shop, 0); err == nil || !strings.Contains(err.Error(), "event 5 is not in the log") {
-		t.Errorf("a line is missing, and nothing says so: %v", err)
+	if text := string(mustCollectDeleted(t, less, 0).Files[SummaryFile]); !strings.Contains(text, "event 5 is not in the log") {
+		t.Errorf("a line is missing, and nothing says so:\n%s", text)
 	}
 	// Somebody puts the shorter log into the bundle, with all checksums made anew.
 	if b.Files[auditLogFile], err = encode(less); err != nil {

@@ -236,7 +236,7 @@ func (s *summary) head() {
 	if s.m.Deleted == nil {
 		s.line("- Everything else: as it was at the time of collection, not over the whole period.")
 	} else if l := s.life.life; l != nil && l.created != nil {
-		s.line("- The application was made at %s by %s (event %d).", at(l.created.Timestamp), text(l.created.Actor), l.created.Seq)
+		s.line("- The application was made at %s by %s (event %s).", at(l.created.Timestamp), text(l.created.Actor), numberOf(l.created))
 	}
 	s.line("- Cluster: `%s`. Made by chorister %s.", text(s.m.Cluster), text(s.m.Tool))
 	s.line("- **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.\n")
