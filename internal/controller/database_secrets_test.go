@@ -31,6 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -299,6 +300,49 @@ var _ = Describe("The login of a database", func() {
 
 		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
 		Expect(look("", false, false)[0].Fields).To(ContainElement(allDeleted))
+	})
+
+	It("is told once, with who wrote the owner that Kubernetes deleted it for", func() {
+		goes := func() []choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			trap(k8sClient, secret)
+			// There is no garbage collector here.
+			Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+			Expect(seesDeletions.Delete(event.DeleteEvent{Object: secret})).To(BeTrue())
+			Expect(takeOwnersOff(ctx, k8sClient, db)).To(Succeed())
+			Expect(db.Status.Altered).To(HaveLen(1), "it is on record before chorister makes another one")
+			return look("", false, false)
+		}
+		const who = `who calls itself "kubectl-edit", at `
+		once := And(HaveField("Fields", ConsistOf(allDeleted, ownersPath)), HaveField("By", And(HavePrefix(who), HaveSuffix(". "+deletedFor), Not(ContainSubstring(nameless)))))
+		found := goes()
+		Expect(found).To(ConsistOf(once))
+		Expect(strings.Count(found[0].By, who)).To(Equal(1), found[0].By)
+		version := db.ResourceVersion
+		nextSecond()
+		Expect(look("", false, false)).To(Equal(found))
+		Expect(db.ResourceVersion).To(Equal(version))
+
+		By("a second time within the minute, with its own time")
+		found = goes()
+		Expect(found).To(ConsistOf(once))
+		Expect(strings.Count(found[0].By, who)).To(Equal(2), found[0].By)
+
+		By("one that somebody only deletes, after those")
+		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		Expect(look("", false, false)).To(ConsistOf(HaveField("By", HaveSuffix("; "+nameless))))
+
+		By("when it isn't needed any more, and chorister sees that before it looks at the owners")
+		db.Status.Altered = nil
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		trap(k8sClient, secret)
+		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		Expect(seesDeletions.Delete(event.DeleteEvent{Object: secret})).To(BeTrue())
+		gone := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace, Name: secret.Name}}
+		Expect(r.dropSecret(ctx, db, gone)).To(Succeed())
+		Expect(takeOwnersOff(ctx, k8sClient, db)).To(Succeed())
+		Expect(db.Status.Altered).To(ConsistOf(once))
+		Expect(strings.Count(db.Status.Altered[0].By, who)).To(Equal(1), db.Status.Altered[0].By)
 	})
 
 	It("isn't on record in a sandbox if somebody chooses a password there or deletes it for a new one", func() {

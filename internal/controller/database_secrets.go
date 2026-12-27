@@ -277,14 +277,14 @@ func (r *ChoDatabaseReconciler) saveSecrets(ctx context.Context, db *choristerv1
 func (r *ChoDatabaseReconciler) putSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, declared, there *corev1.Secret, inSandbox bool) (*corev1.Secret, error) {
 	key, name := secretKey(db, declared), secretName(db, declared)
 	if there.ResourceVersion == "" {
-		if _, known := db.Status.StackGres[key]; known {
+		if noted, known := db.Status.StackGres[key]; known {
 			delete(db.Status.StackGres, key) // chorister is about to make another one.
 			goes, err := isGoing(ctx, r.Client, declared.Namespace)
 			if err != nil {
 				return nil, err
 			}
 			if !goes && !inSandbox {
-				gone := choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: name, Written: metav1.Now(), By: nameless, Fields: []string{allDeleted},
+				gone := choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: name, Written: metav1.Now(), By: r.whoDeletedSecret(ctx, db, declared, noted), Fields: []string{allDeleted},
 					Values: []choristerv1alpha1.AlteredValue{{Field: "metadata.uid", Was: "another one", Is: notThere + redact.Sprintf(" (seen at %s)", time.Now().UTC().Format(time.RFC3339))}}}
 				if err := r.noteSecret(ctx, db, gone); err != nil {
 					return nil, err
@@ -401,7 +401,7 @@ func (r *ChoDatabaseReconciler) settleSecret(ctx context.Context, db *choristerv
 func (r *ChoDatabaseReconciler) dropSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, there *corev1.Secret) error {
 	key := secretKey(db, there)
 	noted, kept := recordOfSecret(db, there), keptNotes(db, there)
-	_, known := db.Status.StackGres[key]
+	before, known := db.Status.StackGres[key]
 	delete(db.Status.StackGres, key)
 	delete(db.Status.PasswordNotes, secretName(db, there))
 	if there.ResourceVersion != "" {
@@ -434,8 +434,27 @@ func (r *ChoDatabaseReconciler) dropSecret(ctx context.Context, db *choristerv1a
 	if err != nil || goes {
 		return err
 	}
-	return r.noteSecret(ctx, db, choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: secretName(db, there), Written: metav1.Now(), By: nameless,
-		Fields: []string{allDeleted}})
+	return r.noteSecret(ctx, db, choristerv1alpha1.AlteredObject{Kind: kindSecret, Name: secretName(db, there), Written: metav1.Now(),
+		By: r.whoDeletedSecret(ctx, db, there, before), Fields: []string{allDeleted}})
+}
+
+// whoDeletedSecret says who it was that a Secret of db is gone. noted is its entry in status.stackGres, which begins with its UID. If Kubernetes
+// deleted it for an owner that somebody wrote there, it says the same as ownersSeen.lost, so that it isn't told twice.
+func (r *ChoDatabaseReconciler) whoDeletedSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, gone *corev1.Secret, noted string) string {
+	uid, _, _ := strings.Cut(noted, ".")
+	if uid == "" { // The last one with that name can be another one.
+		return nameless
+	}
+	may := nobody // The login of a consumer is in another namespace.
+	if gone.Namespace == db.Namespace {
+		may = only(r.Scheme, db)
+	}
+	if last := deleted.of(ctx, kindSecret, gone.Namespace, gone.Name, uid); last != nil {
+		if foreign := foreignOwners(last.meta, may); len(foreign) > 0 {
+			return last.whoTrapped(foreign)
+		}
+	}
+	return nameless
 }
 
 // noteOtherLogin puts on record that a Secret of somebody else is in the place of the login of a consumer. chorister leaves it alone.

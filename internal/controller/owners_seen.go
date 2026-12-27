@@ -151,6 +151,10 @@ func (s *ownersSeen) lost(ctx context.Context, altered *[]choristerv1alpha1.Alte
 			found := choristerv1alpha1.AlteredObject{Kind: one.meta.Kind, Name: nameBeside(s.db, one.meta), Fields: namesOf(field), Values: valuesOf(field),
 				By: one.whoTrapped(foreign), Since: now, Written: now, PutBack: true}
 			_, found.From = whoWroteOwners(one.meta, foreign, nil)
+			if last := alteredBefore(s.db, found.Name); last != nil && found.Kind == kindSecret { // Perhaps nobody has read that yet.
+				addSecretChange(&found, last)
+				found.Since = last.Since
+			}
 			*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == found.Kind && o.Name == found.Name }), found)
 		}
 	}
