@@ -431,7 +431,8 @@ means:
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If somebody deletes the ChoDatabase, chorister deletes the
   SGCluster itself after the last backup. Then the event has who deleted the ChoDatabase, when (`deletionAskedAt`), and when chorister deleted the SGCluster
   (`choristerDeletedAt`). If somebody else deletes it while that backup runs, it is "unknown" as before. Not tried on a cluster like this yet.
-  What comes in place of a lost SGCluster or claim can go too before a promotion has settled it. The evidence has one line for each of them, with its own times and who wrote its owner. If a claim with the data is still
+  What comes in place of a lost SGCluster or claim can go too before a promotion has settled it. The evidence has one line for each of them, with its own times and who wrote its owner. The event about a claim has `went`, `owners` and `client` too, as far as chorister knows,
+  unless somebody is on record who asked to delete it. If something is being deleted and a finalizer still keeps it, `went` says so. If a claim with the data is still
   there when something is found missing, the event names it as `dataStillOn`. If chorister then replaces the database as approved, what it deletes
   itself makes no event of these. Deleted by somebody else, it does. chorister notes on the ChoDatabase what it found there when it began.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
@@ -472,6 +473,10 @@ means:
   Whoever only takes the right owner off a volume claim, the StatefulSet or what else StackGres made, and writes no other, would keep that running after its database is gone. That owner is put back in the same way, at most once
   a minute, and is on record without a name: the API server doesn't note who takes something out, and it can have been StackGres or Kubernetes itself. chorister leaves it off if Kubernetes takes it off by rule: a
   StatefulSet that keeps its volume claims (`persistentVolumeClaimRetentionPolicy`), or an owner that is being deleted. Not tried on a cluster yet.
+  The volume claim of a ChoStorage names the storage as its owner. If somebody takes that off or writes another one, it is put right and on record in the same way, also in the archive and while chorister changes nothing of that storage,
+  for example because its volume isn't encrypted and has to be. A claim that chorister has no record of having made can be from an earlier storage with this name: its owner stays as it is.
+  The volume claims of a queue or a cache have no owner, so that their data outlives both. The queue, the cache or their StatefulSet on one of them is a foreign owner too: the data would go as soon as somebody deletes that one. Kubernetes writes the
+  StatefulSet there by itself if somebody has it delete its claims, and `by` says so. chorister puts that StatefulSet right first, but not in the archive. Not tried on a cluster yet.
   When the rules are off and the owner is gone already, the garbage collector is faster than that. Then the object is lost, but the last state that the watch gives with the deletion says who wrote the owner. So for the SGCluster and
   the other objects of StackGres, an SGBackup, the StatefulSet, the Secrets of a database, also the login of a consumer, and everything that chorister makes again, `status.altered` and the audit log name the writer, with
   "Kubernetes has deleted it for that owner". `ProductionDatabaseLost` has the actor "unknown", because a writer can call itself anything, and `client` with what it called itself, `owners` and `went`. `uid` is that of the SGCluster that went; if one before it was lost already, that one is `lostBefore`. The name of an SGBackup made by hand need not say of which database it was, so then each

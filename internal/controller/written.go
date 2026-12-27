@@ -1006,7 +1006,7 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	case isDeletionFinding(one):
 		state = ". " + beingDeleted(one.Kind, one.Name) + ". Take its finalizer away, and chorister makes it anew"
 	case one.PutBack && isOwnerFinding(one) && strings.Contains(one.By, deletedFor):
-	case one.PutBack && isOwnerFinding(one) && strings.HasPrefix(one.By, ownerTakenOff):
+	case one.PutBack && isOwnerFinding(one) && strings.HasPrefix(one.By, tookOwnerOff):
 		if state = ". chorister puts it back, at most once a minute"; len(one.Values) > 1 {
 			state += ". Foreign owners are off again"
 		}

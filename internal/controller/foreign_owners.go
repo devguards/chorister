@@ -244,20 +244,25 @@ func withOwners(all, more []metav1.OwnerReference) []metav1.OwnerReference {
 // takeOwnersOff does that for a component, and keeps in its status what it found. In a sandbox the component itself is somebody
 // else's to give an owner to.
 func takeOwnersOff(ctx context.Context, c client.Client, component client.Object) error {
+	return takeAllOwnersOff(ctx, c, &ownersSeen{Client: c, component: component})
+}
+
+// takeOwnersOffHeld is for a storage of which chorister changes nothing now, for example because its disk isn't encrypted and has to be. Else
+// maker.put looks at its volume claim, and the data would go for a foreign owner just where it matters most.
+func takeOwnersOffHeld(ctx context.Context, c client.Client, storage *choristerv1alpha1.ChoStorage) error {
+	return takeAllOwnersOff(ctx, c, &ownersSeen{Client: c, component: storage, held: true})
+}
+
+func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) error {
+	component := seen.component
 	altered := alteredIn(component)
 	saved := slices.Clone(*altered)
-	seen := &ownersSeen{Client: c, component: component}
 	last := func(kind string, there client.Object) *choristerv1alpha1.AlteredObject {
-		i := slices.IndexFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool {
-			return o.Kind == kind && o.Name == nameBeside(component, there) && isOwnerFinding(o)
-		})
-		if i < 0 {
-			return nil
-		}
-		return &(*altered)[i]
+		return ownerFindingOf(*altered, kind, nameBeside(component, there))
 	}
+	db, isDatabase := component.(*choristerv1alpha1.ChoDatabase)
 	missing := func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error) {
-		if one := last(kindNameOf(there), there); one != nil && strings.Contains(one.By, ownerTakenOff) && time.Since(one.Written.Time) < uneditedInterval {
+		if one := last(kindNameOf(there), there); one != nil && strings.Contains(one.By, tookOwnerOff) && time.Since(one.Written.Time) < uneditedInterval {
 			return nil, nil // Something takes it off again and again, and two programs that put each other right would do that without end.
 		}
 		return seen.missing(ctx, there)
@@ -267,15 +272,8 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 		if err != nil {
 			return err
 		}
-		now := metav1.Now()
-		field := []changedField{seen.changed(kind, there, kept, own)}
-		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
-		one.By, one.From = whoWroteOwners(there, foreign)
-		one.By = seen.explain(kind, there, foreign, one.By)
-		if len(foreign) == 0 {
-			one.By, one.From = ownerTakenOff, nil
-		}
-		if before := last(kind, there); before != nil && (len(foreign) == 0 || strings.Contains(before.By, ownerTakenOff)) {
+		one := seen.finding(kind, there, foreign, kept, own)
+		if before := last(kind, there); before != nil && (len(foreign) == 0 || strings.Contains(before.By, tookOwnerOff)) {
 			one = withEarlier(*before, one)
 		}
 		*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }), one)
@@ -295,10 +293,8 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 		if err != nil || !off {
 			return nil
 		}
-		for i := range *altered {
-			if one := &(*altered)[i]; one.Name == nameBeside(component, there) && isOwnerFinding(*one) {
-				one.PutBack = true
-			}
+		if one := last(kindNameOf(there), there); one != nil {
+			one.PutBack = true
 		}
 		return nil
 	}
@@ -309,7 +305,6 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 			return err
 		}
 	}
-	db, isDatabase := component.(*choristerv1alpha1.ChoDatabase)
 	if isDatabase {
 		seen.db, seen.sandbox, seen.now = db, ns.Labels[labelSandbox] != "", map[string][]string{}
 	}
@@ -339,8 +334,39 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	return goerrors.Join(refused...)
 }
 
-// ownerTakenOff is who it was if an owner of what StackGres or Kubernetes made is off and no other was written.
-const ownerTakenOff = "somebody who took the owner off, and nobody knows who: the API server doesn't note that. It can also have been StackGres or Kubernetes itself"
+// ownerFindingOf returns what was found last about the owners of an object, or nil.
+func ownerFindingOf(altered []choristerv1alpha1.AlteredObject, kind, name string) *choristerv1alpha1.AlteredObject {
+	for i := range altered {
+		if one := &altered[i]; one.Kind == kind && one.Name == name && isOwnerFinding(*one) {
+			return one
+		}
+	}
+	return nil
+}
+
+// finding says what was wrong with the owners of an object, and who wrote the foreign ones.
+func (s *ownersSeen) finding(kind string, there client.Object, foreign, kept, own []metav1.OwnerReference) choristerv1alpha1.AlteredObject {
+	now := metav1.Now()
+	field := []changedField{s.changed(kind, there, kept, own)}
+	one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(s.component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
+	switch {
+	case len(foreign) > 0:
+		one.By, one.From = whoWroteOwners(there, foreign)
+		one.By = s.explain(kind, there, foreign, one.By)
+	case s.db != nil:
+		one.By = ownerTakenOff
+	default:
+		one.By = tookOwnerOff
+	}
+	return one
+}
+
+const (
+	// tookOwnerOff is who it was if an owner is off and no other was written.
+	tookOwnerOff = "somebody who took the owner off, and nobody knows who: the API server doesn't note that"
+	// ownerTakenOff is that for what StackGres or Kubernetes made.
+	ownerTakenOff = tookOwnerOff + ". It can also have been StackGres or Kubernetes itself"
+)
 
 // withEarlier returns what was found now about the owners of an object together with what was found a moment ago, which perhaps nobody has
 // read yet. If something takes the same owner off again and again, it stays the same finding.
@@ -742,9 +768,14 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, se
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: set}, statefulSet); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("read a StatefulSet: %w", err)
 	}
-	isComponent, isSet := only(c.Scheme(), component), only(c.Scheme(), statefulSet)
-	mayOwnClaim := func(owner metav1.OwnerReference) bool { // Kubernetes makes it the owner if somebody asks for that.
-		return isComponent(owner) || statefulSet.UID != "" && isSet(owner)
+	isSet := only(c.Scheme(), statefulSet)
+	storage, isStorage := component.(*choristerv1alpha1.ChoStorage)
+	// The volume of a queue or a cache has to outlive its StatefulSet, and so that one says that it doesn't own it. With the StatefulSet or the
+	// component as its owner, the data would go as soon as somebody deletes one of them. If somebody has the StatefulSet say otherwise,
+	// Kubernetes writes that owner, and would do so again and again. chorister puts the StatefulSet right first then.
+	mayOwnClaim := func(owner metav1.OwnerReference) bool {
+		policy := statefulSet.Spec.PersistentVolumeClaimRetentionPolicy
+		return policy != nil && policy.WhenDeleted == appsv1.DeletePersistentVolumeClaimRetentionPolicyType && isSet(owner)
 	}
 	if stackGresOnly {
 		seen.set = statefulSet
@@ -757,7 +788,7 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, se
 			return err
 		}
 	}
-	if _, isStorage := component.(*choristerv1alpha1.ChoStorage); isStorage && !l.archived() {
+	if isStorage && !l.archived() && !seen.held {
 		return nil // maker.put does it.
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
@@ -770,7 +801,9 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, se
 			continue
 		}
 		var err error
-		if stackGresOnly {
+		if isStorage {
+			err = check(claim, seen.mayOwnVolume(storage, claim))
+		} else if stackGresOnly {
 			err = seen.check(ctx, claim, check, sgClusterGVK, statefulSetGVK)
 		} else {
 			err = check(claim, mayOwnClaim)

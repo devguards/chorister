@@ -47,6 +47,8 @@ var statefulSetGVK = appsv1.SchemeGroupVersion.WithKind(kindStatefulSet)
 type ownersSeen struct {
 	client.Client
 	component client.Object
+	// held says that chorister changes nothing of the component now, so maker.put doesn't look at what it made before.
+	held bool
 
 	// The rest is for a database only.
 	db      *choristerv1alpha1.ChoDatabase
@@ -173,6 +175,10 @@ func (s *ownersSeen) own(ctx context.Context, there client.Object) (owners []met
 		kind, err := apiutil.GVKForObject(s.component, s.Scheme())
 		return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}, err
 	}
+	if s.madeVolume(there) {
+		kind, err := apiutil.GVKForObject(s.component, s.Scheme())
+		return []metav1.OwnerReference{*metav1.NewControllerRef(s.component, kind)}, err
+	}
 	if !s.isOfOthers(name, there.GetName()) {
 		return nil, nil
 	}
@@ -201,12 +207,36 @@ func (s *ownersSeen) own(ctx context.Context, there client.Object) (owners []met
 	return owners, s.err // Whoever can't tell whether one is there leaves all as it is, and looks again.
 }
 
+// madeVolume says whether this is the volume claim of a storage that chorister made for it, with the storage as its owner. One that chorister has no
+// record of can be from an earlier storage with this name.
+func (s *ownersSeen) madeVolume(there client.Object) bool {
+	if _, isStorage := s.component.(*choristerv1alpha1.ChoStorage); !isStorage || kindNameOf(there) != kindClaim {
+		return false
+	}
+	return slices.ContainsFunc(*recordsIn(s.component), func(o choristerv1alpha1.WrittenObject) bool {
+		return o.Kind == kindClaim && o.Name == there.GetName() && o.UID == string(there.GetUID())
+	})
+}
+
+// mayOwnVolume says who may own the volume claim of a storage. The storage that had this name before accuses nobody, if chorister didn't make
+// the claim for this one: Kubernetes is about to delete it for that.
+func (s *ownersSeen) mayOwnVolume(storage *choristerv1alpha1.ChoStorage, claim client.Object) belongs {
+	made, isIt := s.madeVolume(claim), only(s.Scheme(), storage)
+	return func(owner metav1.OwnerReference) bool {
+		return isIt(owner) || !made && owner.Kind == kindStorage && owner.Name == storage.Name && strings.HasPrefix(owner.APIVersion, choristerv1alpha1.GroupVersion.Group+"/")
+	}
+}
+
 // missing returns the owners that something of a database had when chorister last looked and that are off while they are still there. Without
 // them, Kubernetes wouldn't delete it with its database. A login isn't here: whoever writes it compares its owner too.
 func (s *ownersSeen) missing(ctx context.Context, there client.Object) (owners []metav1.OwnerReference, err error) {
 	name := kindNameOf(there)
 	isOff := func(uid types.UID) bool {
 		return !slices.ContainsFunc(there.GetOwnerReferences(), func(o metav1.OwnerReference) bool { return o.UID == uid })
+	}
+	if s.madeVolume(there) {
+		own, err := s.own(ctx, there)
+		return slices.DeleteFunc(own, func(o metav1.OwnerReference) bool { return !isOff(o.UID) }), err
 	}
 	if !s.isOfOthers(name, there.GetName()) || !slices.ContainsFunc(s.db.Status.Owners[ownersKey(name, there)], func(entry string) bool {
 		return isOff(types.UID(strings.TrimSuffix(entry, ofController)))
@@ -235,6 +265,11 @@ func (s *ownersSeen) isOfOthers(kind, name string) bool {
 func (s *ownersSeen) changed(kind string, there client.Object, kept, own []metav1.OwnerReference) changedField {
 	before := withOwners(kept, own)
 	field := changedField{path: ownersPath, is: shownOwners(there.GetOwnerReferences())}
+	if kind == kindClaim && s.db == nil {
+		// What was there of a volume that chorister made is known, and one that a StatefulSet asked for has no owner.
+		_, isStorage := s.component.(*choristerv1alpha1.ChoStorage)
+		field.wasUnknown = isStorage && !s.madeVolume(there) && len(kept) == 0
+	}
 	if s.isOfOthers(kind, there.GetName()) {
 		had, known := s.db.Status.Owners[ownersKey(kind, there)]
 		field.wasUnknown = !known && len(kept) == 0
@@ -335,8 +370,16 @@ func (s *ownersSeen) readOwner(ctx context.Context, kind schema.GroupVersionKind
 	return there, nil
 }
 
+// setOwnsClaim follows who wrote the StatefulSet of a queue or cache as the owner of its volume: that need not be who wanted it.
+const setOwnsClaim = "Kubernetes writes that one itself if somebody has the StatefulSet delete its volume claims (persistentVolumeClaimRetentionPolicy)"
+
 // explain adds to who wrote these owners why one with the right name doesn't count.
 func (s *ownersSeen) explain(kind string, there client.Object, foreign []metav1.OwnerReference, by string) string {
+	if kind == kindClaim && s.db == nil && slices.ContainsFunc(foreign, func(o metav1.OwnerReference) bool {
+		return o.Kind == kindStatefulSet && o.Name == s.component.GetName()
+	}) {
+		return redact.Sprintf("%s. %s", by, setOwnsClaim)
+	}
 	key := ownersKey(kind, there)
 	_, asked := s.now[key]
 	i := slices.IndexFunc(foreign, func(o metav1.OwnerReference) bool { return s.isNamed(o, sgClusterGVK) || s.isNamed(o, statefulSetGVK) })

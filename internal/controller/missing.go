@@ -76,6 +76,7 @@ type loss struct {
 	claims    []string                          // that chorister deletes with it
 	backup    *choristerv1alpha1.DatabaseBackup // the last one of an expired database
 	last      string                            // the UID of what came in place of volume and is what went now
+	there     client.Object                     // the volume or SGCluster if it is being deleted and a finalizer still keeps it
 	again     bool                              // That went and something else came, so the state is the same.
 }
 
@@ -304,8 +305,8 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			}
 			if action == actionDatabaseLost && one.last == "" && wentWithDatabase(key, &one) {
 				r.byDatabase(app, lost, &event, &one)
-			} else if action == actionDatabaseLost {
-				noteWent(ctx, event.Details, strings.TrimPrefix(key, sgClusterGVK.Kind+"/"))
+			} else if action != actionMissing && (one.state == volumeDeleted || one.state == missingReplaced) {
+				noteWent(ctx, &event, key, &one)
 			}
 			events = append(events, event)
 		}
@@ -487,13 +488,28 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	return event
 }
 
-// noteWent adds how the SGCluster with the UID in details went, as far as chorister knows, and who had written an owner there that Kubernetes
-// deleted it for. That one is what the writer calls itself, and so not the actor.
-func noteWent(ctx context.Context, details map[string]string, name string) {
-	namespace, name, _ := strings.Cut(name, "/")
-	last := deleted.of(ctx, sgClusterGVK.Kind, namespace, name, details["uid"])
-	how, foreign := last.goneText(nobody)
-	details["went"] = how
+// noteWent adds to an event how the SGCluster or volume claim with the UID in its details went, as far as chorister knows, and who had written an
+// owner there that Kubernetes deleted it for. That one is what the writer calls itself, and so not the actor. If somebody is on record who
+// asked to delete a claim, that is how it went. For an owner, that is the garbage collector.
+func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
+	details := event.Details
+	if event.Actor != auditActorUnknown && event.Actor != garbageCollector {
+		return
+	}
+	object := strings.SplitN(key, "/", 3)
+	var last *lastState
+	if one.there != nil && string(one.there.GetUID()) == details["uid"] {
+		last = stateOf(one.there)
+	} else {
+		last = deleted.of(ctx, object[0], object[1], object[2], details["uid"])
+	}
+	how, foreign := last.goneText(ownersOfLost(object[0], one))
+	if one.there != nil && last != nil && !last.gone() {
+		how = redact.Sprintf("It is being deleted, and it is still there because of the finalizer %s. %s", redact.Join(one.there.GetFinalizers(), ", "), how)
+	}
+	if event.Actor == auditActorUnknown || len(foreign) > 0 {
+		details["went"] = how
+	}
 	if len(foreign) == 0 {
 		return
 	}
@@ -501,6 +517,25 @@ func noteWent(ctx context.Context, details map[string]string, name string) {
 	details["owners"] = string(shown)
 	if by := ownerWriter(last.meta, foreign); by != nil {
 		details["client"] = redact.Sprintf("%s at %s", by.Manager, by.Time.UTC().Format(time.RFC3339))
+	}
+}
+
+// ownersOfLost says who may own what a component has lost. An SGCluster and the volume of a queue or a cache have no owner.
+func ownersOfLost(kind string, one *loss) belongs {
+	if kind != kindClaim {
+		return nobody
+	}
+	return func(owner metav1.OwnerReference) bool {
+		group, _, _ := strings.Cut(owner.APIVersion, "/")
+		switch one.component.Kind {
+		case kindStorage:
+			return owner.Kind == kindStorage && group == choristerv1alpha1.GroupVersion.Group && owner.Name == one.component.Name &&
+				(one.component.UID == "" || one.component.UID == string(owner.UID))
+		case kindDatabase:
+			return owner.Name == one.domain+"-"+one.component.Name &&
+				(owner.Kind == kindStatefulSet && group == statefulSetGVK.Group || owner.Kind == sgClusterGVK.Kind && group == sgClusterGVK.Group)
+		}
+		return false
 	}
 }
 

@@ -56,6 +56,7 @@ const (
 	kindClaim    = "PersistentVolumeClaim"
 	kindDatabase = "ChoDatabase"
 	kindCache    = "ChoCache"
+	kindStorage  = "ChoStorage"
 
 	// expiredAnnotation is on the volume claims of a component that is Deletable, and on those
 	// that a promotion left behind when their own time is over. The rule "volumes" lets others
@@ -349,7 +350,7 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 		created := claim.GetCreationTimestamp()
 		one.state, one.replaced = missingReplaced, &created
 	case claim.GetDeletionTimestamp() != nil:
-		one.state, one.deleted = volumeDeleted, claim.GetDeletionTimestamp()
+		one.state, one.deleted, one.there = volumeDeleted, claim.GetDeletionTimestamp(), claim
 	case now == nil:
 		one.state = volumeLost
 	case now.VolumeUID != was.VolumeUID:

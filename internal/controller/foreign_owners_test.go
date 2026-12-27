@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -776,10 +777,9 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(look()).To(BeEmpty())
 		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "owned-jobs", Namespace: name}}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
-		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-owned-jobs-0", Namespace: name,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "owned-jobs", UID: set.UID}}}, Spec: set.Spec.VolumeClaimTemplates[0].Spec}
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-owned-jobs-0", Namespace: name}, Spec: set.Spec.VolumeClaimTemplates[0].Spec}
 		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
-		Expect(look()).To(BeEmpty(), "Kubernetes itself can make the StatefulSet its owner")
+		Expect(look()).To(BeEmpty())
 
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: queueSecret(queue), Namespace: name}}
 		things := map[string]client.Object{"StatefulSet": set, "PersistentVolumeClaim": claim, "Secret": secret}
@@ -787,7 +787,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			GinkgoHelper()
 			for kind, o := range things {
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
-				if kind == "ChoQueue" {
+				if kind == "ChoQueue" || kind == kindClaim {
 					Expect(o.GetOwnerReferences()).To(BeEmpty())
 				} else {
 					Expect(o.GetOwnerReferences()).To(ConsistOf(HaveField("Name", "owned-jobs")), kind)
@@ -815,6 +815,162 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		trap(k8sClient, queue)
 		things = map[string]client.Object{"ChoQueue": queue}
 		check(look())
+	})
+
+	It("is also the queue or its StatefulSet on a volume claim that has to outlive both", func() {
+		// What the StatefulSet controller of Kubernetes does is written here by the test: nothing of that runs beside this API server.
+		namespace := homeOf("owners", "pay")
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "outlived", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: "owners", Domain: "pay", Type: "nats"}}
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, queue))).To(Succeed()) })
+		look := func() []choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			_, err := (&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(queue)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), queue)).To(Succeed())
+			return slices.DeleteFunc(slices.Clone(queue.Status.Altered), func(o choristerv1alpha1.AlteredObject) bool { return o.Kind != kindClaim })
+		}
+		Expect(look()).To(BeEmpty())
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "outlived", Namespace: namespace}}
+		read := func(o client.Object) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+		}
+		read(set)
+		Expect(set.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted).To(Equal(appsv1.RetainPersistentVolumeClaimRetentionPolicyType))
+		write := func(claim *corev1.PersistentVolumeClaim, by string, owner metav1.OwnerReference) {
+			GinkgoHelper()
+			read(claim)
+			claim.OwnerReferences = []metav1.OwnerReference{owner}
+			Expect(k8sClient.Update(ctx, claim, client.FieldOwner(by))).To(Succeed())
+		}
+		claims := make([]*corev1.PersistentVolumeClaim, 2)
+		for i := range claims {
+			claims[i] = &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("data-outlived-%d", i), Namespace: namespace}, Spec: set.Spec.VolumeClaimTemplates[0].Spec}
+			Expect(k8sClient.Create(ctx, claims[i])).To(Succeed())
+		}
+		ofSet := metav1.OwnerReference{APIVersion: "apps/v1", Kind: kindStatefulSet, Name: set.Name, UID: set.UID, Controller: ptr.To(true)}
+		write(claims[0], "kube-controller-manager", ofSet)
+		write(claims[1], "kubectl-edit", metav1.OwnerReference{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoQueue", Name: queue.Name, UID: queue.UID})
+		found := look()
+		Expect(found).To(HaveLen(2))
+		for i, claim := range claims {
+			read(claim)
+			Expect(claim.OwnerReferences).To(BeEmpty())
+			Expect(found[i]).To(And(HaveField("Name", claim.Name), HaveField("Fields", []string{ownersPath}), HaveField("PutBack", true), HaveField("From", Not(BeNil()))))
+		}
+		Expect(found[0].By).To(And(HavePrefix(`who calls itself "kube-controller-manager"`), ContainSubstring("persistentVolumeClaimRetentionPolicy")))
+		Expect(found[1].By).To(And(HavePrefix(`who calls itself "kubectl-edit"`), Not(ContainSubstring("persistentVolumeClaimRetentionPolicy"))))
+		version := queue.ResourceVersion
+		aPast()
+		Expect(look()).To(Equal(found))
+		Expect(queue.ResourceVersion).To(Equal(version))
+
+		By("while the StatefulSet itself says that they shall go with it, Kubernetes would write it again and again")
+		read(set)
+		set.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted = appsv1.DeletePersistentVolumeClaimRetentionPolicyType
+		Expect(k8sClient.Update(ctx, set, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		write(claims[0], "kube-controller-manager", ofSet)
+		look()
+		read(claims[0])
+		Expect(claims[0].OwnerReferences).To(HaveLen(1))
+		Expect(queue.Status.Altered).To(ContainElement(And(HaveField("Kind", kindStatefulSet), HaveField("By", ContainSubstring("kubectl-edit")))))
+		read(set)
+		Expect(set.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted).To(Equal(appsv1.RetainPersistentVolumeClaimRetentionPolicyType), "chorister puts that right in the same look")
+		look()
+		read(claims[0])
+		Expect(claims[0].OwnerReferences).To(BeEmpty())
+	})
+
+	It("is taken off the volume of a storage also while chorister changes nothing there, and the right one comes back", func() {
+		namespace := homeOf("trapped-files", "pay")
+		size := resource.MustParse("1Gi")
+		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoStorageSpec{Application: "trapped-files", Domain: "pay", Variant: "block", Size: &size, StorageClass: "plain"}}
+		Expect(k8sClient.Create(ctx, storage)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, storage))).To(Succeed()) })
+		look := func() []choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			_, err := (&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(storage)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(storage), storage)).To(Succeed())
+			return storage.Status.Altered
+		}
+		Expect(look()).To(BeEmpty())
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: namespace}}
+		owners := func(by string, are ...metav1.OwnerReference) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			claim.OwnerReferences = are
+			Expect(k8sClient.Update(ctx, claim, client.FieldOwner(by))).To(Succeed())
+		}
+		isOwned := func() {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			Expect(claim.OwnerReferences).To(ConsistOf(And(HaveField("UID", storage.UID), HaveField("Kind", "ChoStorage"), HaveField("Controller", HaveValue(BeTrue())))))
+		}
+		later := func() { // when what was found is no longer shown
+			GinkgoHelper()
+			for i := range storage.Status.Altered {
+				storage.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			}
+			Expect(k8sClient.Status().Update(ctx, storage)).To(Succeed())
+			Expect(look()).To(BeEmpty())
+		}
+		same := func() {
+			GinkgoHelper()
+			version := storage.ResourceVersion
+			aPast()
+			look()
+			Expect(storage.ResourceVersion).To(Equal(version))
+		}
+		isOwned()
+		try := func() {
+			GinkgoHelper()
+			owners("kubectl-edit", foreignOwner)
+			Expect(look()).To(ConsistOf(And(HaveField("Kind", kindClaim), HaveField("By", HavePrefix(`who calls itself "kubectl-edit"`)), HaveField("PutBack", true),
+				HaveField("Values", ConsistOf(And(HaveField("Was", ContainSubstring(string(storage.UID))), HaveField("Is", ContainSubstring("trap-uid"))))))))
+			isOwned()
+			same()
+			later()
+
+			owners("kubectl-edit")
+			found := look()
+			Expect(found).To(ConsistOf(And(HaveField("Kind", kindClaim), HaveField("PutBack", true), HaveField("From", BeNil()),
+				HaveField("Values", ConsistOf(And(HaveField("Was", ContainSubstring(string(storage.UID))), HaveField("Is", "not there")))))))
+			Expect(found[0].By).NotTo(Or(ContainSubstring("StackGres"), ContainSubstring("kubectl")))
+			isOwned()
+			same()
+			later()
+		}
+		By("where chorister may write")
+		try()
+
+		By("where it may not: volumes have to be encrypted now, and nobody says that this one is")
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "homes", Name: "trapped-files"}, app)).To(Succeed())
+		app.Spec.Domains[0].Sensitivity = "confidential"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		look()
+		Expect(meta.FindStatusCondition(storage.Status.Conditions, conditionDiskEncrypted).Message).To(ContainSubstring("What runs was left alone"))
+		try()
+
+		By("in the archive")
+		storage.Status.Lifecycle, storage.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now().Add(time.Hour)}
+		Expect(k8sClient.Status().Update(ctx, storage)).To(Succeed())
+		try()
+
+		By("a claim that chorister has no record of is left as it is: it can be from a storage that had this name before")
+		storage.Status.Written = nil
+		Expect(k8sClient.Status().Update(ctx, storage)).To(Succeed())
+		owners("kubectl-edit")
+		Expect(look()).To(BeEmpty())
+		before := metav1.OwnerReference{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoStorage", Name: "files", UID: "the-one-before"}
+		owners("manager", before)
+		Expect(look()).To(BeEmpty())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		Expect(claim.OwnerReferences).To(ConsistOf(before))
 	})
 
 	It("is taken off a namespace, which would go with all that is in it", func() {

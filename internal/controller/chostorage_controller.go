@@ -93,8 +93,10 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if lifecycleOf(storage).archived() {
 		return reconcileArchived(ctx, r.Client, storage)
 	}
-	if wait, err := holdUnpromoted(ctx, r.Client, storage); err != nil || !wait.IsZero() {
+	if wait, err := holdUnpromoted(ctx, r.Client, storage); err != nil {
 		return wait, err
+	} else if !wait.IsZero() {
+		return wait, takeOwnersOffHeld(ctx, r.Client, storage)
 	}
 
 	// ---- Normal Active reconciliation ----
@@ -105,6 +107,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
 		size := ptr.Deref(storage.Spec.Size, resource.Quantity{})
 		if _, err := validation.ParseVolumeSize(size.String()); err != nil {
+			if err := takeOwnersOffHeld(ctx, r.Client, storage); err != nil {
+				return ctrl.Result{}, err
+			}
 			storage.Status.Ready = false
 			setCondition(&storage.Status.Conditions, invalidSize(storage, "size", err))
 			return ctrl.Result{}, r.Status().Update(ctx, storage)
@@ -114,6 +119,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		if chosen.refused {
+			if err := takeOwnersOffHeld(ctx, r.Client, storage); err != nil {
+				return ctrl.Result{}, err
+			}
 			storage.Status.Ready = false
 			setCondition(&storage.Status.Conditions, chosen.condition)
 			setCondition(&storage.Status.Conditions, chosen.ready())

@@ -1245,8 +1245,65 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 	})
 
+	It("is reported with who wrote the owner that the volume went for, also while a finalizer still keeps it", func() {
+		key := kindClaim + "/" + production + "/data-jobs-0"
+		// lost returns the event about the claim after chorister looked.
+		lost := func() audit.Event {
+			GinkgoHelper()
+			log.Events = nil
+			reconcileApp()
+			all := slices.DeleteFunc(log.GetEvents(), func(e audit.Event) bool { return e.Action != actionVolumeLost })
+			Expect(all).To(HaveLen(1))
+			return all[0]
+		}
+		// owned makes the claim with these owners as Kubernetes would, and a promotion takes it as what is there now.
+		owned := func(owners ...metav1.OwnerReference) *corev1.PersistentVolumeClaim {
+			GinkgoHelper()
+			claim := claimOf("data-jobs-0")
+			Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+			bound(claim.Name, corev1.ClaimBound)
+			promote()
+			reconcileApp()
+			Expect(app.Status.Missing).To(BeEmpty())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			claim.OwnerReferences = owners
+			Expect(k8sClient.Update(ctx, claim, client.FieldOwner("kubectl-patch"))).To(Succeed())
+			return claim
+		}
+		goes := func(claim *corev1.PersistentVolumeClaim) {
+			GinkgoHelper()
+			letGo(claimOf(claim.Name))
+			Expect(seesDeletions.Delete(event.DeleteEvent{Object: claim})).To(BeTrue()) // the watch
+		}
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		promote()
+		trapped := And(HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")), HaveKeyWithValue("owners", ContainSubstring("trap-uid")), HaveKeyWithValue("went", ContainSubstring("an owner that somebody wrote there")))
+
+		goes(owned(foreignOwner))
+		Expect(lost()).To(And(HaveField("Actor", auditActorUnknown), HaveField("Details", trapped), HaveField("Details", Not(HaveKeyWithValue("went", ContainSubstring("still there"))))))
+
+		By("without an owner")
+		goes(owned())
+		Expect(lost().Details).To(And(Not(HaveKey("client")), Not(HaveKey("owners")), HaveKeyWithValue("went", ContainSubstring("somebody deleted it who left no name"))))
+
+		By("one that a finalizer keeps")
+		claim := owned(foreignOwner)
+		Expect(k8sClient.Patch(ctx, claim, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":["example.com/pod"]}}`)))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, claimOf(claim.Name))).To(Succeed())
+		Expect(lost().Details).To(And(trapped, HaveKeyWithValue("went", HavePrefix("It is being deleted, and it is still there because of the finalizer example.com/pod. "))))
+		reconcileApp()
+		Expect(app.Status.Missing).To(HaveKeyWithValue(key, volumeDeleted))
+		version := app.ResourceVersion
+		aPast()
+		reconcileApp()
+		Expect(app.ResourceVersion).To(Equal(version))
+		letGo(claimOf(claim.Name))
+	})
+
 	It("is reported with the very SGCluster that was lost, also the second time, and with who wrote the owner that it went for", func() {
 		clusters, made := map[client.ObjectKey]types.UID{}, metav1.Time{}
+		var keeps *metav1.ObjectMeta // of one that is being deleted
 		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
@@ -1258,6 +1315,11 @@ var _ = Describe("What promotions put into production", func() {
 				u.SetNamespace(key.Namespace)
 				u.SetUID(clusters[key])
 				u.SetCreationTimestamp(made)
+				if keeps != nil {
+					u.SetDeletionTimestamp(keeps.DeletionTimestamp)
+					u.SetFinalizers(keeps.Finalizers)
+					u.SetOwnerReferences(keeps.OwnerReferences)
+				}
 				return nil
 			}
 			return c.Get(ctx, key, o, options...)
@@ -1325,6 +1387,18 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		Expect(lost()).To(BeEmpty(), "that accuses nobody")
 		Expect(app.Status.Volumes["SGCluster/"+production+"/api-main"].Last).To(Equal(string(uid("four"))))
+
+		By("one that a finalizer keeps while Kubernetes deletes it for that owner")
+		clusters[key], keeps = uid("five"), &metav1.ObjectMeta{DeletionTimestamp: ptr.To(metav1.Now()), Finalizers: []string{"example.com/backup"}, OwnerReferences: []metav1.OwnerReference{foreignOwner}}
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("four"))), HaveKeyWithValue("went", ContainSubstring("chorister didn't see it go")))))
+		app.Status.Missing, app.Status.Volumes = nil, map[string]choristerv1alpha1.PromotedVolume{"SGCluster/" + production + "/api-main": func() choristerv1alpha1.PromotedVolume {
+			volume := app.Status.Volumes["SGCluster/"+production+"/api-main"]
+			volume.UID, volume.Last = string(uid("five")), ""
+			return volume
+		}()}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("five"))), HaveKeyWithValue("owners", ContainSubstring("trap-uid")),
+			HaveKeyWithValue("went", And(HavePrefix("It is being deleted, and it is still there because of the finalizer example.com/backup. "), ContainSubstring("an owner that somebody wrote there"))))))
 	})
 
 	It("is reported when the SGCluster of a database goes, although the database stays", func() {

@@ -76,21 +76,8 @@ func (s *lastStates) keep(o client.Object, guessed bool) {
 	if o.GetUID() == "" {
 		return
 	}
-	// Nothing of the content: it can be a Secret.
-	one := lastState{at: time.Now(), guessed: guessed, told: &sync.Map{}, meta: &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kindNameOf(o)},
-		ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(), OwnerReferences: o.GetOwnerReferences(),
-			CreationTimestamp: o.GetCreationTimestamp()}}}
-	for _, entry := range o.GetManagedFields() {
-		var fields struct {
-			Metadata struct {
-				Owners json.RawMessage `json:"f:ownerReferences"`
-			} `json:"f:metadata"`
-		}
-		if entry.FieldsV1 != nil && json.Unmarshal(entry.FieldsV1.Raw, &fields) == nil && fields.Metadata.Owners != nil {
-			one.meta.ManagedFields = append(one.meta.ManagedFields, *entry.DeepCopy())
-		}
-	}
-	one.meta = one.meta.DeepCopy()
+	one := *stateOf(o)
+	one.at, one.guessed = time.Now(), guessed
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.all == nil {
@@ -104,6 +91,25 @@ func (s *lastStates) keep(o client.Object, guessed bool) {
 		}
 	}
 	s.all[one.meta.UID] = one
+}
+
+// stateOf returns what an object says about its owners. Nothing of the content: it can be a Secret.
+func stateOf(o client.Object) *lastState {
+	one := lastState{told: &sync.Map{}, meta: &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kindNameOf(o)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(), OwnerReferences: o.GetOwnerReferences(),
+			CreationTimestamp: o.GetCreationTimestamp()}}}
+	for _, entry := range o.GetManagedFields() {
+		var fields struct {
+			Metadata struct {
+				Owners json.RawMessage `json:"f:ownerReferences"`
+			} `json:"f:metadata"`
+		}
+		if entry.FieldsV1 != nil && json.Unmarshal(entry.FieldsV1.Raw, &fields) == nil && fields.Metadata.Owners != nil {
+			one.meta.ManagedFields = append(one.meta.ManagedFields, *entry.DeepCopy())
+		}
+	}
+	one.meta = one.meta.DeepCopy()
+	return &one
 }
 
 func kindNameOf(o client.Object) string {
@@ -126,6 +132,9 @@ func (s *lastStates) of(ctx context.Context, kind, namespace, name, uid string) 
 		}
 	}
 }
+
+// gone says whether the object is gone, and not only being deleted.
+func (s *lastState) gone() bool { return !s.at.IsZero() }
 
 // owned returns the last states in a namespace of objects that had an owner, the oldest first.
 func (s *lastStates) owned(namespace string) (all []lastState) {
@@ -187,6 +196,8 @@ func (s *lastState) goneText(may belongs) (text string, foreign []metav1.OwnerRe
 		return "It had an owner that somebody wrote there, and Kubernetes deletes an object when all its owners are gone", foreign
 	case s.guessed:
 		return "The watch was interrupted then, so nobody knows whether it had an owner at the end that Kubernetes deleted it for", nil
+	case len(s.meta.OwnerReferences) > 0:
+		return "It had only the owner that belongs there. Kubernetes deletes it when that one is gone. If that one wasn't, somebody deleted it who left no name", nil
 	}
 	return "It had no owner that Kubernetes would have deleted it for. So somebody deleted it who left no name", nil
 }

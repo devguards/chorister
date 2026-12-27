@@ -129,6 +129,9 @@ Here is only what somebody would notice, the most important first. Finished line
       in the evidence? Then the same, and delete the SGCluster by hand while the last backup runs: the event says "unknown"?
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and
       a RoleBinding: does `AlteredObjectFound` or `MadeByChoristerChanged` name who wrote it, once? Then restore a database and let an old backup go: nobody may be accused.
+- [ ] **The owner of the volume of a ChoStorage, a queue and a cache, with the rules off.** Take it off the claim of a storage; write an owner that isn't there on each, once more while the StorageClass of the storage says nothing about
+      encryption in a sensitive domain. Set `whenDeleted: Delete` on the StatefulSet of a queue: Kubernetes writes that one on the claims, chorister puts the StatefulSet right, and the claims have to be without an owner in the end, without a fight.
+      Does `ProductionVolumeLost` name who wrote the owner when Kubernetes was faster?
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
