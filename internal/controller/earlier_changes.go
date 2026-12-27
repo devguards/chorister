@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,11 @@ import (
 // status.altered has one entry for each object. The application, or the ChoCluster for the monitoring stack, puts it on record for the audit log,
 // and that can take a while: it looks at one application after the other, and waits for a log that is away. What somebody else changes meanwhile
 // takes the entry, so the one before stays in it until it is on record.
+//
+// The log gets another event when a field or its value is another one. So whoever writes the same as the one before would be in none. There the one
+// before stays in the entry too, although it is on record, and makes it another finding. If that goes on, calm in repeated.go has the log get one
+// event every ten minutes, with how often it was. A new time or name counts only if somebody wrote something then: chorister can also just know more
+// or less about the same change than at the last look.
 
 const (
 	// maxEarlier is how many changes stay in an entry, and maxEarlierText how many bytes each of the names, the values and the writers of one take.
@@ -48,20 +54,30 @@ const (
 )
 
 // keepEarlier puts last, what was known about an object, into one, what was found now, unless last is in one already or on record. Then the time since
-// when there is one is that of this change.
+// when there is one is that of this change. If one says the same as last, but somebody wrote it since, last goes into it also if it is on record.
 func keepEarlier(ctx context.Context, c client.Reader, component client.Object, last, one *choristerv1alpha1.AlteredObject) {
 	if last == nil {
 		return
 	}
-	if keepShown(last, one); hasAll(*last, *one) {
+	keepShown(last, one)
+	same := slices.Equal(last.Fields, one.Fields) && slices.Equal(last.Values, one.Values)
+	again := same && wroteSince(*last, *one)
+	if !again && hasAll(*last, *one) {
 		one.Since, one.Earlier = last.Since, last.Earlier
 		return
 	}
-	if one.Earlier = nil; isOnRecord(ctx, c, component, *last) {
+	recorded := isOnRecord(ctx, c, component, *last)
+	if recorded && !again {
+		if one.Earlier = nil; same { // chorister only knows something else about who it was.
+			one.Since, one.Earlier = last.Since, last.Earlier
+		}
 		return
 	}
 	next := choristerv1alpha1.EarlierChange{Fields: shortNames(last.Fields), Values: shortValues(last.Values), By: cutTo(last.By, maxEarlierText), From: last.From, Since: last.Since}
-	all := slices.Clone(last.Earlier)
+	var all []choristerv1alpha1.EarlierChange
+	if !recorded {
+		all = slices.Clone(last.Earlier)
+	}
 	switch {
 	case slices.ContainsFunc(all, func(e choristerv1alpha1.EarlierChange) bool { // Two programs that undo each other's changes write the same again and again.
 		return e.By == next.By && slices.Equal(e.Fields, next.Fields) && slices.Equal(e.Values, next.Values)
@@ -89,6 +105,33 @@ func hasAll(last, one choristerv1alpha1.AlteredObject) bool {
 	return strings.Contains(one.By, last.By) &&
 		!slices.ContainsFunc(last.Fields, func(field string) bool { return !slices.Contains(one.Fields, field) }) &&
 		!slices.ContainsFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool { return !slices.Contains(one.Values, v) })
+}
+
+var (
+	// notReliedOn is what doubtful in authors.go says after a time.
+	notReliedOn = regexp.MustCompile(` \((?:that is still to come|before (?:this object was made|chorister itself wrote this), at \S+Z)` + regexp.QuoteMeta(notRelied))
+	// writtenAt finds the end of the name and the time of each one who is named in AlteredObject.By, and whether the time can't be relied on.
+	writtenAt = regexp.MustCompile(`\S+ at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)(\x00?)`)
+)
+
+// whoWroteIn returns who wrote by that text, and when, as writtenAt finds it.
+func whoWroteIn(by string) [][]string {
+	return writtenAt.FindAllStringSubmatch(notReliedOn.ReplaceAllString(cutTo(by, maxBy), "\x00"), -1)
+}
+
+// wroteSince says whether one names somebody who wrote after what last tells of, which chorister found at last.Since. Somebody can write any time
+// into the record of the API server, so one that can't be relied on hides nobody.
+func wroteSince(last, one choristerv1alpha1.AlteredObject) bool {
+	from, known := last.Since.UTC().Format(time.RFC3339), map[string]bool{}
+	for _, w := range whoWroteIn(last.By) {
+		known[strings.TrimSuffix(w[0], "\x00")] = true
+		if w[2] == "" {
+			from = min(from, w[1]) // by the same clock as those in one
+		}
+	}
+	return slices.ContainsFunc(whoWroteIn(one.By), func(w []string) bool {
+		return !known[strings.TrimSuffix(w[0], "\x00")] && (w[2] != "" || w[1] >= from)
+	})
 }
 
 // staysThere says whether something that is right again has to be in status.altered still: for a while, in case it comes back, and until it is on record.

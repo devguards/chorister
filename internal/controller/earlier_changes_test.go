@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
@@ -138,5 +139,109 @@ func TestEarlierChangesStayUntilTheyAreOnRecord(t *testing.T) {
 	}
 	if size > 4*maxEarlierText || !strings.Contains(one.By, "cut off") || !strings.HasPrefix(one.Fields[len(one.Fields)-1], andMore) || !strings.HasPrefix(one.Values[len(one.Values)-1].Field, andMore) {
 		t.Errorf("%d bytes of one change: %+v", size, one)
+	}
+}
+
+// What the log says of an object is another finding when its fields or their values are. So a second person who writes the same as the first one
+// would be in no event, once the first one is on record. An API server makes no note of a write that changes nothing: the second one wrote after
+// chorister had put it right, or applied the same with server-side apply.
+func TestWhoeverWritesTheSameAsTheOneBeforeIsOnRecordToo(t *testing.T) {
+	if err := choristerv1alpha1.AddToScheme(scheme.Scheme); err != nil {
+		t.Fatal(err)
+	}
+	found := time.Now().Add(-time.Hour).Truncate(time.Second)
+	at := func(who string, after time.Duration) string {
+		return who + " at " + found.Add(after).UTC().Format(time.RFC3339)
+	}
+	entry := func(by string) choristerv1alpha1.AlteredObject {
+		one := changeBy(by, "spec.a")
+		one.Since, one.Written = metav1.NewTime(found), metav1.NewTime(found)
+		return one
+	}
+	db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "main", UID: "db"}}
+	production := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/home/bank"}}}
+	// whenRecorded returns an API server with an application that has all of these on record.
+	whenRecorded := func(one choristerv1alpha1.AlteredObject) client.Reader {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: "bank"}}
+		object := alteredOf("", db, one)
+		app.Status.Rules = &choristerv1alpha1.NetworkRules{Foreign: map[string]string{ruleKey(object): ruleState(object)}}
+		return fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(production, app).Build()
+	}
+	long := strings.Repeat("x", maxBy) + "; " + at("k9s", time.Minute)
+	const before = " (before chorister itself wrote this, at 2026-01-01T00:00:00Z" + notRelied
+	first := at("kubectl-edit", -time.Minute)
+	for name, c := range map[string]struct {
+		was, by string
+		isNew   bool
+	}{
+		"somebody else, after chorister put it right":                    {first, at("k9s", time.Minute), true},
+		"the same program, which can be another person":                  {first, at("kubectl-edit", time.Minute), true},
+		"somebody else, who applies the same":                            {first, first + "; " + at("argocd", time.Minute), true},
+		"somebody else, whose clock was behind that of chorister":        {first, at("k9s", -10*time.Second), true},
+		"somebody else, whose time is forged":                            {first, "k9s at 2001-01-01T00:00:00Z" + before, true},
+		"somebody after one with a forged time":                          {"k9s at 2999-01-01T00:00:00Z (that is still to come" + notRelied, at("kubectl-edit", time.Minute), true},
+		"somebody after one whom nobody knows":                           {somebodyUnknown, at("k9s", time.Minute), true},
+		"the same":                                                       {first, first, false},
+		"the same, whom an entry has no room for":                        {cutTo(long, maxBy), long, false},
+		"the same, whose time chorister doesn't trust any more":          {first, first + before, false},
+		"one whom chorister doesn't know any more":                       {first, somebodyUnknown, false},
+		"one whom chorister knows only now":                              {somebodyUnknown, first, false},
+		"the first of two, whose place the second one has taken by then": {at("k9s", -time.Second), first, false},
+	} {
+		last, one := entry(c.was), entry(c.by)
+		one.Since = metav1.Now()
+		// The entry of chorister's own version before this has these fields too.
+		now := withFinding(t.Context(), whenRecorded(last), db, []choristerv1alpha1.AlteredObject{last}, one)[0]
+		if isNew := ruleState(alteredOf("", db, now)) != ruleState(alteredOf("", db, last)); isNew != c.isNew {
+			t.Errorf("%s: another event: %t", name, isNew)
+			continue
+		}
+		if now.By != c.by || c.isNew != (len(now.Earlier) == 1 && now.Earlier[0].By == c.was) || !c.isNew && !now.Since.Equal(&last.Since) {
+			t.Errorf("%s: %+v", name, now)
+		}
+		look := *now.DeepCopy()
+		look.Since, look.Earlier = metav1.Now(), nil
+		for of, reader := range map[string]client.Reader{"before": whenRecorded(last), "after": whenRecorded(now)} {
+			if again := withFinding(t.Context(), reader, db, []choristerv1alpha1.AlteredObject{now}, look)[0]; !reflect.DeepEqual(again, now) {
+				t.Errorf("%s: the next look, %s that is on record, says something else: %+v", name, of, again)
+			}
+		}
+	}
+
+	for _, action := range []string{onlyWritten.found, monitoringParts.found} {
+		say := func(who string, after time.Duration) string {
+			thing, content, _ := aboutThing(audit.Event{Action: action, Details: map[string]string{"found": foundSpec(alteredOf("", db, entry(at(who, after))))}})
+			return thing + content
+		}
+		if say("k9s", 0) != say("k9s", time.Hour) || say("k9s", 0) == say("argocd", 0) {
+			t.Errorf("%s: only another name says something new", action)
+		}
+	}
+
+	// Two programs that write the same again and again: the log gets the first ones, and then how often it was.
+	var repeated map[string]choristerv1alpha1.RepeatedChange
+	last, sent := entry(first), 0
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", UID: "app"}}
+	event := func() audit.Event {
+		return newAuditEvent(app, onlyWritten.found, auditActorUnknown, auditResultSuccess, map[string]string{onlyWritten.detail: "Deployment bank-pay/loki", "found": foundSpec(alteredOf("", db, last))})
+	}
+	calm(app, &repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event()})
+	for i := range 40 {
+		one := entry(at([]string{"argocd", "k9s"}[i%2], time.Duration(i+1)*time.Second))
+		one.Since = metav1.NewTime(found.Add(time.Duration(i+1) * time.Second))
+		last = withFinding(t.Context(), whenRecorded(last), db, []choristerv1alpha1.AlteredObject{last}, one)[0]
+		sent += len(calm(app, &repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event()}))
+	}
+	if sent < 2 || sent > maxRepeats+3 {
+		t.Errorf("%d events for the log at once", sent)
+	}
+	for _, r := range repeated {
+		if e := eventIn(r.Held); !strings.Contains(e.Details["found"], last.By) || e.Details[repeatedDetail] == "" {
+			t.Errorf("what waits doesn't say who was the last, and how often it was: %+v", e.Details)
+		}
+	}
+	last.By = "mallory at " + time.Now().UTC().Format(time.RFC3339)
+	if now := calm(app, &repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{event()}); len(now) != 2 || !strings.Contains(now[1].Details["found"], "mallory") {
+		t.Errorf("a third one has to wait: %+v", now)
 	}
 }

@@ -885,6 +885,25 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(q.Status.Altered).To(HaveExactElements(And(HaveField("By", ContainSubstring("carol")), HaveField("Earlier", BeEmpty()))))
 		Expect(told()).To(HaveExactElements(And(ContainSubstring("carol"), Not(ContainSubstring("mallory")))))
 
+		By("the same by somebody else after chorister put it right, and by the same program later")
+		// later lets the minute go by in which chorister puts the same right only once.
+		later := func() {
+			GinkgoHelper()
+			q := inProduction("jobs")
+			q.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
+		}
+		for _, before := range []string{"carol", "dave"} {
+			nextSecond() // The API server keeps the time in seconds.
+			later()
+			look()
+			Expect(look().Status.Altered).To(HaveExactElements(HaveField("PutBack", true)))
+			Expect(told()).To(BeEmpty())
+			q = change("dave", hostNetwork)
+			Expect(q.Status.Altered).To(HaveExactElements(And(HaveField("By", ContainSubstring("dave")), HaveField("Earlier", HaveExactElements(HaveField("By", ContainSubstring(before)))))))
+			Expect(told()).To(HaveExactElements(And(ContainSubstring("dave"), ContainSubstring(before))))
+		}
+
 		By("more of them than there is room for")
 		for i := range 2 * maxEarlier {
 			q = change(fmt.Sprintf("writer-%02d", i), func(spec *corev1.PodSpec) { spec.PriorityClassName, spec.HostNetwork = fmt.Sprintf("p%d", i), false })
@@ -898,12 +917,6 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(told()).To(HaveExactElements(And(ContainSubstring("writer-00"), ContainSubstring("writer-99"), ContainSubstring(moreEarlier))))
 
 		By("one that is right again for more than a minute before the application looked")
-		later := func() {
-			GinkgoHelper()
-			q := inProduction("jobs")
-			q.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
-			Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
-		}
 		later()
 		q = change("frank", hostPID)
 		Expect(q.Status.Altered).To(HaveExactElements(And(HaveField("By", ContainSubstring("frank")), HaveField("Earlier", BeEmpty()))))

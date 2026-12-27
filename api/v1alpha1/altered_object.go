@@ -59,7 +59,8 @@ type AlteredObject struct {
 	Left string `json:"left,omitempty"`
 
 	// earlier are changes of the same object from before this one that weren't on record for the audit log yet when this one came, the oldest
-	// first. The event about this one has them too. If there are more than chorister has room for, the last entry says so.
+	// first, or the one before if this one says the same. The event about this one has them too. If there are more than chorister has room
+	// for, the last entry says so.
 	// +optional
 	Earlier []EarlierChange `json:"earlier,omitempty"`
 }

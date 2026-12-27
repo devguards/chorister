@@ -67,10 +67,16 @@ var foreignKinds = []foreignKind{onlyWritten, foreignPolicies, onlyPromoted, onl
 // timesOrTime is what differs in two events about the same change of a rule.
 var timesOrTime = regexp.MustCompile(`\b(once|\d+ times|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\b`)
 
+// timeWritten is when somebody changed what chorister made, in what an event says of an AlteredObject.
+var timeWritten = regexp.MustCompile(`( at |"(?:since|from)":")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
+
 // aboutThing returns what an event is about, a hash of what it says of that, and whether it
 // says that it is over. Changes that were undone at once have no end.
 func aboutThing(e audit.Event) (thing, content string, gone bool) {
 	details := maps.Clone(e.Details)
+	if e.Action == onlyWritten.found || e.Action == monitoringParts.found {
+		details["found"] = timeWritten.ReplaceAllString(details["found"], "$1") // Whoever writes the same again is nothing new.
+	}
 	for _, group := range ruleGroups {
 		if what, ok := strings.CutPrefix(e.Action, group.events); ok {
 			for _, when := range []string{"from", "until", "notBefore"} {

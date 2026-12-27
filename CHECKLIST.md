@@ -54,7 +54,8 @@ Here is only what somebody would notice, the most important first. Finished line
       does Kubernetes then refuse what it says? With something in the archive too.
 - [ ] **A foreign owner on a StatefulSet, Service or ConfigMap of a queue or a cache stays while its disk is refused**, and on the volumes that a cache without persistence or a queue that became
       `streaming` left behind (by reading). Whoever wrote it can have Kubernetes delete them.
-- [ ] **A second person who writes the same as the first one** is in no event, if the first change is on record and not put right yet (by reading). The log has the first name only.
+- [ ] **Whoever takes the same away a second time within a minute is in no event**, if chorister has put it right in between (by reading). It is an owner or a label, for example, and
+      Kubernetes keeps nobody for what is gone, so it looks the same as a webhook that takes it off on its way in each time.
 - [ ] **The evidence says that rules were away for longer than they were** (seen on a cluster): "9 minutes 48 seconds in all" for about 2.5 minutes. After several times within ten minutes chorister holds
       back the next events, and the evidence counts from the first to the last with what was in between.
 - [ ] **An archived database whose SGCluster is gone still says that it runs** (seen on a cluster), that chorister makes the next one, and that it gets a last backup before it is deleted.

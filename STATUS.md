@@ -458,7 +458,8 @@ means:
   if the API server answered with that when chorister wrote); in
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone` with the same, and part 1 of the evidence names it. An entry stays until that event is
   saved, also if it is right again for longer than a minute. If somebody changes the same object once more before that, `earlier` in the entry has the changes before, up to four and each in short, with a line
-  that says so if there were more; the event of the last change has them too. What decides what runs
+  that says so if there were more; the event of the last change has them too. Whoever writes the same as the one before, by the name of the program or the time that the API server keeps, is in an event of
+  their own, which has the one before in `earlier`; if that goes on, the log has the first ones and then one every ten minutes, see `repeated` below. What decides what runs
   and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
   16 KiB at most and the values 24 KiB: what has no room is counted by what it is (`5000 spec.template.metadata.labels`), and a long value is cut and says by how
   much. What chorister wrote last is in `status.written` of the component, which the admission rules let nobody else write, and not only in a note on the
