@@ -23,6 +23,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -117,6 +118,19 @@ func appliedCondition(ctx context.Context, c client.Client, db *choristerv1alpha
 	}
 	applied.Status, applied.Reason, applied.Message = metav1.ConditionTrue, "AsAsked", "It runs with the size "+size
 	return applied, nil
+}
+
+// sayArchived takes back what the condition Applied of an archived database said while it ran. It stays away if it wasn't there, see isEarlier.
+func sayArchived(db *choristerv1alpha1.ChoDatabase, hasCluster bool) {
+	if meta.FindStatusCondition(db.Status.Conditions, conditionApplied) == nil {
+		return
+	}
+	applied := metav1.Condition{Type: conditionApplied, Status: metav1.ConditionUnknown, Reason: lifecycleArchived, ObservedGeneration: db.Generation,
+		Message: "It is archived, and chorister doesn't look any more whether it runs the way its spec says"}
+	if !hasCluster {
+		applied.Status, applied.Reason, applied.Message = metav1.ConditionFalse, "NoSGCluster", "StackGres doesn't run it, because it has no SGCluster"
+	}
+	setCondition(&db.Status.Conditions, applied)
 }
 
 // cantResize says which database can't have its size in production, because of the volume that is there, or nothing.

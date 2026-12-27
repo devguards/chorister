@@ -112,8 +112,7 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 	}
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
-		buckets, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups")
-		there[cluster.GetName()] = &found{backedUp: len(buckets) > 0 && cluster.GetDeletionTimestamp() == nil, uids: []string{string(cluster.GetUID())}}
+		there[cluster.GetName()] = &found{backedUp: CantBackUp(cluster) == "", uids: []string{string(cluster.GetUID())}}
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := reader.List(ctx, claims, client.InNamespace(namespace), client.HasLabels{clusterLabel}); err != nil {
@@ -139,6 +138,20 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 		}
 	}
 	return there, nil
+}
+
+// CantBackUp says why StackGres can't make a backup of the database with this SGCluster, which is nil if there is none, or nothing if it can.
+func CantBackUp(cluster *unstructured.Unstructured) string {
+	if cluster == nil {
+		return "it has no SGCluster"
+	}
+	if cluster.GetDeletionTimestamp() != nil {
+		return "its SGCluster is being deleted"
+	}
+	if buckets, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups"); len(buckets) == 0 {
+		return "its SGCluster names no bucket"
+	}
+	return ""
 }
 
 // unknownSince is how old a last backup can be if nobody noted when a domain was taken out.

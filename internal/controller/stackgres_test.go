@@ -1503,6 +1503,77 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(condition).To(HaveField("Reason", "Archived"))
 		})
 
+		It("doesn't say that an archived database runs, or gets another backup, when StackGres can't make one any more", func() {
+			w := start(same, bucket, key, backup("h", time.Minute, done()))
+			round(w)
+			controllerutil.AddFinalizer(w.db, dbFinalizerName)
+			Expect(w.client.Update(ctx, w.db)).To(Succeed())
+			setCondition(&w.db.Status.Conditions, metav1.Condition{Type: conditionApplied, Status: metav1.ConditionTrue, Reason: "AsAsked", Message: "It runs with the size small"})
+			w.db.Status.Lifecycle, w.db.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now().Add(24 * time.Hour)}
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			said := func() (says [3]string) {
+				GinkgoHelper()
+				_, err := (&ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				for i, name := range []string{conditionApplied, conditionBackedUp, conditionChangesSaved} {
+					c := meta.FindStatusCondition(w.db.Status.Conditions, name)
+					says[i] = string(c.Status) + " " + c.Reason + ": " + c.Message
+				}
+				return says
+			}
+			cluster := func() *unstructured.Unstructured { return &list(w, sgClusterGVK)[0] }
+			notLooked := Equal("Unknown Archived: It is archived, and chorister doesn't look any more whether it runs the way its spec says")
+			last := "in s3://safe/folder/h. It is archived"
+			Expect(said()).To(HaveExactElements(notLooked, HaveSuffix(last+", so chorister makes the next one when somebody deletes it"), HaveSuffix("Before it is deleted, it gets a last backup")))
+
+			By("its SGCluster being deleted, which a finalizer keeps")
+			there := cluster()
+			there.SetFinalizers([]string{"test/keep"})
+			Expect(w.client.Update(ctx, there)).To(Succeed())
+			Expect(w.client.Delete(ctx, there)).To(Succeed())
+			none := func(why string) []any {
+				return []any{And(HavePrefix("True Archived: Its last backup is of 20"), HaveSuffix(last+", and chorister can't make another one: "+why)),
+					Equal("Unknown NoLastBackup: It is archived, and chorister doesn't look any more. It gets no last backup before it is deleted: " + why)}
+			}
+			Expect(said()).To(HaveExactElements(append([]any{notLooked}, none("its SGCluster is being deleted")...)...))
+
+			By("the SGCluster being gone")
+			there = cluster()
+			there.SetFinalizers(nil)
+			Expect(w.client.Update(ctx, there)).To(Succeed())
+			Expect(list(w, sgClusterGVK)).To(BeEmpty())
+			gone := append([]any{Equal("False NoSGCluster: StackGres doesn't run it, because it has no SGCluster")}, none("it has no SGCluster")...)
+			Expect(said()).To(HaveExactElements(gone...))
+			Expect(log.GetEvents()).To(BeEmpty(), "it still has its last backup")
+
+			By("its time in the archive being over")
+			w.db.Status.Lifecycle = lifecycleDeletable
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			Expect(said()).To(HaveExactElements(gone...))
+
+			By("no backup at all")
+			Expect(w.client.Delete(ctx, backup("h", 0, done()))).To(Succeed())
+			w.db.Status.LastBackup, w.db.Status.LostBackup = nil, nil
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			for range 2 {
+				Expect(said()[1]).To(Equal("False NoLastBackup: It has no backup yet. It is archived, and chorister can't make another one: it has no SGCluster"))
+			}
+			Expect(log.GetEvents()).To(HaveExactElements(HaveField("Action", actionNotBackedUp)), "once")
+		})
+
+		It("says nothing of an archived database that never ran", func() {
+			w := start(same, bucket, key)
+			controllerutil.AddFinalizer(w.db, dbFinalizerName)
+			Expect(w.client.Update(ctx, w.db)).To(Succeed())
+			w.db.Status.Lifecycle, w.db.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now().Add(24 * time.Hour)}
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			_, err := (&ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+			Expect(meta.FindStatusCondition(w.db.Status.Conditions, conditionApplied)).To(BeNil(), "isEarlier goes by that")
+		})
+
 		It("is what approvers see of a database that gets none, or has a problem with them", func() {
 			_, db := databaseAtWork()
 			content := promotionContent{{kindDatabase, db}}

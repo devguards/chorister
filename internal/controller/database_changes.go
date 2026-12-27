@@ -211,6 +211,9 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		return say(metav1.ConditionUnknown, reasonNoBackups, "It has no backups: "+noBucket)
 	case lifecycleOf(db).archived():
 		db.Status.Changes = nil
+		if plan.never != "" {
+			return say(metav1.ConditionUnknown, reasonNoLastBackup, "It is archived, and chorister doesn't look any more. It gets no last backup before it is deleted: "+plan.never)
+		}
 		return say(metav1.ConditionUnknown, lifecycleArchived, "It is archived, and chorister doesn't look any more. Before it is deleted, it gets a last backup")
 	case last == nil && db.Status.LostBackup != nil:
 		db.Status.Changes = nil

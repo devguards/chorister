@@ -108,6 +108,8 @@ type backupPlan struct {
 	gap bool
 	// running says that backUp found a backup that isn't complete.
 	running bool
+	// never says why StackGres can't make another backup of an archived database.
+	never string
 }
 
 // planOf returns a plan that says so far whether db is in production.
@@ -630,6 +632,15 @@ func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv
 	if err != nil {
 		return false, 0, err
 	}
+	if lifecycleOf(db).archived() {
+		cluster, err := clusterNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
+		if err != nil {
+			return false, 0, err
+		}
+		there, _ := cluster.(*unstructured.Unstructured)
+		plan.never = lastbackup.CantBackUp(there)
+		sayArchived(db, cluster != nil)
+	}
 	leaves = !plan.leaves(db).IsZero()
 	runs := false // which doesn't count if it gets no new one
 	if leaves || !lifecycleOf(db).archived() {
@@ -736,7 +747,10 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 				have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339), db.Namespace, have.unfinished.Name)
 		}
 	}
-	const next = ". It is archived, so chorister makes the next one when somebody deletes it"
+	next := ". It is archived, so chorister makes the next one when somebody deletes it"
+	if plan.never != "" {
+		next = ". It is archived, and chorister can't make another one: " + plan.never
+	}
 	rests := lifecycleOf(db).archived() && asked.IsZero()
 	if rests && have.failed == nil {
 		if have.unfinished != nil {
@@ -748,6 +762,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
 		case was != nil && was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
 			return say(was.Status, was.Reason, last+next) // Being archived solves no problem.
+		case have.last == nil && plan.never != "" && have.unfinished == nil:
+			return say(metav1.ConditionFalse, reasonNoLastBackup, last+next)
 		case have.last == nil:
 			return say(metav1.ConditionUnknown, "FirstBackup", last+next)
 		}

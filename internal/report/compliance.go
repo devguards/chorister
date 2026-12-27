@@ -875,7 +875,13 @@ func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			db := &databases.Items[i]
 			name := ns + "/" + db.Name
 			last, said := db.Status.LastBackup, meta.FindStatusCondition(db.Status.Conditions, "BackedUp")
+			changes := meta.FindStatusCondition(db.Status.Conditions, "ChangesSaved")
+			getsNone := changes != nil && changes.Reason == "NoLastBackup" // because it is archived and StackGres can't make one any more
 			switch {
+			case db.Status.ArchivedAt != nil && getsNone && last == nil:
+				f.failed = append(f.failed, name+" (it has no backup. "+changes.Message+")")
+			case db.Status.ArchivedAt != nil && getsNone:
+				f.passed = append(f.passed, fmt.Sprintf("%s (of %s, in %s. %s)", name, last.StartedAt.UTC().Format(time.RFC3339), last.Path, changes.Message))
 			case db.Status.ArchivedAt != nil:
 				f.passed = append(f.passed, name+" (archived, gets a last backup before it is deleted)")
 			case said == nil:

@@ -326,6 +326,12 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		}
 		return db
 	}
+	// noMore is an archived one of which StackGres can't make another backup.
+	noMore := func(ago time.Duration) client.Object {
+		db := backedUp(metav1.ConditionTrue, ago, true).(*choristerv1alpha1.ChoDatabase)
+		db.Status.Conditions = append(db.Status.Conditions, metav1.Condition{Type: "ChangesSaved", Reason: "NoLastBackup", Message: "It gets no last backup"})
+		return db
+	}
 	// sent is one with a backup of today, whose later changes are in the bucket up to noon, as chorister saw so long ago.
 	sent := func(status metav1.ConditionStatus, ago time.Duration) client.Object {
 		db := backedUp(metav1.ConditionTrue, time.Hour, false).(*choristerv1alpha1.ChoDatabase)
@@ -479,6 +485,8 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"no backup yet", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionUnknown, 0, false)}, CheckUnknown, "chorister says how it is"},
 		{"nobody looked at the backups", "databases-backed-up", []client.Object{ns, backedUp("", 0, false)}, CheckUnknown, "hasn't said anything"},
 		{"archived database", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionFalse, 0, true)}, CheckPass, "archived"},
+		{"archived database without SGCluster", "databases-backed-up", []client.Object{ns, noMore(time.Hour)}, CheckPass, "in s3://safe/x. It gets no last backup)"},
+		{"archived database without SGCluster and backup", "databases-backed-up", []client.Object{ns, noMore(0)}, CheckFail, "myproduct-payments/main (it has no backup. It gets no last backup)"},
 		{"no database to back up", "databases-backed-up", []client.Object{ns}, CheckNotApplicable, ""},
 		{"no storage", "volumes-encrypted", []client.Object{ns}, CheckNotApplicable, ""},
 		{"storage without namespace", "volumes-encrypted", nil, CheckUnknown, "not found"},
