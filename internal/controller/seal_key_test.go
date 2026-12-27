@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -222,4 +225,106 @@ var _ = Describe("What the ChoCluster says of the key of the seals", func() {
 		Expect(aboutKey()).To(ConsistOf(And(HavePrefix("Secret "+place.String()+" was changed. Another key is there than before"), ContainSubstring("Nobody knows since when"), Not(ContainSubstring("deleted")))))
 		Expect(condition()).To(HaveField("Reason", "AnotherKey"))
 	})
+
+	short := []byte("too short, made up")
+	// without puts a Secret there that has no good key.
+	without := func(data map[string][]byte) {
+		GinkgoHelper()
+		drop()
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: place.Namespace, Name: place.Name}, Data: data, Immutable: ptr.To(true)}, client.FieldOwner("mallory"))).To(Succeed())
+	}
+	isThere := func() {
+		GinkgoHelper()
+		there := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, place, there)).To(Succeed())
+		Expect(there.Data).To(Equal(secret.Data), "the key from before")
+		Expect(there.Immutable).To(HaveValue(BeTrue()))
+	}
+
+	DescribeTable("is that it is the same one if a Secret without a good key was in its place while chorister ran", func(data map[string][]byte, who string) {
+		seal := vouch.Seal(vouch.Parts{{"x"}})
+		without(data)
+		texts := aboutKey()
+		Expect(texts).To(ConsistOf(And(HavePrefix("Secret "+place.String()+" was deleted. chorister didn't see it go"), ContainSubstring("The Secret there has no key that chorister can use. It was made at "),
+			ContainSubstring(who), ContainSubstring("chorister deletes it and puts the key that it has in its memory back"), Not(ContainSubstring("made up")))))
+		isThere()
+		Expect(condition()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "PutBack"), HaveField("Message", And(ContainSubstring("The same key is there again"), ContainSubstring("so chorister deleted it at "), ContainSubstring(who)))))
+		start()
+		Expect(vouch.Good(seal, vouch.Parts{{"x"}})).To(BeTrue(), "what was approved would count as forged")
+		Expect(aboutKey()).To(Equal(texts))
+
+		By("the same once more")
+		without(data)
+		Expect(aboutKey()).To(HaveLen(2))
+		isThere()
+	},
+		Entry("too short", map[string][]byte{"key": short}, `Who wrote what is in place of the key calls itself "mallory", and wrote there last at 20`),
+		Entry("none", map[string][]byte{"other": short}, "Nobody knows who left the key out"),
+		Entry("nothing in it", nil, "Nobody knows who left the key out"),
+	)
+
+	It("is that it is the same one if somebody took the key out of a Secret that lets them", func() {
+		drop()
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: place.Namespace, Name: place.Name}, Data: secret.Data})).To(Succeed())
+		Expect(aboutKey()).To(HaveLen(1))
+		changed := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, place, changed)).To(Succeed())
+		Expect(ownPartsTrapped.Generic(event.GenericEvent{Object: changed})).To(BeFalse())
+		changed.Data["key"] = short
+		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
+		Expect(ownPartsTrapped.Update(event.UpdateEvent{ObjectOld: changed, ObjectNew: changed})).To(BeTrue(), "or nobody looks for a while")
+		texts := aboutKey()
+		Expect(texts).To(HaveLen(2))
+		Expect(texts[1]).To(And(HavePrefix("Secret "+place.String()+" was changed. The Secret there has no key that chorister can use"), Not(ContainSubstring("was deleted"))))
+		isThere()
+	})
+
+	It("is on record if nobody led and another part of chorister replaced the Secret without a good key", func() {
+		without(map[string][]byte{"key": short})
+		useless := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, place, useless)).To(Succeed())
+		_, err := vouch.PutInPlaceOf(ctx, k8sClient, useless)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aboutKey()).To(ConsistOf(And(HavePrefix("Secret "+place.String()+" was deleted"), ContainSubstring("The same key is there again"), ContainSubstring("so chorister deleted it at "), ContainSubstring(`calls itself "mallory"`))))
+		Expect(condition()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", ContainSubstring("so chorister deleted it at "))))
+	})
+
+	It("is that it is another one if chorister starts with a Secret that has no good key", func() {
+		without(map[string][]byte{"key": short})
+		start()
+		texts := aboutKey()
+		Expect(texts).To(ConsistOf(And(HavePrefix("Secret "+place.String()+" was deleted"), ContainSubstring("Another key is there than before. chorister has this one since "+since()),
+			ContainSubstring("so chorister deleted it at "), ContainSubstring(`calls itself "mallory"`), Not(ContainSubstring("same key")))))
+		said := And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "AnotherKey"), HaveField("Message", And(ContainSubstring("chorister has this one since "+since()), ContainSubstring("so chorister deleted it at "))))
+		Expect(condition()).To(said)
+		start()
+		Expect(aboutKey()).To(Equal(texts))
+		Expect(condition()).To(said)
+	})
+
+	It("is that it is another one if chorister ended before it could replace the Secret without a good key", func() {
+		without(map[string][]byte{"key": short})
+		look := func() {
+			GinkgoHelper()
+			Expect((&ChoClusterReconciler{Client: withoutDelete{k8sClient}}).freeOwnParts(ctx, cluster)).To(MatchError(ContainSubstring("may not")))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			Expect(cluster.Status.Audited.Pending).To(HaveLen(1), "the event comes first, and once")
+			Expect(condition()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "NoUsableKey")))
+		}
+		look()
+		version := cluster.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		look()
+		Expect(cluster.ResourceVersion).To(Equal(version))
+		start()
+		Expect(aboutKey()).To(ConsistOf(And(ContainSubstring("Another key is there than before"), ContainSubstring(`calls itself "mallory"`))))
+		Expect(condition()).To(HaveField("Reason", "AnotherKey"))
+	})
 })
+
+// withoutDelete is a client that may delete nothing.
+type withoutDelete struct{ client.Client }
+
+func (withoutDelete) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return errors.New("may not")
+}

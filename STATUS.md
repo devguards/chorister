@@ -493,6 +493,10 @@ means:
   Which key it was is on record as a checksum that takes the key to make (`sealKeyMark=` in `status.audited.facts`), so nobody can write there that it is the same. A record from an older version
   doesn't have it: if its seal doesn't fit either, `SealKeyKept` is Unknown (`NotCompared`). If the watch was interrupted just then, the key and the log go on, and the event says that nobody knows whether there was an owner.
   If somebody puts another key in place of the deleted one, chorister starts again with that one, `SealKeyKept` is False, and what it approved counts as forged. Not tried on a cluster yet.
+  A Secret whose key is shorter than 32 bytes, or that has none, is as good as gone. While chorister runs, it deletes that Secret, because nobody can change what is in an immutable one, and puts
+  the key from its memory back; until then `SealKeyKept` is False (`NoUsableKey`). A start makes a new key in its place (`AnotherKey`), because a chorister that doesn't start writes no evidence.
+  `MadeByChoristerChanged` and an annotation on the new Secret (`chorister.dev/key-in-place-of`, with a seal) say what was there, when it was made, and how who wrote the short key calls themselves.
+  Not tried on a cluster yet.
   The Secret with the address of a cache or a queue is one of these objects. Of it there are only the names of its entries (`data[host]`), who wrote each one and when, and
   never a value or a hash of one: whoever writes there can put a password into it. There, a change that was changed back is on record too, and two changes within a minute are both in
   `values`. A pod that started in between goes on with the address it got: start it again. If somebody writes `immutable: true` into a Secret or ConfigMap, chorister deletes it and makes it anew.

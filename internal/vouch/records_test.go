@@ -43,6 +43,7 @@ var records = map[string]string{
 	"chorister.dev/asked-by":              "seal: package approval. Who asked for a promotion, and so who can't approve it",
 	"chorister.dev/put-back":              "seal: unsaved.go. That chorister put a rule back, and it isn't on record yet",
 	"chorister.dev/key-made":              "seal: vouch.go. Since when chorister has the key of the seals, on the Secret that it put back. It only decides what a sentence says",
+	"chorister.dev/key-in-place-of":       "seal: vouch.go. What was there instead of a key before chorister deleted that Secret. It only decides what a sentence says",
 	"chorister.dev/delete-without-backup": "none: a wish of people. Who had it is in the edits, and without that it doesn't count",
 	"chorister.dev/new-password":          "none: a wish of people. Who had it is in the edits, and without that it doesn't count",
 	"chorister.dev/isolate-":              "none: a wish of people. Who had it is in the edits",

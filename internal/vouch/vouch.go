@@ -52,9 +52,12 @@ const (
 
 	// madeAnnotation says since when chorister has the key, with a seal, on a Secret that was put back. Its own age is less.
 	madeAnnotation = "chorister.dev/key-made"
+	// replacedAnnotation says, with a seal, what was there instead of a key before chorister made this Secret. See InPlaceOf.
+	replacedAnnotation = "chorister.dev/key-in-place-of"
+	sayTime            = "2006-01-02 15:04:05 UTC"
 )
 
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;delete
 
 // key is that of the process, as the webhooks and all controllers in it share one. Without
 // a key nothing is sealed and no seal is good.
@@ -69,27 +72,37 @@ const newFor = time.Hour
 
 // Load takes the key from the Secret in namespace, and makes one if there is none. c must
 // not read from a cache, because this comes before the manager starts.
+//
+// A Secret that has no key which is long enough counts as deleted: what it had is lost either way, and a chorister that
+// never starts writes no evidence at all. The ChoCluster says then that there is another key.
 func Load(ctx context.Context, c client.Client, namespace string) error {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretName}}
-	err := c.Get(ctx, client.ObjectKeyFromObject(secret), secret)
-	if errors.IsNotFound(err) {
+	secret, instead := &corev1.Secret{}, ""
+	for range 5 { // Another controller can be faster with each step.
+		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: SecretName}, secret)
+		if err == nil && Usable(secret) {
+			take(secret)
+			return nil
+		}
+		if err == nil {
+			instead, err = deleteUseless(ctx, c, secret)
+		}
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("get the key that approvals are sealed with: %w", err)
+		}
 		random := make([]byte, keyLength)
 		if _, err := rand.Read(random); err != nil {
 			return err
 		}
-		secret.Data = map[string][]byte{secretKey: random}
-		// Another key needs another Secret, so the age is that of the key.
-		secret.Immutable = ptr.To(true)
-		if err = c.Create(ctx, secret); errors.IsAlreadyExists(err) { // another controller was faster
-			err = c.Get(ctx, client.ObjectKeyFromObject(secret), secret)
+		if err := c.Create(ctx, newSecret(namespace, random, time.Time{}, instead)); err != nil && !errors.IsAlreadyExists(err) {
+			return fmt.Errorf("make the key that approvals are sealed with: %w", err)
 		}
+		secret = &corev1.Secret{}
 	}
-	if err != nil {
-		return fmt.Errorf("get the key that approvals are sealed with: %w", err)
-	}
-	if len(secret.Data[secretKey]) < keyLength {
-		return fmt.Errorf("secret %s/%s has no key of %d bytes in %q; delete it and chorister makes a new one", namespace, SecretName, keyLength, secretKey)
-	}
+	return fmt.Errorf("secret %s/%s has no key of %d bytes in %q, and is still there after chorister deleted it. If it has a finalizer, take that off", namespace, SecretName, keyLength, secretKey)
+}
+
+// take makes the key in secret the one of this process.
+func take(secret *corev1.Secret) {
 	Use(secret.Data[secretKey])
 	since := secret.CreationTimestamp.Time
 	if !ptr.Deref(secret.Immutable, false) { // Somebody else made this Secret, and can have changed the key in it since.
@@ -101,7 +114,71 @@ func Load(ctx context.Context, c client.Client, namespace string) error {
 		}
 	}
 	made.Store(&since)
-	return nil
+}
+
+// Usable tells whether secret has a key that is long enough. If not, nobody can have sealed anything with it.
+func Usable(secret *corev1.Secret) bool { return len(secret.Data[secretKey]) >= keyLength }
+
+// newSecret returns the Secret for the key k. since is when the key was made, if that isn't now, and instead what deleteUseless said.
+func newSecret(namespace string, k []byte, since time.Time, instead string) *corev1.Secret {
+	// Another key needs another Secret, so the age is that of the key.
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretName, Annotations: map[string]string{}},
+		Data: map[string][]byte{secretKey: slices.Clone(k)}, Immutable: ptr.To(true)}
+	if !since.IsZero() {
+		at := since.UTC().Format(time.RFC3339)
+		secret.Annotations[madeAnnotation] = at + " " + sealWith(k, madeParts(at))
+	}
+	if instead != "" {
+		secret.Annotations[replacedAnnotation] = sealWith(k, insteadParts(instead)) + " " + instead
+	}
+	return secret
+}
+
+// deleteUseless deletes secret, and returns its UID and what InPlaceOf says of it. If it is another one meanwhile or has
+// other content, it stays, and if somebody else deleted it, there is nothing to say either.
+func deleteUseless(ctx context.Context, c client.Client, secret *corev1.Secret) (instead string, err error) {
+	err = c.Delete(ctx, secret, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion})
+	if err != nil {
+		if errors.IsConflict(err) || errors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("delete the Secret that has no key which approvals can be sealed with: %w", err)
+	}
+	logf.FromContext(ctx).Info("Deleted the Secret without a key that approvals can be sealed with", "namespace", secret.Namespace, "name", secret.Name, "uid", secret.UID)
+	return fmt.Sprintf("%s The Secret there had no key that chorister can use, so chorister deleted it at %s. %s", secret.UID, time.Now().UTC().Format(sayTime), Origin(secret)), nil
+}
+
+func insteadParts(text string) Parts { return Parts{{"what was there instead of the key", text}} }
+
+// InPlaceOf returns the UID of the Secret without a good key that chorister deleted to make this one, and what is known of that,
+// because nobody can look at it any more. Both are empty if there was none.
+func InPlaceOf(secret *corev1.Secret) (uid, text string) {
+	seal, said, _ := strings.Cut(secret.Annotations[replacedAnnotation], " ")
+	if said == "" || !Good(seal, insteadParts(said)) {
+		return "", ""
+	}
+	uid, text, _ = strings.Cut(said, " ")
+	return uid, text
+}
+
+// Origin says when a Secret without a good key was made, and who wrote what is there in its place. Somebody who wrote only a label isn't named.
+func Origin(secret *corev1.Secret) string {
+	text := "It was made at " + secret.CreationTimestamp.UTC().Format(sayTime)
+	if _, found := secret.Data[secretKey]; !found {
+		return text + ". Nobody knows who left the key out"
+	}
+	for _, entry := range secret.ManagedFields {
+		var fields struct {
+			Data map[string]any `json:"f:data"`
+		}
+		if entry.FieldsV1 == nil || entry.Time == nil || json.Unmarshal(entry.FieldsV1.Raw, &fields) != nil {
+			continue
+		}
+		if _, wrote := fields.Data["f:"+secretKey]; wrote {
+			return text + fmt.Sprintf(". Who wrote what is in place of the key calls itself %q, and wrote there last at %s", entry.Manager, entry.Time.UTC().Format(sayTime))
+		}
+	}
+	return text + ". Nobody knows who wrote what is in place of the key"
 }
 
 func madeParts(at string) Parts { return Parts{{"since when there is this key", at}} }
@@ -109,16 +186,26 @@ func madeParts(at string) Parts { return Parts{{"since when there is this key", 
 // PutBack makes the Secret again with the key that this process has. With a new key, all that was approved would count as forged.
 // If there is a Secret meanwhile, it stays, and PutBack returns none.
 func PutBack(ctx context.Context, c client.Client, namespace string) (*corev1.Secret, error) {
-	k := key.Load()
-	if k == nil || len(*k) == 0 {
-		return nil, fmt.Errorf("there is no key for the Secret %s/%s in memory", namespace, SecretName)
+	return putBack(ctx, c, namespace, "")
+}
+
+// PutInPlaceOf does that after it deleted useless, which has no good key and can be immutable.
+func PutInPlaceOf(ctx context.Context, c client.Client, useless *corev1.Secret) (*corev1.Secret, error) {
+	if !HasKey() {
+		return nil, noKeyInMemory(useless.Namespace)
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretName},
-		Data: map[string][]byte{secretKey: slices.Clone(*k)}, Immutable: ptr.To(true)}
-	if since := made.Load(); since != nil && !since.IsZero() {
-		at := since.UTC().Format(time.RFC3339)
-		secret.Annotations = map[string]string{madeAnnotation: at + " " + Seal(madeParts(at))}
+	instead, err := deleteUseless(ctx, c, useless)
+	if err != nil {
+		return nil, err
 	}
+	return putBack(ctx, c, useless.Namespace, instead)
+}
+
+func putBack(ctx context.Context, c client.Client, namespace, instead string) (*corev1.Secret, error) {
+	if !HasKey() {
+		return nil, noKeyInMemory(namespace)
+	}
+	secret := newSecret(namespace, inUse(), Since(), instead)
 	if err := c.Create(ctx, secret); errors.IsAlreadyExists(err) {
 		return nil, nil
 	} else if err != nil {
@@ -127,10 +214,13 @@ func PutBack(ctx context.Context, c client.Client, namespace string) (*corev1.Se
 	return secret, nil
 }
 
+func noKeyInMemory(namespace string) error {
+	return fmt.Errorf("there is no key for the Secret %s/%s in memory", namespace, SecretName)
+}
+
 // IsKey tells whether secret has the key that this process seals with.
 func IsKey(secret *corev1.Secret) bool {
-	k := key.Load()
-	return k != nil && hmac.Equal(*k, secret.Data[secretKey])
+	return HasKey() && hmac.Equal(inUse(), secret.Data[secretKey])
 }
 
 // Mark tells this key from another one, and gives nothing away about it. Nobody can make it without the key, so if it is on record,
@@ -150,12 +240,14 @@ func Since() time.Time {
 // go on sealing with the old key, and each would refuse what the other one sealed.
 //
 // The controller of the ChoCluster puts a Secret that is gone back at once, and says so in the audit log. If there is no
-// ChoCluster, or nobody leads for a while, this does it at the second look without the Secret.
+// ChoCluster, or nobody leads for a while, this does it at the second look without the Secret. A Secret without a good key
+// is as good as gone: to end for it would lose the key for good.
 type Watch struct {
 	// Client must not read from a cache.
 	Client    client.Client
 	Namespace string
-	gone      bool
+	// gone says that there was no good key at the look before.
+	gone bool
 }
 
 // NeedLeaderElection says that every controller does this, because the webhooks of each seal too.
@@ -177,34 +269,40 @@ func (w *Watch) Start(ctx context.Context) error {
 	}
 }
 
-// check returns an error if the Secret has another key. If it can't be read or is gone, the
+// check returns an error if the Secret has another key. If it can't be read, is gone or has no good key, the
 // key in memory stays the right one.
 //
 // Whoever wants another key stops chorister first, then deletes the Secret.
 func (w *Watch) check(ctx context.Context) error {
 	secret := &corev1.Secret{}
-	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: SecretName}, secret); err != nil {
-		if !errors.IsNotFound(err) {
-			logf.FromContext(ctx).Error(err, "Failed to look at the key that approvals are sealed with")
-			return nil
-		}
-		if !w.gone {
-			w.gone = true
-			return nil
-		}
-		if _, err := PutBack(ctx, w.Client, w.Namespace); err != nil {
-			logf.FromContext(ctx).Error(err, "Failed to put the Secret with the key that approvals are sealed with back")
-			return nil
-		}
-		logf.FromContext(ctx).Info("Put the Secret with the key that approvals are sealed with back", "namespace", w.Namespace, "name", SecretName)
-		w.gone = false
+	err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: SecretName}, secret)
+	if err != nil && !errors.IsNotFound(err) {
+		logf.FromContext(ctx).Error(err, "Failed to look at the key that approvals are sealed with")
 		return nil
 	}
-	w.gone = false
-	if !IsKey(secret) {
+	isGone := err != nil
+	switch {
+	case !isGone && IsKey(secret):
+		w.gone = false
+		return nil
+	case !isGone && Usable(secret):
 		return fmt.Errorf("secret %s/%s has another key than at the start, so chorister starts again with that one",
 			w.Namespace, SecretName)
+	case !w.gone:
+		w.gone = true
+		return nil
 	}
+	if isGone {
+		_, err = PutBack(ctx, w.Client, w.Namespace)
+	} else {
+		_, err = PutInPlaceOf(ctx, w.Client, secret)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to put the Secret with the key that approvals are sealed with back")
+		return nil
+	}
+	logf.FromContext(ctx).Info("Put the Secret with the key that approvals are sealed with back", "namespace", w.Namespace, "name", SecretName, "hadNoKey", !isGone)
+	w.gone = false
 	return nil
 }
 
@@ -245,16 +343,18 @@ func AsLater(versions int) { ahead.Store(int32(versions)) }
 func (p Parts) all() Parts { return append(slices.Clone(p), make(Parts, ahead.Load())...) }
 
 // Seal returns the seal for parts by the newest rule, or "" without a key.
-func Seal(parts Parts) string {
+func Seal(parts Parts) string { return sealWith(inUse(), parts) }
+
+func sealWith(k []byte, parts Parts) string {
 	parts = parts.all()
-	return sealAs(len(parts), parts)
+	return sealAs(k, len(parts), parts)
 }
 
 // sealAs begins the seal with the version, and has it under the seal too: otherwise somebody could make
 // an old seal pass for a new one, and what nobody knew would pass for known.
-func sealAs(version int, parts Parts) string {
+func sealAs(k []byte, version int, parts Parts) string {
 	name := "v" + strconv.Itoa(version)
-	sum := Checksum(append([]string{name}, slices.Concat(parts[:version]...)...)...)
+	sum := checksum(k, append([]string{name}, slices.Concat(parts[:version]...)...)...)
 	if sum == "" {
 		return ""
 	}
@@ -275,7 +375,7 @@ func Good(seal string, parts Parts) bool {
 			return false
 		}
 	}
-	want := sealAs(version, parts)
+	want := sealAs(inUse(), version, parts)
 	return want != "" && hmac.Equal([]byte(seal), []byte(want))
 }
 
@@ -296,13 +396,14 @@ func NamesLater(seal string, parts Parts) bool { return Version(seal) > len(part
 
 // Checksum returns a checksum of parts that only chorister can make, or "" without a key. It is no
 // seal: nobody checks it, and it has no version. It says whether two things are the same.
-func Checksum(parts ...string) string {
-	k := key.Load()
-	if k == nil || len(*k) == 0 {
+func Checksum(parts ...string) string { return checksum(inUse(), parts...) }
+
+func checksum(k []byte, parts ...string) string {
+	if len(k) == 0 {
 		return ""
 	}
 	text, _ := json.Marshal(parts) // so that nothing can move from one part to the next
-	mac := hmac.New(sha256.New, *k)
+	mac := hmac.New(sha256.New, k)
 	mac.Write(text)
 	return hex.EncodeToString(mac.Sum(nil))
 }
@@ -325,15 +426,20 @@ func noSeal(now time.Time) string {
 	case since == nil || since.IsZero():
 		return seal + ". If the key for the seals was lost, it looks the same"
 	case now.Sub(*since) < newFor:
-		return fmt.Sprintf("%s, or the key for the seals was lost. The key was new then, made at %s, and what chorister sealed before that looks the same", seal, since.UTC().Format("2006-01-02 15:04:05 UTC"))
+		return fmt.Sprintf("%s, or the key for the seals was lost. The key was new then, made at %s, and what chorister sealed before that looks the same", seal, since.UTC().Format(sayTime))
 	default:
-		return fmt.Sprintf("%s. A lost key for the seals would look the same, but chorister has had this one since %s", seal, since.UTC().Format("2006-01-02 15:04:05 UTC"))
+		return fmt.Sprintf("%s. A lost key for the seals would look the same, but chorister has had this one since %s", seal, since.UTC().Format(sayTime))
 	}
 }
 
 // HasKey tells whether this program can tell a good seal from a bad one. The controller can, as it
 // doesn't start without the key. The command line can't.
-func HasKey() bool {
-	k := key.Load()
-	return k != nil && len(*k) > 0
+func HasKey() bool { return len(inUse()) > 0 }
+
+// inUse returns the key of this process, or none.
+func inUse() []byte {
+	if k := key.Load(); k != nil {
+		return *k
+	}
+	return nil
 }

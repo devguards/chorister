@@ -875,7 +875,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 		_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace()}}) // Another test may have made it.
 		head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: audit.HeadName}, Data: map[string]string{"head": "x"}}
-		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: vouch.SecretName}, Data: map[string][]byte{"key": []byte("made-up-for-this-test")}, Immutable: ptr.To(true)}
+		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: vouch.SecretName}, Data: map[string][]byte{"key": []byte("made-up-for-this-test, 32 bytes long")}, Immutable: ptr.To(true)}
 		r := &ChoClusterReconciler{Client: k8sClient}
 		for _, o := range []client.Object{head, key} {
 			_ = k8sClient.Delete(ctx, o.DeepCopyObject().(client.Object))

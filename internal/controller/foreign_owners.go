@@ -450,7 +450,7 @@ func (r *ChoClusterReconciler) freeOwnParts(ctx context.Context, cluster *choris
 		if err != nil {
 			return err
 		}
-		if gone {
+		if gone || part.there == client.Object(secret) && !vouch.Usable(secret) { // That one is deleted too.
 			continue
 		}
 		if err := freeOf(ctx, r.Client, cluster, part.there, nobody); err != nil {
@@ -473,10 +473,13 @@ const (
 	// conditionSealKey says what became of the key of the seals after somebody deleted it. Before that, there is none.
 	conditionSealKey = "SealKeyKept"
 	keyIsAnother     = "AnotherKey"
+	keyIsUseless     = "NoUsableKey"
 )
 
 // keepSealKey puts the key back that this process has in memory. The event comes first, as nothing shows it later. But the key comes back also
 // if that can't be saved: this process can end at any time, and the next one would make a new key.
+//
+// A Secret with a key that is too short, or without one, is as good as gone. It is deleted, as nobody can change what is in an immutable one.
 //
 // Whether a key is the same as before, only the mark on record says. That this process has it says nothing: a start makes a new key if there is none.
 func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, secret *corev1.Secret, gone bool) error {
@@ -485,6 +488,9 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 	mark, before := sealKeyMark+vouch.Mark(), knownFact(cluster, sealKeyMark)
 	part := ownPart{prefix: sealKeyFact, name: vouch.SecretName, there: secret, gone: gone}
 	replaced, isOurs := known != "" && (gone || known != now), !gone && vouch.IsKey(secret)
+	useless := !gone && !isOurs && !vouch.Usable(secret)
+	// What chorister found instead of a key at a start, or while nobody led. That Secret is gone, and only this one says so.
+	uid, instead := vouch.InPlaceOf(secret)
 	// The data of an immutable Secret stays as it is. So if it is the one on record and nobody said that there is another key, a mark that doesn't fit isn't chorister's.
 	changeable := !gone && known == now && !ptr.Deref(secret.Immutable, false) && had.Reason != keyIsAnother
 
@@ -495,6 +501,16 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 		condition = keyCondition(metav1.ConditionFalse, "Deleted", "Secret %s/%s was deleted, and chorister has its key only in memory. It puts that one back. As long as this is False, don't start chorister again: "+
 			"it would make another key, and all that was approved would count as forged. "+whoDeletedKey)
 	case gone:
+	case useless:
+		part.gone = true // so that the one which chorister makes is no news
+		part.then = "The Secret there has no key that chorister can use. " + vouch.Origin(secret) + ". chorister deletes it and puts the key that it has in its memory back"
+		if known == now {
+			part.did = "was changed"
+		} else if known == "" && had.Reason != keyIsUseless {
+			part.did = "was changed or replaced"
+		}
+		condition = keyCondition(metav1.ConditionFalse, keyIsUseless, "Secret %s/%s has no key that chorister can use, and chorister has its key only in memory. It deletes that Secret and puts its key back. As long as this is False, "+
+			"don't start chorister again: it would make another key, and all that was approved would count as forged. "+whoDeletedKey)
 	case !isOurs && (replaced || changeable):
 		part.then = "Another key is there. chorister starts again with that one, and what it approved and wrote before counts as forged"
 		if changeable {
@@ -528,6 +544,17 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 		part.then = "The same key is there again, so all that chorister sealed with it still counts"
 		condition = keyCondition(metav1.ConditionTrue, "PutBack", "Secret %s/%s was deleted. The same key is there again, so all that chorister sealed with it still counts. "+whoDeletedKey)
 	}
+	if instead != "" && isOurs {
+		if known != now {
+			part.then += ". " + instead
+			if known == sealKeyFact+uid {
+				part.did = "was changed"
+			}
+		}
+		if condition.Type != "" {
+			condition.Message += ". " + instead
+		}
+	}
 	if condition.Type != "" {
 		setCondition(&cluster.Status.Conditions, condition)
 	}
@@ -535,10 +562,16 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 		part.mark = mark
 	}
 	err := r.checkOwnPart(ctx, cluster, part)
-	if !gone {
+	var back *corev1.Secret
+	var failed error
+	switch {
+	case gone:
+		back, failed = vouch.PutBack(ctx, r.Client, Namespace())
+	case useless:
+		back, failed = vouch.PutInPlaceOf(ctx, r.Client, secret)
+	default:
 		return err
 	}
-	back, failed := vouch.PutBack(ctx, r.Client, Namespace())
 	if err = goerrors.Join(err, failed); err != nil || back == nil {
 		return err
 	}
@@ -647,10 +680,15 @@ func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choris
 	return saveChange(ctx, r.Client, cluster, next, events...)
 }
 
-// ownPartsTrapped lets through that somebody wrote an owner on one of these, and that one is gone.
-var ownPartsTrapped = predicate.And(predicate.Or(ownersChanged, goes), predicate.NewPredicateFuncs(func(o client.Object) bool {
+// ownPartsTrapped lets through that somebody wrote an owner on one of these, that one is gone, and that there is no key any more in the Secret for it.
+var ownPartsTrapped = predicate.And(predicate.Or(ownersChanged, goes, hasNoKey), predicate.NewPredicateFuncs(func(o client.Object) bool {
 	return o.GetNamespace() == Namespace() && (o.GetName() == audit.HeadName || o.GetName() == vouch.SecretName)
 }))
+
+var hasNoKey = predicate.NewPredicateFuncs(func(o client.Object) bool {
+	secret, isSecret := o.(*corev1.Secret)
+	return isSecret && !vouch.Usable(secret)
+})
 
 // isOwnerFinding says whether only the owners of an object were wrong.
 func isOwnerFinding(one choristerv1alpha1.AlteredObject) bool {

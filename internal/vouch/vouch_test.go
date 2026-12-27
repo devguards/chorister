@@ -18,6 +18,7 @@ package vouch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -51,8 +52,8 @@ func TestKey(t *testing.T) {
 		t.Errorf("another cluster has the same key: %v", err)
 	}
 	short := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName}, Data: map[string][]byte{secretKey: []byte("short")}}
-	if err := Load(ctx, fake.NewClientBuilder().WithObjects(short).Build(), "home"); err == nil {
-		t.Error("took a key that can be guessed")
+	if err := Load(ctx, fake.NewClientBuilder().WithObjects(short).Build(), "home"); err != nil || IsKey(short) || len(*key.Load()) < keyLength {
+		t.Errorf("took a key that can be guessed, or none: %v", err)
 	}
 }
 
@@ -244,5 +245,117 @@ func TestMark(t *testing.T) {
 	Use(nil)
 	if got := Mark(); got != "" {
 		t.Errorf("without a key, got %q", got)
+	}
+}
+
+// useless returns a Secret in place of the one with the key, with one that is too short, or with none.
+func useless(short string) *corev1.Secret {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName, UID: "useless", CreationTimestamp: metav1.NewTime(time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)),
+		ManagedFields: []metav1.ManagedFieldsEntry{
+			{APIVersion: "v1", FieldsType: "FieldsV1", Manager: "labeller", Operation: metav1.ManagedFieldsOperationUpdate, Time: &metav1.Time{Time: time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC)}, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:key":{}}}}`)}},
+		}}, Immutable: ptr.To(true)}
+	if short != "" {
+		secret.Data = map[string][]byte{secretKey: []byte(short)}
+		secret.ManagedFields = append(secret.ManagedFields, metav1.ManagedFieldsEntry{APIVersion: "v1", FieldsType: "FieldsV1", Manager: "kubectl-create", Operation: metav1.ManagedFieldsOperationUpdate,
+			Time: &metav1.Time{Time: secret.CreationTimestamp.Time}, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:data":{".":{},"f:key":{}},"f:type":{}}`)}})
+	}
+	return secret
+}
+
+// Both choristers ended over a Secret without a good key, though they had it in memory, and none could start again.
+func TestAUselessKeyIsReplaced(t *testing.T) {
+	for name, short := range map[string]string{"too short": "short, made up", "none": ""} {
+		for _, runs := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, a chorister runs: %v", name, runs), func(t *testing.T) {
+				ctx := t.Context()
+				Use([]byte("made up for this test, 32 bytes long"))
+				made.Store(nil)
+				seal := Seal(Parts{{"x"}})
+				c := fake.NewClientBuilder().WithReturnManagedFields().WithObjects(useless(short)).Build()
+				if runs {
+					w := &Watch{Client: c, Namespace: "home"}
+					for look := range 3 {
+						if err := w.check(ctx); err != nil {
+							t.Fatal(err)
+						}
+						there := &corev1.Secret{}
+						if err := c.Get(ctx, client.ObjectKey{Namespace: "home", Name: SecretName}, there); err != nil || (look > 0) != IsKey(there) {
+							t.Fatalf("look %d: is it the key: %v, %v. The first look leaves it to the ChoCluster, which says so in the log", look, IsKey(there), err)
+						}
+					}
+				}
+				Use(nil)
+				if err := Load(ctx, c, "home"); err != nil {
+					t.Fatalf("chorister never starts again: %v", err)
+				}
+				if Good(seal, Parts{{"x"}}) != runs {
+					t.Errorf("the key is the one from before: %v", !runs)
+				}
+				there := &corev1.Secret{}
+				if err := c.Get(ctx, client.ObjectKey{Namespace: "home", Name: SecretName}, there); err != nil || !IsKey(there) || len(there.Data[secretKey]) < keyLength || !ptr.Deref(there.Immutable, false) {
+					t.Fatalf("got %v, %v", there.Annotations, err)
+				}
+				uid, text := InPlaceOf(there)
+				want := []string{"had no key that chorister can use, so chorister deleted it at ", "It was made at 2026-03-02 12:00:00 UTC"}
+				if short == "" {
+					want = append(want, "Nobody knows who left the key out")
+				} else {
+					want = append(want, `Who wrote what is in place of the key calls itself "kubectl-create", and wrote there last at 2026-03-02 12:00:00 UTC`)
+				}
+				for _, w := range want {
+					if !strings.Contains(text, w) {
+						t.Errorf("%q doesn't say %q", text, w)
+					}
+				}
+				if uid != "useless" || strings.Contains(text, "labeller") || strings.Contains(text, "made up") {
+					t.Errorf("of %q: %s", uid, text)
+				}
+				there.Annotations[replacedAnnotation] = strings.Replace(there.Annotations[replacedAnnotation], "2026", "2020", 1)
+				if _, text := InPlaceOf(there); text != "" {
+					t.Errorf("believes what somebody wrote: %q", text)
+				}
+			})
+		}
+	}
+}
+
+// changes is a client on which somebody else is faster: before runs just before the Secret is deleted.
+type changes struct {
+	client.Client
+	before func()
+}
+
+func (c changes) Delete(ctx context.Context, o client.Object, opts ...client.DeleteOption) error {
+	c.before()
+	return c.Client.Delete(ctx, o, opts...)
+}
+
+// Two choristers can see the same useless Secret, and an administrator can put the right one back.
+func TestOnlyTheUselessKeyIsDeleted(t *testing.T) {
+	good := useless("made up for this test, 32 bytes long")
+	good.UID = "good"
+	for _, runs := range []bool{true, false} {
+		c := fake.NewClientBuilder().WithObjects(useless("short")).Build()
+		faster := changes{c, func() {
+			if err := c.Delete(t.Context(), useless("")); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Create(t.Context(), good.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		if runs {
+			Use(good.Data[secretKey])
+			w := &Watch{Client: faster, Namespace: "home", gone: true}
+			if err := w.check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := Load(t.Context(), faster, "home"); err != nil {
+			t.Fatal(err)
+		}
+		there := &corev1.Secret{}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(good), there); err != nil || there.UID != "good" || !IsKey(there) {
+			t.Errorf("runs: %v, got %q, %v", runs, there.UID, err)
+		}
 	}
 }
