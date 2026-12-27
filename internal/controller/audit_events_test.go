@@ -2073,7 +2073,7 @@ var _ = Describe("Audit events", func() {
 		Expect(k8sClient.Update(ctx, sandboxNs)).To(Succeed())
 		settle(sr, sb)
 		// The namespace was there before the sandbox had it, so nobody knows who made what is in it.
-		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown", "SandboxEditorsRefused by unknown"}))
+		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown", actionPutRight + " by unknown", "SandboxEditorsRefused by unknown"}))
 	})
 })
 
