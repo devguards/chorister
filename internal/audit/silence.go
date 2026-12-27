@@ -76,6 +76,7 @@ func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) vouch.Parts {
 		{}, // status.written[].labels
 		{}, // status.written[].at
 		{}, // status.altered[].earlier
+		{}, // status.altered[].content and status.altered[].version, which chorister never writes into the ChoCluster
 	}
 }
 

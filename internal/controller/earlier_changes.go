@@ -96,8 +96,18 @@ func withFinding(ctx context.Context, c client.Reader, component client.Object, 
 	is := func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }
 	if at := slices.IndexFunc(all, is); at >= 0 {
 		keepEarlier(ctx, c, component, all[at].DeepCopy(), &one)
+		one.Content, one.Version = contentOfLast(&all[at])
 	}
 	return append(slices.DeleteFunc(all, is), one)
+}
+
+// contentOfLast is what an entry says about the content that was found before. Whoever writes another finding about something else into it, such as
+// an owner, keeps that. Otherwise a change that comes then would look like the one before.
+func contentOfLast(last *choristerv1alpha1.AlteredObject) (content, version string) {
+	if last == nil {
+		return "", ""
+	}
+	return last.Content, last.Version
 }
 
 // hasAll says whether one tells all that last does.

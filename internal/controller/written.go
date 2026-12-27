@@ -981,6 +981,9 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 			keepShown(last, &m.found[i])
 		}
 		m.found[i].By = cutTo(m.found[i].By, maxBy)
+		if !m.held && !m.failed { // chorister compares with what is declared again.
+			m.found[i].Content, m.found[i].Version = "", ""
+		}
 	}
 	*alteredIn(component), *recordsIn(component) = m.found, m.recordsSeen()
 	sealRecord(component)

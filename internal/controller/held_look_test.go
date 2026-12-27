@@ -20,11 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -307,6 +310,243 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		}
 	})
 
+	// as writes under a name of its own, and finds returns what the component then says about an object of this kind, with what the log goes by.
+	as := func(who string, obj client.Object, change func()) {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		change()
+		Expect(k8sClient.Update(ctx, obj, client.FieldOwner(who))).To(Succeed())
+	}
+	finds := func(obj client.Object, kind string) (one choristerv1alpha1.AlteredObject, state string) {
+		GinkgoHelper()
+		altered, _, _ := look(obj)
+		at := slices.IndexFunc(altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == kind })
+		Expect(at).To(BeNumerically(">=", 0), "nothing about a %s: %v", kind, altered)
+		return altered[at], ruleState(alteredOf("", obj, altered[at]))
+	}
+	heldCompute := func(name string, change func(*choristerv1alpha1.ChoComputeSpec)) (*choristerv1alpha1.ChoCompute, *appsv1.Deployment) {
+		GinkgoHelper()
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: named(name), Spec: choristerv1alpha1.ChoComputeSpec{Application: application, Domain: ownDomain, Image: "good:1"}}
+		if change != nil {
+			change(&compute.Spec)
+		}
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, compute))).To(Succeed()) })
+		look(compute)
+		compute.Spec.Domain = otherDomain
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		altered, _, _ := look(compute)
+		Expect(altered).To(BeEmpty())
+		return compute, &appsv1.Deployment{ObjectMeta: named(name)}
+	}
+	unconfined := func(deploy *appsv1.Deployment) func() {
+		return func() {
+			deploy.Spec.Template.Spec.SecurityContext, deploy.Spec.Template.Spec.Containers[0].SecurityContext = nil, nil
+		}
+	}
+
+	It("names nobody for what is taken away, though somebody started new pods or an autoscaler wrote before", func() {
+		restarted, deploy := heldCompute("restarted", nil)
+		as("innocent", deploy, func() {
+			deploy.Spec.Template.Annotations = map[string]string{restartedAnnotation: "2026-12-27T10:00:00Z"}
+		})
+		altered, _, _ := look(restarted)
+		Expect(altered).To(BeEmpty())
+		as("culprit", deploy, unconfined(deploy))
+		one, _ := finds(restarted, kindDeployment)
+		Expect(one).To(And(HaveField("Fields", ConsistOf(generationPath)), HaveField("From", BeNil()),
+			HaveField("By", And(HavePrefix(somebodyUnknown), HaveSuffix(notAllNamed), Not(ContainSubstring("innocent"))))))
+		same(restarted)
+
+		scaled, deploy := heldCompute("scaled", func(s *choristerv1alpha1.ChoComputeSpec) {
+			s.Autoscaling = &choristerv1alpha1.AutoscalingSpec{MinReplicas: 1, MaxReplicas: 5}
+		})
+		scale := func(to int32) {
+			GinkgoHelper()
+			Expect(k8sClient.SubResource("scale").Update(ctx, deploy, client.WithSubResourceBody(&autoscalingv1.Scale{ObjectMeta: metav1.ObjectMeta{Name: deploy.Name, Namespace: deploy.Namespace},
+				Spec: autoscalingv1.ScaleSpec{Replicas: to}}), client.FieldOwner("innocent"))).To(Succeed())
+		}
+		scale(4)
+		altered, _, _ = look(scaled)
+		Expect(altered).To(BeEmpty())
+		as("culprit", deploy, unconfined(deploy))
+		_, state := finds(scaled, kindDeployment)
+		scale(5)
+		one, now := finds(scaled, kindDeployment)
+		Expect(one).To(And(HaveField("Fields", ConsistOf(generationPath)), HaveField("By", HavePrefix(somebodyUnknown))))
+		Expect(now).To(Equal(state), "the autoscaler changed nothing that counts")
+	})
+
+	It("says it again when somebody changes the same object once more, also by taking something away", func() {
+		compute, deploy := heldCompute("pair", func(s *choristerv1alpha1.ChoComputeSpec) { s.Env = []corev1.EnvVar{{Name: "MODE", Value: "fast"}} })
+		mode := func(value string) func() {
+			return func() {
+				env := deploy.Spec.Template.Spec.Containers[0].Env
+				env[slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "MODE" })].Value = value
+			}
+		}
+		as("anna", deploy, mode("one"))
+		first, state := finds(compute, kindDeployment)
+		Expect(first.By).To(And(ContainSubstring(`"anna"`), Not(ContainSubstring(somebodyUnknown))))
+		same(compute)
+
+		By("somebody else gives the variable another value, which isn't shown")
+		aPast()
+		as("bert", deploy, mode("two"))
+		second, next := finds(compute, kindDeployment)
+		Expect(second.By).To(And(ContainSubstring(`"bert"`), Not(ContainSubstring(`"anna"`)), Not(ContainSubstring(changedAgain))))
+		Expect(next).NotTo(Equal(state))
+		same(compute)
+
+		By("somebody takes something away, which the API server notes for nobody")
+		aPast()
+		as("carl", deploy, unconfined(deploy))
+		third, last := finds(compute, kindDeployment)
+		Expect(third.Fields).To(ConsistOf(append(slices.Clone(second.Fields), generationPath)))
+		Expect(third.Values).To(ContainElement(And(HaveField("Field", generationPath), HaveField("Was", `"3"`), HaveField("Is", `"4"`))))
+		Expect(third.By).To(And(ContainSubstring(`"bert"`), ContainSubstring(somebodyUnknown+" ("+generationPath+")"), ContainSubstring(changedAgain)))
+		Expect(last).NotTo(Equal(next))
+		same(compute)
+
+		By("and once more, also what is noted for somebody")
+		aPast()
+		as("carl", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Env = nil })
+		fourth, end := finds(compute, kindDeployment)
+		Expect(fourth.By).To(And(HavePrefix(somebodyUnknown), ContainSubstring(changedAgain)))
+		Expect(fourth.Values).To(ContainElement(And(HaveField("Field", generationPath), HaveField("Was", `"4"`), HaveField("Is", `"5"`))))
+		Expect(end).NotTo(Equal(last))
+
+		By("new pods and a note change nothing that counts")
+		as("dora", deploy, func() {
+			deploy.Annotations["example.com/note"] = "x"
+			deploy.Spec.Template.Annotations = map[string]string{restartedAnnotation: "2026-12-27T10:00:00Z"}
+		})
+		fifth, still := finds(compute, kindDeployment)
+		Expect(fifth).To(Equal(fourth))
+		Expect(still).To(Equal(end))
+	})
+
+	It("says it again when somebody changes what was made in the place of chorister's", func() {
+		compute, deploy := heldCompute("twice", nil)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deploy), deploy)).To(Succeed())
+		again := &appsv1.Deployment{ObjectMeta: named("twice"), Spec: *deploy.Spec.DeepCopy()}
+		again.Labels, again.Annotations = deploy.Labels, deploy.Annotations
+		Expect(k8sClient.Delete(ctx, deploy)).To(Succeed())
+		Expect(k8sClient.Create(ctx, again, client.FieldOwner("anna"))).To(Succeed())
+		first, state := finds(compute, kindDeployment)
+		Expect(first.By).To(ContainSubstring(`"anna"`))
+		same(compute)
+
+		as("bert", again, func() { again.Spec.Template.Spec.Containers[0].Image = otherImage })
+		second, next := finds(compute, kindDeployment)
+		Expect(second.By).To(And(MatchRegexp(`"bert", at \S+ \([^)]*image\)`), ContainSubstring(`"anna"`)))
+		Expect(second.Values).To(ContainElement(HaveField("Is", `"`+otherImage+`"`)))
+		Expect(next).NotTo(Equal(state))
+		same(compute)
+
+		By("nobody is named for what is taken away, and least of all who made it")
+		as("bert", again, unconfined(again))
+		third, last := finds(compute, kindDeployment)
+		Expect(third.By).To(ContainSubstring(somebodyUnknown + " (" + generationPath + ")"))
+		Expect(last).NotTo(Equal(next))
+		same(compute)
+		as("bert", again, func() { again.Labels = nil })
+		fourth, end := finds(compute, kindDeployment)
+		Expect(fourth.Fields).To(ContainElement(HavePrefix("metadata.labels[")))
+		Expect(fourth.By).To(MatchRegexp(regexp.QuoteMeta(somebodyUnknown) + ` \([^)]*metadata\.labels`))
+		Expect(end).NotTo(Equal(last))
+		same(compute)
+	})
+
+	It("says it again for what has no generation too, and not for each note on it", func() {
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: named("jobs"), Spec: choristerv1alpha1.ChoQueueSpec{Application: application, Domain: ownDomain, Type: "nats"}}
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, queue))).To(Succeed()) })
+		look(queue)
+		queue.Spec.Domain = otherDomain
+		Expect(k8sClient.Update(ctx, queue)).To(Succeed())
+		look(queue)
+		secret := &corev1.Secret{ObjectMeta: named("pay--queue--jobs-credentials")}
+		as("anna", secret, func() { secret.Data["host"] = []byte("another") })
+		_, state := finds(queue, kindSecret)
+		same(queue)
+		as("bert", secret, func() { delete(secret.Data, "port") })
+		one, next := finds(queue, kindSecret)
+		Expect(one.By).To(And(ContainSubstring(`"anna"`), ContainSubstring(somebodyUnknown+" ("+versionPath+")")))
+		Expect(one.Values).To(ContainElement(And(HaveField("Field", versionPath), HaveField("Is", MatchRegexp(`^"\d+"$`)))))
+		Expect(next).NotTo(Equal(state))
+		same(queue)
+		as("carl", secret, func() { metav1.SetMetaDataAnnotation(&secret.ObjectMeta, "example.com/note", "x") })
+		_, still := finds(queue, kindSecret)
+		Expect(still).To(Equal(next))
+
+		service := &corev1.Service{ObjectMeta: named("jobs")}
+		as("bert", service, func() { service.Spec.Ports, service.Spec.Selector = service.Spec.Ports[:1], nil })
+		one, state = finds(queue, "Service")
+		Expect(one).To(And(HaveField("Fields", ConsistOf(versionPath)), HaveField("By", HavePrefix(somebodyUnknown))))
+		for i := range 2 {
+			as("balancer", service, func() { metav1.SetMetaDataAnnotation(&service.ObjectMeta, "example.com/note", fmt.Sprint(i)) })
+			_, still := finds(queue, "Service")
+			Expect(still).To(Equal(state))
+		}
+	})
+
+	It("says it again also when chorister put something else right in between", func() {
+		compute, deploy := heldCompute("owned", nil)
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		finds(compute, kindDeployment)
+		aPast()
+		as("bert", deploy, func() {
+			deploy.OwnerReferences = append(deploy.OwnerReferences, foreignOwner)
+			unconfined(deploy)()
+		})
+		one, _ := finds(compute, kindDeployment)
+		Expect(one.By).To(And(ContainSubstring(`"anna"`), ContainSubstring(somebodyUnknown+" ("+generationPath+")"), ContainSubstring(changedAgain)))
+		same(compute)
+
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: named("hot"), Spec: choristerv1alpha1.ChoCacheSpec{Application: application, Domain: ownDomain,
+			Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "1Gi"}}}
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, cache))).To(Succeed()) })
+		look(cache)
+		archive(cache).it()
+		look(cache)
+		set := &appsv1.StatefulSet{ObjectMeta: named("hot")}
+		as("anna", set, func() { set.Spec.Template.Spec.Containers[0].Image = otherImage })
+		finds(cache, kindStatefulSet)
+		aPast()
+		deletes := func() {
+			set.Spec.PersistentVolumeClaimRetentionPolicy = &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
+				WhenDeleted: appsv1.RetainPersistentVolumeClaimRetentionPolicyType, WhenScaled: appsv1.DeletePersistentVolumeClaimRetentionPolicyType}
+		}
+		as("dora", set, deletes)
+		one, state := finds(cache, kindStatefulSet)
+		Expect(one.By).To(And(ContainSubstring(`"anna"`), ContainSubstring(`"dora"`), Not(ContainSubstring(changedAgain))), "chorister has put that right itself, and nothing else changed")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(set), set)).To(Succeed())
+		Expect(set.Spec.PersistentVolumeClaimRetentionPolicy.WhenScaled).To(Equal(appsv1.RetainPersistentVolumeClaimRetentionPolicyType))
+		same(cache)
+		as("dora", set, func() {
+			deletes()
+			set.Spec.Template.Spec.SecurityContext, set.Spec.Template.Spec.Containers[0].SecurityContext = nil, nil
+		})
+		one, next := finds(cache, kindStatefulSet)
+		Expect(one.By).To(ContainSubstring(changedAgain))
+		Expect(next).NotTo(Equal(state))
+	})
+
+	It("accuses nobody after an update of chorister, which didn't keep before what a finding is about", func() {
+		compute, deploy := heldCompute("before", nil)
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		was, state := finds(compute, kindDeployment)
+		Expect(was.Content).NotTo(BeEmpty())
+		compute.Status.Altered[0].Content, compute.Status.Altered[0].Version = "", ""
+		Expect(k8sClient.Status().Update(ctx, compute)).To(Succeed())
+		aPast()
+		now, still := finds(compute, kindDeployment)
+		Expect(now).To(Equal(was))
+		Expect(still).To(Equal(state))
+	})
+
 	It("is compared for a database too, and an earlier version of chorister accuses nobody", func() {
 		// StackGres is a fake client here: it takes objects of its kinds and changes nothing in them.
 		_, db := databaseAtWork()
@@ -356,6 +596,47 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(asWritten()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", heldMessage+ofLogins)))
 		Expect(r.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
 		Expect(there.Object["spec"]).To(And(HaveKey("requests"), HaveKey("memory")))
+
+		By("and somebody changes a script again, of which only a part is shown and nobody is noted")
+		script := ofStackGres(db, sgScriptGVK, map[string]any{"scripts": []any{map[string]any{"id": int64(0), "name": "login"}, map[string]any{"id": int64(1), "name": "more"}}})
+		script.SetName(sgClusterName(db))
+		writesScript := func(names ...string) {
+			GinkgoHelper()
+			Expect(r.Get(ctx, client.ObjectKeyFromObject(script), script)).To(Succeed())
+			all := make([]any, 0, len(names))
+			for i, name := range names {
+				all = append(all, map[string]any{"id": int64(i), "name": name, "scriptFrom": map[string]any{"secretKeyRef": map[string]any{"name": name, "key": "sql"}}})
+			}
+			script.Object["spec"] = map[string]any{"scripts": all}
+			Expect(r.Update(ctx, script)).To(Succeed())
+		}
+		for range 2 {
+			Expect(r.ensureMade(ctx, db, script.DeepCopy(), nil)).To(Succeed())
+		}
+		Expect(asWritten().Status).To(Equal(metav1.ConditionTrue))
+		writesScript("login")
+		Expect(asWritten().Status).To(Equal(metav1.ConditionFalse))
+		scriptFinding := func() choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			one := alteredEntry(db, sgScriptGVK.Kind, script.GetName())
+			Expect(one).NotTo(BeNil())
+			return *one
+		}
+		first := scriptFinding()
+		aPast()
+		asWritten()
+		Expect(scriptFinding()).To(Equal(first))
+		// The value can say the same after another change, as what a secret can be in is hidden. Here it is the same, and only the version is another one.
+		writesScript("login", "again")
+		writesScript("login")
+		asWritten()
+		Expect(scriptFinding()).To(And(HaveField("Fields", ConsistOf("spec", versionPath)), HaveField("By", And(HavePrefix(first.By), HaveSuffix(changedAgain)))))
+		second := scriptFinding()
+		aPast()
+		asWritten()
+		Expect(scriptFinding()).To(Equal(second))
+		db.Status.Altered = nil
+		delete(db.Status.StackGres, "SGScript/"+script.GetName())
 
 		By("in a look in which StackGres takes nothing")
 		there.Object["spec"].(map[string]any)["memory"] = "8Gi"

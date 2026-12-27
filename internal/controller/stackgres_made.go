@@ -225,6 +225,9 @@ func noteAltered(ctx context.Context, c client.Reader, db *choristerv1alpha1.Cho
 			one.Fields, one.Values = append(slices.Clone(last.Fields), one.Fields...), append(slices.Clone(last.Values), one.Values...)
 		}
 		keepEarlier(ctx, c, db, &last, &one)
+		if one.Version == "" && isOwnerFinding(one) {
+			one.Content, one.Version = contentOfLast(&last)
+		}
 		db.Status.Altered[i] = one
 		return
 	}

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	goerrors "errors"
 	"reflect"
 	"slices"
@@ -34,10 +35,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // There are looks at a component after which chorister changes nothing: it isn't as promoted, it is archived, its disk or a Secret is refused. What
@@ -68,7 +71,9 @@ const (
 	reasonAsLeft      = "AsLeft"
 	reasonNotCompared = "NotCompared"
 	// notAllNamed is what the log says about fields that are found without what they said before.
-	notAllNamed = ". chorister doesn't know what these fields said before, and names none that was taken away"
+	// changedAgain is what it says when it finds other content than at the last look, and nobody who is noted for that.
+	changedAgain = ". Somebody changed it again after the last finding about it, and chorister doesn't know which fields"
+	notAllNamed  = ". chorister doesn't know what these fields said before, and names none that was taken away"
 )
 
 // lookHeld looks at what chorister made for a component of which it changes nothing now, and puts what it finds into its status, which the caller
@@ -205,22 +210,17 @@ func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.Writ
 		return err
 	} else if goes {
 		if found.foreign {
-			err = m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there))
+			_, err = m.noteHeldFinding(ctx, kind, record, last, found, there)
 		}
 		m.noteHeld(ctx, kind, there, record)
 		return err
 	}
-	if last != nil && found.deleted && slices.ContainsFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool {
-		return v.Field == uidPath && strings.Contains(v.Is, string(there.GetUID()))
-	}) {
-		m.found = append(m.found, *last) // The record stays, as chorister writes nothing, and what is known says when somebody deleted the one before.
-		return nil
-	}
 	if found.foreign {
-		if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
+		if isNew, err := m.noteHeldFinding(ctx, kind, record, last, found, there); err != nil {
 			return err
+		} else if isNew {
+			m.withRetention(ctx, last)
 		}
-		m.withRetention(ctx, last)
 		return nil
 	}
 	if last != nil && !last.PutBack && !isOwnerFinding(*last) {
@@ -228,11 +228,137 @@ func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.Writ
 		if meant, err := m.asMeant(record, there); err != nil {
 			return err
 		} else if !record.Writing || meant {
-			last.PutBack = true
+			last.PutBack, last.Content, last.Version = true, "", ""
 		}
 	}
 	asBefore()
 	return nil
+}
+
+// noteHeldFinding is noteFound for what was compared with the record. The API server keeps nobody who takes something away, and a value can be one that
+// chorister doesn't show. So what is noted on the object can say the same after another change. The finding knows which content it is about: with
+// another one it is another finding, and with the same one it is still the last one, whatever somebody wrote on the object that doesn't count.
+func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, last *choristerv1alpha1.AlteredObject,
+	found difference, there client.Object) (isNew bool, err error) {
+	content, err := m.heldContent(record, there)
+	if err != nil {
+		return false, err
+	}
+	version := versionOf(there)
+	changed := func(was string) { // It comes first, so that there is always room for it.
+		found.fields = append([]changedField{{path: versionFieldOf(there), was: was, is: version, onlyIfNoted: true}}, found.fields...)
+	}
+	// An entry about owners that are off again can still say which content was found before, see withFinding.
+	foundBefore := last != nil && (!last.PutBack || last.Content != "") && (!found.deleted || isAboutUID(*last, there.GetUID()))
+	switch {
+	case foundBefore && last.Content == "" && found.deleted: // An earlier version of chorister didn't keep it.
+		m.found = append(m.found, *last)
+		m.found[len(m.found)-1].Content, m.found[len(m.found)-1].Version = content, version
+		return false, nil
+	case !foundBefore || last.Content == "":
+		if found.content && !found.deleted && !found.named {
+			changed(record.Version)
+		}
+	case isSameContent(last.Content, content):
+		if at := slices.IndexFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool { return v.Field == versionFieldOf(there) }); at >= 0 && found.content {
+			was, is := "", ""
+			if json.Unmarshal([]byte(last.Values[at].Was), &was) == nil && json.Unmarshal([]byte(last.Values[at].Is), &is) == nil {
+				version = is
+				changed(was)
+			}
+			if strings.Contains(last.By, changedAgain) {
+				found.after = changedAgain
+			}
+		}
+		if saysAll(*last, found, authorsOf(there, found.fields)) {
+			m.found = append(m.found, *last)
+			return false, nil
+		}
+	case found.content && !namesAnother(*last, found, there):
+		changed(last.Version)
+		found.after = changedAgain
+	}
+	if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
+		return false, err
+	}
+	one := &m.found[len(m.found)-1]
+	one.Content, one.Version = content, version
+	return true, nil
+}
+
+// heldContent is contentHash for AlteredObject.Content: without what others may decide, or what chorister also puts right now, see keepClaims.
+func (m *maker) heldContent(record *choristerv1alpha1.WrittenObject, there client.Object) (string, error) {
+	if set, ok := there.(*appsv1.StatefulSet); ok {
+		set = set.DeepCopy()
+		set.Spec.PersistentVolumeClaimRetentionPolicy = nil
+		there = set
+	}
+	content, err := m.contentHash(there)
+	if strings.HasSuffix(record.Content, ".") { // An autoscaler decides how many run.
+		content, _, _ = strings.Cut(content, ".")
+		content += "."
+	}
+	return content, err
+}
+
+func isSameContent(a, b string) bool {
+	was, replicas, _ := strings.Cut(a, ".")
+	is, replicasNow, _ := strings.Cut(b, ".")
+	return was == is && (replicas == replicasNow || replicas == "" || replicasNow == "")
+}
+
+// versionFieldOf is the field that shows that somebody changed something, if nothing says what.
+func versionFieldOf(there client.Object) string {
+	if there.GetGeneration() == 0 {
+		return versionPath
+	}
+	return generationPath
+}
+
+func isAboutUID(one choristerv1alpha1.AlteredObject, uid types.UID) bool {
+	return slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool {
+		return v.Field == uidPath && strings.Contains(v.Is, string(uid))
+	})
+}
+
+// isRetention says whether a field is no part of what heldContent goes by.
+func isRetention(field changedField) bool { return strings.HasPrefix(field.path, retentionPath) }
+
+// callsItself is how a finding names whoever is noted with this name.
+func callsItself(manager string) string { return redact.Sprintf("who calls itself %q,", manager) }
+
+// saysAll says whether the last finding has all that was found now, of an object whose content is still the same. Somebody can have written the
+// same there at another time, or only a note: the API server keeps one time for both, so that alone is nothing new.
+func saysAll(last choristerv1alpha1.AlteredObject, found difference, wrote authorship) bool {
+	names := namesOf(found.fields)
+	return !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(last.Fields, name) }) &&
+		!slices.ContainsFunc(last.Fields, func(name string) bool {
+			return strings.HasPrefix(name, "metadata.") && !slices.Contains([]string{generationPath, versionPath, deletedPath}, name) && !slices.Contains(names, name)
+		}) &&
+		!slices.ContainsFunc(wrote.named, func(a author) bool {
+			return !strings.Contains(last.By, callsItself(a.entry.Manager)) ||
+				slices.ContainsFunc(a.fields, isRetention) && wroteSince(last, choristerv1alpha1.AlteredObject{By: a.String()})
+		})
+}
+
+// namesAnother says whether what is noted on an object that was changed again shows a part of that: somebody wrote since, and had written nothing
+// there before, or another field or value. It can be that somebody else took something away at the same time. notAllNamed says so.
+func namesAnother(last choristerv1alpha1.AlteredObject, found difference, there client.Object) bool {
+	values := valuesOf(found.fields)
+	if _, isSecret := there.(*corev1.Secret); isSecret {
+		values = secretValues(found.fields, there, nil)
+	}
+	counts := func(field changedField) bool { return !isRetention(field) }
+	isNew := func(field changedField) bool {
+		name := shownNames([]changedField{field})[0]
+		return counts(field) && (!slices.Contains(last.Fields, name) || slices.ContainsFunc(values, func(v choristerv1alpha1.AlteredValue) bool {
+			return v.Field == name && !slices.Contains(last.Values, v)
+		}))
+	}
+	return slices.ContainsFunc(authorsOf(there, found.fields).named, func(a author) bool {
+		return wroteSince(last, choristerv1alpha1.AlteredObject{By: a.String()}) &&
+			(!strings.Contains(last.By, callsItself(a.entry.Manager)) && slices.ContainsFunc(a.fields, counts) || slices.ContainsFunc(a.fields, isNew))
+	})
 }
 
 // cmpTime is when chorister last wrote an object, as far as it knows.
@@ -253,7 +379,12 @@ func (m *maker) compareRecord(there client.Object, record *choristerv1alpha1.Wri
 		if record.Writing && there.GetAnnotations()[writtenAnnotation] == record.Declared && len(authorsOf(there, found.fields).named) == 0 {
 			found.fields = nil // chorister made it again and couldn't save that.
 		}
+		for _, label := range relabeled(record, there) { // Perhaps somebody took it off after somebody else had made this one.
+			label.onlyIfNoted = true
+			found.fields = append(found.fields, label)
+		}
 		found.fields = inOrder(append(found.fields, changedField{path: uidPath, was: record.UID, is: string(there.GetUID())}))
+		found.content = true
 		found.foreign, found.unnamed = true, true
 		return found, nil
 	}
@@ -282,9 +413,7 @@ func (m *maker) compareRecord(there client.Object, record *choristerv1alpha1.Wri
 	if strings.HasSuffix(record.Content, ".") { // An autoscaler decides how many run.
 		written = slices.DeleteFunc(written, func(f changedField) bool { return f.path == "spec.replicas" })
 	}
-	if len(written) == 0 {
-		written = []changedField{{path: generationPath, was: record.Version, is: versionOf(there)}}
-	}
+	found.named = len(written) > 0 // Whoever only started new pods, or decides how many run, isn't named for what somebody else took away.
 	found.fields = inOrder(append(found.fields, written...))
 	found.content, found.foreign, found.unnamed = true, true, true
 	if record.Writing && record.Next == "" && there.GetAnnotations()[writtenAnnotation] == record.Declared {
@@ -464,13 +593,37 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 			if version := there.GetAnnotations()[versionAnnotation]; version != "" && had != "" && version != had {
 				one.By += ". It may have been StackGres, which has version " + version + " since and had " + had
 			}
-			one.By = cutTo(one.By, maxBy)
-			if last := alteredEntry(db, kind.Kind, name); last == nil || last.PutBack || !hasAll(*last, one) || !hasAll(one, *last) {
+			one.By, one.Version = cutTo(one.By, maxBy), versionOf(there)
+			if last := alteredEntry(db, kind.Kind, name); last == nil || !isSameMade(last, &one, there) {
 				noteAltered(ctx, r.Client, db, one)
 			}
 		}
 	}
 	return compared && some, r.compareDefaults(ctx, db)
+}
+
+// isSameMade says whether one, what was found now, is what last says already. If the object is another version since and nothing else shows it, one
+// says that, see noteHeldFinding. Here the generation is enough: nobody starts new pods or decides how many run by changing these.
+func isSameMade(last, one *choristerv1alpha1.AlteredObject, there client.Object) bool {
+	if last.PutBack {
+		return false
+	}
+	seen := *last
+	isVersion := func(field string) bool { return field == versionFieldOf(there) }
+	seen.Fields = slices.DeleteFunc(slices.Clone(last.Fields), isVersion)
+	seen.Values = slices.DeleteFunc(slices.Clone(last.Values), func(v choristerv1alpha1.AlteredValue) bool { return isVersion(v.Field) })
+	seen.By = one.By
+	if !strings.Contains(last.By, one.By) || !hasAll(*one, *last) || !hasAll(seen, *one) {
+		return false
+	}
+	if last.Version == "" || last.Version == one.Version { // An earlier version of chorister didn't keep it.
+		last.Version = one.Version
+		return true
+	}
+	changed := []changedField{{path: versionFieldOf(there), was: last.Version, is: one.Version}}
+	one.Fields, one.Values = append(namesOf(changed), one.Fields...), append(valuesOf(changed), one.Values...)
+	one.By = cutTo(redact.Sprintf("%s; %s (%s)%s", one.By, somebodyUnknown, changed[0].path, changedAgain), maxBy)
+	return false
 }
 
 // holds ends a look after which chorister changes nothing of what StackGres runs the database from.

@@ -319,6 +319,10 @@ type difference struct {
 	meanwhile bool
 	// unnamed says that chorister compared it with its record, which has no fields, see held_look.go.
 	unnamed bool
+	// named says that somebody else is noted for a part of the content.
+	named bool
+	// after is more to say at the end, such as changedAgain.
+	after string
 	// by is who it can have been if the object doesn't name a writer, or nothing for the usual.
 	by string
 }
@@ -556,6 +560,7 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	if found.unnamed {
 		says.after += notAllNamed
 	}
+	says.after += found.after
 	return m.note(ctx, kind, name, found.fields, there, written, says)
 }
 

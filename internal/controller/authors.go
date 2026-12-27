@@ -45,6 +45,8 @@ import (
 const (
 	uidPath        = "metadata.uid"
 	generationPath = "metadata.generation"
+	// versionPath is for the kinds that have no generation.
+	versionPath = "metadata.resourceVersion"
 )
 
 // author is somebody else than chorister who wrote fields that differ.
@@ -148,9 +150,9 @@ func authorsOf(object client.Object, changed []changedField) (all authorship) {
 		if at := slices.IndexFunc(wrote, func(n noteOfFields) bool { return n.entry.Operation == metav1.ManagedFieldsOperationUpdate }); at >= 0 {
 			wrote = wrote[at : at+1]
 		}
-		if len(wrote) == 0 && isAnother { // Whoever made it chose also what it lacks.
+		if len(wrote) == 0 && !field.onlyIfNoted && isAnother { // Whoever made it chose also what it lacks.
 			wrote = makerOf(object, ours, others)
-		} else if field.path == generationPath { // It says the same as before, so it isn't known which field it was.
+		} else if !field.onlyIfNoted && field.path == generationPath { // It says the same as before, so it isn't known which field it was.
 			for _, note := range others {
 				if note.hasContent() || note.fields["f:status"] != nil { // Without a subresource, a status counts here as well.
 					wrote = []noteOfFields{note}

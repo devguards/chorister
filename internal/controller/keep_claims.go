@@ -97,6 +97,7 @@ func keepClaims(ctx context.Context, c client.Client, component client.Object) (
 		return 0, err
 	}
 	one := &m.found[0]
+	one.Content, one.Version = contentOfLast(last)
 	if err := save(one); err != nil || recent {
 		return uneditedInterval, err
 	}

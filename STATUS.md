@@ -378,7 +378,8 @@ means:
   running, and `Ready` is `False` with `NotPromoted`. The next promotion ends that.
   What chorister made before is still compared with what chorister wrote last (`held_look.go`), here and in every other look after which chorister changes nothing: in the archive, with a refused disk or Secret, an invalid
   size, in another domain's namespace, and for a queue that became `streaming`. A change goes into `status.altered` and the audit log like any other, with who wrote which fields, but
-  without what they said before: chorister has only hashes. It isn't put right before the component goes on, so the emergency change of a Deployment stays. A foreign owner is taken off, but not in the archive. `AsWritten` says `AsLeft` then, and `Unknown`
+  without what they said before: chorister has only hashes. If somebody changes the same object again, that is another event, also if they only take something away, which the API server notes for nobody: then `metadata.generation`
+  (or `metadata.resourceVersion`, for a kind without generations) is among the fields, and nobody is named for it. It isn't put right before the component goes on, so the emergency change of a Deployment stays. A foreign owner is taken off, but not in the archive. `AsWritten` says `AsLeft` then, and `Unknown`
   (`NotCompared`) if an earlier version kept no record. For a database that is so until the first look after an update that isn't held, and its Secrets aren't compared meanwhile. A look that ends with an error compares what it didn't get to in the same way.
   Tested with an API server only, and StackGres with a fake one. A new field with a default in a later version of
   chorister holds nothing, but another default for an old field would (`TestDefaultsStayTheSame`). Production in a cluster of its own isn't held:

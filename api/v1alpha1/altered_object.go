@@ -63,6 +63,14 @@ type AlteredObject struct {
 	// for, the last entry says so.
 	// +optional
 	Earlier []EarlierChange `json:"earlier,omitempty"`
+
+	// content and version are what the object was when chorister found this, as in status.written, while chorister changes nothing of it. For what
+	// StackGres runs there is only version. Then another change is another finding, also if it only takes something away: Kubernetes keeps
+	// nobody and no field for that. Without them, chorister doesn't know whether it was changed again.
+	// +optional
+	Content string `json:"content,omitempty"`
+	// +optional
+	Version string `json:"version,omitempty"`
 }
 
 // EarlierChange is what somebody else changed before the change that an AlteredObject is about, with the same fields as there. What is long is

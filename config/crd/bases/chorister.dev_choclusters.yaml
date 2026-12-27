@@ -362,6 +362,12 @@ spec:
                       description: by says who changed it, as far as chorister can
                         tell.
                       type: string
+                    content:
+                      description: |-
+                        content and version are what the object was when chorister found this, as in status.written, while chorister changes nothing of it. For what
+                        StackGres runs there is only version. Then another change is another finding, also if it only takes something away: Kubernetes keeps
+                        nobody and no field for that. Without them, chorister doesn't know whether it was changed again.
+                      type: string
                     earlier:
                       description: |-
                         earlier are changes of the same object from before this one that weren't on record for the audit log yet when this one came, the oldest
@@ -481,6 +487,8 @@ spec:
                         - is
                         type: object
                       type: array
+                    version:
+                      type: string
                     written:
                       description: written is when chorister last tried to put it
                         right.
