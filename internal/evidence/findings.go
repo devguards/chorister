@@ -1548,8 +1548,13 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 			where = " of " + component
 		}
 	}
-	text := name + where + lost(e.who(), e.detail)
-	if state := e.detail("state"); state != "" && (e.detail(choristerDeleted) == "" || state != "was deleted") {
+	text, kept := name+where+lost(e.who(), e.detail), ""
+	if e.last != nil && e.last.Details["state"] == "was deleted" && e.last.Details[askedAt] != "" && e.last.Details[choristerDeleted] == "" { // An event after that can say that it went.
+		kept = e.last.Details["keptBy"]
+	}
+	if kept != "" {
+		text += ", when it was still there because of the finalizer " + kept
+	} else if state := e.detail("state"); state != "" && (e.detail(choristerDeleted) == "" || state != "was deleted") {
 		text += ". It " + state
 	}
 	if client := e.detail("client"); client != "" {
@@ -1560,7 +1565,11 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 	if isCluster {
 		what = "The SGCluster of a database"
 	}
-	found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
+	title := what + " in production was deleted, or is another one"
+	if kept != "" {
+		title = "Somebody deleted t" + what[1:] + " in production"
+	}
+	found := e.finding(notPromoted, title, text)
 	found.about, found.advice = []string{name}, whoDidIt
 	if e.who() != "" {
 		found.advice = ""

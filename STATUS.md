@@ -444,7 +444,7 @@ means:
   SGCluster itself after the last backup. Then the event has who deleted the ChoDatabase, when (`deletionAskedAt`), and when chorister deleted the SGCluster
   (`choristerDeletedAt`). If somebody else deletes it while that backup runs, it is "unknown" as before. Not tried on a cluster like this yet.
   What comes in place of a lost SGCluster or claim can go too before a promotion has settled it. The evidence has one line for each of them, with its own times and who wrote its owner. The event about a claim has `went`, `owners` and `client` too, as far as chorister knows,
-  unless somebody is on record who asked to delete it. If something is being deleted and a finalizer still keeps it, `went` says so. If a claim with the data is still
+  unless somebody is on record who asked to delete it. If something is being deleted and a finalizer still keeps it, `went` says so, and for a claim or an SGCluster `keptBy` names the finalizer, also with a person on record. The evidence then doesn't say that it was deleted, but that it was still there. If a claim with the data is still
   there when something is found missing, the event names it as `dataStillOn`. If chorister then replaces the database as approved, what it deletes
   itself makes no event of these. Deleted by somebody else, it does. chorister notes on the ChoDatabase what it found there when it began.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.

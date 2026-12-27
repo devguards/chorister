@@ -500,12 +500,15 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 // asked to delete a claim, that is how it went. For an owner, that is the garbage collector.
 func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 	details := event.Details
+	kept := one.there != nil && string(one.there.GetUID()) == details["uid"]
+	if kept {
+		details["keptBy"] = redact.Join(one.there.GetFinalizers(), ", ") // the evidence says by this that it wasn't gone yet
+	}
 	if event.Actor != auditActorUnknown && event.Actor != garbageCollector {
 		return
 	}
 	object := strings.SplitN(key, "/", 3)
 	var last *lastState
-	kept := one.there != nil && string(one.there.GetUID()) == details["uid"]
 	if kept {
 		last = stateOf(one.there)
 	} else {

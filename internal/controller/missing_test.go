@@ -1478,7 +1478,7 @@ var _ = Describe("What promotions put into production", func() {
 		trapped := And(HaveKeyWithValue("client", HavePrefix("kubectl-patch at ")), HaveKeyWithValue("owners", ContainSubstring("trap-uid")), HaveKeyWithValue("went", ContainSubstring("an owner that somebody wrote there")))
 
 		goes(owned(foreignOwner))
-		Expect(lost()).To(And(HaveField("Actor", auditActorUnknown), HaveField("Details", trapped), HaveField("Details", Not(HaveKeyWithValue("went", ContainSubstring("still there"))))))
+		Expect(lost()).To(And(HaveField("Actor", auditActorUnknown), HaveField("Details", trapped), HaveField("Details", Not(Or(HaveKey("keptBy"), HaveKeyWithValue("went", ContainSubstring("still there")))))))
 
 		By("without an owner")
 		goes(owned())
@@ -1488,7 +1488,7 @@ var _ = Describe("What promotions put into production", func() {
 		claim := owned(foreignOwner)
 		Expect(k8sClient.Patch(ctx, claim, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":["example.com/pod"]}}`)))).To(Succeed())
 		Expect(k8sClient.Delete(ctx, claimOf(claim.Name))).To(Succeed())
-		Expect(lost().Details).To(And(trapped, HaveKeyWithValue("went", HavePrefix("It is being deleted, and it is still there because of the finalizer example.com/pod. "))))
+		Expect(lost().Details).To(And(trapped, HaveKeyWithValue("went", HavePrefix("It is being deleted, and it is still there because of the finalizer example.com/pod. ")), HaveKeyWithValue("keptBy", "example.com/pod")))
 		reconcileApp()
 		Expect(app.Status.Missing).To(HaveKeyWithValue(key, volumeDeleted))
 		version := app.ResourceVersion
@@ -1687,7 +1687,28 @@ var _ = Describe("What promotions put into production", func() {
 		}()}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		Expect(lost()).To(ConsistOf(And(HaveKeyWithValue("uid", string(uid("five"))), HaveKeyWithValue("owners", ContainSubstring("trap-uid")),
-			HaveKeyWithValue("went", And(HavePrefix("It is being deleted, and it is still there because of the finalizer example.com/backup. "), ContainSubstring("an owner that somebody wrote there"))))))
+			HaveKeyWithValue("went", And(HavePrefix("It is being deleted, and it is still there because of the finalizer example.com/backup. "), ContainSubstring("an owner that somebody wrote there"))),
+			HaveKeyWithValue("keptBy", "example.com/backup"))))
+	})
+
+	It("is reported as still there when it is, also if it is on record who asked to delete it", func() {
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		promote()
+		claim := claimOf("data-jobs-0")
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed()) // The API server puts the finalizer on it that Kubernetes takes off when no pod uses it.
+		bound(claim.Name, corev1.ClaimBound)
+		promote()
+		reconcileApp()
+		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: claim.UID, Object: "x", User: "dana@example.com", At: metav1.Now()})
+		edits.SealProduction(app, &app.Status.Deletions[0])
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		log.Events = nil
+		Expect(k8sClient.Delete(ctx, claim)).To(Succeed())
+		DeferCleanup(func() { letGo(claimOf("data-jobs-0")) })
+		reconcileApp()
+		Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", actionVolumeLost), HaveField("Actor", "dana@example.com"),
+			HaveField("Details", And(HaveKeyWithValue("keptBy", claimInUse), Not(HaveKey("went")))))))
 	})
 
 	It("is reported when the SGCluster of a database goes, although the database stays", func() {

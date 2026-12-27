@@ -737,6 +737,21 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
 				"dana@x asked to delete it at 2026-01-01 01:59:00, and chorister noticed at 2026-01-01 02:00:00. It was deleted, and another one has its name. " +
 				"Since 2026-01-01 02:00:00 (see events 2 and 3)"}},
+		"data that a finalizer keeps while somebody deletes it": {events: []audit.Event{
+			{Action: "ProductionVolumeLost", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "uid": "one", "state": "was deleted", "keptBy": "kubernetes.io/pvc-protection",
+				"deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z"}},
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "two", "state", "was deleted", "keptBy", "example.com/backup",
+				"deletionAskedAt", "2026-01-01T01:59:00Z", "noticedAt", "2026-01-01T02:00:00Z", "actorUnknown", "x"),
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "two", "state", "was deleted, and another one has its name",
+				"goneBefore", "2026-01-01T02:59:00Z", "noticedAt", "2026-01-01T03:00:00Z", "actorUnknown", "x"),
+		}, holds: []string{
+			"**Somebody deleted the volume of a component in production**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
+				"dana@x asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00, when it was still there because of the finalizer kubernetes.io/pvc-protection. " +
+				"Since 2026-01-01 01:00:00 (see event 1)",
+			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. " +
+				"Somebody asked to delete it at 2026-01-01 01:59:00, and chorister noticed at 2026-01-01 02:00:00. It was deleted, and another one has its name. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see events 2 and 3)"}},
 		"a database that chorister deleted for whoever deleted it before its time": {events: []audit.Event{
 			{Action: "ProductionDatabaseLost", Actor: "hank@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
 				"sgCluster": "SGCluster shop-web/web-main", "component": "ChoDatabase shop-web/main", "state": "was deleted",
