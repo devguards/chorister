@@ -49,6 +49,9 @@ type ownersSeen struct {
 	component client.Object
 	// held says that chorister changes nothing of the component now, so maker.put doesn't look at what it made before.
 	held bool
+	// there is what was looked at now, as "kind/name", and claims says that all volume claims are among that.
+	there  map[string]bool
+	claims bool
 
 	// The rest is for a database only.
 	db      *choristerv1alpha1.ChoDatabase

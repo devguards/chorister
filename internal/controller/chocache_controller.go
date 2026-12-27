@@ -153,7 +153,11 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				return ctrl.Result{}, failed
 			}
 			cache.Status.Ready = false
-			setCondition(&cache.Status.Conditions, invalidSize(cache, "persistence.size", err))
+			ready := invalidSize(cache, "persistence.size", err)
+			if err := sayLost(ctx, r.Client, cache, &ready, &next); err != nil {
+				return ctrl.Result{}, err
+			}
+			setCondition(&cache.Status.Conditions, ready)
 			return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, cache)
 		}
 		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, validation.ClaimOfStatefulSet(cache.Name))
@@ -170,7 +174,11 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			}
 			cache.Status.Ready = false
 			setCondition(&cache.Status.Conditions, chosen.condition)
-			setCondition(&cache.Status.Conditions, chosen.ready())
+			ready := chosen.ready()
+			if err := sayLost(ctx, r.Client, cache, &ready, &next); err != nil {
+				return ctrl.Result{}, err
+			}
+			setCondition(&cache.Status.Conditions, ready)
 			return ctrl.Result{RequeueAfter: min(again, diskCheckInterval)}, r.Status().Update(ctx, cache)
 		}
 		where = &chosen
@@ -219,12 +227,10 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	lost, err := lostData(ctx, r.Client, cache)
-	if err != nil {
+	cond, res := workloadCondition(cache, problem, workload)
+	if err := sayLost(ctx, r.Client, cache, &cond, &next); err != nil {
 		return ctrl.Result{}, err
 	}
-	cond, res := workloadCondition(cache, problem, workload)
-	sayLost(&cond, lost)
 	cache.Status.Ready = cond.Status == metav1.ConditionTrue
 	if cache.Status.Lifecycle == "" {
 		cache.Status.Lifecycle = lifecycleActive

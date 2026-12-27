@@ -2059,6 +2059,91 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(ready().Reason).To(Equal("DataLost"))
 	})
 
+	// The API server itself puts the finalizer on a claim that Kubernetes takes off when no pod uses it. No garbage collector runs here, so the test
+	// deletes the claim, as that one does for a foreign owner.
+	It("says that somebody can still save data that is being deleted while a pod uses it, and what is on it still", func() {
+		queue := &choristerv1alpha1.ChoQueue{}
+		look := func() (ready, asWritten metav1.Condition, next time.Duration) {
+			GinkgoHelper()
+			result, err := (&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+			Expect(err).NotTo(HaveOccurred())
+			queue = inProduction("jobs")
+			return *meta.FindStatusCondition(queue.Status.Conditions, "Ready"), *meta.FindStatusCondition(queue.Status.Conditions, conditionAsWritten), result.RequeueAfter
+		}
+		calm := func() {
+			GinkgoHelper()
+			version := queue.ResourceVersion
+			nextSecond()
+			look()
+			Expect(queue.ResourceVersion).To(Equal(version), "it is written again at each look")
+		}
+		promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-jobs-0", corev1.ClaimBound)
+		look()
+		claim := "PersistentVolumeClaim " + production + "/data-jobs-0"
+		Expect(k8sClient.Delete(ctx, claimOf("data-jobs-0"))).To(Succeed())
+		reconcileApp()
+		going := "Its data is still there, but not for long: " + claim + " was deleted, and it goes when no pod uses it any more. Nobody can take that back. Save the data before, and leave the pods alone until then"
+		ready, asWritten, next := look()
+		Expect(ready).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "DataBeingDeleted"), HaveField("Message", HavePrefix(going+". "))))
+		Expect(asWritten.Status).To(Equal(metav1.ConditionTrue))
+		Expect(next).To(BeNumerically("<=", time.Minute), "nothing wakes chorister when it is gone")
+		calm()
+
+		By("with an owner that somebody writes there now")
+		there := claimOf("data-jobs-0")
+		foreign := []byte(`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"nobody","uid":"11111111-2222-3333-4444-555555555555"}]}}`)
+		Expect(k8sClient.Patch(ctx, there, client.RawPatch(types.MergePatchType, foreign), client.FieldOwner("mallory"))).To(Succeed())
+		_, asWritten, _ = look()
+		Expect(asWritten).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(ContainSubstring("mallory"),
+			ContainSubstring("It is being deleted, and that owner stays on it until it is gone: metadata.ownerReferences)"), Not(ContainSubstring("off again")), Not(ContainSubstring("isn't put right yet"))))))
+		calm()
+		altered := func() (all []string) {
+			GinkgoHelper()
+			nextSecond()
+			reconcileApp()
+			for _, e := range log.GetEvents() {
+				if e.Details["altered"] != "" {
+					all = append(all, e.Action+" "+e.Details["altered"])
+				}
+			}
+			said()
+			return all
+		}
+		Expect(altered()).To(Equal([]string{"AlteredObjectFound Altered " + claim}), "who wrote it is on record")
+
+		By("in the archive")
+		archive := func(state string) {
+			GinkgoHelper()
+			queue.Status.Lifecycle, queue.Status.DeletableAfter = state, &metav1.Time{Time: time.Now().Add(time.Hour)}
+			Expect(k8sClient.Status().Update(ctx, queue)).To(Succeed())
+		}
+		archive(lifecycleArchived)
+		ready, asWritten, _ = look()
+		Expect(ready.Message).To(Equal("ChoQueue is archived, but its data goes soon: " + strings.TrimPrefix(going, "Its data is still there, but not for long: ")))
+		Expect(asWritten.Message).To(ContainSubstring(staysOn))
+		calm()
+		archive(lifecycleActive)
+
+		By("in a domain that became confidential")
+		app.Spec.Domains[0].Sensitivity = "confidential"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		reconcileApp()
+		ready, _, _ = look()
+		Expect(ready.Message).To(And(HavePrefix(going+". "), ContainSubstring("encrypt")))
+		Expect(meta.FindStatusCondition(queue.Status.Conditions, conditionDiskEncrypted).Status).NotTo(Equal(metav1.ConditionTrue))
+		calm()
+
+		By("when it is gone")
+		Expect(altered()).To(BeEmpty(), "that owner is still there")
+		Expect(k8sClient.Patch(ctx, there, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		ready, asWritten, _ = look()
+		Expect(ready).To(And(HaveField("Reason", "DataLost"), HaveField("Message", And(HavePrefix("Its data is lost: "+claim+" was deleted. It counts as lost until"), ContainSubstring("encrypt")))))
+		Expect(asWritten.Message).To(ContainSubstring("metadata.ownerReferences. It is gone now)"))
+	})
+
 	It("doesn't stay on record as lost when a promotion needs that volume no more", func() {
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "shards", Namespace: sandbox},
 			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Replicas: ptr.To(int32(2)), Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}}

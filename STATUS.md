@@ -450,6 +450,8 @@ means:
   Not so for a database with `ha` that lost the claim of one of its instances: the other one has all the data (tried).
   Nor for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
   the login of before (tried with StackGres 1.19.8).
+  While a pod or a finalizer still keeps the claim that somebody deleted, `Ready` says `DataBeingDeleted` instead: when it goes, and to save the data before. It says both also in a component of which
+  chorister changes nothing, for example because its disk has to be encrypted. An owner that somebody writes on a claim that is being deleted stays there, and `AsWritten` and the audit log say so.
   `AsPromoted` also covers what chorister makes for these components: Deployments, StatefulSets, Jobs, CronJobs, Services, autoscalers,
   disruption budgets, the settings of a queue and the claims of a ChoStorage. chorister compares what the API server has with what it
   meant to write, right after writing and at each look, environment and added containers included. An autoscaler, a disruption budget or a Service under the

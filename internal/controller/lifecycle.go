@@ -152,13 +152,18 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 		return ctrl.Result{RequeueAfter: again}, c.Status().Update(ctx, obj)
 	}
 	*l.ready = false
-	lost, err := lostData(ctx, c, obj)
+	lost, going, err := lostData(ctx, c, obj)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	message := l.kind + " is archived; data preserved but not actively managed"
 	if lost != "" {
 		message = l.kind + " is archived, but its data is lost: " + lost
+	}
+	if going != "" && lost == "" {
+		message = l.kind + " is archived, but its data goes soon: " + going + ". " + saveIt
+	} else if going != "" {
+		message += ". The rest goes soon: " + going + ". " + saveIt
 	}
 	setCondition(l.conditions, metav1.Condition{
 		Type:               "Ready",

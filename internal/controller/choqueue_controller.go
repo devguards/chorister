@@ -164,7 +164,11 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			return ctrl.Result{}, failed
 		}
 		queue.Status.Ready = false
-		setCondition(&queue.Status.Conditions, invalidSize(queue, "storageSize", err))
+		ready := invalidSize(queue, "storageSize", err)
+		if err := sayLost(ctx, r.Client, queue, &ready, &next); err != nil {
+			return ctrl.Result{}, err
+		}
+		setCondition(&queue.Status.Conditions, ready)
 		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, queue)
 	}
 	jsConfig, err := buildJetStreamConfig(queue)
@@ -174,7 +178,11 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			return ctrl.Result{}, failed
 		}
 		queue.Status.Ready = false
-		setCondition(&queue.Status.Conditions, invalidSize(queue, "jetStream.maxBytes", err))
+		ready := invalidSize(queue, "jetStream.maxBytes", err)
+		if err := sayLost(ctx, r.Client, queue, &ready, &next); err != nil {
+			return ctrl.Result{}, err
+		}
+		setCondition(&queue.Status.Conditions, ready)
 		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, queue)
 	}
 	where, err := chooseDisk(ctx, r.Client, queue, "", false, validation.ClaimOfStatefulSet(queue.Name))
@@ -191,7 +199,11 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		}
 		queue.Status.Ready = false
 		setCondition(&queue.Status.Conditions, where.condition)
-		setCondition(&queue.Status.Conditions, where.ready())
+		ready := where.ready()
+		if err := sayLost(ctx, r.Client, queue, &ready, &next); err != nil {
+			return ctrl.Result{}, err
+		}
+		setCondition(&queue.Status.Conditions, ready)
 		return ctrl.Result{RequeueAfter: min(again, diskCheckInterval)}, r.Status().Update(ctx, queue)
 	}
 
@@ -226,12 +238,10 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	lost, err := lostData(ctx, r.Client, queue)
-	if err != nil {
+	cond, res := workloadCondition(queue, problem, workload)
+	if err := sayLost(ctx, r.Client, queue, &cond, &next); err != nil {
 		return ctrl.Result{}, err
 	}
-	cond, res := workloadCondition(queue, problem, workload)
-	sayLost(&cond, lost)
 	queue.Status.Ready = cond.Status == metav1.ConditionTrue
 	if queue.Status.Lifecycle == "" {
 		queue.Status.Lifecycle = "Active"

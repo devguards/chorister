@@ -38,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -416,15 +417,16 @@ func (content promotionContent) claimsOf(ctx context.Context, c client.Reader, o
 
 // lostData names what obj, a component in production, had its data on, if that isn't there any
 // more as the last promotion of it left it. It goes by what the application has on record. A
-// later promotion takes what is there then, so the loss counts until that has copied obj.
-func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, error) {
+// later promotion takes what is there then, so the loss counts until that has copied obj. going is
+// what somebody deleted and what is still there, because a pod uses it for instance: somebody can still save that.
+func lostData(ctx context.Context, c client.Reader, obj client.Object) (gone, going string, err error) {
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
-		return "", client.IgnoreNotFound(err)
+		return "", "", client.IgnoreNotFound(err)
 	}
 	app, component, err := recordOf(ctx, c, ns, obj)
 	if err != nil || component == nil {
-		return "", err
+		return "", "", err
 	}
 	uses := func(volume choristerv1alpha1.PromotedVolume) bool {
 		// What the component doesn't use any more doesn't keep it from running.
@@ -439,28 +441,84 @@ func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, 
 	// Each instance of one with ha has all of it on its own claim. Without ha, a second claim is of an instance that is gone.
 	db, ok := obj.(*choristerv1alpha1.ChoDatabase)
 	twice := ok && db.Spec.HA
-	var lost []string
+	var lost, goes []string
 	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
 		if claimsThere && (twice || strings.HasPrefix(key, sgClusterGVK.Kind+"/")) {
 			continue
 		}
 		if volume, ok := app.Status.Volumes[key]; ok && uses(volume) && volume.Request == component.Request {
+			until, err := goesWhen(ctx, c, key, volume, app.Status.Missing[key])
+			if err != nil {
+				return "", "", err
+			}
+			if until != "" {
+				goes = append(goes, ruleName(key)+" was deleted, and it goes "+until)
+				continue
+			}
 			lost = append(lost, ruleName(key)+" "+app.Status.Missing[key])
 		}
 	}
-	return joinMessages(lost), nil
+	return joinMessages(lost), joinMessages(goes), nil
 }
 
-// sayLost makes the condition Ready of a component False if its data is lost, see lostData.
-func sayLost(ready *metav1.Condition, lost string) {
-	if lost == "" {
-		return
+// claimInUse is the finalizer that Kubernetes takes off a volume claim when no pod uses it any more.
+const claimInUse = "kubernetes.io/pvc-protection"
+
+// goesWhen says when the claim or the SGCluster that somebody deleted goes, or nothing if it is gone.
+func goesWhen(ctx context.Context, c client.Reader, key string, was choristerv1alpha1.PromotedVolume, state string) (string, error) {
+	if state != volumeDeleted {
+		return "", nil
 	}
-	message := "Its data is lost: " + lost + ". It counts as lost until a promotion puts the component there again"
+	kind, rest, _ := strings.Cut(key, "/")
+	namespace, name, _ := strings.Cut(rest, "/")
+	var there client.Object = &corev1.PersistentVolumeClaim{}
+	if at := (client.ObjectKey{Namespace: namespace, Name: name}); kind == kindClaim {
+		if err := c.Get(ctx, at, there); apierrors.IsNotFound(err) {
+			return "", nil
+		} else if err != nil {
+			return "", fmt.Errorf("read volume claim %s: %w", name, err)
+		}
+	} else if cluster, err := clusterNow(ctx, c, at); cluster == nil || err != nil {
+		return "", err
+	} else {
+		there = cluster
+	}
+	finalizers := there.GetFinalizers()
+	switch {
+	case there.GetDeletionTimestamp() == nil || string(there.GetUID()) != was.UID || len(finalizers) == 0:
+		return "", nil
+	case slices.Equal(finalizers, []string{claimInUse}):
+		return "when no pod uses it any more", nil
+	}
+	return "when these finalizers are off: " + redact.Join(finalizers, ", "), nil
+}
+
+// saveIt follows what of the data is being deleted.
+const saveIt = "Nobody can take that back. Save the data before, and leave the pods alone until then"
+
+// sayLost makes the condition Ready of a component False if its data is lost or being deleted, see lostData. again is when to look
+// again: nothing wakes chorister when a claim is gone.
+func sayLost(ctx context.Context, c client.Reader, obj client.Object, ready *metav1.Condition, again *time.Duration) error {
+	lost, going, err := lostData(ctx, c, obj)
+	if err != nil || lost == "" && going == "" {
+		return err
+	}
+	var says []string
+	reason := "DataLost"
+	if lost != "" {
+		says = append(says, "Its data is lost: "+lost+". It counts as lost until a promotion puts the component there again")
+	}
+	if going != "" {
+		says, *again = append(says, "Its data is still there, but not for long: "+going+". "+saveIt), uneditedInterval
+		if lost == "" {
+			reason = "DataBeingDeleted"
+		}
+	}
 	if ready.Status == metav1.ConditionFalse {
-		message += ". " + ready.Message
+		says = append(says, ready.Message)
 	}
-	ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "DataLost", message
+	ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, redact.Join(says, ". ")
+	return nil
 }
 
 // losesData lets through the moment when an application finds data lost, and when a promotion

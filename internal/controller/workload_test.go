@@ -123,6 +123,32 @@ func TestVolumeOnALostMachine(t *testing.T) {
 	}
 }
 
+// What somebody deleted is there as long as a finalizer keeps it. What came in its place isn't what was lost.
+func TestWhenDeletedDataGoes(t *testing.T) {
+	const key = "PersistentVolumeClaim/shop-pay/data"
+	now := metav1.Now()
+	for name, c := range map[string]struct {
+		uid, state, want string
+		deleted          *metav1.Time
+		finalizers       []string
+	}{
+		"in use":                 {"u", volumeDeleted, "when no pod uses it any more", &now, []string{claimInUse}},
+		"kept by something else": {"u", volumeDeleted, "when these finalizers are off: kubernetes.io/pvc-protection, example.com/x", &now, []string{claimInUse, "example.com/x"}},
+		"another one":            {"v", volumeDeleted, "", &now, []string{claimInUse}},
+		"not deleted":            {"u", volumeDeleted, "", nil, []string{claimInUse}},
+		"without its volume":     {"u", volumeLost, "", &now, []string{claimInUse}},
+	} {
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: types.UID(c.uid), DeletionTimestamp: c.deleted, Finalizers: c.finalizers}}
+		cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(claim).Build()
+		if got, err := goesWhen(t.Context(), cl, key, choristerv1alpha1.PromotedVolume{UID: "u"}, c.state); err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, c.want)
+		}
+	}
+	if got, err := goesWhen(t.Context(), fake.NewClientBuilder().WithScheme(scheme.Scheme).Build(), key, choristerv1alpha1.PromotedVolume{UID: "u"}, volumeDeleted); err != nil || got != "" {
+		t.Errorf("gone: got %q, %v", got, err)
+	}
+}
+
 // One of two instances got a new volume because its machine was lost for good. The other one has all the data.
 func TestDataOfADatabaseWithTwoInstances(t *testing.T) {
 	const claim = "PersistentVolumeClaim/shop-pay/pay-main-data-pay-main-"
@@ -151,7 +177,7 @@ func TestDataOfADatabaseWithTwoInstances(t *testing.T) {
 			app.Status.Missing[claim+instance] = volumeDeleted
 		}
 		cl := fake.NewClientBuilder().WithScheme(ours).WithObjects(app, ns).Build()
-		if got, err := lostData(t.Context(), cl, db); err != nil || got != want {
+		if got, _, err := lostData(t.Context(), cl, db); err != nil || got != want {
 			t.Errorf("ha %v, lost %v: got %q, %v, want %q", c.ha, c.missing, got, err, want)
 		}
 	}

@@ -58,8 +58,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Whoever takes the same away a second time within a minute is in no event**, if chorister has put it right in between (by reading). It is an owner or a label, for example, and
       Kubernetes keeps nobody for what is gone, so it looks the same as a webhook that takes it off on its way in each time.
 - [ ] **An archived database whose SGCluster is gone still says that it runs** (seen on a cluster), that chorister makes the next one, and that it gets a last backup before it is deleted.
-- [ ] **A volume claim that is being deleted while a pod uses it** (seen on a cluster): "That owner is off again" while a foreign one is still on it, and "Its data is lost" while somebody could save it.
-      If the domain has become confidential meanwhile, `Ready` only speaks of the encryption.
 - [ ] **Two wrong details about a lost database** (seen on a cluster). `DatabaseLoginGone` has the time when the ChoDatabase was deleted, though its server was gone before. Whoever deletes a database without a
       last backup is told of a complete one that isn't the latest.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and

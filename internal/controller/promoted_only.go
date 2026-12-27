@@ -112,7 +112,12 @@ func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ct
 		return ctrl.Result{}, err
 	}
 	*ready = false
-	setCondition(conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
-		Reason: reason, Message: message, ObservedGeneration: obj.GetGeneration()})
+	says := metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: obj.GetGeneration()}
+	if lifecycleOf(obj) != nil {
+		if err := sayLost(ctx, c, obj, &says, &again); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	setCondition(conditions, says)
 	return ctrl.Result{RequeueAfter: again}, c.Status().Update(ctx, obj)
 }

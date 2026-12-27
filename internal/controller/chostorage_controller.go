@@ -114,7 +114,11 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				return ctrl.Result{}, err
 			}
 			storage.Status.Ready = false
-			setCondition(&storage.Status.Conditions, invalidSize(storage, "size", invalid))
+			ready := invalidSize(storage, "size", invalid)
+			if err := sayLost(ctx, r.Client, storage, &ready, &next); err != nil {
+				return ctrl.Result{}, err
+			}
+			setCondition(&storage.Status.Conditions, ready)
 			return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, storage)
 		}
 		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false, validation.ClaimOfStorage(storage))
@@ -128,7 +132,11 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			}
 			storage.Status.Ready = false
 			setCondition(&storage.Status.Conditions, chosen.condition)
-			setCondition(&storage.Status.Conditions, chosen.ready())
+			ready := chosen.ready()
+			if err := sayLost(ctx, r.Client, storage, &ready, &next); err != nil {
+				return ctrl.Result{}, err
+			}
+			setCondition(&storage.Status.Conditions, ready)
 			return ctrl.Result{RequeueAfter: min(again, diskCheckInterval)}, r.Status().Update(ctx, storage)
 		}
 		where = &chosen
@@ -154,11 +162,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ready.Status, ready.Reason = metav1.ConditionFalse, reasonNotEnforced
 		ready.Message = "There is no bucket: chorister can't make one yet"
 	}
-	lost, err := lostData(ctx, r.Client, storage)
-	if err != nil {
+	if err := sayLost(ctx, r.Client, storage, &ready, &next); err != nil {
 		return ctrl.Result{}, err
 	}
-	sayLost(&ready, lost)
 	storage.Status.Ready = ready.Status == metav1.ConditionTrue
 	setCondition(&storage.Status.Conditions, ready)
 	reportNotEnforced(storage, &storage.Status.Conditions)

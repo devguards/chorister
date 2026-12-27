@@ -49,6 +49,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -330,14 +331,49 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 		saved = slices.Clone(*altered)
 		return nil
 	}}
+	seen.there = map[string]bool{}
+	goes := func(there client.Object, may belongs) error {
+		kind, err := apiutil.GVKForObject(there, c.Scheme())
+		if err != nil {
+			return err
+		}
+		now := &unstructured.Unstructured{} // The cache may still have what chorister took off before.
+		now.SetGroupVersionKind(kind)
+		if err := c.Get(ctx, client.ObjectKeyFromObject(there), now); err != nil || now.GetUID() != there.GetUID() {
+			return client.IgnoreNotFound(err)
+		}
+		one, foreign := last(kind.Kind, now), foreignOwners(now, may)
+		if len(foreign) == 0 {
+			if one != nil && !one.PutBack {
+				one.PutBack, one.Written = true, metav1.Now()
+			}
+			return nil
+		}
+		own, err := seen.own(ctx, now)
+		if err != nil {
+			return err
+		}
+		found := seen.finding(kind.Kind, now, foreign, foreignOwners(now, func(o metav1.OwnerReference) bool { return !may(o) }), own)
+		if found.By = staying(found.By); one == nil || one.PutBack || one.By != found.By || !slices.Equal(one.Values, found.Values) {
+			*altered = withFinding(ctx, c, component, *altered, found)
+		}
+		return nil
+	}
 	var refused []error
 	check := func(there client.Object, may belongs) error {
+		seen.there[kindNameOf(there)+"/"+nameBeside(component, there)] = true
+		if !there.GetDeletionTimestamp().IsZero() {
+			if component.GetDeletionTimestamp().IsZero() { // Else all of it goes, and the owners of that can be gone before.
+				refused = append(refused, goes(there, may))
+			}
+			return nil
+		}
 		off, err := guard.check(ctx, there, may)
 		if err != nil { // StackGres can refuse a change for a while, and the others have to be freed all the same.
 			refused = append(refused, err)
 		}
 		one := last(kindNameOf(there), there)
-		if err != nil || one == nil || one.PutBack || !there.GetDeletionTimestamp().IsZero() {
+		if err != nil || one == nil || one.PutBack {
 			return nil
 		}
 		if !off { // It was refused before. Perhaps whoever wrote it took it off again.
@@ -361,6 +397,17 @@ func takeAllOwnersOff(ctx context.Context, c client.Client, seen *ownersSeen) er
 	}
 	if err := eachOwned(ctx, c, component, seen, check); err != nil {
 		return err
+	}
+	for i := range *altered {
+		one := &(*altered)[i]
+		if !isOwnerFinding(*one) || one.PutBack || seen.there[one.Kind+"/"+one.Name] || one.Kind == kindClaim && !seen.claims {
+			continue
+		}
+		if isGoing := strings.HasSuffix(one.By, staysOn); isGoing || one.Kind == kindClaim { // It is gone.
+			if one.PutBack, one.Written = true, metav1.Now(); !isGoing && !strings.HasPrefix(one.By, tookOwnerOff) {
+				one.By = staying(one.By)
+			}
+		}
 	}
 	told := func() {}
 	if isDatabase {
@@ -421,6 +468,15 @@ const (
 	// ownerTakenOff is that for what StackGres or Kubernetes made.
 	ownerTakenOff = tookOwnerOff + ". It can also have been StackGres or Kubernetes itself"
 )
+
+// staysOn is how it goes on after who wrote an owner on something that is being deleted. chorister takes none off there: that saves nothing any more,
+// and who wrote it would be gone from the object with it.
+const staysOn = "It is being deleted, and that owner stays on it until it is gone"
+
+// staying says that of who wrote an owner, also if there is no room for all of that.
+func staying(by string) string {
+	return redact.Sprintf("%s. %s", cutTo(by, maxBy-2*len(staysOn)-100), staysOn)
+}
 
 // withEarlier returns what was found now about the owners of an object together with what was found a moment ago, which perhaps nobody has
 // read yet. If something takes the same owner off again and again, it stays the same finding.
@@ -854,6 +910,7 @@ func eachOwned(ctx context.Context, c client.Client, component client.Object, se
 	if err := c.List(ctx, claims, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("list volume claims: %w", err)
 	}
+	seen.claims = true
 	for i := range claims.Items {
 		claim := &claims.Items[i]
 		if !l.isVolume(claim) {

@@ -972,7 +972,7 @@ func (m *maker) isOnlyFoundBefore(one choristerv1alpha1.AlteredObject) bool {
 func (m *maker) finish(ctx context.Context, component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
 	m.finished = true
 	for _, last := range m.before { // See takeOwnersOff, which has looked at these. And what chorister deleted wakes it at once, before anybody has read why.
-		if last.PutBack && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) && (isOwnerFinding(last) || staysThere(ctx, m.Client, component, last)) {
+		if (last.PutBack || last.Kind == kindClaim && isOwnerFinding(last)) && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) && (isOwnerFinding(last) || staysThere(ctx, m.Client, component, last)) {
 			m.found = append(m.found, last)
 		}
 	}
@@ -1069,6 +1069,10 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	case isDeletionFinding(one):
 		state = ". " + beingDeleted(one.Kind, one.Name) + ". " + takeFinalizerOff
 	case one.PutBack && isOwnerFinding(one) && strings.Contains(one.By, deletedFor):
+	case isOwnerFinding(one) && strings.HasSuffix(one.By, staysOn):
+		if one.PutBack {
+			state = ". It is gone now"
+		}
 	case one.PutBack && isOwnerFinding(one) && strings.HasPrefix(one.By, tookOwnerOff):
 		if state = ". chorister puts it back, at most once a minute"; len(one.Values) > 1 {
 			state += ". Foreign owners are off again"

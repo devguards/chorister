@@ -220,7 +220,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	setCondition(&db.Status.Conditions, where.condition)
 	if where.refused {
 		db.Status.Ready = false
-		setCondition(&db.Status.Conditions, where.ready())
+		ready := where.ready()
+		if err := sayLost(ctx, r.Client, db, &ready, &next); err != nil {
+			return ctrl.Result{}, err
+		}
+		setCondition(&db.Status.Conditions, ready)
 		again := diskCheckInterval
 		if slices.ContainsFunc(db.Status.Consumers, func(c choristerv1alpha1.DatabaseConsumer) bool { return c.Gone }) {
 			again = appliedCheck
@@ -404,11 +408,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		ready.Message += ". " + waits
 		result.RequeueAfter = min(result.RequeueAfter, appliedCheck)
 	}
-	lost, err := lostData(ctx, r.Client, db)
-	if err != nil {
+	if err := sayLost(ctx, r.Client, db, &ready, &next); err != nil {
 		return ctrl.Result{}, err
 	}
-	sayLost(&ready, lost)
 	db.Status.Ready = ready.Status == metav1.ConditionTrue
 	setCondition(&db.Status.Conditions, ready)
 	setCondition(&db.Status.Conditions, where.condition) // Read again above.
