@@ -1018,6 +1018,58 @@ var _ = Describe("Changes by others", func() {
 		Expect(events[0].Details["client"]).To(MatchRegexp(`^kubectl-edit at \S+ in ` + policy.GetName() + `: failurePolicy is now "Ignore", matchConditions is new: \[\{"expression":"false","name":"never"\}\]$`))
 		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesMissing ValidatingAdmissionPolicy "+policy.GetName()+" was changed 2 times, and is as it should be again", "AdmissionRulesRestored ")
 		Expect(strings.Join(cluster.Status.Audited.Facts, " ")).NotTo(ContainSubstring(policyRules.fact))
+
+		By("saying when they were right again, although chorister looks later")
+		const later = 2100 * time.Millisecond // times in objects are whole seconds
+		restored := func() map[string]string {
+			GinkgoHelper()
+			log.Events = nil
+			Expect(reconcileOnce(cluster)).To(Succeed()) // each time as one that was just started
+			for _, e := range log.GetEvents() {
+				if e.Action == "AdmissionRulesRestored" {
+					return e.Details
+				}
+			}
+			return nil
+		}
+		Expect(k8sClient.Delete(ctx, audit)).To(Succeed())
+		Expect(restored()).To(BeNil())
+		time.Sleep(later)
+		again := rules[1].DeepCopy()
+		again.SetResourceVersion("")
+		again.SetUID("")
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		time.Sleep(later)
+		Expect(restored()).To(HaveKeyWithValue("until", again.GetCreationTimestamp().UTC().Format(time.RFC3339)), "a gap on record, that somebody else ended")
+
+		never := []any{map[string]any{"name": "never", "expression": "false"}}
+		edit := func(conditions []any, by string) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			if conditions == nil {
+				unstructured.RemoveNestedField(policy.Object, "spec", "matchConditions")
+			} else {
+				Expect(unstructured.SetNestedSlice(policy.Object, conditions, "spec", "matchConditions")).To(Succeed())
+			}
+			Expect(k8sClient.Update(ctx, policy, client.FieldOwner(by))).To(Succeed())
+		}
+		edit(never, "kubectl-edit")
+		time.Sleep(later)
+		right := time.Now().Truncate(time.Second)
+		Expect(guard.putBack(ctx)).To(Succeed()) // It only takes something out, and Kubernetes notes no time for that.
+		time.Sleep(later)
+		details := restored()
+		Expect(details).To(HaveKey("until"))
+		until, err := time.Parse(time.RFC3339, details["until"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(until).To(BeTemporally("~", right, time.Second), "neither when the policy was installed nor when somebody changed it")
+
+		policies.changes.fixed = nil // as after a restart
+		edit(never, "kubectl-edit")
+		Expect(restored()).To(BeNil())
+		edit(nil, "kubectl-edit")
+		time.Sleep(later)
+		Expect(restored()).To(And(Not(HaveKey("until")), HaveKeyWithValue(endUnknownDetail, ContainSubstring("nothing in the cluster says since when"))))
 	})
 
 	It("show when they put a component into production", func() {

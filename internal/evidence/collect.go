@@ -236,6 +236,17 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 				now.Policies = append(now.Policies, named(key))
 			}
 		}
+		waiting := slices.Clone(audited.Pending)
+		for _, thing := range slices.Sorted(maps.Keys(audited.Repeated)) {
+			waiting = append(waiting, audited.Repeated[thing].Held)
+		}
+		for _, line := range waiting {
+			if e, err := audit.Unpack(line); err == nil && slices.ContainsFunc(remarkable, func(kind struct{ found, gone, detail string }) bool {
+				return kind.gone == e.Action && (kind.detail == "" || kind.detail == ofItself)
+			}) {
+				now.Waiting = append(now.Waiting, waitingEnd{e.Action, e.Timestamp.UTC(), e.Details["until"], e.Details[untilUnknown], e.Details["repeated"]})
+			}
+		}
 		if len(audited.Unedited) > 0 {
 			now.Unedited = append(now.Unedited, "ChoCluster "+cluster.Name)
 		}

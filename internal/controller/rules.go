@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -52,6 +53,8 @@ const (
 	conditionAdmissionRules = "AdmissionRulesInstalled"
 	conditionWebhooks       = "WebhooksInstalled"
 	conditionSchemas        = "SchemasInstalled"
+	// endUnknownDetail says that a gap ended before its event, and why nobody knows when.
+	endUnknownDetail = "untilUnknown"
 	// ruleFact marks which rules chorister saw, in status.audited.
 	ruleFact = "rule="
 
@@ -203,7 +206,8 @@ func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *chor
 		}
 	}
 
-	found := compareRules(rules, known, recorded, trusts)
+	changes := r.changesOf(group)
+	found := compareRules(rules, known, recorded, trusts, changes)
 	if group == &webhookRules && r.WebhooksOff {
 		found.problems = append(found.problems, "this controller runs with ENABLE_WEBHOOKS=false and doesn't answer")
 	}
@@ -249,15 +253,6 @@ func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *chor
 		facts = append(facts, group.fact+problem)
 	}
 	slices.Sort(facts) // or the two groups would take turns to put theirs last, for ever
-	var changes *changesSeen
-	switch {
-	case group == &webhookRules && r.Webhooks != nil:
-		changes = &r.Webhooks.changes
-	case group == &schemaRules:
-		changes = &r.Schemas.changes
-	case group == &policyRules && r.Policies != nil:
-		changes = &r.Policies.changes
-	}
 	next := *cluster.Status.Audited.DeepCopy()
 	next.Facts = facts
 	events := calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, ruleEvents(cluster, group, &found, recorded, seen, changes))
@@ -269,6 +264,19 @@ func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *chor
 	}
 	r.seen[key] = rulesSeen{right: now}
 	return false, nil
+}
+
+// changesOf returns what the guard of these rules put right, or nil if there is none.
+func (r *ChoClusterReconciler) changesOf(group *ruleGroup) *changesSeen {
+	switch {
+	case group == &webhookRules && r.Webhooks != nil:
+		return &r.Webhooks.changes
+	case group == &schemaRules && r.Schemas != nil:
+		return &r.Schemas.changes
+	case group == &policyRules && r.Policies != nil:
+		return &r.Policies.changes
+	}
+	return nil
 }
 
 // settling tells whether to wait a little before a changed rule counts as a gap.
@@ -297,8 +305,9 @@ type rulesFound struct {
 	first []string
 	// updated are the rules that came with another version of chorister.
 	updated []string
-	// until is when the last gap ended, if the objects say so.
+	// until is when the last gap ended, as far as the objects and the guard say so. noEnd says that they don't for all of them.
 	until time.Time
+	noEnd bool
 	// mayBeUpdate says that all of it can come from a new version of chorister that this
 	// controller doesn't know. An update deletes nothing.
 	mayBeUpdate bool
@@ -307,9 +316,13 @@ type rulesFound struct {
 }
 
 // compareRules compares the rules with what is on record about them. trusts are the
-// certificates that the API server should accept from the webhooks.
-func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded []string, trusts string) rulesFound {
+// certificates that the API server should accept from the webhooks, and changes is what a guard put right.
+func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded []string, trusts string, changes *changesSeen) rulesFound {
 	found := rulesFound{mayBeUpdate: true}
+	// Such as that this controller didn't answer the webhooks. No object says when that ended.
+	found.noEnd = slices.ContainsFunc(recorded, func(problem string) bool {
+		return !slices.ContainsFunc(rules, func(rule admission.Rule) bool { return strings.HasPrefix(problem, rule.Name+" ") })
+	})
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, rule := range rules {
 		kind, _, _ := strings.Cut(rule.Name, " ")
@@ -339,6 +352,7 @@ func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded 
 		case rule.Problem != "":
 			found.problems = append(found.problems, rule.Problem)
 		case wasWrong:
+			found.ended(&rule, was, changes)
 		case !isKnown && len(known) == 0:
 			found.first = append(found.first, rule.Name)
 		case !isKnown:
@@ -346,16 +360,12 @@ func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded 
 		case was.uid != have.uid:
 			found.mayBeUpdate = false
 			found.gaps = append(found.gaps, rule.Name+" was deleted and made again")
-			found.ended(rule.Object.GetCreationTimestamp().Time)
+			found.ended(&rule, was, changes)
 		case was.version != have.version:
 			found.updated = append(found.updated, fmt.Sprintf("%s (%s)", rule.Name, times(have.generation-was.generation)))
 		case steps != 0:
 			found.gaps = append(found.gaps, fmt.Sprintf("%s was changed %s, and is as it should be again", rule.Name, times(steps)))
-			for _, field := range rule.Object.GetManagedFields() {
-				if field.Time != nil && field.Subresource == "" {
-					found.ended(field.Time.Time)
-				}
-			}
+			found.ended(&rule, was, changes)
 		}
 		if isKnown {
 			have.at = was.at
@@ -368,8 +378,19 @@ func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded 
 	return found
 }
 
-func (f *rulesFound) ended(at time.Time) {
-	if at.After(f.until) {
+// ended notes when a rule became right, which was on record as was. That is when it was made or written last. Kubernetes notes no
+// time for whoever only takes something out, such as a condition that somebody had added, and then the last one is from before the
+// gap. The guard knows when it did that itself, and otherwise nobody knows.
+func (f *rulesFound) ended(rule *admission.Rule, was ruleRecord, changes *changesSeen) {
+	at := rule.Object.GetCreationTimestamp().Time
+	for _, later := range []time.Time{ptr.Deref(lastWrite(rule.Object).Time, metav1.Time{}).Time, changes.fixedAt(rule.Name)} {
+		if later.After(at) {
+			at = later
+		}
+	}
+	if before, err := time.Parse(time.RFC3339, was.at); was.uid == string(rule.Object.GetUID()) && err == nil && at.Before(before) {
+		f.noEnd = true
+	} else if at.After(f.until) {
 		f.until = at
 	}
 }
@@ -426,8 +447,10 @@ func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *
 		events = append(events, newAuditEvent(cluster, group.events+"Missing", auditActorUnknown, auditResultSuccess, missing))
 	}
 	if len(found.problems) == 0 {
-		if len(found.gaps) > 0 && !found.until.IsZero() {
+		if !found.noEnd && !found.until.IsZero() {
 			details["until"] = found.until.UTC().Format(time.RFC3339)
+		} else if seen.right.IsZero() || time.Since(seen.wrong) > 5*time.Second { // Otherwise that woke it, and the event has the time.
+			details[endUnknownDetail] = "chorister found it right when it looked, and nothing in the cluster says since when"
 		}
 		events = append(events, newAuditEvent(cluster, group.events+"Restored", auditActorUnknown, auditResultSuccess, details))
 	}

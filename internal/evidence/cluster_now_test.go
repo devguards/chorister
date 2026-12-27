@@ -19,7 +19,9 @@ package evidence
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -29,6 +31,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/report"
 )
 
 // The log can lack the event that something next to the audit log is gone. The bundle has what the ChoCluster says, so nothing is
@@ -106,5 +109,53 @@ func TestCollectWhatTheClusterSaysNow(t *testing.T) {
 	cluster.Status.Audited.Facts = append(cluster.Status.Audited.Facts, compiler.StackFact+"Deployment/cho-monitoring/loki 4.a.b")
 	if now := collect(); now == nil || !slices.Equal(now.Parts, []string{"Deployment cho-monitoring/loki"}) {
 		t.Errorf("got %+v", now)
+	}
+}
+
+// Rules that somebody takes away again and again get one event in ten minutes. The bundle says when they were right again before that
+// event is in the log.
+func TestTheEndOfAGapThatIsNotInTheLogYet(t *testing.T) {
+	const rules = "The rules that let only chorister change the network, access and production"
+	log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop),
+		logged("unknown", "AdmissionRulesMissing", "ChoCluster/default", "problems", "ValidatingAdmissionPolicyBinding chorister-rights is missing"))
+	began := log.Records()[1].Timestamp
+	end := func(at time.Time, details map[string]string) string {
+		return audit.Pack(audit.Event{Timestamp: at, Action: "AdmissionRulesRestored", Actor: "unknown", Resource: "ChoCluster/default", Details: details})
+	}
+	scheme := runtime.NewScheme()
+	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	soon, later := began.Add(20*time.Second), began.Add(25*time.Second)
+	for name, c := range map[string]struct {
+		audited choristerv1alpha1.AuditedState
+		until   time.Time
+		says    string
+		noEnd   bool
+	}{
+		"nothing noted": {audited: choristerv1alpha1.AuditedState{}, says: "no event says when it ended", noEnd: true},
+		"one that waits": {audited: choristerv1alpha1.AuditedState{Repeated: map[string]choristerv1alpha1.RepeatedChange{"AdmissionRules": {
+			Held: end(later, map[string]string{"until": soon.UTC().Format(time.RFC3339), "repeated": "7 times since then"})}}}, until: soon, says: "It came again and again: 7 times since then"},
+		"one that Loki doesn't take": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, nil)}}, until: later, says: "was not in the audit log yet"},
+		"nobody knows when": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{"untilUnknown": "why"})}}, until: later,
+			says: "and nothing says since when", noEnd: true},
+		"one of the gap before": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(began.Add(-time.Minute), nil)}}, says: "no event says when it ended", noEnd: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+			cluster.Status.Audited = &c.audited
+			with := foreign()
+			with.compliance = &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: report.AdmissionRulesControl, Status: report.CheckPass}}}
+			with.declared.Cluster = collectCluster(context.Background(), fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build())
+			f := foundIn(log, with)
+			i := slices.IndexFunc(f.ended, func(one finding) bool { return strings.HasPrefix(one.title, rules) })
+			if i < 0 {
+				t.Fatalf("want it to be over, got %+v and %+v", f.holds, f.ended)
+			}
+			one := f.ended[i]
+			if !strings.Contains(one.detail, c.says) || one.noEnd != c.noEnd || !c.until.IsZero() && one.until.Unix() != c.until.Unix() {
+				t.Errorf("got until %v, no end %v: %s", one.until, one.noEnd, one.detail)
+			}
+		})
 	}
 }

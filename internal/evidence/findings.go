@@ -662,7 +662,9 @@ type episode struct {
 	states []*audit.Record
 	end    *audit.Record
 	// over is when the cluster showed that it had ended, if no event says so.
-	over     time.Time
+	over time.Time
+	// waits is what chorister has noted about its end, if that isn't in the log yet.
+	waits    *audit.Record
 	events   []uint64
 	problems []string
 	// repeated says how often it came and went without an event of its own each time.
@@ -728,6 +730,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 		case actionApplicationGone:
 			f.detail += ". Nobody knows whether it ended: chorister noticed then that somebody had taken the application away, and looked no further"
 		}
+	case e.waits != nil:
+		f.until = e.waits.Timestamp
+		f.detail += ". It is over: chorister has noted that, and the event about it was not in the audit log yet when this was collected"
 	case !e.over.IsZero():
 		f.until, f.noEnd = e.over, true
 		f.detail += ". It was over when this was collected, and no event says when it ended"
@@ -1225,11 +1230,26 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 	for _, e := range all {
 		if isGone(e) {
 			s.notThere(e)
+			s.noted(e, gone)
 		} else if e.end == nil {
 			e.alike = alikeIn(e.name, there[e.name])
 		}
 	}
 	return all
+}
+
+// noted looks whether chorister knows when something ended, and only the log doesn't have the event about that yet.
+func (s *summary) noted(e *episode, gone string) {
+	if e.over.IsZero() || s.c.declared == nil || s.c.declared.Cluster == nil {
+		return
+	}
+	for _, w := range s.c.declared.Cluster.Waiting {
+		if w.Action == gone && (e.last == nil || !w.At.Before(e.last.Timestamp)) {
+			e.waits = &audit.Record{}
+			e.waits.Timestamp, e.waits.Details = w.At, map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown}
+			e.repeated = cmp.Or(w.Repeated, e.repeated)
+		}
+	}
 }
 
 // findForeign finds what did not come from chorister, and leaves the policies to findPaths and
@@ -1923,8 +1943,12 @@ func (e *episode) asTold(found *finding) {
 		t, _ := time.Parse(time.RFC3339, event.Details[key])
 		return t
 	}
-	if until := told(e.end, "until"); !until.IsZero() {
+	end := cmp.Or(e.end, e.waits)
+	if until := told(end, "until"); !until.IsZero() {
 		found.until, found.noEnd = until, false
+	} else if end != nil && end.Details[untilUnknown] != "" {
+		found.noEnd = true
+		found.detail += ". It was over when chorister looked at " + at(found.until) + ", and nothing says since when"
 	}
 	if from := told(e.first, "from"); !from.IsZero() {
 		found.from, found.noStart = from, false

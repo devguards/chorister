@@ -49,6 +49,8 @@ const (
 
 	// actorUnknown is the detail of an event that nobody knows who caused.
 	actorUnknown = "actorUnknown"
+	// untilUnknown is the detail of an event that nobody knows since when something is over.
+	untilUnknown = "untilUnknown"
 	// actorNobody is the actor of an event if nobody knows who it was.
 	actorNobody = "unknown"
 )

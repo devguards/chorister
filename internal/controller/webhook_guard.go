@@ -161,6 +161,7 @@ func (g *WebhookGuard) putBack(ctx context.Context) error {
 		if err := g.Client.Update(ctx, fixed); err != nil {
 			return err
 		}
+		g.changes.fix(rule.Name)
 		log.Info("Put right a configuration of the webhooks that was changed", "rule", rule.Name)
 	}
 	return nil
@@ -278,6 +279,7 @@ func putSpecsRight(ctx context.Context, c client.Client, shipped []*unstructured
 				return err
 			}
 			changes.note(shipped[i], rule.Object)
+			changes.fix(rule.Name)
 			log.Info("Put right a rule that was changed", "rule", rule.Name)
 		case create:
 			if err := c.Create(ctx, shipped[i].DeepCopy()); err != nil && !errors.IsAlreadyExists(err) {
@@ -294,6 +296,27 @@ func putSpecsRight(ctx context.Context, c client.Client, shipped []*unstructured
 type changesSeen struct {
 	mu   sync.Mutex
 	list []string
+	// fixed is when the guard last put each rule right. That stays, as whoever looks may find it wrong before and right after that.
+	fixed map[string]time.Time
+}
+
+func (c *changesSeen) fix(rule string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.fixed == nil {
+		c.fixed = map[string]time.Time{}
+	}
+	c.fixed[rule] = time.Now()
+}
+
+// fixedAt returns when the guard last put a rule right, or zero if it didn't.
+func (c *changesSeen) fixedAt(rule string) time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fixed[rule]
 }
 
 // note keeps who changed an object last, before chorister writes over that. It says what

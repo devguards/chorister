@@ -201,6 +201,19 @@ type clusterNow struct {
 	Parts []string `json:"parts"`
 	// Unedited are the ChoClusters with content that changed although nobody edited it.
 	Unedited []string `json:"unedited"`
+	// Waiting are the events that chorister has noted and that aren't in the audit log yet, if they say that all rules of a kind
+	// are there again. What comes and goes all the time waits for up to ten minutes.
+	Waiting []waitingEnd `json:"waiting,omitempty"`
+}
+
+// waitingEnd is what an event says that isn't in the audit log yet.
+type waitingEnd struct {
+	Action string    `json:"action"`
+	At     time.Time `json:"at"`
+	// Until, UntilUnknown and Repeated are details of the event.
+	Until        string `json:"until,omitempty"`
+	UntilUnknown string `json:"untilUnknown,omitempty"`
+	Repeated     string `json:"repeated,omitempty"`
 }
 
 // content is what the files say. What is missing is nil.
