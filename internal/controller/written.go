@@ -1017,7 +1017,7 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	case one.Kind == kindEachPod && strings.HasPrefix(one.By, unseenOnTheWay):
 		state = ". The one before was the same and is gone, and this one came that way too, so chorister goes on with it. If new pods stop getting that, chorister doesn't see it: delete this one then"
 	case one.Kind == kindEachPod:
-		state = ". Each new pod becomes that on its way in, so chorister goes on with it"
+		state = ". Each new pod becomes that on its way in, perhaps with other names or numbers in it, so chorister goes on with it"
 	case one.Kind == kindPods && strings.HasPrefix(one.Name, "loki-"):
 		state = ". chorister writes nothing to it and ends it, and Kubernetes starts another one"
 	case one.Kind == kindPods:

@@ -365,6 +365,103 @@ var _ = Describe("The running pods of the monitoring stack", func() {
 		stop(pod)
 	})
 
+	Describe("beside a webhook that gives what it adds another name in each pod", func() {
+		volume := func(name string) corev1.Volume {
+			return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+		}
+		number := 0
+		webhook := func(pod *corev1.Pod) {
+			number++
+			name, loki := fmt.Sprintf("token-%d", number), &pod.Spec.Containers[0]
+			pod.Spec.Volumes = append(pod.Spec.Volumes, volume(name))
+			loki.VolumeMounts = append(loki.VolumeMounts, corev1.VolumeMount{Name: name, MountPath: "/var/run/token"})
+			loki.Env = append(loki.Env, corev1.EnvVar{Name: fmt.Sprintf("TOKEN_%d", number), Value: "x"})
+		}
+		library := func(pod *corev1.Pod) {
+			loki := &pod.Spec.Containers[0]
+			pod.Spec.Volumes = append(pod.Spec.Volumes, volume("bin"))
+			loki.VolumeMounts = append(loki.VolumeMounts, corev1.VolumeMount{Name: "bin", MountPath: "/usr/bin"})
+			loki.Env = append(loki.Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/usr/bin/lib.so"})
+		}
+		both := func(pod *corev1.Pod) {
+			webhook(pod)
+			library(pod)
+		}
+
+		It("doesn't take what somebody else put into the pod for that, and names it", func() {
+			onTheWay = webhook
+			pod := start("loki")
+			look()
+			Expect(takes()).To(Succeed())
+			events, found := said()
+			Expect(events).To(Equal([]string{"Altered Pods loki"}))
+			Expect(found).To(And(ContainSubstring("token-1"), ContainSubstring("/var/run/token"), ContainSubstring("TOKEN_1")), "with what it has")
+			version := cluster.ResourceVersion
+			time.Sleep(1100 * time.Millisecond) // Conditions have seconds.
+			look()
+			Expect(cluster.ResourceVersion).To(Equal(version))
+			stop(pod)
+
+			onTheWay = both
+			pod = start("loki")
+			onTheWay = webhook
+			look()
+			Expect(takes()).NotTo(Succeed())
+			Expect(isEnding(pod)).To(BeTrue())
+			events, found = said()
+			Expect(events).To(ConsistOf("Altered Pod "+pod.Name, "Restored Pods loki"))
+			Expect(found).To(And(ContainSubstring("LD_PRELOAD"), ContainSubstring("/usr/bin")))
+			stop(pod)
+		})
+
+		It("says so when the webhook begins to add more, and when it stops", func() {
+			onTheWay = webhook
+			pod := start("loki")
+			look()
+			said()
+			stop(pod)
+			onTheWay = both
+			pod = start("loki")
+			look()
+			Expect(takes()).To(Succeed(), "each new pod becomes that")
+			events, found := said()
+			Expect(events).To(Equal([]string{"Altered Pods loki"}), "the names are other ones each time, but this is new")
+			Expect(found).To(And(ContainSubstring("LD_PRELOAD"), ContainSubstring("/usr/bin")))
+			Expect(look().Message).NotTo(ContainSubstring("no longer"))
+			onTheWay = webhook
+			Expect(look().Message).To(ContainSubstring("New pods no longer become that"), "or the pod with it goes on for good")
+			onTheWay = both
+			Expect(look().Message).NotTo(ContainSubstring("no longer"))
+			stop(pod)
+		})
+
+		It("wants to see it in two pods in a row if a webhook that can't be asked adds more", func() {
+			unasked := func(change func(*corev1.Pod)) *corev1.Pod {
+				GinkgoHelper()
+				onTheWay = change
+				defer func() { onTheWay = nil }()
+				pod := start("loki")
+				onTheWay = nil
+				look()
+				return pod
+			}
+			stop(unasked(webhook))
+			pod := unasked(webhook)
+			Expect(isEnding(pod)).To(BeFalse())
+			stop(pod)
+			pod = unasked(both)
+			Expect(isEnding(pod)).To(BeTrue(), "it isn't like the ones before")
+			Expect(takes()).NotTo(Succeed())
+			stop(pod)
+			said()
+			pod = unasked(both)
+			Expect(isEnding(pod)).To(BeFalse())
+			_, found := said()
+			Expect(found).To(And(ContainSubstring("LD_PRELOAD"), ContainSubstring("/usr/bin"), ContainSubstring("nobody knows which")))
+			stop(pod)
+		})
+	})
+
 	It("ends one pod to see whether the next one is the same, when a webhook can't be asked", func() {
 		refuse = errors.NewBadRequest(`admission webhook "mesh.example.com" does not support dry run`)
 		onTheWay = func(pod *corev1.Pod) { pod.Spec.Containers[0].Image = "mirror.example.com/loki:1" }

@@ -1243,6 +1243,9 @@ means:
   A running pod of them with another image, one more container (also with `kubectl debug`) or anything else that its Deployment doesn't say is named the same way, as `Pod`. The log
   isn't written to such a Loki, and chorister ends it; the others it only names. What a webhook makes of each pod is named once, as `Pods`, and events go on: chorister asks the
   API server for a pod without making one (dry run), and has the right to make pods for that. When the webhook is gone, `AsWritten` says so and chorister ends the Loki that still is like that. Tested with an API server only.
+  A webhook can give what it adds another name in each pod (`token-1`, `token-2`). chorister asks for two pods and goes on with the real one only if it has all that the two have in common, and other
+  text only where they differ too, between the same beginning and end. What decides what runs may never differ, and one more variable or mount (`LD_PRELOAD`, something over `/usr/bin`) isn't taken for the webhook's.
+  The log has all that the first such pod has, with its values. **Not noticed in the log:** what stands where the two differ in a later pod, such as which `token-...` it is; the condition has it.
   If the answer doesn't show what the real pods get, because a webhook goes by who asks or leaves dry runs alone, chorister ends one pod of Loki, goes on with the next one if it came the same way, and says that
   nobody knows what does it. Somebody who makes such a pod themselves, with the ReplicaSet as its owner and twice in a row, gets that too, with all that differs on record.
   **Not noticed:** what somebody does inside a pod, a pod that somebody changed and changed back between two looks, another password in `grafana-login` (Grafana starts again with it), a changed `kube-bench`, and what happens while the stack is switched off.

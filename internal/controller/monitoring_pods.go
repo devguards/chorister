@@ -103,18 +103,18 @@ func generationOf(pod *corev1.Pod) int64 {
 }
 
 // shape is the same for pods that a webhook changes in the same way, also if it gives something another name in each. It has what decides
-// what runs, and of the rest only in which lists it is.
+// what runs, and of the rest in which lists it is, how many of each there are and which fields they have. So a pod with one more variable has another shape.
 func (p *stackPod) shape() string {
 	var parts []string
 	for _, field := range p.fields {
 		if saysWhatRuns(field.path) {
 			parts = append(parts, field.path+" "+differenceHash([]changedField{field}))
 		} else {
-			parts = append(parts, listOf(field.path))
+			parts = append(parts, listOf(field.path)+" "+shortHash(fieldsIn("", field.is)))
 		}
 	}
 	slices.Sort(parts)
-	return shortHash(slices.Compact(parts))
+	return shortHash(parts)
 }
 
 // hadBefore says whether a pod of this part was the same earlier, or was taken for what each one becomes though nobody sees that. inRow is
@@ -250,7 +250,7 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 		each := kindEachPod + "/" + p.pod.Namespace + "/" + p.part
 		if state, exact, more := splitState(known[each]); exact == p.exact() {
 			unseen := strings.HasPrefix(more, isUnseen)
-			one, err := r.eachPodAltered(ctx, p, p.fields, unseen)
+			one, err := r.eachPodAltered(ctx, p, unseen)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -281,7 +281,7 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 		// The next one tells whether it comes back. Nobody can have changed that one if it is as it was made.
 		same, inRow := p.hadBefore(known)
 		if common == nil && again && isAsMade(p.pod) && (same || inRow >= maxInRow) {
-			one, failed := r.eachPodAltered(ctx, p, p.fields, err == nil)
+			one, failed := r.eachPodAltered(ctx, p, err == nil)
 			if failed != nil {
 				return nil, nil, failed
 			}
@@ -296,7 +296,7 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 			logf.FromContext(ctx).Info("Could not find out what becomes of a new pod", "pod", p.pod.Name, "reason", err.Error())
 		}
 		if common != nil {
-			one, err := r.eachPodAltered(ctx, p, common, false)
+			one, err := r.eachPodAltered(ctx, p, false)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -333,12 +333,13 @@ const (
 	// cameThatWay is by whom a pod differs that nobody has changed since it was made.
 	cameThatWay = "something that changed it on its way into the cluster, or whoever made it. Nobody has changed it since"
 	// unseenOnTheWay is the same if the next pod came that way too, and the API server says that new ones don't.
-	unseenOnTheWay = "something that changes each new pod on its way into the cluster, but not when chorister only asks what would become of one. " +
+	unseenOnTheWay = "something that changes each new pod on its way into the cluster, but not when chorister only asks what would become of one, or in another way then. " +
 		"That can be a webhook or a policy that goes by who asks or leaves such questions alone, or somebody who makes these pods in place of Kubernetes, and nobody knows which"
 )
 
-// eachPodAltered is about what each pod becomes. unseen says that only the pods show it.
-func (r *ChoClusterReconciler) eachPodAltered(ctx context.Context, p *stackPod, fields []changedField, unseen bool) (choristerv1alpha1.AlteredObject, error) {
+// eachPodAltered is about what each pod becomes, with all that this one has: what may differ in the next one is only as good as the comparison.
+// unseen says that only the pods show it.
+func (r *ChoClusterReconciler) eachPodAltered(ctx context.Context, p *stackPod, unseen bool) (choristerv1alpha1.AlteredObject, error) {
 	webhooks, err := webhookcert.OfOthers(ctx, r.Client, corev1.Resource("pods"))
 	if err != nil {
 		return choristerv1alpha1.AlteredObject{}, err
@@ -347,7 +348,7 @@ func (r *ChoClusterReconciler) eachPodAltered(ctx context.Context, p *stackPod, 
 	if unseen {
 		by = unseenOnTheWay + asked(webhooks)
 	}
-	return choristerv1alpha1.AlteredObject{Kind: kindEachPod, Name: p.part, Fields: namesOf(fields), Values: valuesOf(fields),
+	return choristerv1alpha1.AlteredObject{Kind: kindEachPod, Name: p.part, Fields: namesOf(p.fields), Values: valuesOf(p.fields),
 		By: by, From: &p.pod.CreationTimestamp, Since: p.pod.CreationTimestamp}, nil
 }
 
@@ -373,15 +374,27 @@ func (r *ChoClusterReconciler) comesNoLonger(ctx context.Context, p *stackPod) b
 		logf.FromContext(ctx).Info("Could not find out what becomes of a new pod", "pod", p.pod.Name, "reason", err.Error())
 		return false
 	}
-	return slices.ContainsFunc(p.fields, func(had changedField) bool {
-		return !slices.ContainsFunc(fields, func(has changedField) bool { // Some have another name in each pod, but not what decides what runs.
-			return has.path == had.path || !saysWhatRuns(had.path) && listOf(has.path) == listOf(had.path)
-		})
+	missing := slices.DeleteFunc(slices.Clone(p.fields), func(had changedField) bool {
+		return slices.ContainsFunc(fields, func(has changedField) bool { return has.path == had.path })
 	})
+	if len(missing) == 0 {
+		return false
+	}
+	// Some have another name in each pod, and only a second one shows what of it.
+	another := p.planned.DeepCopy()
+	if err = r.Create(ctx, another, client.DryRunAll); err != nil {
+		logf.FromContext(ctx).Info("Could not find out what becomes of a new pod", "pod", p.pod.Name, "reason", err.Error())
+		return false
+	}
+	others, err := addedToPod(another, "ReplicaSet", &p.planned.Spec)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(missing, func(had changedField) bool { return !isLikeNew(had, fields, others) })
 }
 
 // onTheWayIn asks the API server what would become of a new pod. It returns what of the differences each pod has if
-// that explains all of them, or nothing. again says that the next pod can tell more, because the answer doesn't explain this one or there is none.
+// that explains all of them, see variation, or nothing. It is only good to tell whether the next pod is news. again says that the next pod can tell more, because the answer doesn't explain this one or there is none.
 func (r *ChoClusterReconciler) onTheWayIn(ctx context.Context, p *stackPod) (common []changedField, again bool, err error) {
 	if slices.ContainsFunc(p.fields, func(f changedField) bool { return strings.HasPrefix(f.path, "ephemeralContainers") }) {
 		return nil, false, nil // No new pod has one.
@@ -403,25 +416,23 @@ func (r *ChoClusterReconciler) onTheWayIn(ctx context.Context, p *stackPod) (com
 	if err != nil {
 		return nil, !isPassing(err), err
 	}
-	varies, err := addedToPod(another, "ReplicaSet", &next.Spec)
-	if err != nil {
-		return nil, false, err
-	}
-	changing := map[string]bool{}
-	for _, field := range varies {
-		changing[field.path], changing[listOf(field.path)] = true, true
-	}
-	doesVary := func(field changedField) bool {
-		return !saysWhatRuns(field.path) && (changing[field.path] || changing[listOf(field.path)])
-	}
-	if slices.ContainsFunc(rest, func(field changedField) bool { return !doesVary(field) }) {
+	if accountOf(&p.pod.Spec) != accountOf(&next.Spec) || accountOf(&p.pod.Spec) != accountOf(&another.Spec) {
 		return nil, true, nil
 	}
-	common = slices.DeleteFunc(slices.Clone(p.fields), doesVary)
-	for _, path := range slices.Sorted(maps.Keys(changing)) {
-		if !inLastBrackets.MatchString(path) {
-			common = append(common, changedField{path: path, is: "something else in each pod"})
+	var contents [3]map[string]any
+	noToken := p.planned.Spec.AutomountServiceAccountToken != nil && !*p.planned.Spec.AutomountServiceAccountToken
+	for i, pod := range []*corev1.Pod{next, another, p.pod} {
+		if contents[i], err = podContent(&pod.Spec, noToken); err != nil {
+			return nil, false, err
 		}
+	}
+	varies := newVariation()
+	if !varies.fits("", contents[0], contents[1], contents[2]) {
+		return nil, true, nil
+	}
+	common = slices.DeleteFunc(slices.Clone(p.fields), func(field changedField) bool { return varies.fields[field.path] })
+	for _, path := range slices.Sorted(maps.Keys(varies.lists)) {
+		common = append(common, changedField{path: path, is: "something else in each pod"})
 	}
 	return inOrder(common), false, nil
 }
