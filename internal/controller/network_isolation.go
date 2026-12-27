@@ -515,9 +515,16 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	rules, _ := wantedRules(declared, neighbours, owners, dns, databases, metrics)
 	rules = append(rules, leftRules(declared, owners, dns, databases)...)
 	keeper := r.keeper(app)
+	keeper.left = leftWithFindings(app, namespaces, owners)
+	keeper.goes = func(ctx context.Context, namespace string) (bool, error) {
+		ns := &corev1.Namespace{}
+		err := r.live().Get(ctx, types.NamespacedName{Name: namespace}, ns)
+		return errors.IsNotFound(err) || err == nil && !ns.DeletionTimestamp.IsZero(), client.IgnoreNotFound(err)
+	}
+	all := append(slices.Clone(namespaces), keeper.left...)
 	keeper.checks = []foreignCheck{
 		{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-			return keeper.foreignRights(ctx, namespaces, func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string {
+			return keeper.foreignRights(ctx, all, func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string {
 				if m.Namespace == app.Namespace && m.Spec.Application == app.Name && namespace == app.Name+"-"+m.Spec.Domain {
 					return "view"
 				}
@@ -529,31 +536,37 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	// The promotion requests go with the application. Without them, everything in
 	// production would look as if nobody had promoted it.
 	if app.DeletionTimestamp.IsZero() {
-		// What is still in a namespace that is being deleted goes with it.
-		staying := func(ctx context.Context) []string {
-			return slices.DeleteFunc(slices.Clone(namespaces), func(name string) bool {
-				ns := &corev1.Namespace{}
-				return r.Get(ctx, types.NamespacedName{Name: name}, ns) == nil && !ns.DeletionTimestamp.IsZero()
-			})
-		}
 		keeper.checks = append(keeper.checks,
 			foreignCheck{onlyWritten, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return findAltered(ctx, r.Client, staying(ctx))
+				return findAltered(ctx, r.Client, all)
 			}},
 			foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return unpromoted(ctx, r.Client, app, staying(ctx))
+				return unpromoted(ctx, r.Client, app, all)
 			}},
 			foreignCheck{onlyComponents, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return r.strangers(ctx, app, staying(ctx))
+				return r.strangers(ctx, app, all)
 			}},
 			foreignCheck{onlyLimits, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return keeper.foreignLimits(ctx, app.Name, staying(ctx))
+				return keeper.foreignLimits(ctx, app.Name, all)
 			}},
 			foreignCheck{onlyOurDatabases, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return keeper.foreignDatabaseParts(ctx, staying(ctx))
+				return keeper.foreignDatabaseParts(ctx, all)
 			}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)
+}
+
+// leftWithFindings returns the namespaces that something on record is in, that still belong to the application and that it
+// doesn't declare any more. They can stay for a long time: until the last backup of a database, or until everything in them has gone.
+func leftWithFindings(app *choristerv1alpha1.ChoApplication, declared []string, owners ownership.Owners) []string {
+	left := map[string]bool{}
+	for key := range networkRulesOf(app).Foreign {
+		namespace := strings.Split(key, "/")[1]
+		if domain, ok := strings.CutPrefix(namespace, app.Name+"-"); ok && owners.HasDomain(app, domain) && !slices.Contains(declared, namespace) {
+			left[namespace] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(left))
 }
 
 // recordNamespaces writes the namespaces to the status before they are created.

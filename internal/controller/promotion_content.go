@@ -826,7 +826,8 @@ func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1
 			o := &unstructured.Unstructured{Object: object}
 			o.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(r.Kind))
 			lifecycle, _, _ := unstructured.NestedString(object, "status", "lifecycle")
-			if lifecycle == lifecycleArchived || lifecycle == lifecycleDeletable || o.GetDeletionTimestamp() != nil || slices.Contains(approved, r) {
+			goes := o.GetDeletionTimestamp() != nil && networkRulesOf(app).Foreign[ruleKey(o)] == "" // One on record counts until it is gone.
+			if lifecycle == lifecycleArchived || lifecycle == lifecycleDeletable || goes || slices.Contains(approved, r) {
 				continue
 			}
 			found = append(found, o)

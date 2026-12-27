@@ -99,6 +99,12 @@ type ruleKeeper struct {
 	checks []foreignCheck
 	// complete looks for what isn't there any more, nil if nothing has to be.
 	complete func(ctx context.Context) (events []audit.Event, missing, elsewhere []string, err error)
+	// left are namespaces in which nothing is wanted any more. Only what is on record already counts there, until it is gone.
+	left []string
+	// goes tells whether a namespace is being deleted, or is gone. nil if that makes no difference.
+	goes func(ctx context.Context, namespace string) (bool, error)
+	// unclear are the pods on record that can be among those that are left, see onRecord.
+	unclear map[string]bool
 
 	// saved is what status.rules.written says in the cluster, and base is for the IDs of
 	// incidents. See unsaved.go.
@@ -352,7 +358,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	}
 	var found map[string]*unstructured.Unstructured
 	var where map[string][]string
-	if len(namespaces) > 0 {
+	if len(namespaces)+len(k.left) > 0 {
 		var posing []ruleChange
 		var foreignErr error
 		found, where, posing, foreignErr = k.foreign(ctx, wanted, namespaces)
@@ -364,6 +370,9 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		var alteredErr error
 		for _, check := range k.checks {
 			objects, checkErr := check.find(ctx)
+			if checkErr == nil {
+				objects, checkErr = k.onRecord(ctx, check.what, objects)
+			}
 			switch check.what {
 			case onlyWritten: // before onlyPromoted
 				altered, alteredErr = objects, checkErr
@@ -438,6 +447,52 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		saidLeft()
 	}
 	return goerrors.Join(err, k.remember(saveErr))
+}
+
+// onRecord leaves out what isn't on record yet in a namespace that is being deleted: the components go first, and what was theirs
+// would look like somebody else's. What is on record stays there until it is gone, because until then it runs, limits or gives rights.
+func (k *ruleKeeper) onRecord(ctx context.Context, what foreignKind, objects []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	known, going, others := k.rules().Foreign, map[string]bool{}, map[string]bool{}
+	there := map[string]bool{}
+	for _, namespace := range k.left {
+		going[namespace] = true
+	}
+	var counts []*unstructured.Unstructured
+	for _, o := range objects {
+		namespace := o.GetNamespace()
+		goes, asked := going[namespace]
+		if known[ruleKey(o)] == "" && !asked && k.goes != nil && what != onlyMemberships { // A new RoleBinding is somebody else's there, too.
+			var err error
+			if goes, err = k.goes(ctx, namespace); err != nil {
+				return nil, err
+			}
+			going[namespace] = goes
+		}
+		if known[ruleKey(o)] == "" && goes {
+			others[namespace] = true
+			continue
+		}
+		there[ruleKey(o)] = true
+		counts = append(counts, o)
+	}
+	if what != onlyComponents {
+		return counts, nil
+	}
+	k.unclear = map[string]bool{}
+	// Pods are on record under the topmost thing that they come from. That can go before them, and after a new start nobody knows
+	// it any more. So as long as such pods are left, those on record can be among them.
+	for _, key := range slices.Sorted(maps.Keys(known)) {
+		kind, name, _ := strings.Cut(key, "/")
+		if namespace, name, _ := strings.Cut(name, "/"); foreignOf(key) == what && !there[key] && others[namespace] {
+			o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"why": "chorister can't tell any more which of the pods that are left are from there"}}}
+			o.SetKind(kind)
+			o.SetNamespace(namespace)
+			o.SetName(name)
+			k.unclear[key] = true
+			counts = append(counts, o)
+		}
+	}
+	return counts, nil
 }
 
 // addAltered counts the altered rules among those that chorister didn't write.
@@ -644,7 +699,8 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for _, name := range namespaces {
+	for _, name := range append(slices.Clone(namespaces), k.left...) {
+		counts := func(key string) bool { return k.rules().Foreign[key] != "" || !slices.Contains(k.left, name) }
 		ns := &corev1.Namespace{}
 		if err := k.target.Get(ctx, client.ObjectKey{Name: name}, ns); errors.IsNotFound(err) {
 			continue
@@ -652,8 +708,7 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 			return nil, nil, nil, err
 		}
 		for i := range clusterWide {
-			if report.OpensPaths(&clusterWide[i], ns) {
-				key := ruleKey(&clusterWide[i])
+			if key := ruleKey(&clusterWide[i]); counts(key) && report.OpensPaths(&clusterWide[i], ns) {
 				found[key], where[key] = &clusterWide[i], append(where[key], name)
 			}
 		}
@@ -668,6 +723,7 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 				_, isWritten := written[key]
 				deleted, known := o.GetDeletionTimestamp() != nil, k.rules().Foreign[key] != ""
 				switch {
+				case !counts(key):
 				case isEmptied(o) && (isWritten && !ours[key] || isNetworkRule(o)): // chorister took it away as far as it can.
 					k.adoptEmptied(o)
 				case deleted && isWritten && (!ours[key] || known):
@@ -943,6 +999,8 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		rule, isAltered := k.altered[key]
 		if isAltered { // chorister itself writes it again and again, and makes a new one if it is gone.
 			now[key] = strings.Join([]string{stateFormat, shortHash(strings.Join(slices.Sorted(slices.Values(namesOf(rule.changed))), ", ")), shortHash(rule.found.Object["spec"])}, ".")
+		} else if k.unclear[key] {
+			now[key] = rules.Foreign[key]
 		}
 		if !sameState(rules.Foreign[key], now[key]) {
 			newOnes = append(newOnes, key)

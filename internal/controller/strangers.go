@@ -668,5 +668,8 @@ func foundName(o *unstructured.Unstructured) string {
 		value, _, _ := unstructured.NestedString(o.Object, "spec", field)
 		return value
 	}
+	if detail("image") == "" { // see onRecord
+		return redact.Sprintf("%s (%s)", name, detail("why"))
+	}
 	return redact.Sprintf("%s (image %s, account %s, since %s: %s)", name, detail("image"), detail("account"), detail("since"), detail("why"))
 }

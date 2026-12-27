@@ -488,7 +488,9 @@ means:
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
   **What is being deleted counts until nothing is left of it**: anybody who may write a RoleBinding or a policy can put a finalizer on it, and
   then it is still there and gives its rights or opens its ways after somebody has deleted it. The conditions say so with the name of the
-  finalizer, and `ForeignRoleBindingGone`, `ForeignNetworkPolicyGone` and `MonitoringGuestGone` come when it is gone. The same holds for what chorister itself takes away: a membership ends in the log
+  finalizer, and `ForeignRoleBindingGone`, `ForeignNetworkPolicyGone` and `MonitoringGuestGone` come when it is gone. That is so in a whole namespace too, whether somebody
+  deletes it or its domain left the application: pods, limits, components and altered objects that are on record stay there and in the conditions until they are gone. chorister finds nothing
+  new of these there, because the components go first, and their own pods would look like somebody else's for a moment. The same holds for what chorister itself takes away: a membership ends in the log
   (`MembershipRemoved`, `MembershipExpired` and the like), and a ChoNetwork (`NetworkDeleted`, `closed`), only when no RoleBinding or rule of it allows anything any more.
   chorister takes no finalizer of others away. If one keeps something that chorister wrote and deletes, chorister empties it: a RoleBinding without subjects, a policy that opens nothing and
   goes on closing what it closed, an HTTPRoute on no gateway. So the access has ended, and `HeldObjectEmptied` says which object is still there and why (`held`). If somebody puts something
