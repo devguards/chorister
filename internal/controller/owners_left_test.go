@@ -375,6 +375,43 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 			Expect(collected).To(BeEmpty())
 		})
 
+		It("isn't off a volume as long as chorister can't read it, or if it came just then", func() {
+			dead := owned("apps/v1", kindStatefulSet, "dead")
+			write(claim, dead)
+			unread := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if o.GetObjectKind().GroupVersionKind().Kind == kindStatefulSet {
+					return errors.New("overloaded")
+				}
+				return c.Get(ctx, key, o, options...)
+			}})
+			Expect(dropDeadOwners(ctx, unread, db, false)).To(MatchError(And(ContainSubstring("read the owner of volume claim"), ContainSubstring("overloaded"))))
+			Expect(read(claim).GetOwnerReferences()).To(ConsistOf(dead))
+
+			next := owned("apps/v1", kindStatefulSet, "the-set")
+			overtaken := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, options ...client.PatchOption) error {
+				write(claim.DeepCopy(), next) // Kubernetes, for the new StatefulSet
+				return c.Patch(ctx, o, patch, options...)
+			}})
+			Expect(apierrors.IsConflict(errors.Unwrap(dropDeadOwners(ctx, overtaken, db, false)))).To(BeTrue())
+			Expect(read(claim).GetOwnerReferences()).To(ConsistOf(next))
+		})
+
+		It("is all that Kubernetes goes by for a volume with the mark that its time is over, so that mark is there only then", func() {
+			marked := func() bool {
+				GinkgoHelper()
+				Expect(look()).To(Succeed())
+				_, is := read(claim).GetAnnotations()[expiredAnnotation]
+				return is
+			}
+			Expect(marked()).To(BeFalse())
+			db.Status.Lifecycle, db.Status.DeletableAfter = lifecycleDeletable, &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(marked()).To(BeTrue())
+			db.Status.Lifecycle, db.Status.DeletableAfter = lifecycleActive, nil // It is promoted again.
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(marked()).To(BeFalse())
+		})
+
 		It("isn't two controllers, which no API server takes", func() {
 			write(claim, owned("stackgres.io/v1", sgClusterGVK.Kind, "the-cluster")) // It belongs there as well, so nothing is foreign.
 			Expect(look()).To(Succeed())

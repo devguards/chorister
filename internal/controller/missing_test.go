@@ -745,6 +745,16 @@ var _ = Describe("What promotions put into production", func() {
 		}
 		Expect(by(garbageCollector, time.Now())).To(BeFalse(), "chorister didn't delete the SGCluster")
 		Expect(noted(&metav1.ObjectMeta{UID: "cluster"})).To(BeTrue())
+		at := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+		volume := app.Status.Volumes[key]
+		volume.DeletedAt = &at
+		app.Status.Volumes[key] = volume
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(noted(&metav1.ObjectMeta{UID: "cluster"})).To(BeTrue(), "it couldn't delete it, and tries again")
+		Expect(app.Status.Volumes[key].DeletedAt.Equal(&at)).To(BeTrue(), "Kubernetes may have deleted a volume for it since")
+		volume.DeletedAt = ptr.To(metav1.Now())
+		app.Status.Volumes[key] = volume
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		Expect(noted(nil)).To(BeTrue(), "it stays on record when it is gone")
 		Expect(by(garbageCollector, time.Now().Add(time.Second))).To(BeTrue())
 		Expect(by(garbageCollector, time.Now().Add(-time.Minute))).To(BeFalse(), "before chorister deleted the SGCluster")
