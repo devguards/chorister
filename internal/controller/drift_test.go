@@ -1284,7 +1284,8 @@ var _ = Describe("Changes by others", func() {
 		}
 
 		By("explaining what chorister and StackGres make")
-		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: named("api"), Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1"}}
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: named("api"), Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1",
+			Autoscaling: &choristerv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 9, TargetCPUPercent: ptr.To(int32(50))}}}
 		once := &choristerv1alpha1.ChoCompute{ObjectMeta: named("once"), Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1", Variant: "job"}}
 		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
 		Expect(k8sClient.Create(ctx, once)).To(Succeed())
@@ -1299,6 +1300,19 @@ var _ = Describe("Changes by others", func() {
 			Expect(k8sClient.Create(ctx, o)).To(Succeed())
 		}
 		Expect(check()).To(Equal(onlyLimits.ok))
+
+		By("naming those of a component that declares none")
+		small := &choristerv1alpha1.ChoCompute{ObjectMeta: named("small"), Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1"}}
+		Expect(k8sClient.Create(ctx, small)).To(Succeed())
+		copied := []client.Object{scaler(named("small-hpa", of(small))), budget(named("small-pdb", of(small)))}
+		for _, o := range copied {
+			Expect(k8sClient.Create(ctx, o)).To(Succeed())
+		}
+		check("ForeignLimitFound HorizontalPodAutoscaler small-hpa", "ForeignLimitFound PodDisruptionBudget small-pdb")
+		for _, o := range append(copied, small) {
+			Expect(k8sClient.Delete(ctx, o)).To(Succeed())
+		}
+		Expect(check("ForeignLimitGone HorizontalPodAutoscaler small-hpa", "ForeignLimitGone PodDisruptionBudget small-pdb")).To(Equal(onlyLimits.ok))
 
 		By("naming what others made, and what only looks as if chorister looked after it")
 		quota := &corev1.ResourceQuota{ObjectMeta: named("mine"), Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("10")}}}

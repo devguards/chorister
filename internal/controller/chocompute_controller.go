@@ -121,10 +121,8 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.reconcileDeployment(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
 		}
-		if compute.Spec.Port != nil {
-			if err := r.reconcileService(ctx, made, compute); err != nil {
-				return ctrl.Result{}, err
-			}
+		if err := r.reconcileService(ctx, made, compute); err != nil {
+			return ctrl.Result{}, err
 		}
 		if err := r.reconcileMetricsService(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
@@ -326,6 +324,9 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, made *ma
 }
 
 func (r *ChoComputeReconciler) reconcileService(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
+	if compute.Spec.Port == nil {
+		return r.deleteOwned(ctx, made, compute, compute.Name, &corev1.Service{})
+	}
 	labels := computeLabels(compute)
 	desired := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -567,7 +568,8 @@ func (r *ChoComputeReconciler) deleteOwned(ctx context.Context, made *maker, com
 	return made.drop(ctx, obj)
 }
 
-func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
+// podsToKeep returns how many pods of compute have to run while nodes are emptied. With none, it has no PodDisruptionBudget.
+func podsToKeep(compute *choristerv1alpha1.ChoCompute) int32 {
 	replicas := int32(1)
 	if compute.Spec.Replicas != nil {
 		replicas = *compute.Spec.Replicas
@@ -576,14 +578,18 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, co
 		replicas = compute.Spec.Autoscaling.MinReplicas // Asking for more would keep nodes from being emptied.
 	}
 
-	// Only create PDB when replicas > 1
+	return max(replicas-1, 0)
+}
+
+func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	pdbName := compute.Name + pdbSuffix
-	if replicas <= 1 {
+	keep := podsToKeep(compute)
+	if keep == 0 {
 		return r.deleteOwned(ctx, made, compute, pdbName, &policyv1.PodDisruptionBudget{})
 	}
 
 	labels := computeLabels(compute)
-	minAvailable := intstr.FromInt32(replicas - 1)
+	minAvailable := intstr.FromInt32(keep)
 
 	desired := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{

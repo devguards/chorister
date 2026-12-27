@@ -72,11 +72,17 @@ func TestNoProgramCallsHome(t *testing.T) {
 				return caches.reconcileStatefulSet(ctx, made, cache, resource.MustParse("1Gi"))
 			}
 		}
+		if err := r.Create(ctx, cache); err != nil {
+			t.Fatal(err)
+		}
 		if err := deploy(ctx, newMaker(r.Client, cache), cache); err != nil {
 			t.Fatal(err)
 		}
 	}
 	queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "queue", Namespace: "shop"}}
+	if err := r.Create(ctx, queue); err != nil {
+		t.Fatal(err)
+	}
 	queues := &ChoQueueReconciler{Client: r.Client, Scheme: r.Scheme}
 	if err := queues.reconcileStatefulSet(ctx, newMaker(r.Client, queue), queue, resource.MustParse("1Gi"), "", ""); err != nil {
 		t.Fatal(err)

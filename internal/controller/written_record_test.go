@@ -27,14 +27,17 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -181,6 +184,128 @@ var _ = Describe("What chorister wrote last", func() {
 			get(d)
 			Expect(d.OwnerReferences).To(Equal(owners))
 		}
+	})
+
+	Describe("what stands where chorister makes something for others", func() {
+		var fails func(client.Object) error // what the API server says to a new object, or when one is deleted
+		limits := func() []string {
+			GinkgoHelper()
+			found, err := (&ruleKeeper{target: k8sClient}).foreignLimits(ctx, app, []string{web.Namespace})
+			Expect(err).NotTo(HaveOccurred())
+			names := make([]string, 0, len(found))
+			for _, o := range found {
+				names = append(names, o.GetKind())
+			}
+			return names
+		}
+		forged := func(object client.Object, name string, finalizers ...string) client.Object {
+			object.SetName(name)
+			object.SetNamespace(web.Namespace)
+			object.SetFinalizers(finalizers)
+			object.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(web, choristerv1alpha1.GroupVersion.WithKind("ChoCompute"))})
+			return object
+		}
+		scaler := func() *autoscalingv2.HorizontalPodAutoscaler {
+			return &autoscalingv2.HorizontalPodAutoscaler{Spec: autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 77,
+				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "web"}}}
+		}
+		isGone := func(object client.Object) bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(object), object))
+		}
+		BeforeEach(func() {
+			fails = nil
+			reconciler.Client = interceptor.NewClient(reconciler.Client.(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+					if fails != nil && fails(o) != nil {
+						return fails(o)
+					}
+					return c.Create(ctx, o, options...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+					if fails != nil && fails(o) != nil {
+						return fails(o)
+					}
+					return c.Delete(ctx, o, options...)
+				}})
+		})
+
+		It("is on record before chorister deletes it, though it names the component as its owner", func() {
+			start(func(s *choristerv1alpha1.ChoComputeSpec) { s.Replicas, s.Port = ptr.To(int32(1)), nil })
+			hpa := forged(scaler(), "web-hpa")
+			service := forged(&corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "elsewhere.example.com"}}, "web")
+			budget := forged(&policyv1.PodDisruptionBudget{Spec: policyv1.PodDisruptionBudgetSpec{MinAvailable: ptr.To(intstr.FromInt32(5))}}, "web-pdb")
+			for _, object := range []client.Object{hpa, service, budget} {
+				Expect(k8sClient.Create(ctx, object, client.FieldOwner("mallory"))).To(Succeed())
+			}
+			Expect(limits()).To(ConsistOf("HorizontalPodAutoscaler", "PodDisruptionBudget"))
+			by := And(HaveField("By", HavePrefix(`who calls itself "mallory"`)), HaveField("PutBack", true))
+			says := func(kind, field, is string) types.GomegaMatcher {
+				return And(HaveField("Kind", kind), by, HaveField("Values", ContainElement(And(HaveField("Field", field), HaveField("Is", ContainSubstring(is))))))
+			}
+			all := ConsistOf(says("HorizontalPodAutoscaler", "spec.maxReplicas", "77"), says("Service", "spec", `"externalName":"elsewhere.example.com"`), says("PodDisruptionBudget", "spec", `"minAvailable":5`))
+			Expect(look()).To(all)
+			for _, object := range []client.Object{hpa, service, budget} {
+				Expect(isGone(object)).To(BeTrue())
+			}
+			Expect(limits()).To(BeEmpty())
+			Expect(look()).To(all, "the deletion wakes chorister before the application has read it")
+			Expect(web.Status.Written).To(HaveLen(1))
+		})
+
+		It("is named for as long as a finalizer keeps it", func() {
+			start(func(s *choristerv1alpha1.ChoComputeSpec) { s.Replicas, s.Port = ptr.To(int32(1)), nil })
+			hpa := forged(scaler(), "web-hpa", "example.com/keep")
+			Expect(k8sClient.Create(ctx, hpa, client.FieldOwner("mallory"))).To(Succeed())
+			Expect(look()).To(HaveLen(1))
+			Expect(isGone(hpa)).To(BeFalse())
+			Expect(limits()).To(ConsistOf("HorizontalPodAutoscaler"))
+			hpa.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, hpa)).To(Succeed())
+		})
+
+		It("accuses nobody of what chorister made, whenever it stops or fails", func() {
+			scaled := func(s *choristerv1alpha1.ChoComputeSpec) {
+				s.Autoscaling = &choristerv1alpha1.AutoscalingSpec{MinReplicas: 2, MaxReplicas: 3, TargetCPUPercent: ptr.To(int32(50))}
+			}
+			unscaled := func(s *choristerv1alpha1.ChoComputeSpec) { s.Autoscaling, s.Port = nil, nil }
+			start(scaled)
+			Expect(limits()).To(BeEmpty())
+			declare(unscaled)
+			Expect(limits()).To(BeEmpty(), "chorister hasn't looked yet")
+			By("not getting an answer when it deletes them")
+			fails = func(o client.Object) error {
+				if _, ok := o.(*autoscalingv2.HorizontalPodAutoscaler); ok {
+					Expect(limits()).To(BeEmpty())
+					return errors.New("the API server doesn't answer")
+				}
+				return nil
+			}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(web)})
+			Expect(err).To(HaveOccurred())
+			Expect(limits()).To(BeEmpty())
+			fails = nil
+			Expect(look()).To(BeEmpty())
+			Expect(limits()).To(BeEmpty())
+			Expect(web.Status.Written).To(HaveLen(1))
+
+			By("making all but one, and never getting so far to save that")
+			fails = func(o client.Object) error {
+				if _, ok := o.(*policyv1.PodDisruptionBudget); ok {
+					return errors.New("the API server doesn't answer")
+				}
+				return nil
+			}
+			declare(func(s *choristerv1alpha1.ChoComputeSpec) { scaled(s); s.Port = ptr.To(int32(80)) })
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(web)})
+			Expect(err).To(HaveOccurred())
+			fails = nil
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), web)).To(Succeed())
+			declare(unscaled)
+			Expect(look()).To(BeEmpty())
+			Expect(isGone(forged(scaler(), "web-hpa"))).To(BeTrue())
+			Expect(isGone(forged(&corev1.Service{}, "web"))).To(BeTrue())
+			Expect(web.Status.Written).To(HaveLen(1))
+		})
 	})
 
 	It("wakes chorister after somebody gave the owner another name", func() {

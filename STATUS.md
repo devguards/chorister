@@ -427,7 +427,9 @@ means:
   the login of before (tried with StackGres 1.19.8).
   `AsPromoted` also covers what chorister makes for these components: Deployments, StatefulSets, Jobs, CronJobs, Services, autoscalers,
   disruption budgets, the settings of a queue and the claims of a ChoStorage. chorister compares what the API server has with what it
-  meant to write, right after writing and at each look, environment and added containers included. So a mutating webhook of somebody
+  meant to write, right after writing and at each look, environment and added containers included. An autoscaler, a disruption budget or a Service under the
+  name of a component that declares none is named too, also if somebody wrote the component there as its owner: chorister deletes it, and what it said is on record before. (So the Service of a ChoCompute
+  also goes when its `port` does.) So a mutating webhook of somebody
   else that gives production another command shows, also after the webhook is gone. So does an object that somebody deleted and that a finalizer
   keeps: Kubernetes rolls out no new version of such a Deployment and runs no Job in its place (the first is from its source and not tried on a cluster). The component has `AsWritten=False` and
   `status.altered` with the names of all fields, what they said and say, since when, and who wrote last as far as Kubernetes knows; in

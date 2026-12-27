@@ -728,6 +728,8 @@ func (m *maker) makeNew(ctx context.Context, kind schema.GroupVersionKind, decla
 		if err := m.aboutToMake(ctx, *record, hash); err != nil {
 			return err
 		}
+	} else if err := m.plansToMake(ctx, kind, declared.GetName(), hash); err != nil {
+		return err
 	}
 	there := declared.DeepCopyObject().(client.Object)
 	if err := m.Create(ctx, there); err != nil {
@@ -910,8 +912,8 @@ func (m *maker) isOnlyFoundBefore(one choristerv1alpha1.AlteredObject) bool {
 // finish puts the result into the status of the component, which the caller saves, and says
 // when to look again.
 func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
-	for _, last := range m.before { // See takeOwnersOff, which has looked at these.
-		if isOwnerFinding(last) && last.PutBack && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) {
+	for _, last := range m.before { // See takeOwnersOff, which has looked at these. And what chorister deleted wakes it at once, before anybody has read why.
+		if last.PutBack && (isOwnerFinding(last) || time.Since(last.Written.Time) < uneditedInterval) && !m.seen[last.Kind+"/"+last.Name] && m.isOnlyFoundBefore(last) {
 			m.found = append(m.found, last)
 		}
 	}

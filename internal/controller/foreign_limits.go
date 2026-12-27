@@ -123,7 +123,12 @@ func (k *ruleKeeper) limitExplained(ctx context.Context, application string, o *
 	if err := k.target.Get(ctx, client.ObjectKey{Namespace: o.GetNamespace(), Name: owner.Name}, compute); err != nil {
 		return client.IgnoreNotFound(err) == nil, client.IgnoreNotFound(err)
 	}
-	return slices.Contains(makes(compute), "Deployment"), nil // Nobody looks after one for a job.
+	// A copied owner proves nothing. chorister deletes what isn't declared any more, but this look can come first.
+	declares := o.GetKind() == hpaKind.Kind && compute.Spec.Autoscaling != nil || o.GetKind() == pdbKind.Kind && podsToKeep(compute) > 0
+	recorded := slices.ContainsFunc(compute.Status.Written, func(w choristerv1alpha1.WrittenObject) bool {
+		return w.Kind == o.GetKind() && w.Name == o.GetName() && w.UID == string(o.GetUID())
+	})
+	return slices.Contains(makes(compute), "Deployment") && (declares || recorded), nil // Nobody looks after one for a job.
 }
 
 // limitChanges leaves out what Kubernetes counts all the time, in the status.

@@ -70,9 +70,64 @@ func recordsIn(component client.Object) *[]choristerv1alpha1.WrittenObject {
 
 // record returns what chorister wrote last, or nil if it doesn't know.
 func (m *maker) record(kind, name string) *choristerv1alpha1.WrittenObject {
+	if one := m.anyRecord(kind, name); one != nil && !isPlan(*one) {
+		return one
+	}
+	return nil
+}
+
+func (m *maker) anyRecord(kind, name string) *choristerv1alpha1.WrittenObject {
 	for _, one := range m.records {
 		if one.Kind == kind && one.Name == name {
 			return &one
+		}
+	}
+	return nil
+}
+
+// isPlan says that a record only tells what chorister was about to do: make an object, which has no UID yet, or delete one that
+// isn't declared any more. If chorister stops then, or something fails, drop takes neither for something of somebody else.
+func isPlan(record choristerv1alpha1.WrittenObject) bool {
+	return record.UID == "" || record.Declared == ""
+}
+
+// plansToMake saves that chorister is about to make an object for the first time. Only for what can be undeclared later, see drop.
+func (m *maker) plansToMake(ctx context.Context, kind schema.GroupVersionKind, name, hash string) error {
+	if m.ofCluster() || slices.Contains([]string{kindSecret, "ConfigMap", kindClaim}, kind.Kind) {
+		return nil
+	}
+	m.setRecord(choristerv1alpha1.WrittenObject{Kind: kind.Kind, Name: name, Declared: hash, Writing: true})
+	return m.save(ctx)
+}
+
+// noteUndeclared keeps that something is in the place of an object that chorister makes for others of this kind, but that this component
+// doesn't declare. Its owner says that it is from chorister, and anybody can write that.
+func (m *maker) noteUndeclared(ctx context.Context, kind schema.GroupVersionKind, object client.Object) error {
+	if !slices.ContainsFunc(m.records, func(r choristerv1alpha1.WrittenObject) bool { return !isPlan(r) }) {
+		return nil // An earlier version of chorister kept no record.
+	}
+	there, err := m.live(ctx, kind, object) // The cache can be behind what chorister itself deleted.
+	if err != nil || there == nil || !there.GetDeletionTimestamp().IsZero() {
+		return err
+	}
+	note := there.GetAnnotations()[writtenAnnotation]
+	if plan := m.anyRecord(kind.Kind, there.GetName()); plan != nil && (plan.UID == string(there.GetUID()) || plan.UID == "" && plan.Declared == note) {
+		return nil
+	}
+	nothing := reflect.New(reflect.TypeOf(object).Elem()).Interface().(client.Object)
+	fields, err := alteredValues(nothing, there)
+	if err != nil {
+		return err
+	}
+	fields = append([]changedField{{path: "metadata.uid", is: string(there.GetUID())}}, fields...)
+	if err := m.note(ctx, kind, there.GetName(), fields, there, metav1.Now()); err != nil {
+		return err
+	}
+	one := &m.found[len(m.found)-1]
+	one.PutBack = true
+	if lastWriter(there) == "" {
+		if one.By = somebodyUnknown; note != "" {
+			one.By = earlierOrNot
 		}
 	}
 	return nil
@@ -510,13 +565,26 @@ func (m *maker) wroteFor(declared, there client.Object) (bool, error) {
 }
 
 // drop deletes an object that isn't declared any more, or has to be made anew. The record goes first, or
-// the next look would say that somebody else deleted it.
+// the next look would say that somebody else deleted it. One that chorister has no record of is from somebody else, and
+// on record before it goes.
 func (m *maker) drop(ctx context.Context, object client.Object, options ...client.DeleteOption) error {
 	kind, err := apiutil.GVKForObject(object, m.Scheme())
 	if err != nil {
 		return err
 	}
-	if record := m.record(kind.Kind, object.GetName()); record != nil {
+	record := m.record(kind.Kind, object.GetName())
+	if record == nil {
+		// Who deleted it can be chorister, and Kubernetes takes it away in a moment, unless somebody keeps it.
+		if kept, err := m.isKept(ctx, kind, object); err != nil {
+			return err
+		} else if kept && isHeld(object) {
+			m.noteHeld(kind, object, nil)
+			return nil
+		}
+		if err := m.noteUndeclared(ctx, kind, object); err != nil {
+			return err
+		}
+	} else {
 		ours, err := m.isOurs(record, object)
 		if err != nil {
 			return err
@@ -553,10 +621,11 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 				}
 			}
 		}
-		m.forgetRecord(kind.Kind, object.GetName())
-		if err := m.save(ctx); err != nil {
-			return err
-		}
+	}
+	m.setRecord(choristerv1alpha1.WrittenObject{Kind: kind.Kind, Name: object.GetName(), UID: string(object.GetUID()), Writing: true})
+	delete(m.seen, kind.Kind+"/"+object.GetName()) // Once it is deleted, the plan goes too.
+	if err := m.save(ctx); err != nil {
+		return err
 	}
 	return client.IgnoreNotFound(m.Delete(ctx, object, options...))
 }

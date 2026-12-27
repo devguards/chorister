@@ -48,7 +48,7 @@ func newLokiReconciler(t *testing.T, objects ...client.Object) *ChoClusterReconc
 		t.Fatal(err)
 	}
 	return &ChoClusterReconciler{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&choristerv1alpha1.ChoCluster{}).
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&choristerv1alpha1.ChoCluster{}, &choristerv1alpha1.ChoCache{}, &choristerv1alpha1.ChoQueue{}).
 			WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 				o.SetUID(uuid.NewUUID()) // as the API server does it
 				return c.Create(ctx, o, opts...)
