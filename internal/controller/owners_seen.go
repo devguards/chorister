@@ -102,7 +102,12 @@ func (s *ownersSeen) check(ctx context.Context, there client.Object, check func(
 			s.now[key] = append(s.now[key], ownerEntry(owner))
 		}
 	}
-	if len(foreignOwners(there, may)) > 0 { // They couldn't be taken off, and the next look has to know what was there before them.
+	missing, err := s.missing(ctx, there)
+	if err != nil {
+		s.err = err
+	}
+	// They couldn't be put right, or not yet, and the next look has to know what was there before.
+	if len(missing) > 0 || err != nil || len(foreignOwners(there, may)) > 0 {
 		for _, entry := range had {
 			if !hadOwner(s.now[key], types.UID(strings.TrimSuffix(entry, ofController))) {
 				s.now[key] = append(s.now[key], entry)
@@ -182,13 +187,42 @@ func (s *ownersSeen) own(ctx context.Context, there client.Object) (owners []met
 			owner.Controller = ptr.To(true)
 		}
 		for _, kind := range kinds {
-			if owner.APIVersion, owner.Kind = kind.GroupVersion().String(), kind.Kind; s.isThere(ctx, kind, owner) {
-				owners = append(owners, owner)
+			owner.APIVersion, owner.Kind = kind.GroupVersion().String(), kind.Kind
+			if o, err := s.readOwner(ctx, kind, owner); err != nil {
+				return nil, err
+			} else if o != nil {
+				if o.GetDeletionTimestamp().IsZero() { // Whoever deletes it can want to keep this one. Kubernetes takes it off first then.
+					owners = append(owners, owner)
+				}
 				break
 			}
 		}
 	}
 	return owners, s.err // Whoever can't tell whether one is there leaves all as it is, and looks again.
+}
+
+// missing returns the owners that something of a database had when chorister last looked and that are off while they are still there. Without
+// them, Kubernetes wouldn't delete it with its database. A login isn't here: whoever writes it compares its owner too.
+func (s *ownersSeen) missing(ctx context.Context, there client.Object) (owners []metav1.OwnerReference, err error) {
+	name := kindNameOf(there)
+	isOff := func(uid types.UID) bool {
+		return !slices.ContainsFunc(there.GetOwnerReferences(), func(o metav1.OwnerReference) bool { return o.UID == uid })
+	}
+	if !s.isOfOthers(name, there.GetName()) || !slices.ContainsFunc(s.db.Status.Owners[ownersKey(name, there)], func(entry string) bool {
+		return isOff(types.UID(strings.TrimSuffix(entry, ofController)))
+	}) {
+		return nil, nil
+	}
+	own, err := s.own(ctx, there)
+	return slices.DeleteFunc(own, func(o metav1.OwnerReference) bool {
+		return !isOff(o.UID) || o.Kind == kindStatefulSet && !s.deletesClaims()
+	}), err
+}
+
+// deletesClaims says whether the StatefulSet of the database shall own its volume claims. If not, Kubernetes itself takes it off them.
+func (s *ownersSeen) deletesClaims() bool {
+	policy := s.set.Spec.PersistentVolumeClaimRetentionPolicy
+	return policy != nil && policy.WhenDeleted == appsv1.DeletePersistentVolumeClaimRetentionPolicyType
 }
 
 // isOfOthers says whether StackGres or Kubernetes gives this an owner, so that status.owners has it.
@@ -280,17 +314,25 @@ func (s *ownersSeen) isThere(ctx context.Context, kind schema.GroupVersionKind, 
 	if kind == statefulSetGVK && s.set.UID != "" && s.set.UID == owner.UID {
 		return true
 	}
+	there, err := s.readOwner(ctx, kind, owner)
+	if err != nil {
+		s.err = err
+	}
+	return there != nil || err != nil
+}
+
+// readOwner returns that owner, or nil if it isn't there with that UID.
+func (s *ownersSeen) readOwner(ctx context.Context, kind schema.GroupVersionKind, owner metav1.OwnerReference) (*unstructured.Unstructured, error) {
 	there := &unstructured.Unstructured{}
 	there.SetGroupVersionKind(kind)
 	err := s.Get(ctx, client.ObjectKey{Namespace: s.db.Namespace, Name: owner.Name}, there)
-	if errors.IsNotFound(err) || isNoMatchError(err) {
-		return false
+	if errors.IsNotFound(err) || isNoMatchError(err) || err == nil && there.GetUID() != owner.UID {
+		return nil, nil
 	}
 	if err != nil {
-		s.err = fmt.Errorf("read an owner, %s %s: %w", kind.Kind, owner.Name, err)
-		return true
+		return nil, fmt.Errorf("read an owner, %s %s: %w", kind.Kind, owner.Name, err)
 	}
-	return there.GetUID() == owner.UID
+	return there, nil
 }
 
 // explain adds to who wrote these owners why one with the right name doesn't count.

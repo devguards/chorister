@@ -1006,6 +1006,10 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	case isDeletionFinding(one):
 		state = ". " + beingDeleted(one.Kind, one.Name) + ". Take its finalizer away, and chorister makes it anew"
 	case one.PutBack && isOwnerFinding(one) && strings.Contains(one.By, deletedFor):
+	case one.PutBack && isOwnerFinding(one) && strings.HasPrefix(one.By, ownerTakenOff):
+		if state = ". chorister puts it back, at most once a minute"; len(one.Values) > 1 {
+			state += ". Foreign owners are off again"
+		}
 	case one.PutBack && isOwnerFinding(one):
 		state = ". That owner is off again, and those from before are back if chorister knew them and they are still there"
 	case one.Kind == kindSecret && one.PutBack && slices.ContainsFunc(one.Values, func(v choristerv1alpha1.AlteredValue) bool { return strings.HasPrefix(v.Is, itCounts) }):

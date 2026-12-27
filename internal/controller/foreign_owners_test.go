@@ -523,6 +523,177 @@ var _ = Describe("An owner that doesn't belong there", func() {
 		look()
 		Expect(db.Status.Owners).To(Equal(owners))
 	})
+	It("isn't needed to do harm: a right one that somebody only takes off is put back too, and on record", func() {
+		namespace, db := databaseAtWork()
+		writes := 0
+		cluster := sgClusterName(db)
+		owned := func(version, kind string, uid types.UID) []metav1.OwnerReference {
+			return []metav1.OwnerReference{{APIVersion: version, Kind: kind, Name: cluster, UID: uid, Controller: ptr.To(true)}}
+		}
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster, Namespace: db.Namespace, UID: "the-set"}}
+		set.Spec.PersistentVolumeClaimRetentionPolicy = &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{WhenDeleted: appsv1.DeletePersistentVolumeClaimRetentionPolicyType}
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: cluster + "-data-0", Namespace: db.Namespace, UID: "claim-0",
+			Labels: map[string]string{"stackgres.io/cluster-name": cluster}, OwnerReferences: owned("apps/v1", "StatefulSet", "the-set")}}
+		c := withStackGres(&writes, namespace, db, set, claim)
+		look := func() {
+			GinkgoHelper()
+			_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		}
+		look()
+		made := &unstructured.Unstructured{}
+		made.SetGroupVersionKind(sgClusterGVK)
+		get := func(o client.Object) {
+			GinkgoHelper()
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+		}
+		made.SetNamespace(db.Namespace)
+		made.SetName(cluster)
+		get(made)
+		made.SetUID("the-cluster")
+		Expect(c.Update(ctx, made)).To(Succeed())
+		get(set)
+		set.OwnerReferences = owned("stackgres.io/v1", "SGCluster", "the-cluster")
+		Expect(c.Update(ctx, set)).To(Succeed())
+		login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: loginSecret(db), Namespace: db.Namespace}}
+		look()
+		Expect(db.Status.Altered).To(BeEmpty())
+
+		before := map[client.Object][]metav1.OwnerReference{}
+		takeOff := func(objects ...client.Object) {
+			GinkgoHelper()
+			for _, o := range objects {
+				get(o)
+				before[o] = o.GetOwnerReferences()
+				o.SetOwnerReferences(nil)
+				Expect(c.Update(ctx, o, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			}
+		}
+		takeOff(set, claim, login)
+		look()
+		Expect(db.Status.Altered).To(HaveLen(3))
+		found := map[string]choristerv1alpha1.AlteredObject{}
+		for o, owners := range before {
+			get(o)
+			Expect(owners).To(HaveLen(1))
+			Expect(o.GetOwnerReferences()).To(Equal(owners), o.GetName())
+		}
+		for _, one := range db.Status.Altered {
+			found[one.Kind] = one
+			Expect(one.Fields).To(Equal([]string{ownersPath}))
+			Expect(one.PutBack).To(BeTrue())
+			Expect(one.From).To(BeNil(), "nothing says when it was")
+			Expect(one.Values).To(ConsistOf(And(HaveField("Is", "not there"), HaveField("Was", ContainSubstring(string(before[map[string]client.Object{
+				kindStatefulSet: set, kindClaim: claim, kindSecret: login}[one.Kind]][0].UID))))))
+			if one.Kind == kindSecret { // Whoever writes the login says that.
+				Expect(one.By).To(Equal(nameless))
+				continue
+			}
+			Expect(one.By).To(Equal(ownerTakenOff))
+			Expect(describeOne(one, "")).To(And(ContainSubstring("chorister puts it back"), Not(ContainSubstring("is off again"))))
+		}
+
+		By("looking again changes nothing")
+		first := db.DeepCopy().Status // This API server gives a new version also to what is the same.
+		aPast()
+		look()
+		Expect(db.Status).To(Equal(first))
+
+		By("something takes it off again and again: once a minute")
+		takeOff(set)
+		look()
+		get(set)
+		Expect(set.OwnerReferences).To(BeEmpty())
+		Expect(db.Status.Altered).To(Equal(first.Altered))
+		Expect(db.Status.Owners).To(HaveKeyWithValue(ownersKey(kindStatefulSet, set), []string{"the-cluster controller"}))
+		earlier := func() {
+			GinkgoHelper()
+			for i := range db.Status.Altered {
+				db.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			}
+			sealRecord(db)
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		}
+		earlier()
+		look()
+		get(set)
+		Expect(set.OwnerReferences).To(Equal(before[set]))
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", kindStatefulSet), HaveField("Since", found[kindStatefulSet].Since), HaveField("Values", found[kindStatefulSet].Values))))
+
+		By("somebody writes a foreign one right after that, and both stay on record")
+		get(set)
+		set.OwnerReferences = []metav1.OwnerReference{foreignOwner}
+		Expect(c.Update(ctx, set, client.FieldOwner("kubectl-patch"))).To(Succeed())
+		look()
+		get(set)
+		Expect(set.OwnerReferences).To(Equal(before[set]))
+		Expect(db.Status.Altered).To(HaveLen(1))
+		Expect(db.Status.Altered[0].Values).To(HaveLen(2))
+		Expect(db.Status.Altered[0].By).To(MatchRegexp("^" + ownerTakenOff + ".*; (who calls itself|" + nameless + ")"))
+		Expect(describeOne(db.Status.Altered[0], "")).To(ContainSubstring("Foreign owners are off again"))
+		earlier()
+		look()
+		Expect(db.Status.Altered).To(BeEmpty())
+
+		By("Kubernetes takes the StatefulSet off its volume claims itself when they shall outlive it")
+		get(set)
+		set.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted = appsv1.RetainPersistentVolumeClaimRetentionPolicyType
+		Expect(c.Update(ctx, set)).To(Succeed())
+		takeOff(claim)
+		look()
+		get(claim)
+		Expect(claim.OwnerReferences).To(BeEmpty())
+		Expect(db.Status.Altered).To(BeEmpty())
+		Expect(db.Status.Owners).To(HaveKeyWithValue(ownersKey(kindClaim, claim), []string{}))
+
+		By("somebody deletes the SGCluster and wants to keep the rest: Kubernetes takes it off them first, and putting it back would delete them")
+		get(made)
+		made.SetFinalizers(append(made.GetFinalizers(), "orphan"))
+		Expect(c.Update(ctx, made)).To(Succeed())
+		Expect(c.Delete(ctx, made)).To(Succeed())
+		takeOff(set)
+		look()
+		get(set)
+		Expect(set.OwnerReferences).To(BeEmpty())
+		Expect(db.Status.Altered).NotTo(ContainElement(HaveField("Kind", kindStatefulSet)))
+	})
+
+	It("isn't mixed up with a missing one by the real API server, where an empty list isn't there at all", func() {
+		right := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "right", UID: "right-uid"}
+		there := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "off-", Namespace: "default"}}
+		Expect(k8sClient.Create(ctx, there)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, there))).To(Succeed()) })
+		between := func() {}
+		own := func(_ context.Context, o client.Object) ([]metav1.OwnerReference, error) {
+			if len(o.GetOwnerReferences()) > 0 {
+				return nil, nil
+			}
+			return []metav1.OwnerReference{right}, nil
+		}
+		guard := &ownerGuard{Client: k8sClient, own: own, missing: own, save: func(string, client.Object, []metav1.OwnerReference, []metav1.OwnerReference) error {
+			between()
+			return nil
+		}}
+		isRight := func(o metav1.OwnerReference) bool { return o.UID == right.UID }
+		between = func() { // Somebody else writes one just then, and that one isn't lost unseen.
+			other := there.DeepCopy()
+			other.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "trap", UID: "trap-uid"}}
+			Expect(k8sClient.Update(ctx, other)).To(Succeed())
+		}
+		_, err := guard.check(ctx, there, isRight)
+		Expect(err).To(HaveOccurred())
+		between = func() {}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+		there.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, there)).To(Succeed())
+		changed, err := guard.check(ctx, there, isRight)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(changed).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+		Expect(there.OwnerReferences).To(Equal([]metav1.OwnerReference{right}))
+	})
+
 	It("is in the log beside the one that chorister had written, if Kubernetes deleted the object for it", func() {
 		right := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "right", UID: "right"}
 		declared := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "was-there", Name: "binding", OwnerReferences: []metav1.OwnerReference{right}}}

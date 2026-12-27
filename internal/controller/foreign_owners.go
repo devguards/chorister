@@ -163,12 +163,26 @@ type ownerGuard struct {
 	save func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error
 	// own, if there is one, returns the owners that the object has to have, which are put back.
 	own func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error)
+	// missing, if there is one, returns those of them that somebody took off and that are put back now.
+	missing func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error)
 }
 
-// check looks at one object and returns whether it took something off.
+// isRight says whether an object has no owner that doesn't belong there, and lacks none.
+func (g *ownerGuard) isRight(ctx context.Context, there client.Object, foreign []metav1.OwnerReference) (bool, error) {
+	if len(foreign) > 0 || g.missing == nil {
+		return len(foreign) == 0, nil
+	}
+	missing, err := g.missing(ctx, there)
+	return len(missing) == 0, err
+}
+
+// check looks at one object and returns whether it took something off or put something back.
 func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs) (bool, error) {
-	if len(foreignOwners(there, may)) == 0 || !there.GetDeletionTimestamp().IsZero() {
+	if !there.GetDeletionTimestamp().IsZero() {
 		return false, nil
+	}
+	if right, err := g.isRight(ctx, there, foreignOwners(there, may)); right || err != nil {
+		return false, err
 	}
 	kind, err := apiutil.GVKForObject(there, g.Scheme())
 	if err != nil {
@@ -180,8 +194,11 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 		return false, client.IgnoreNotFound(err)
 	}
 	foreign := foreignOwners(now, may)
-	if len(foreign) == 0 || now.GetUID() != there.GetUID() {
+	if now.GetUID() != there.GetUID() {
 		return false, nil
+	}
+	if right, err := g.isRight(ctx, now, foreign); right || err != nil {
+		return false, err
 	}
 	// An object that is made anew meanwhile has other owners, and the patch is refused.
 	kept := slices.DeleteFunc(slices.Clone(now.GetOwnerReferences()), func(o metav1.OwnerReference) bool { return !may(o) })
@@ -196,17 +213,18 @@ func (g *ownerGuard) check(ctx context.Context, there client.Object, may belongs
 		kept = withOwners(kept, own)
 	}
 	// Only the owners, and only if they are still these. Else the next look sees the others.
-	patch, err := json.Marshal([]map[string]any{
-		{"op": "test", "path": "/metadata/ownerReferences", "value": now.Object["metadata"].(map[string]any)["ownerReferences"]},
-		{"op": "replace", "path": "/metadata/ownerReferences", "value": append([]metav1.OwnerReference{}, kept...)},
-	})
+	test := map[string]any{"op": "test", "path": "/metadata/ownerReferences", "value": now.Object["metadata"].(map[string]any)["ownerReferences"]}
+	if len(now.GetOwnerReferences()) == 0 { // Nothing can be compared with a list that isn't there.
+		test = map[string]any{"op": "test", "path": "/metadata/resourceVersion", "value": now.GetResourceVersion()}
+	}
+	patch, err := json.Marshal([]map[string]any{test, {"op": "add", "path": "/metadata/ownerReferences", "value": append([]metav1.OwnerReference{}, kept...)}})
 	if err != nil {
 		return false, err
 	}
 	if err := g.Patch(ctx, now, client.RawPatch(types.JSONPatchType, patch)); err != nil {
-		return false, client.IgnoreNotFound(fmt.Errorf("take the foreign owner off %s %s: %w", kind.Kind, there.GetName(), err))
+		return false, client.IgnoreNotFound(fmt.Errorf("put the owners of %s %s right: %w", kind.Kind, there.GetName(), err))
 	}
-	ctrl.LoggerFrom(ctx).Info("Took a foreign owner off", "kind", kind.Kind, "namespace", there.GetNamespace(), "name", there.GetName())
+	ctrl.LoggerFrom(ctx).Info("Put the owners of an object right", "taken off", len(foreign), "kind", kind.Kind, "namespace", there.GetNamespace(), "name", there.GetName())
 	there.SetResourceVersion(now.GetResourceVersion())
 	there.SetOwnerReferences(now.GetOwnerReferences())
 	return true, nil
@@ -229,7 +247,22 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 	altered := alteredIn(component)
 	saved := slices.Clone(*altered)
 	seen := &ownersSeen{Client: c, component: component}
-	guard := &ownerGuard{Client: c, own: seen.own, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
+	last := func(kind string, there client.Object) *choristerv1alpha1.AlteredObject {
+		i := slices.IndexFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool {
+			return o.Kind == kind && o.Name == nameBeside(component, there) && isOwnerFinding(o)
+		})
+		if i < 0 {
+			return nil
+		}
+		return &(*altered)[i]
+	}
+	missing := func(ctx context.Context, there client.Object) ([]metav1.OwnerReference, error) {
+		if one := last(kindNameOf(there), there); one != nil && strings.Contains(one.By, ownerTakenOff) && time.Since(one.Written.Time) < uneditedInterval {
+			return nil, nil // Something takes it off again and again, and two programs that put each other right would do that without end.
+		}
+		return seen.missing(ctx, there)
+	}
+	guard := &ownerGuard{Client: c, own: seen.own, missing: missing, save: func(kind string, there client.Object, foreign, kept []metav1.OwnerReference) error {
 		own, err := seen.own(ctx, there)
 		if err != nil {
 			return err
@@ -239,6 +272,12 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: nameBeside(component, there), Fields: namesOf(field), Values: valuesOf(field), Since: now, Written: now}
 		one.By, one.From = whoWroteOwners(there, foreign)
 		one.By = seen.explain(kind, there, foreign, one.By)
+		if len(foreign) == 0 {
+			one.By, one.From = ownerTakenOff, nil
+		}
+		if before := last(kind, there); before != nil && (len(foreign) == 0 || strings.Contains(before.By, ownerTakenOff)) {
+			one = withEarlier(*before, one)
+		}
 		*altered = append(slices.DeleteFunc(*altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name }), one)
 		sealRecord(component)
 		if err := c.Status().Update(ctx, component); err != nil {
@@ -298,6 +337,28 @@ func takeOwnersOff(ctx context.Context, c client.Client, component client.Object
 		}
 	}
 	return goerrors.Join(refused...)
+}
+
+// ownerTakenOff is who it was if an owner of what StackGres or Kubernetes made is off and no other was written.
+const ownerTakenOff = "somebody who took the owner off, and nobody knows who: the API server doesn't note that. It can also have been StackGres or Kubernetes itself"
+
+// withEarlier returns what was found now about the owners of an object together with what was found a moment ago, which perhaps nobody has
+// read yet. If something takes the same owner off again and again, it stays the same finding.
+func withEarlier(last, now choristerv1alpha1.AlteredObject) choristerv1alpha1.AlteredObject {
+	isKnown := func(v choristerv1alpha1.AlteredValue) bool { return slices.Contains(last.Values, v) }
+	if time.Since(last.Written.Time) >= 2*uneditedInterval && !slices.ContainsFunc(now.Values, isKnown) {
+		return now
+	}
+	now.Since, now.By = last.Since, joinBy(last.By, now.By)
+	if last.From != nil {
+		now.From = last.From
+	}
+	if slices.ContainsFunc(now.Values, isKnown) {
+		now.Values = last.Values
+	} else {
+		now.Values = append(slices.Clone(last.Values), now.Values...)
+	}
+	return now
 }
 
 // freeOf takes the foreign owners off an object whose changes are events about obj, and puts that on record there first. Before
