@@ -1042,9 +1042,15 @@ means:
   long one takes several lines in Loki, each with its number and hash in the chain, and the check of the log, `chorister admin audit` and
   the evidence put them together. One line that is missing makes the check fail, and such an event
   counts as no approval and ends nothing in the evidence. Before, somebody could hide a change by adding 64 KB to it.
-  An object can say 256 KiB, and a promotion change 256 KiB; more is refused. So is an object that would take more than 1300 KiB with what
+  An object can say 256 KiB, an application 192 KiB, and a promotion change 256 KiB; more is refused. So is an object that would take more than 1300 KiB with what
   chorister keeps of it, such as a hash of each link. One that is too big all the same, because the webhooks were off, isn't in force, and
   deleting it works. Tested with an API server and a stand-in for Loki, not with a real Loki.
+  **Taking something back always has room.** Kubernetes stores 256 KiB of annotations with an object, and chorister keeps there a copy of all that is approved of
+  an application, next to who changes it. An application of more than about 200 KiB could therefore only be made and approved: then every
+  change was refused, a way less just as well, with `metadata.annotations: Too long`. With `kubectl apply`, which keeps a copy of its own there, 100 KiB were enough. Now an
+  object may only get bigger as long as 64 KiB of annotations stay free, for names. The message says what takes the room. Taking something out, isolating domains and deleting are
+  never refused for that, also when a hundred others have changed it and the log can't be written. Tested with an API server, with the biggest applications that
+  the webhooks let in: many links, links to many applications, and as many domains as fit, about 270, all isolated and taken out at once.
   Somebody can take something out of an application of that size in time: both webhooks need less than a second of a processor, and no
   longer the square of the number of domains, services or programs (13,000 domains took 7 seconds, and the API server waits 10).
 - **Who did it**: a webhook notes the authenticated user of every edit of a spec,
@@ -1060,7 +1066,7 @@ means:
   several people edit before it looks, the last one is the actor of the change
   and each of the others gets an event of their own, such as `ApplicationEdited`.
   After 100 people and kinds of change without a chance to write an event, the
-  next person is refused. What chorister changes itself has the actor
+  next person is refused, unless they take something back, isolate a domain or delete the object. What chorister changes itself has the actor
   `system:chorister-controller`.
 - **If other programs change what a person writes** (mutating webhooks and policies), chorister can't tell their part from that person's: some are
   asked before it, and nothing says what the object was before them. So the event names the person, and in

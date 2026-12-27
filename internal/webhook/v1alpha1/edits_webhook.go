@@ -150,9 +150,13 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	}
 	user := req.UserInfo.Username
 	own := byController(r.controllerUser, req.UserInfo)
-	if size := after.size(); !own && size > maxContent && size > before.size() {
-		return admission.Denied(fmt.Sprintf("this %s takes %d KiB, and it can have %d: the audit log has to hold all of it. Make it smaller, for instance by splitting it",
-			req.Kind.Kind, (size+1023)>>10, maxContent>>10))
+	limit, why := maxContent, "the audit log has to hold all of it"
+	if req.Kind.Kind == applicationKind { // See room.go, which says more if this isn't the only reason.
+		limit, why = maxAnnotated, "with every change, chorister keeps a copy of what is approved in an annotation, and the names of those who change it need room there too"
+	}
+	if size := after.size(); !own && size > limit && size > before.size() {
+		return admission.Denied(fmt.Sprintf("this %s takes %d KiB, and it can have %d: %s. Make it smaller, for instance by splitting it",
+			req.Kind.Kind, (size+1023)>>10, limit>>10, why))
 	}
 	if !own && after.size() > maxUncounted {
 		content, kept, err := after.kept(req)
@@ -243,12 +247,15 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	if slices.Contains(changes, edits.Spec) {
 		generation++ // The API server does this after admission.
 	}
+	closes := after.size() < before.size()
 	for _, what := range changes {
 		edit := edits.Edit{User: user, What: what, At: time.Now(), Generation: generation, Webhooks: others}
 		if what == edits.Spec {
 			if edit.Closed, err = closedBy(req, edit.At); err != nil {
 				return admission.Errored(http.StatusBadRequest, err)
 			}
+			closes = closes || len(edit.Closed) > 0
+			edit.Closes = closes
 		}
 		if name, ok := strings.CutPrefix(what, edits.WithoutBackup); ok {
 			app := &choristerv1alpha1.ChoApplication{}
@@ -277,6 +284,12 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	if req.Kind.Kind == "ChoPromotionRequest" {
 		if annotations[approval.AskedAnnotation], err = requestedBy(req, &before, user); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	if !own {
+		wait := slices.ContainsFunc(changes, func(what string) bool { return !edits.Edit{What: what}.OfDomain() }) && !closes
+		if err := enoughRoom(req, &before, &after, annotations, wait); err != nil {
+			return admission.Denied(err.Error())
 		}
 	}
 	response := patchAnnotations(&after.Metadata, annotations)
@@ -446,7 +459,7 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 	}
 	notes := slices.DeleteFunc(edits.Of(before.typed(req.Kind.Kind)), func(e edits.Edit) bool { return e.Seq <= recorded })
 	if !equality.Semantic.DeepEqual(before.content, after.content) {
-		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1, Webhooks: others}
+		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1, Webhooks: others, Closes: after.size() < before.size()}
 		if req.Operation == admissionv1.Update {
 			edit.What = edits.Spec
 			if edit.Fields, err = diff.Paths(before.content["spec"], after.content["spec"]); err != nil {
@@ -457,7 +470,13 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 			return admission.Denied(err.Error())
 		}
 	}
-	return patchAnnotations(&after.Metadata, map[string]string{edits.Annotation: notesText(req, after, notes)})
+	annotations := map[string]string{edits.Annotation: notesText(req, after, notes)}
+	if !own {
+		if err := enoughRoom(req, before, after, annotations, after.size() >= before.size()); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	return patchAnnotations(&after.Metadata, annotations)
 }
 
 // notesText returns the annotation for obj with these notes, those of this request among them.

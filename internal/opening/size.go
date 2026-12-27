@@ -33,6 +33,50 @@ func RequestSize(req choristerv1alpha1.ChoOpeningRequestSpec) int {
 	return len(data)
 }
 
+// CanKeep returns how many bytes of the annotation can be what is in force of app: now, or as soon as somebody approved
+// all of it. Whoever takes something back makes a note that has no more in it, so this says early whether they can.
+func CanKeep(app *choristerv1alpha1.ChoApplication) int {
+	known := standing(app, !Broken(app)).content
+	if t, ok := trailOf(app, false); ok && (app.Status.InForce == nil || app.Status.InForce.Generation != app.Generation) {
+		known = t.Kept // Without a look at the seal: on a dry run it has none, and here it is only about the length.
+	}
+	c := compare(app.Name, Wanted(app), known, onlyCounts)
+	if c.full {
+		return maxNamed
+	}
+	all := AllOf(app)
+	all.Left = c.counts.Left
+	for i := range all.Domains {
+		all.Domains[i].Sensitivity = longest // as sensitive as it was, whatever app says by now
+	}
+	uids := map[string]string{}
+	for _, name := range all.names() {
+		uids[name] = "00000000-0000-0000-0000-000000000000"
+	}
+	all.approve(uids)
+	room := max(len(c.counts.Text()), len(all.Text()))
+	if len(all.Left) == 0 { // A domain that somebody takes out comes into this list, and the first one begins it.
+		room += len(`"left":[],`)
+	}
+	return room
+}
+
+// NotedGeneration returns the generation that the annotation is about.
+func NotedGeneration(note string) int64 {
+	var t trail
+	_ = json.Unmarshal([]byte(note), &t) // Then it is about none.
+	return t.Generation
+}
+
+// longest is the sensitivity with the longest name.
+const longest = "confidential"
+
+// People returns how many bytes of the annotation are about who changed app, and not about what is in force.
+func People(app *choristerv1alpha1.ChoApplication) int {
+	t, _ := trailOf(app, false)
+	return max(len(app.Annotations[Annotation])-len(t.Kept.Text()), 0)
+}
+
 func mebibytes(bytes int) string { return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20)) }
 
 // ContentTooBig says why nobody could store what a promotion shows to its approvers, and what helps. Other applications

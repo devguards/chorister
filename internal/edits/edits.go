@@ -75,6 +75,14 @@ const (
 	moreFields  = "and more"
 )
 
+// maxWhole is how many bytes the notes can take before one that can't wait gets shorter. After it, they still have room
+// for the names of many people. Whether the annotations have room for a note that can wait, the webhook says.
+const maxWhole = 32 << 10
+
+// maxWholeDomains is after how many notes about isolated and removed domains the next ones get shorter: one request
+// can have hundreds of them, and all say the same.
+const maxWholeDomains = 10
+
 // maxClosed and maxClosedLen are the same for what the changes took back.
 const (
 	maxClosed    = 10
@@ -107,6 +115,8 @@ type Edit struct {
 	// They can have made something else of what the person sent. Nothing tells chorister whether
 	// they did: some are asked before it, and it doesn't know what the object was before them.
 	Webhooks []string `json:"webhooks,omitempty"`
+	// Closes says to Add that this takes back a way or a right, so it can't wait until the log can be written.
+	Closes bool `json:"-"`
 	// UIDs are of the ChoDatabase that WithoutBackup is about, of its SGCluster and of its volume claims.
 	// Another database that gets its name later isn't given up.
 	UIDs []string `json:"uids,omitempty"`
@@ -129,6 +139,9 @@ func Access(identity, role, application, domain string) string {
 func Ownership(owner, sandbox, application, domain string) string {
 	return redact.Sprintf("%s as owner of sandbox %s in domain %s/%s", owner, sandbox, application, domain)
 }
+
+// sealLen is about how long a seal is.
+const sealLen = 80
 
 // maxSingly is how many notes about a component there can be before those of one person
 // become one.
@@ -235,12 +248,58 @@ func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 	}
 	edit.Fields, edit.Webhooks = shortNames(edit.Fields), shortNames(edit.Webhooks)
 	edit.Closed = short(edit.Closed, maxClosed, maxClosedLen)
-	// A deletion always gets through: it is the last thing that can happen here.
-	// Isolating a domain does too: an emergency can't wait for the log.
-	if len(list) >= maxNotes && edit.What != Deletion && !strings.HasPrefix(edit.What, Isolated) {
+	// A deletion always gets through: it is the last thing that can happen here. To close something and to isolate a domain
+	// does too: an emergency can't wait for the log. Then the name counts, and there may be no room for all the rest.
+	domains := 0
+	for _, e := range list {
+		if e.OfDomain() {
+			domains++
+		}
+	}
+	switch {
+	case edit.OfDomain():
+		if domains >= maxWholeDomains {
+			edit = edit.brief()
+		}
+	case edit.Closes || edit.What == Deletion:
+		if Size(append(slices.Clone(list), edit)) > maxWhole {
+			edit = edit.brief()
+		}
+	case len(list)-domains >= maxNotes:
 		return nil, ErrTooMany
 	}
 	return append(list, edit), nil
+}
+
+// OfDomain tells whether the note is about a whole domain that is isolated or gone. One request can make hundreds of
+// them, and an application may only have as many domains as it has room for these notes.
+func (e Edit) OfDomain() bool {
+	return strings.HasPrefix(e.What, Isolated) || strings.HasPrefix(e.What, RemovedDomain)
+}
+
+// brief keeps who and when of a note, and says of the rest that there is more.
+func (e Edit) brief() Edit {
+	for _, names := range []*[]string{&e.Fields, &e.Webhooks, &e.Closed} {
+		if len(*names) > 1 {
+			*names = []string{(*names)[0], moreFields}
+		}
+	}
+	return e
+}
+
+// Size returns how many bytes the notes take that aren't about whole domains.
+func Size(list []Edit) int {
+	size := 0
+	for _, e := range list {
+		if !e.OfDomain() {
+			data, _ := json.Marshal(e) // plain values can't fail
+			size += len(data) + len(",")
+			if e.Seal == "" {
+				size += sealLen
+			}
+		}
+	}
+	return size
 }
 
 // AddSingly notes another change with a note of its own, as long as there are not too many. So

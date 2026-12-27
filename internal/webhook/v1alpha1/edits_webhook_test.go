@@ -719,7 +719,7 @@ func TestObjectsHaveASizeThatTheLogCanHold(t *testing.T) {
 		before, after int
 		allowed       bool
 	}{
-		{"it fits", dana, 10, 255 << 10, true},
+		{"it fits", dana, 10, 191 << 10, true},
 		{"it doesn't", dana, 10, 256 << 10, false},
 		{"it gets smaller", dana, 300 << 10, 290 << 10, true},
 		{"a request that chorister makes", own, 0, 1 << 20, true},
@@ -728,7 +728,7 @@ func TestObjectsHaveASizeThatTheLogCanHold(t *testing.T) {
 			req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update, UserInfo: tt.user, Namespace: "x",
 				Kind: metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: kind}, OldObject: object(tt.before), Object: object(tt.after)}}
 			got := (&editRecorder{controllerUser: account, client: fake.NewClientBuilder().Build(), reader: fake.NewClientBuilder().Build()}).Handle(t.Context(), req)
-			if refused := !got.Allowed && strings.Contains(got.Result.Message, "the audit log has to hold all of it"); refused == tt.allowed {
+			if refused := !got.Allowed && strings.Contains(got.Result.Message, "KiB, and it can have "); refused == tt.allowed {
 				t.Errorf("%s, %s: %v", tt.name, kind, got.Result)
 			}
 		}
@@ -751,18 +751,21 @@ func TestWhatChoristerCouldNotRecordIsRefused(t *testing.T) {
 	}
 	short := func(count int) runtime.RawExtension { return object("", things(count, `{"name":"d%d"}`)) }
 	small := object("", "")
+	isolated := object(`"chorister.dev/isolate-pay":"true"`, things(15_000, `{"name":"d%d"}`))
+	isolated.Raw = append(isolated.Raw[:len(isolated.Raw)-1], `,"status":{"domainNamespaces":{"pay":"a-pay"}}}`...)
 	for name, tt := range map[string]struct {
 		before, after runtime.RawExtension
 		refused       string
+		kind          string
 	}{
-		"links":                         {small, object("", things(2600, link)), ""},
-		"more links than it may say":    {small, object("", things(2900, link)), "the audit log has to hold all of it"},
-		"more than have room":           {small, short(15_000), "each has a hash, and each of its fields. Declare fewer of them"},
-		"too many, but fewer":           {short(15_010), short(15_000), ""},
-		"too many, and one is isolated": {short(15_000), object(`"chorister.dev/isolate-d1":"true"`, things(15_000, `{"name":"d%d"}`)), ""},
+		"links":                         {small, object("", things(1900, link)), "", applicationKind},
+		"more links than it may say":    {small, object("", things(2100, link)), "the names of those who change it need room there too", applicationKind},
+		"more than have room":           {small, object("", things(7_600, `{"name":"%d","a":1,"b":1,"c":1}`)), "each has a hash, and each of its fields. Declare fewer of them", "ChoCompute"},
+		"too many, but fewer":           {short(15_010), short(15_000), "", applicationKind},
+		"too many, and one is isolated": {short(15_000), isolated, "", applicationKind},
 	} {
 		req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update, UserInfo: authenticationv1.UserInfo{Username: "dana"}, Namespace: "x",
-			Kind: metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: "ChoApplication"}, OldObject: tt.before, Object: tt.after}}
+			Kind: metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: tt.kind}, OldObject: tt.before, Object: tt.after}}
 		start := time.Now()
 		got := (&editRecorder{client: fake.NewClientBuilder().Build(), reader: fake.NewClientBuilder().Build()}).Handle(t.Context(), req)
 		if took := time.Since(start); took > 5*time.Second {
