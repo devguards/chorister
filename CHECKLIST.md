@@ -97,7 +97,7 @@ Here is only what somebody would notice, the most important first. Finished line
       Then the same with a webhook in the cluster that adds a container to each pod. Then take that webhook away: within about six minutes Loki's pod ends by itself, `AsWritten` is True again, and the log has `MonitoringPartRestored` about `Pods loki` and nothing about a changed `Pod`.
       And with one that adds a volume with a random name: is `Pods loki` in the log once with its values, and is a second pod of Loki no news?
       Then a webhook with a `matchConditions` entry that leaves chorister's own account out: is one pod of Loki ended and not a second one, and do events go on?
-- [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** another password in `grafana-login`: Grafana starts again with it. `kube-bench` isn't even put right.
+- [ ] **Changed without a word, if the admission rules are off or somebody is exempt:** `kube-bench`, which isn't even put right.
 - [ ] **A second change of the same object hides the first, if the first isn't in the log yet** (seen in a test). `status.altered` has one entry for each object. If somebody changes it
   again before chorister has written the event about the first change, for example while the log is away, only the second one gets there. Secrets keep both. It needs a list of earlier
   changes in each entry, and with that a new field in all components and a new version of the seal of the ChoCluster.

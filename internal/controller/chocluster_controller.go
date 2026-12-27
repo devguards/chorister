@@ -883,9 +883,9 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, ns client.Object) []reconcile.Request {
 			return r.clustersOfGuest(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns.GetName()}})
 		}), builder.WithPredicates(predicate.LabelChangedPredicate{})).
-		// Whoever deletes it waits for the next one.
+		// Whoever deletes it waits for the next one, and what others write there counts at once.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest),
-			builder.WithPredicates(predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == grafanaLoginSecret })))).
+			builder.WithPredicates(grafanaLoginChanges)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(dashboardsChanged)).
 		// Kubernetes could delete them for an owner that somebody wrote there.
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(ownPartsTrapped)).

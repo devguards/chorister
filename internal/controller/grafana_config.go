@@ -19,14 +19,11 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -144,32 +141,6 @@ func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, m *ma
 		return "", err
 	}
 	return m.putConfig(ctx, grafanaDataSources+grafanaDashboards, stackConfigMap(namespace, grafanaConfigMap, "grafana", files))
-}
-
-// ensureGrafanaLogin makes the Secret with the login of Grafana's administrator, and returns which
-// one it is. That gets into the status of the ChoCluster as a hash, so it is nothing of the password. The image's own login is admin/admin.
-//
-// Grafana reads it only at its start, and has no volume. So an administrator gets a new password by
-// deleting the Secret: chorister makes another one and starts Grafana again.
-func (r *ChoClusterReconciler) ensureGrafanaLogin(ctx context.Context, namespace string) (string, error) {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: grafanaLoginSecret, Namespace: namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
-		metav1.SetMetaDataLabel(&secret.ObjectMeta, clusterLabelManagedBy, "chocluster")
-		metav1.SetMetaDataLabel(&secret.ObjectMeta, clusterLabelComponent, "grafana")
-		if len(secret.Data["password"]) > 0 {
-			return nil
-		}
-		password, err := generatePassword(24)
-		if err != nil {
-			return err
-		}
-		secret.Data = map[string][]byte{"username": []byte("admin"), "password": []byte(password)}
-		return nil
-	})
-	if err != nil {
-		return "", fmt.Errorf("make the login of Grafana: %w", err)
-	}
-	return string(secret.UID) + "." + secret.ResourceVersion, nil
 }
 
 // grafanaPod returns the pod that shows the metrics. It gets no token for the Kubernetes API.

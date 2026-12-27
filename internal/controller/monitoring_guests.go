@@ -59,8 +59,6 @@ const (
 	conditionMonitoringClosed = "MonitoringClosed"
 	// guestFact marks in status.audited of the ChoCluster what is on record.
 	guestFact = compiler.GuestFact
-	// loginFact marks there which Secret has the login of Grafana.
-	loginFact = "grafanaLogin="
 )
 
 var sliceKind = discoveryv1.SchemeGroupVersion.WithKind("EndpointSlice")
@@ -261,47 +259,6 @@ func (r *ChoClusterReconciler) closeMonitoring(ctx context.Context, cluster *cho
 		return fmt.Errorf("close the monitoring stack: %w", err)
 	}
 	return nil
-}
-
-// checkGrafanaLogin puts on record that somebody deleted the login of Grafana. That is how an
-// administrator gets a new password, and everybody else is locked out by it. ensureGrafanaLogin
-// makes the next one. The event is saved for the next deliverAudit.
-func (r *ChoClusterReconciler) checkGrafanaLogin(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	namespace := audit.MonitoringNamespace(cluster)
-	if namespace == "" {
-		return nil
-	}
-	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: grafanaLoginSecret}, secret); client.IgnoreNotFound(err) != nil {
-		return err
-	}
-	now, known := loginFact+string(secret.UID), ""
-	facts := slices.DeleteFunc(slices.Clone(auditedFacts(cluster.Status.Audited)), func(fact string) bool {
-		if strings.HasPrefix(fact, loginFact) {
-			known = fact
-			return true
-		}
-		return false
-	})
-	if known == now || known == "" && secret.UID == "" {
-		return nil
-	}
-	next := *cluster.Status.Audited.DeepCopy()
-	then := "chorister makes another password and starts Grafana again"
-	if secret.UID != "" {
-		facts = append(facts, now)
-		slices.Sort(facts)
-		then = "Another one is there already"
-	}
-	next.Facts = facts
-	var events []audit.Event
-	if known != "" { // The first one is no news.
-		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{
-			newAuditEvent(cluster, "GrafanaLoginDeleted", auditActorUnknown, auditResultSuccess, map[string]string{
-				"namespace": namespace, "changed": "Secret " + namespace + "/" + grafanaLoginSecret + " was deleted. " + then,
-				actorUnknownDetail: actorNotSeenReason}, known)})
-	}
-	return saveChange(ctx, r.Client, cluster, next, events...)
 }
 
 func guestsCondition(namespace string, found map[string]*unstructured.Unstructured, err error) metav1.Condition {

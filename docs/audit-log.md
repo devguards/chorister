@@ -174,7 +174,7 @@ kubectl port-forward -n cho-monitoring svc/grafana 3000   # then http://localhos
 
 The dashboard "Components" shows, for an application and a domain that you choose, how many pods answer the collector, and each metric that the components report themselves. Nobody collects CPU, memory or network traffic. **Whoever can log in sees the metrics of all applications and domains**, also of confidential and restricted ones, so don't put data about people into metrics.
 
-For a new password, delete the Secret. Within seconds chorister makes another one and starts Grafana again, and the audit log says that it was deleted (`GrafanaLoginDeleted`).
+For a new password, delete the Secret. Within seconds chorister makes another one and starts Grafana again, and the audit log says that it was deleted (`GrafanaLoginDeleted`). If somebody writes another password into the Secret instead, Grafana starts again with that one, and the audit log has `MadeByChoristerChanged` with who wrote it, but not the password.
 
 ### Your own dashboards
 

@@ -1267,10 +1267,13 @@ means:
   The log has all that the first such pod has, with its values. **Not noticed in the log:** what stands where the two differ in a later pod, such as which `token-...` it is; the condition has it.
   If the answer doesn't show what the real pods get, because a webhook goes by who asks or leaves dry runs alone, chorister ends one pod of Loki, goes on with the next one if it came the same way, and says that
   nobody knows what does it. Somebody who makes such a pod themselves, with the ReplicaSet as its owner and twice in a row, gets that too, with all that differs on record.
-  **Not noticed:** what somebody does inside a pod, a pod that somebody changed and changed back between two looks, another password in `grafana-login` (Grafana starts again with it), a changed `kube-bench`, and what happens while the stack is switched off.
+  **Not noticed:** what somebody does inside a pod, a pod that somebody changed and changed back between two looks, a changed `kube-bench`, and what happens while the stack is switched off.
   Tested with envtest only.
 - **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it). Whoever deletes the
-  Secret gets a new one within seconds, and the log has `GrafanaLoginDeleted`, without a name (envtest).
+  Secret gets a new one within seconds, and the log has `GrafanaLoginDeleted`, without a name. If somebody had written an owner there that Kubernetes deleted it for, `client` says who wrote that
+  (`went` says whether chorister saw it go). Another password there stays, because chorister keeps no copy, and Grafana starts again with it; the log has `MadeByChoristerChanged` with who wrote it and
+  never the password. Everything else in the Secret is put right, unless somebody made it immutable, and is in the same event. After an update from a version without this, chorister claims the Secret,
+  so Grafana starts again once, and only who wrote there under another name is named (envtest).
   Tested with the real image and in a cluster: its default login admin/admin is refused, as is everybody without one.
 - **Dashboards of people stay**: Grafana has no volume, so what somebody makes in the browser is gone when its pod starts again, users too.
   A dashboard in a ConfigMap in `cho-system` with the label `chorister.dev/dashboard` stays, and comes and goes without a new start.
