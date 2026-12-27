@@ -135,7 +135,7 @@ func TestTheEndOfAGapThatIsNotInTheLogYet(t *testing.T) {
 	}{
 		"nothing noted": {audited: choristerv1alpha1.AuditedState{}, says: "no event says when it ended", noEnd: true},
 		"one that waits": {audited: choristerv1alpha1.AuditedState{Repeated: map[string]choristerv1alpha1.RepeatedChange{"AdmissionRules": {
-			Held: end(later, map[string]string{"until": soon.UTC().Format(time.RFC3339), "repeated": "7 times since then"})}}}, until: soon, says: "It came again and again: 7 times since then"},
+			Held: end(later, map[string]string{"until": soon.UTC().Format(time.RFC3339), "repeated": "7 times since " + soon.UTC().Format(time.RFC3339)})}}}, until: soon, says: "It came again at least 7 times after " + at(soon) + ", and it can have been over in between"},
 		"one that Loki doesn't take": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, nil)}}, until: later, says: "was not in the audit log yet"},
 		"nobody knows when": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{"untilUnknown": "why"})}}, until: later,
 			says: "and nothing says since when", noEnd: true},
@@ -155,6 +155,53 @@ func TestTheEndOfAGapThatIsNotInTheLogYet(t *testing.T) {
 			one := f.ended[i]
 			if !strings.Contains(one.detail, c.says) || one.noEnd != c.noEnd || !c.until.IsZero() && one.until.Unix() != c.until.Unix() {
 				t.Errorf("got until %v, no end %v: %s", one.until, one.noEnd, one.detail)
+			}
+		})
+	}
+}
+
+// After the first times chorister holds back the events about what comes and goes, and then writes one that says how often it was. The rules were
+// not away the whole time between the first and the last of these events.
+func TestHowLongTheRulesWereAwayWhileEventsWereHeldBack(t *testing.T) {
+	const rules = "AdmissionRules"
+	at := func(seconds int, what string, details ...string) audit.Event {
+		e := logged("unknown", rules+what, "ChoCluster/default", append(details, "problems", "ValidatingAdmissionPolicyBinding chorister-volumes is missing")...)
+		e.Timestamp = time.Date(2026, 1, 1, 19, 0, seconds, 0, time.UTC)
+		return e
+	}
+	first := []audit.Event{at(0, "Missing"), at(30, "Restored")}
+	back := []audit.Event{at(60, "Missing"), at(700, "Missing", "repeated", "3 times since 2026-01-01T19:01:00Z"), at(1400, "Restored", "repeated", "2 times since 2026-01-01T19:11:40Z")}
+	for name, c := range map[string]struct {
+		events  []audit.Event
+		waiting []waitingEvent
+		want    []string
+	}{
+		"each has its events": {events: first, want: []string{"From 2026-01-01 19:00:00 to 19:00:30: ", "chorister-volumes. An administrator"}},
+		"some are held back": {events: back, want: []string{"From 2026-01-01 19:01:00 to 19:23:20: ",
+			"chorister-volumes. It came again at least 5 times after 2026-01-01 19:01:00, and it can have been over in between: nobody knows how long it lasted in all. An administrator"}},
+		"both": {events: slices.Concat(first, back), want: []string{": at least 7 times, the first at 2026-01-01 19:00:00, the last until 19:23:20, at least 30 seconds in all. " +
+			"There is no event for 5 of them, so nobody knows how long it lasted then. It was about chorister-volumes. "}},
+		"away now, with an event that waits": {events: back[:1], waiting: []waitingEvent{
+			{Action: rules + "Missing", At: back[1].Timestamp, Repeated: "3 times since 2026-01-01T19:01:00Z"}, {Action: "WebhooksMissing", At: back[1].Timestamp, Repeated: "9 times since 2026-01-01T19:01:00Z"}},
+			want: []string{"It came again at least 3 times after 2026-01-01 19:01:00, and it can have been over in between", "Since 2026-01-01 19:01:00"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			with := foreign()
+			with.declared.Cluster = &clusterNow{Waiting: c.waiting}
+			f := foundIn(events(time.Date(2026, 1, 1, 19, 0, 0, 0, time.UTC), c.events...), with)
+			var lines []string
+			for _, one := range slices.Concat(f.holds, f.ended) {
+				if one.rank == rulesOff {
+					lines = append(lines, one.markdown())
+				}
+			}
+			if len(lines) != 1 {
+				t.Fatalf("want one line, got %q", lines)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(lines[0], want) {
+					t.Errorf("want %q in:\n%s", want, lines[0])
+				}
 			}
 		})
 	}

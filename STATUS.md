@@ -548,6 +548,7 @@ means:
   When others do the same to the same thing again and again (they change a network rule that chorister puts back, or something of theirs comes
   and goes), the audit log has the first ones as they come, about five, and then one every ten minutes with how often it was
   (`repeated`). What says something new never waits. While something comes and goes, the log says that it is there.
+  Nobody knows then how long it was there each time. So part 1 of the evidence says how often it came at least, and from when to when, and doesn't count that time as time in which it was there.
   What chorister remembers for that has 256 KiB for each object, so that nobody can fill the object by writing something new each second. What was quiet for longest is forgotten first, and goes to
   the log before that if it waits. The log can have more lines than it needs then, but nothing is missing.
   The rules, webhooks and kinds of chorister itself (`AdmissionRulesMissing`, `WebhooksMissing`, `SchemasMissing`) have the same limit.

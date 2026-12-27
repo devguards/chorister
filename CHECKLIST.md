@@ -56,8 +56,6 @@ Here is only what somebody would notice, the most important first. Finished line
       `streaming` left behind (by reading). Whoever wrote it can have Kubernetes delete them.
 - [ ] **Whoever takes the same away a second time within a minute is in no event**, if chorister has put it right in between (by reading). It is an owner or a label, for example, and
       Kubernetes keeps nobody for what is gone, so it looks the same as a webhook that takes it off on its way in each time.
-- [ ] **The evidence says that rules were away for longer than they were** (seen on a cluster): "9 minutes 48 seconds in all" for about 2.5 minutes. After several times within ten minutes chorister holds
-      back the next events, and the evidence counts from the first to the last with what was in between.
 - [ ] **An archived database whose SGCluster is gone still says that it runs** (seen on a cluster), that chorister makes the next one, and that it gets a last backup before it is deleted.
 - [ ] **A volume claim that is being deleted while a pod uses it** (seen on a cluster): "That owner is off again" while a foreign one is still on it, and "Its data is lost" while somebody could save it.
       If the domain has become confidential meanwhile, `Ready` only speaks of the encryption.

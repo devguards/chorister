@@ -663,9 +663,10 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"argocd","fields":"spec.replicas"}}`, "repeated", "57 times since 2026-01-01T00:50:00Z"),
 			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/default-deny was changed. chorister put it back", "repeated", "90 times since 2026-01-01T00:50:00Z"),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
-			"spec.replicas. Who did that: argocd. It came again and again: 57 times since 2026-01-01T00:50:00Z. Since 2026-01-01 01:00:00 (see event 1)"},
+			"spec.replicas. Who did that: argocd. It came again at least 57 times after 2026-01-01 00:50:00, and it can have been over in between: " +
+			"nobody knows how long it lasted in all. Since 2026-01-01 01:00:00 (see event 1)"},
 			ended: []string{"At 2026-01-01 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/default-deny in domain web. " +
-				"chorister put this right at once. It came again and again: 90 times since 2026-01-01T00:50:00Z (see event 2)"}},
+				"chorister put this right at once. It came again at least 90 times after 2026-01-01 00:50:00 (see event 2)"}},
 		"what is missing": {events: []audit.Event{
 			event("DomainNamespaceGone", "namespace", "shop-web", "deletionAskedAt", "2026-01-01T00:59:00Z", "noticedAt", "2026-01-01T01:00:00Z"),
 			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T02:00:00Z"),

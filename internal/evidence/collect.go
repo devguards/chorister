@@ -242,9 +242,9 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 		}
 		for _, line := range waiting {
 			if e, err := audit.Unpack(line); err == nil && slices.ContainsFunc(remarkable, func(kind struct{ found, gone, detail string }) bool {
-				return kind.gone == e.Action && (kind.detail == "" || kind.detail == ofItself)
+				return (kind.gone == e.Action || kind.found == e.Action) && (kind.detail == "" || kind.detail == ofItself)
 			}) {
-				now.Waiting = append(now.Waiting, waitingEnd{e.Action, e.Timestamp.UTC(), e.Details["until"], e.Details[untilUnknown], e.Details["repeated"]})
+				now.Waiting = append(now.Waiting, waitingEvent{e.Action, e.Timestamp.UTC(), e.Details["until"], e.Details[untilUnknown], e.Details["repeated"]})
 			}
 		}
 		if len(audited.Unedited) > 0 {

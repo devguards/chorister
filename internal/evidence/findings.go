@@ -70,6 +70,8 @@ type finding struct {
 	events      []uint64
 	// noStart and noEnd say that nobody knows when it began or ended.
 	noStart, noEnd bool
+	// again says how often it came again without an event of its own. So it can have been over between from and until.
+	again again
 	// about names what it is about, in a few words.
 	about []string
 	// advice is the same for everything of its kind. A gap has its own, see there.
@@ -334,6 +336,7 @@ func together(same []finding) finding {
 	one := finding{rank: same[0].rank, title: same[0].title, advice: same[0].advice, times: same, look: []string{"part 8"}}
 	var first, last time.Time
 	var noStart, noEnd int
+	var again again
 	over := !same[0].until.IsZero()
 	for i := range same {
 		f := &same[i]
@@ -357,6 +360,7 @@ func together(same []finding) finding {
 		if f.noEnd {
 			noEnd++
 		}
+		again.times += f.again.times
 		for _, name := range f.about {
 			if !slices.Contains(one.about, name) {
 				one.about = append(one.about, name)
@@ -368,11 +372,17 @@ func together(same []finding) finding {
 	}
 	one.from, one.until = first, last
 	if over {
-		one.detail = fmt.Sprintf("%d times, the first at %s, the last until %s", len(same), at(first), after(first, last))
-		if long := inAll(same); long > 0 && noStart+noEnd > 0 {
+		one.detail = fmt.Sprintf("%d times, the first at %s, the last until %s", len(same)+again.times, at(first), after(first, last))
+		if again.times > 0 {
+			one.detail = "at least " + one.detail
+		}
+		if long := inAll(same); long > 0 && noStart+noEnd+again.times > 0 {
 			one.detail += ", at least " + duration(long) + " in all"
 		} else if long > 0 {
 			one.detail += ", " + duration(long) + " in all"
+		}
+		if again.times > 0 {
+			one.detail += fmt.Sprintf(". There is no event for %d of them, so nobody knows how long it lasted then", again.times)
 		}
 	} else {
 		one.until = time.Time{}
@@ -385,7 +395,7 @@ func together(same []finding) finding {
 	}
 	switch noStart {
 	case 0:
-	case len(same):
+	case len(same) + again.times:
 		one.detail += ". Nobody knows since when, for all of them"
 	default:
 		one.detail += fmt.Sprintf(". Nobody knows since when, for %d of them", noStart)
@@ -406,7 +416,7 @@ func inAll(times []finding) (long time.Duration) {
 	times = slices.SortedFunc(slices.Values(times), func(a, b finding) int { return a.from.Compare(b.from) })
 	var until time.Time
 	for _, f := range times {
-		if f.noStart || f.noEnd {
+		if f.noStart || f.noEnd || f.again.times > 0 {
 			continue
 		}
 		from := f.from
@@ -667,8 +677,8 @@ type episode struct {
 	waits    *audit.Record
 	events   []uint64
 	problems []string
-	// repeated says how often it came and went without an event of its own each time.
-	repeated string
+	// again says how often it came without an event of its own each time.
+	again again
 	// says are the events that say that it is over, and that somebody can have written who took a line out.
 	says []*audit.Record
 	// alike says that the log has the name in another way than the cluster, so that another one can look the same there.
@@ -705,6 +715,27 @@ func alikeIn(name string, now []string) string {
 	return "In the cluster it is " + now[0] + ". Another one can look the same in the audit log"
 }
 
+// again is how often something came once more without an event of its own. chorister holds those back after the first ones, and says
+// only how many they were, and since when.
+type again struct {
+	times int
+	since string
+}
+
+// and adds what the detail "repeated" of an event says, such as "3 times since 2026-01-01T00:50:00Z".
+func (a again) and(repeated string) again {
+	var times int
+	var since string
+	if n, _ := fmt.Sscanf(repeated, "%d times since %s", &times, &since); n < 2 || times < 1 {
+		return a
+	}
+	return again{a.times + times, cmp.Or(a.since, cmp.Or(timeIn(since), since))}
+}
+
+func (a again) String() string {
+	return fmt.Sprintf("It came again at least %s after %s", number(a.times, "time", "times"), a.since)
+}
+
 func (e *episode) finding(rank rank, title, detail string) finding {
 	f := finding{rank: rank, title: title, detail: detail, events: e.events}
 	if e.first != nil {
@@ -718,8 +749,8 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 	if e.alike != "" {
 		f.detail += ". " + e.alike
 	}
-	if e.repeated != "" {
-		f.detail += ". It came again and again: " + e.repeated
+	if f.again = e.again; e.again.times > 0 {
+		f.detail += ". " + e.again.String() + ", and it can have been over in between: nobody knows how long it lasted in all"
 	}
 	switch {
 	case e.end != nil:
@@ -954,8 +985,8 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			now = &episode{name: name}
 			all = append(all, now)
 		}
-		if repeated := e.Details["repeated"]; repeated != "" && now != nil && (e.Action == found || e.Action == gone) {
-			now.repeated = repeated
+		if now != nil && (e.Action == found || e.Action == gone) {
+			now.again = now.again.and(e.Details["repeated"])
 		}
 		switch {
 		case e.Action == found:
@@ -1003,12 +1034,12 @@ func (e *episode) losses() (all []*episode) {
 		if i < 0 {
 			one := *e
 			one.first, one.last, one.states, one.events = state, state, []*audit.Record{state}, nil
-			one.repeated = state.Details["repeated"]
+			one.again = again{}.and(state.Details["repeated"])
 			all = append(all, &one)
 			continue
 		}
 		one := all[i]
-		one.last, one.states, one.repeated = sameLoss(one.last, state), append(one.states, state), cmp.Or(state.Details["repeated"], one.repeated)
+		one.last, one.states, one.again = sameLoss(one.last, state), append(one.states, state), one.again.and(state.Details["repeated"])
 	}
 	if len(all) == 0 {
 		return []*episode{e}
@@ -1306,6 +1337,7 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 			s.notThere(e)
 			s.noted(e, gone)
 		} else if e.end == nil {
+			s.cameAgain(e, found)
 			e.alike = alikeIn(e.name, there[e.name])
 		}
 	}
@@ -1321,7 +1353,19 @@ func (s *summary) noted(e *episode, gone string) {
 		if w.Action == gone && (e.last == nil || !w.At.Before(e.last.Timestamp)) {
 			e.waits = &audit.Record{}
 			e.waits.Timestamp, e.waits.Details = w.At, map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown}
-			e.repeated = cmp.Or(w.Repeated, e.repeated)
+			e.again = e.again.and(w.Repeated)
+		}
+	}
+}
+
+// cameAgain looks how often something that is there now came once more since the last event about it that the log has.
+func (s *summary) cameAgain(e *episode, found string) {
+	if s.c.declared == nil || s.c.declared.Cluster == nil || e.last == nil {
+		return
+	}
+	for _, w := range s.c.declared.Cluster.Waiting {
+		if w.Action == found && !w.At.Before(e.last.Timestamp) {
+			e.again = e.again.and(w.Repeated)
 		}
 	}
 }
@@ -2132,7 +2176,7 @@ func rankOfMade(kind string) rank {
 func (s *summary) findChanges(f *findings, events []audit.Record, action, title string) {
 	var last *finding
 	var changed, domains, said, with []string
-	repaired, repeated := true, ""
+	repaired, repeated := true, again{}
 	flush := func() {
 		if last == nil {
 			return
@@ -2148,8 +2192,8 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		if what += ". chorister put this right at once"; !repaired {
 			what = strings.TrimSuffix(what, " at once") + ", but not all of it at once"
 		}
-		if repeated != "" {
-			what += ". It came again and again: " + repeated
+		if repeated.times > 0 {
+			what += ". " + repeated.String()
 		}
 		if len(said) > 0 {
 			what += ". As it was changed, " + some(said, 2)
@@ -2157,9 +2201,9 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		if len(with) > 0 {
 			what += ". Changed with " + some(with, 2)
 		}
-		last.detail, last.about = what, changed
+		last.detail, last.about, last.again = what, changed, repeated
 		f.add(*last)
-		last, changed, domains, said, with, repaired, repeated = nil, nil, nil, nil, nil, true, ""
+		last, changed, domains, said, with, repaired, repeated = nil, nil, nil, nil, nil, true, again{}
 	}
 	for i := range events {
 		e := &events[i]
@@ -2180,9 +2224,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		}
 		last.until = e.Timestamp
 		last.events = append(last.events, e.Seq)
-		if again := e.Details["repeated"]; again != "" {
-			repeated = again
-		}
+		repeated = repeated.and(e.Details["repeated"])
 		for change := range strings.SplitSeq(e.Details["changed"], "; ") {
 			what, then, _ := strings.Cut(change, ". ")
 			for _, verb := range []string{" was changed", " was deleted", " was added", " was not as declared", " is gone", " was there", " was replaced"} {
