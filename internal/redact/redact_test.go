@@ -99,6 +99,22 @@ func TestTextInTime(t *testing.T) {
 
 // Somebody who takes something back waits for a webhook that does this with each name. It took 10 times as long as Text,
 // because it tried the whole name with each thing that can follow.
+func TestCanBe(t *testing.T) {
+	for _, c := range []struct {
+		hidden, shown string
+		want          bool
+	}{
+		{"", "", true}, {"a", "a", true}, {"a", "b", false}, {"a", "ab", false}, {"a", Hidden, false},
+		{`{"auth":"***"}`, `{"auth":"scram"}`, true}, {`{"auth":"***"}`, `{"auth":"***"}`, true}, {`{"auth":"scram"}`, `{"auth":"***"}`, false},
+		{`{"auth":"***","b":1,"c":"***"}`, `{"auth":"scram","b":1,"c":"x"}`, true}, {`{"auth":"***","b":1}`, `{"auth":"scram","b":2}`, false},
+		{`{"auth":"***","b":1,"c":"***"}`, `{"auth":"scram","b":2,"c":"x"}`, false}, {"ab***b", "ab", false}, {"***", "anything", true},
+	} {
+		if got := CanBe(c.hidden, c.shown); got != c.want {
+			t.Errorf("%s, %s: %v", c.hidden, c.shown, got)
+		}
+	}
+}
+
 func TestItemInTime(t *testing.T) {
 	const next = ", hostNetwork"
 	for _, part := range []string{"token: ", "a token", "https://a,", "https://a ", "bearer ", "--token ", "password=\"", "token:", " ", "=", "-"} {

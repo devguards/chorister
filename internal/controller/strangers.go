@@ -68,7 +68,9 @@ const (
 	// programsField is where something on record has what its spec and generation don't tell, for ruleState:
 	// what unexplained pods run and may do, or what the Role of a RoleBinding allows. A change of that is another finding.
 	programsField = "programs"
-	revisionLabel = "controller-revision-hash"
+	// programsFormat is where it says which fields programsField is about, see podFormat.
+	programsFormat = "programsFormat"
+	revisionLabel  = "controller-revision-hash"
 )
 
 // podMakers are the kinds that chorister and StackGres make pods with.
@@ -546,7 +548,7 @@ func (s *strangerPods) object(namespace string, ofComponent func(string) bool) *
 	if len(s.differs.fields) > 0 {
 		says["fields"], says["values"] = redact.Join(s.differs.fields, ", "), valuesForLog(s.differs.values)
 	}
-	o := &unstructured.Unstructured{Object: map[string]any{"spec": says, programsField: joined(programs)}}
+	o := &unstructured.Unstructured{Object: map[string]any{"spec": says, programsField: joined(programs), programsFormat: podFormat()}}
 	o.SetAPIVersion("v1")
 	o.SetKind(s.kind)
 	o.SetNamespace(namespace)

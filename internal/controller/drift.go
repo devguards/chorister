@@ -284,7 +284,11 @@ func ruleState(o *unstructured.Unstructured) string {
 	if note := o.GetAnnotations()[putBackAnnotation]; note != "" {
 		parts = append(parts, note) // Or a rule whose labels were put back would be as before.
 	}
-	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), content), shortHash(parts...)}, ".")
+	format := stateFormat
+	if ofPrograms, _ := o.Object[programsFormat].(string); ofPrograms != "" {
+		format += "-" + ofPrograms
+	}
+	return strings.Join([]string{format, shortHash(o.GetUID(), content), shortHash(parts...)}, ".")
 }
 
 // sameState compares a state on record with the one now. Another version of chorister may

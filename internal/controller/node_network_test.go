@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -70,6 +71,15 @@ var _ = Describe("Pods on the network of their node", func() {
 						}
 					}
 					out = append(out, strings.TrimPrefix(e.Action, "NodeNetworkPods")+" "+text)
+				} else if e.Action == actionNodePodsRecorded {
+					Expect(e.Actor).To(Equal(auditActorController))
+					Expect(e.Details["reason"]).To(ContainSubstring("isn't told apart from the update"))
+					for one := range strings.SplitSeq(e.Details["workloads"], "; ") {
+						if name, runs, _ := strings.Cut(one, " ("); strings.Contains(one, namespace) {
+							Expect(e.Details["found."+name]).To(ContainSubstring(`"hostNetwork":true`))
+							out = append(out, "Recorded "+strings.ReplaceAll(name, namespace+"/", "")+" ("+runs)
+						}
+					}
 				}
 			}
 			log.Events = nil
@@ -117,6 +127,31 @@ var _ = Describe("Pods on the network of their node", func() {
 		sneaky := pod("sneaky", "n1", "busybox:1", "", "")
 		Expect(said()).To(ConsistOf("Found DaemonSet agent runs agent:1 on n1, changed", "Found DaemonSet agent runs agent:1 on n3, changed", "Found Pod sneaky runs busybox:1 on n1"))
 
+		By("not calling it a change that another version of chorister looks at other fields of a pod")
+		otherVersion := func() {
+			GinkgoHelper()
+			for i, fact := range cluster.Status.Audited.Facts {
+				if rest, ok := strings.CutPrefix(fact, nodePodsFact); ok {
+					state, key, _ := strings.Cut(rest, " ")
+					_, key, _ = strings.Cut(key, " ")
+					cluster.Status.Audited.Facts[i] = fmt.Sprintf("%s%s 0123456789abcdef %s", nodePodsFact, state, key)
+				}
+			}
+			slices.Sort(cluster.Status.Audited.Facts)
+			cluster.Status.Audited.Facts = slices.Compact(cluster.Status.Audited.Facts)
+			sealRecord(cluster)
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		}
+		otherVersion()
+		news := pod("news", "n1", "busybox:1", "", "")
+		Expect(said()).To(ConsistOf("Recorded CronJob scan (scan:1 on n1, n2)", "Recorded Deployment gate (gate:1 on n1, n2)",
+			HavePrefix("Recorded DaemonSet agent (agent:1 on n"), HavePrefix("Recorded DaemonSet agent (2) (agent:1 on n"), HavePrefix("Recorded DaemonSet agent (3) (agent:1 on n"),
+			"Recorded Pod sneaky (busybox:1 on n1)", "Recorded static Pod proxy (proxy:1 on n1, n2)", "Found Pod news runs busybox:1 on n1"))
+		changed := pod("agent-e", "n4", "agent:2", "DaemonSet", "agent")
+		Expect(said()).To(Equal([]string{"Found DaemonSet agent runs agent:2 on n4, changed"}))
+		remove(changed)
+		remove(news)
+
 		By("remembering for a day what has no pods any more")
 		remove(sneaky)
 		Expect(said()).To(BeEmpty())
@@ -142,3 +177,20 @@ var _ = Describe("Pods on the network of their node", func() {
 		Expect(said()).To(Equal([]string{"Found Pod later runs busybox:1 on n1"}))
 	})
 })
+
+// Whoever looks at more or less of a pod than before gets another format without having to think of it.
+func TestFormatOfPods(t *testing.T) {
+	now := formatOfPods()
+	if formatOfPods() != now {
+		t.Fatal("it isn't always the same")
+	}
+	for _, list := range []*[]string{&podFields, &containerFields, &policyLabels} {
+		all := *list
+		for i, field := range all {
+			if *list = slices.Delete(slices.Clone(all), i, i+1); formatOfPods() == now {
+				t.Errorf("it is the same without %s", field)
+			}
+		}
+		*list = all
+	}
+}

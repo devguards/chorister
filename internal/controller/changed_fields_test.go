@@ -19,9 +19,11 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -29,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -234,5 +237,41 @@ func TestNoteOnAPutBackRuleHasRoom(t *testing.T) {
 		if got := k.putBackOn(key, rule); got != nil {
 			t.Errorf("somebody else wrote %q into the note, and it counts: %+v", others, got)
 		}
+	}
+}
+
+// An update of chorister that shows more of a value than the version before it isn't one more change.
+func TestValuesThatAnEarlierVersionHid(t *testing.T) {
+	since := metav1.NewTime(time.Now().Add(-time.Hour))
+	hid := choristerv1alpha1.AlteredObject{Kind: "SGPostgresConfig", Name: "a", Fields: []string{"spec.auth"}, By: "x", Kept: true, Since: since, Written: since,
+		Values: []choristerv1alpha1.AlteredValue{{Field: "spec.auth", Was: `{"auth":"***"}`, Is: `{"auth":"***"} (another value, but not shown)`}}}
+	shows := func(is string) choristerv1alpha1.AlteredObject {
+		one := *hid.DeepCopy()
+		one.Values = []choristerv1alpha1.AlteredValue{{Field: "spec.auth", Was: `{"auth":"scram"}`, Is: is}}
+		one.Written = metav1.Now()
+		return one
+	}
+	for is, same := range map[string]bool{`{"auth":"trust"}`: true, `{"auth":"trust","more":1}`: false} {
+		db := &choristerv1alpha1.ChoDatabase{Status: choristerv1alpha1.ChoDatabaseStatus{Altered: []choristerv1alpha1.AlteredObject{*hid.DeepCopy()}}}
+		noteAltered(db, shows(is))
+		if got := reflect.DeepEqual(db.Status.Altered[0], hid); got != same {
+			t.Errorf("%s in the status of a database: %+v", is, db.Status.Altered[0])
+		}
+		compute := &choristerv1alpha1.ChoCompute{Status: choristerv1alpha1.ChoComputeStatus{Altered: []choristerv1alpha1.AlteredObject{*hid.DeepCopy()}}}
+		m := newMaker(nil, compute)
+		m.found = append(m.found, shows(is))
+		m.finish(compute, &compute.Status.Conditions, ctrl.Result{})
+		if got := reflect.DeepEqual(compute.Status.Altered[0].Values, hid.Values); got != same {
+			t.Errorf("%s in the status of a component: %+v", is, compute.Status.Altered[0])
+		}
+	}
+	pod := &stackPod{pod: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "u", Generation: 1}}, fields: []changedField{{path: "containers[a].env[auth]", is: "***"}}}
+	before := pod.exact()
+	pod.fields[0].is = "scram"
+	if pod.exact() != before {
+		t.Error("a pod of the monitoring stack that is as before counts as another one")
+	}
+	if pod.fields[0].path = "containers[b].env[auth]"; pod.exact() == before {
+		t.Error("another field is the same")
 	}
 }

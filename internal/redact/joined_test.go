@@ -43,7 +43,7 @@ var forPrograms = map[string][]string{
 	"controller/foreign_rights.go":      {`"owner=" + sandbox.Spec.Owner`, `"owner=" + m.Spec.Identity`},
 	"controller/rules.go":               {`strings.Join([]string{name, r.uid`},
 	// What is compared, or goes into a hash.
-	"controller/drift.go":                 {`strings.Join([]string{stateFormat`, `namesOf(rule.changed))), ", ")`, `strings.Join([]string{namespace, change.Look`},
+	"controller/drift.go":                 {`strings.Join([]string{format`, `namesOf(rule.changed))), ", ")`, `strings.Join([]string{namespace, change.Look`},
 	"controller/chocompute_controller.go": {`strings.Join(times, ",")`},
 	"controller/openings.go":              {`strings.Join(all, ",")`},
 	"controller/vulnerability_monitor.go": {`t.request), "\n")`},

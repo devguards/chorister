@@ -519,6 +519,8 @@ means:
   because every cluster has some: `chorister admin access` and the evidence list them (part 1 has how many, and which are new in the period), and the ChoCluster puts each new one on record
   (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, volumes, variables and rights, not for each pod or node, and with what they run and may do.
   It is forgotten a day after its last pod went (`NodeNetworkPodsGone`).
+  If a new version of chorister looks at other fields of a pod, it can't compare its record. Then one event of its own (`NodeNetworkPodsRecorded`) lists all of these with what they run now,
+  and says that a change by somebody during the update isn't told apart from it.
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. `from` in the event is when somebody last wrote who has the rights (or when the Role was made, if that was later), as far as the API server

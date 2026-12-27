@@ -917,6 +917,11 @@ func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, 
 			m.found = append(m.found, last)
 		}
 	}
+	for i := range m.found {
+		if last := m.last(m.found[i].Kind, m.found[i].Name); last != nil {
+			keepShown(last, &m.found[i])
+		}
+	}
 	*alteredIn(component), *recordsIn(component) = m.found, m.recordsSeen()
 	sealRecord(component)
 	if m.waits && (res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval) {

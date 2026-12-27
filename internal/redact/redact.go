@@ -31,6 +31,27 @@ import (
 // Hidden stands where a value was.
 const Hidden = "***"
 
+// CanBe says whether hidden is shown, or shown with something of it hidden.
+func CanBe(hidden, shown string) bool {
+	parts := strings.Split(hidden, Hidden)
+	rest, begins := strings.CutPrefix(shown, parts[0])
+	if last := len(parts) - 1; last == 0 || !begins {
+		return begins && rest == ""
+	} else if rest, begins = strings.CutSuffix(rest, parts[last]); !begins {
+		return false
+	} else {
+		parts = parts[1:last]
+	}
+	for _, part := range parts {
+		_, after, found := strings.Cut(rest, part)
+		if !found {
+			return false
+		}
+		rest = after
+	}
+	return true
+}
+
 // Fields returns a copy of a decoded JSON value without the values of fields that often
 // hold a secret, and with what looks like one taken out of all others, see inField, and to the names of all fields.
 func Fields(value any) any {

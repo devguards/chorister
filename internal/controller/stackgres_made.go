@@ -201,6 +201,7 @@ func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.Altere
 			continue
 		}
 		one.Since = last.Since
+		keepShown(&last, &one)
 		if one.Kept && !last.PutBack && last.By == one.By && slices.Equal(last.Fields, one.Fields) && slices.Equal(last.Values, one.Values) {
 			return // Nothing new.
 		}

@@ -71,17 +71,26 @@ type stackPod struct {
 // key is what it is on record as.
 func (p *stackPod) key() string { return kindPods + "/" + p.pod.Namespace + "/" + p.pod.Name }
 
-// exact changes with anything that somebody changes in the pod, as far as that may be on record.
+// exact changes with anything that somebody changes in the pod, as far as that may be on record. What differs in it says
+// Kubernetes with the generation, and not the values: another version of chorister may show more or less of the same ones.
 func (p *stackPod) exact() string {
-	return fmt.Sprintf("%s.%s.%d", differenceHash(p.fields), p.pod.UID, p.pod.Generation)
+	what := shortHash(pathsOf(p.fields))
+	if p.pod.Generation == 0 { // Kubernetes before 1.34 counts nothing here.
+		what = differenceHash(p.fields)
+	}
+	return fmt.Sprintf("%s.%s.%d", what, p.pod.UID, p.pod.Generation)
 }
 
-func differenceHash(fields []changedField) string {
+func pathsOf(fields []changedField) []string {
 	paths := make([]string, len(fields))
 	for i, field := range fields {
 		paths[i] = field.path
 	}
-	return shortHash(paths, valuesOf(fields))
+	return paths
+}
+
+func differenceHash(fields []changedField) string {
+	return shortHash(pathsOf(fields), valuesOf(fields))
 }
 
 // plannedPod returns the pod that a Deployment of the stack makes with this ReplicaSet. Only the newest has to say
@@ -185,7 +194,7 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 		if err != nil {
 			// The next one tells whether it comes back. Nobody can have changed that one if it is as it was made.
 			again = again && isAsMade(p.pod) && slices.ContainsFunc(slices.Collect(maps.Keys(known)), func(key string) bool {
-				return strings.HasPrefix(key, kindPods+"/"+p.pod.Namespace+"/"+p.part+"-") && key != p.key() && known[key] == state
+				return strings.HasPrefix(key, kindPods+"/"+p.pod.Namespace+"/"+p.part+"-") && key != p.key() && strings.HasPrefix(known[key], state+"@")
 			})
 			if common = nil; again {
 				common = p.fields
@@ -201,9 +210,12 @@ func (r *ChoClusterReconciler) alteredPods(ctx context.Context, cluster *chorist
 			found[each] = alteredPart{one, differenceHash(common) + "@" + p.exact()}
 			continue
 		}
+		if was, exact, _ := strings.Cut(known[p.key()], "@"); exact == p.exact() {
+			state = was
+		}
 		by, from := podWriter(p.pod)
 		found[p.key()] = alteredPart{choristerv1alpha1.AlteredObject{Kind: kindPods, Name: p.pod.Name,
-			Fields: namesOf(p.fields), Values: valuesOf(p.fields), By: by, From: &from, Since: from}, state}
+			Fields: namesOf(p.fields), Values: valuesOf(p.fields), By: by, From: &from, Since: from}, state + "@" + p.exact()}
 		if p.part == "loki" && p.pod.DeletionTimestamp.IsZero() && (err == nil || !isPassing(err)) {
 			end = append(end, p.pod)
 		}

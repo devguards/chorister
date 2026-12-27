@@ -229,6 +229,20 @@ func loggedValue(path string, value any) (string, bool) {
 	return string(data), err == nil
 }
 
+// notShown is after a value that is hidden, if it differs.
+const notShown = " (another value, but not shown)"
+
+// keepShown leaves the values as they are on record if this version of chorister only shows more of them than the one that
+// wrote them down, such as {"auth":"scram"} for {"auth":"***"}. Else the update would be one more change by somebody.
+func keepShown(last, one *choristerv1alpha1.AlteredObject) {
+	same := func(a, b choristerv1alpha1.AlteredValue) bool {
+		return a.Field == b.Field && redact.CanBe(a.Was, b.Was) && redact.CanBe(strings.TrimSuffix(a.Is, notShown), strings.TrimSuffix(b.Is, notShown))
+	}
+	if slices.Equal(last.Fields, one.Fields) && slices.EqualFunc(last.Values, one.Values, same) {
+		one.Values = last.Values
+	}
+}
+
 // valuesOf returns what the fields said and say, for the status and the log.
 func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 	var all []choristerv1alpha1.AlteredValue
@@ -251,7 +265,7 @@ func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 		one := &all[i]
 		one.Was, one.Is = diff.Brief(one.Was, one.Is, most)
 		if one.Was == one.Is && !unknown[one.Field] {
-			one.Is += " (another value, but not shown)"
+			one.Is += notShown
 		}
 		if one.Was == "" && !unknown[one.Field] {
 			one.Was = notThere

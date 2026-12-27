@@ -245,3 +245,21 @@ func TestKindOfPodsWithTheirOwn(t *testing.T) {
 		}
 	}
 }
+
+// Unexplained pods stay what they are when another version of chorister looks at other fields of a pod.
+func TestStrangersAfterAnUpdate(t *testing.T) {
+	pod, _ := podOf()
+	object := (&strangerPods{kind: kindPods, name: pod.Name, uid: pod.UID, pods: []*corev1.Pod{pod}}).object("shop-pay", noComponent)
+	state := func(programs, format string) string {
+		o := object.DeepCopy()
+		o.Object[programsField], o.Object[programsFormat] = programs, format
+		return ruleState(o)
+	}
+	now := ruleState(object)
+	if sameState(now, state("others", podFormat())) {
+		t.Error("other programs are the same")
+	}
+	if !sameState(now, state("others", "00000000")) {
+		t.Error("the update is a change")
+	}
+}

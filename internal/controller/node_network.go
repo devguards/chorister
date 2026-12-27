@@ -44,6 +44,8 @@ import (
 const (
 	actionNodePodsFound = "NodeNetworkPodsFound"
 	actionNodePodsGone  = "NodeNetworkPodsGone"
+	// actionNodePodsRecorded is for pods that an earlier version of chorister had on record, see podFormat.
+	actionNodePodsRecorded = "NodeNetworkPodsRecorded"
 
 	// nodePodsFact marks in status.audited of the ChoCluster what is on record.
 	nodePodsFact = "nodePods="
@@ -102,6 +104,20 @@ type nodePods struct {
 	nodes    map[string]bool
 }
 
+// kindOfNodePod is the hash of kindOfPod for a pod on the network of its node.
+func kindOfNodePod(pod *corev1.Pod, static bool) string {
+	if static { // Their arguments and variables have the address of the node, and one more node is no news.
+		pod = pod.DeepCopy()
+		for _, list := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+			for i := range list {
+				list[i].Command, list[i].Args, list[i].Env = nil, nil, nil
+			}
+		}
+	}
+	_, kind := kindOfPod(pod, namesOfLogins)
+	return kind
+}
+
 // checkNodePods puts on record which pods use the network of their node. The events are saved
 // for the next deliverAudit.
 func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
@@ -110,33 +126,26 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 		return fmt.Errorf("list pods: %w", err)
 	}
 	there := map[string]*nodePods{} // by what is in the fact besides the time
+	runs := map[string]bool{}       // the workloads of there
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		if !pod.Spec.HostNetwork || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
 		workload, static := workloadOf(pod)
-		same := pod
-		if static { // Their arguments and variables have the address of the node, and one more node is no news.
-			same = pod.DeepCopy()
-			for _, list := range [][]corev1.Container{same.Spec.InitContainers, same.Spec.Containers} {
-				for i := range list {
-					list[i].Command, list[i].Args, list[i].Env = nil, nil, nil
-				}
-			}
-		}
-		_, kind := kindOfPod(same, namesOfLogins)
-		key := kind + " " + workload
+		key := podFormat() + "." + kindOfNodePod(pod, static) + " " + workload
 		if there[key] == nil {
 			there[key] = &nodePods{workload: workload, nodes: map[string]bool{}}
 		}
 		there[key].pods = append(there[key].pods, pod)
 		there[key].nodes[pod.Spec.NodeName] = true
+		runs[workload] = true
 	}
 
 	var facts []string
 	var events []audit.Event
 	known, workloads := map[string]bool{}, map[string]bool{}
+	otherFormat := map[string]bool{} // the workloads that another version of chorister has put on record
 	now := time.Now()
 	for _, fact := range auditedFacts(cluster.Status.Audited) {
 		rest, mine := strings.CutPrefix(fact, nodePodsFact)
@@ -146,6 +155,10 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 		}
 		gone, key, _ := strings.Cut(rest, " ")
 		_, workload, _ := strings.Cut(key, " ")
+		if runs[workload] && !strings.HasPrefix(key, podFormat()+".") {
+			otherFormat[workload] = true
+			continue
+		}
 		if there[key] != nil {
 			gone = stillThere
 		} else if gone == stillThere {
@@ -159,6 +172,23 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 		facts = append(facts, nodePodsFact+gone+" "+key)
 	}
 	fresh := slices.DeleteFunc(slices.Sorted(maps.Keys(there)), func(key string) bool { return known[key] })
+	var again []string
+	fresh = slices.DeleteFunc(fresh, func(key string) bool {
+		if otherFormat[there[key].workload] {
+			again = append(again, key)
+		}
+		return otherFormat[there[key].workload]
+	})
+	if len(again) > 0 {
+		details, err := recordedAgain(cluster, there, again)
+		if err != nil {
+			return err
+		}
+		events = append(events, newAuditEvent(cluster, actionNodePodsRecorded, auditActorController, auditResultSuccess, details, again...))
+		for _, key := range again {
+			facts = append(facts, nodePodsFact+stillThere+" "+key)
+		}
+	}
 	fresh = fresh[:min(len(fresh), max(maxNodePodEvents-len(events), 0))]
 	for _, key := range fresh {
 		found := there[key]
@@ -190,4 +220,28 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 	next := *cluster.Status.Audited.DeepCopy()
 	next.Facts = facts
 	return saveChange(ctx, r.Client, cluster, next, events...)
+}
+
+// recordedAgain describes the pods whose workload another version of chorister has put on record.
+func recordedAgain(cluster *choristerv1alpha1.ChoCluster, there map[string]*nodePods, keys []string) (map[string]string, error) {
+	details := map[string]string{"reason": "this version of chorister compares other fields of a pod than the one before. If somebody changed what one of these runs " +
+		"while chorister was updated, it isn't told apart from the update"}
+	var workloads []string
+	seen := map[string]int{}
+	for _, key := range keys {
+		one := there[key]
+		name := one.workload
+		if seen[name]++; seen[name] > 1 {
+			name = fmt.Sprintf("%s (%d)", name, seen[name])
+		}
+		spec := one.object("", namesOfLogins).Object["spec"].(map[string]any)
+		data, err := json.Marshal(redact.Runs(spec["runs"]))
+		if err != nil {
+			return nil, fmt.Errorf("write down what %s runs: %w", name, err)
+		}
+		workloads = append(workloads, fmt.Sprintf("%s (%s on %s)", name, spec["image"], redact.Join(slices.Sorted(maps.Keys(one.nodes)), ", ")))
+		details["found."+name] = cutTo(string(data), min(max(roomForFound(cluster)/len(keys), leastFound), maxFound))
+	}
+	details["workloads"] = redact.Join(workloads, "; ")
+	return details, nil
 }
