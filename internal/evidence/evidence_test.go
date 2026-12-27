@@ -530,6 +530,11 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("MadeByChoristerChanged", "changed", "RoleBinding shop-web/membership-al-prod is gone, and chorister has no record that it took it away. It isn't due any more")}, ended: []string{
 			"At 2026-01-01 01:00:00: **What chorister made was changed**: Role default/membership-al-promotions in domain web. chorister put this right at once (see event 1)",
 			"At 2026-01-01 02:00:00: **What chorister made was changed**: RoleBinding shop-web/membership-al-prod in domain web. chorister put this right at once (see event 2)"}},
+		"a quota that chorister took away, or left": {events: []audit.Event{
+			event("MadeByChoristerChanged", "changed", "ResourceQuota shop-web/domain-quota was there, and chorister has no record that it made it. It isn't declared, so chorister deletes it"),
+			event("MadeByChoristerChanged", "changed", "LimitRange shop-web/domain-limit-range was changed. It isn't declared any more, and doesn't say any more that it is from chorister, so chorister leaves it")}, ended: []string{
+			"At 2026-01-01 01:00:00: **What chorister made was changed**: ResourceQuota shop-web/domain-quota in domain web. chorister put this right at once (see event 1)",
+			"At 2026-01-01 02:00:00: **What chorister made was changed**: LimitRange shop-web/domain-limit-range in domain web. chorister put this right, but not all of it at once (see event 2)"}},
 		"a path that took two policies, and is over": {events: []audit.Event{letsIn, letsOut, both("Found"), gone(letsOut), gone(letsIn), both("Gone")}, ended: []string{
 			"From 2026-01-01 01:59:50 to 04:00:00: **Open, but nobody declared it**: shop-pay (all pods) to shop-web (all pods), TCP 8080. The reason: " +
 				"NetworkPolicy shop-pay/out, which lets out to namespace shop-web, TCP 8080, and NetworkPolicy shop-web/in, which lets in namespace shop-pay, TCP 8080 (see 6 events from 1 to 6)"}},
