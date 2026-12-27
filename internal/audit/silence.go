@@ -62,6 +62,7 @@ func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) vouch.Parts {
 		{"record of the cluster", string(cluster.UID), string(audited), string(since)},
 		{monitoringRecord(&cluster.Status)},
 		{}, // status.audited.objects and status.written[].next
+		{}, // status.written[].labels
 	}
 }
 

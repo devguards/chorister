@@ -284,6 +284,16 @@ var _ = Describe("Content that changed without an edit", func() {
 		Expect(ready(app)).To(Equal("False ChangedWithoutEdit"))
 		Expect(meta.FindStatusCondition(app.Status.Conditions, "Ready").Message).To(ContainSubstring("domains[a] (consumes)"))
 
+		By("and new access says what it waits for, which isn't the audit log")
+		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-dana", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "a", Identity: "dana@example.com", Role: "viewer"}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		members := &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(members, m)
+		Expect(ready(m)).To(Equal("False ChangedWithoutEdit"))
+		Expect(meta.FindStatusCondition(m.Status.Conditions, "Ready").Message).To(And(ContainSubstring("application "+app.Name+" changed although nobody edited it"), Not(ContainSubstring("audit log"))))
+		events()
+
 		By("also when the kind is right again, and somebody edits something else")
 		cure()
 		app.Spec.Owners = []string{"other@example.com"}

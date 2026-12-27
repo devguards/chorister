@@ -496,6 +496,14 @@ spec:
                       type: string
                     kind:
                       type: string
+                    labels:
+                      additionalProperties:
+                        type: string
+                      description: |-
+                        labels are those of the object that chorister gave it, as they were when chorister last wrote it.
+                        Nothing else shows that somebody changed one: a label is no part of content, and doesn't raise the
+                        generation. While writing is, those that chorister was about to change aren't here.
+                      type: object
                     name:
                       type: string
                     next:

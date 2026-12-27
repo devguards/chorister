@@ -167,7 +167,7 @@ func alteredValues(declared, there client.Object) ([]changedField, error) {
 	var fields []changedField
 	for name, value := range declared.GetLabels() {
 		if there.GetLabels()[name] != value {
-			fields = append(fields, changedField{path: "metadata.labels[" + name + "]"})
+			fields = append(fields, changedEntry("labels", name, value, there.GetLabels()))
 		}
 	}
 	compareValues("", want, got, func(field string, was, is any) { fields = append(fields, changedField{path: field, was: was, is: is}) })
@@ -182,6 +182,15 @@ func alteredValues(declared, there client.Object) ([]changedField, error) {
 		}
 	}
 	return inOrder(fields), nil
+}
+
+// changedEntry is a label or an annotation of an object that isn't what it was.
+func changedEntry(of, name, was string, now map[string]string) changedField {
+	field := changedField{path: "metadata." + of + "[" + name + "]", was: was}
+	if is, there := now[name]; there {
+		field.is = is
+	}
+	return field
 }
 
 // isEmpty is for what means the same as a field that isn't there. That is not so for 0 and
@@ -680,8 +689,8 @@ func (m *maker) compareWritten(ctx context.Context, declared, answer client.Obje
 	if err != nil {
 		return false, err
 	}
-	if answer.GetAnnotations()[writtenAnnotation] != declared.GetAnnotations()[writtenAnnotation] {
-		fields = append(fields, changedField{path: "metadata.annotations[" + writtenAnnotation + "]"})
+	if note := declared.GetAnnotations()[writtenAnnotation]; answer.GetAnnotations()[writtenAnnotation] != note {
+		fields = append(fields, changedEntry("annotations", writtenAnnotation, note, answer.GetAnnotations()))
 	}
 	if len(fields) == 0 {
 		return false, nil

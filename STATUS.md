@@ -443,6 +443,9 @@ means:
   `by` says that it was chorister itself or somebody else. What was there before the component, a Job too, is on record whatever its note says; if its owner is an earlier
   component with the same name, `by` says that it can be from that one. A promotion, an edit or a new version of chorister accuses
   nobody. Nor does `kubectl rollout restart`, which isn't on record. Whoever changes something and changes it back before chorister looks isn't noticed.
+  A label that chorister gave the object itself (`metadata.labels[...]`) is on record like any other field, also if somebody changes it just when something else is
+  declared, or before what isn't declared any more goes: `status.written` has these labels, because Kubernetes doesn't count such a change as a new
+  version. The values say `not there` only if somebody took it off. Labels that others add to the object stay and aren't on record.
   Not there: the values of variables, labels, annotations and headers, and what looks like a password in any other field
   (docs/evidence.md says what that is). A condition names 20 fields and says where all are. chorister puts it
   right at once, and then once a minute until it stays that way. In between, what others made of it runs. After that, `AlteredObjectGone` waits until
@@ -877,7 +880,8 @@ means:
   an API server, not on a cluster. New access waits until the audit log
   has the change it comes from, also one of the application (a role that counts, a domain that
   is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
-  the message of `Ready` names the sandbox). A later end counts once the log has it: until then the
+  the message of `Ready` names the sandbox). While the application changed although nobody edited it, the reason is `ChangedWithoutEdit`: the
+  log has that, and access waits until somebody puts it right. A later end counts once the log has it: until then the
   access goes at the one on record, and comes back after.
   A member of a new application waits until the namespace of the domain is there (`WaitingForNamespace`). The event about the access
   names who asked for it, also if chorister had to refuse it first and gave it later.

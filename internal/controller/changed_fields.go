@@ -201,6 +201,8 @@ func loggedValue(path string, value any) (string, bool) {
 	last := parts[len(parts)-1]
 	text, isText := value.(string)
 	switch {
+	case parts[0] == "metadata" && isMadeUp(parts): // It says whether it is there.
+		value = redact.Hidden
 	case isMadeUp(parts), slices.Contains(parts, "l7"), last == "value" && isText: // of a variable or a header
 		return "", false
 	case parts[0] == "binaryData":

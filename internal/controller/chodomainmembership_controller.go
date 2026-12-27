@@ -224,11 +224,16 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		if rightsWait(membership) {
 			membership.Status.Phase = membershipWaits
 		}
+		reason, message := reasonWaitingForAuditLog, fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name)
+		if len(unedited(app)) > 0 { // The log has that. It waits until somebody puts it right.
+			reason = choristerv1alpha1.ReasonChangedWithoutEdit
+			message = fmt.Sprintf("New access waits because application %s changed although nobody edited it, see its condition Ready. What was there before stays", app.Name)
+		}
 		setCondition(&membership.Status.Conditions, metav1.Condition{
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
-			Reason:             reasonWaitingForAuditLog,
-			Message:            fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name),
+			Reason:             reason,
+			Message:            message,
 			ObservedGeneration: membership.Generation,
 		})
 		return ctrl.Result{RequeueAfter: r.nextCheck(spec.Source, end)}, r.saveStatus(ctx, membership)

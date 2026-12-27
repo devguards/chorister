@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -106,6 +107,14 @@ func (m *maker) keep(kind schema.GroupVersionKind, declared, there client.Object
 	if isJob(declared) {
 		record.Run = declared.GetAnnotations()[jobRunAnnotation]
 	}
+	for name := range declared.GetLabels() {
+		if value, is := there.GetLabels()[name]; is {
+			if record.Labels == nil {
+				record.Labels = map[string]string{}
+			}
+			record.Labels[name] = value
+		}
+	}
 	if old := m.record(record.Kind, record.Name); old != nil {
 		record.Repaired = old.Repaired
 	}
@@ -124,6 +133,7 @@ func (m *maker) about(ctx context.Context, kind schema.GroupVersionKind, declare
 	}
 	record := *m.record(kind.Kind, declared.GetName())
 	record.Writing = true
+	maps.DeleteFunc(record.Labels, func(name, value string) bool { return written.GetLabels()[name] != value }) // It is about to say something else.
 	// An API server fills in more than what is declared, so only it can say what will be there. If it doesn't (a webhook of others
 	// can refuse such a question, and a Deployment can need another one in its place), the next look can't be sure, see compare.
 	if asked := written.DeepCopyObject().(client.Object); m.Update(ctx, asked, client.DryRunAll) == nil {
@@ -185,6 +195,16 @@ func (m *maker) asLeft(record *choristerv1alpha1.WrittenObject, there client.Obj
 	was, replicas, _ := strings.Cut(record.Content, ".")
 	is, replicasNow, _ := strings.Cut(now, ".")
 	return was == is && (replicas == replicasNow || replicas == "" || replicasNow == ""), err
+}
+
+// relabeled returns which labels that chorister gave an object don't say any more what they said when the record was made.
+func relabeled(record *choristerv1alpha1.WrittenObject, there client.Object) (fields []changedField) {
+	for _, name := range slices.Sorted(maps.Keys(record.Labels)) {
+		if value := record.Labels[name]; there.GetLabels()[name] != value {
+			fields = append(fields, changedEntry("labels", name, value, there.GetLabels()))
+		}
+	}
+	return fields
 }
 
 // asMeant says whether an object is as chorister was about to write it when the record was made.
@@ -255,15 +275,24 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 	}
 	found.deleted = record.UID != string(there.GetUID())
 	found.meanwhile = record.Declared != hash
+	labels := relabeled(record, there)
+	onlyLabels := func() (difference, error) { // The rest is from chorister.
+		if len(labels) > 0 {
+			found.fields, found.foreign, found.meanwhile = labels, true, false
+		}
+		return found, nil
+	}
 	if record.Writing {
 		// It is as before, or as chorister was about to write it. If yet something else is declared
 		// now, the note has to say the latter. Whoever changes it can leave the note, so the content has to be right as well.
-		if left || !found.deleted && len(fields) == 0 && !found.meanwhile {
-			return found, nil
+		if left || !found.deleted && len(fields) == len(labels) && !found.meanwhile { // The labels are among the fields then.
+			return onlyLabels()
 		}
 		if !found.deleted && found.meanwhile && note == record.Declared {
-			if written, err := m.asMeant(record, there); err != nil || written {
+			if written, err := m.asMeant(record, there); err != nil {
 				return found, err
+			} else if written {
+				return onlyLabels()
 			}
 			if record.Next == "" {
 				found.by = oursOrNot
@@ -271,7 +300,7 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 		}
 		found.meanwhile = true
 	} else if !found.deleted {
-		found.fields = append(found.fields, m.lostMetadata(declared, there, record)...)
+		found.fields = append(append(found.fields, m.lostMetadata(declared, there, record)...), labels...)
 		if len(found.fields) == len(fields) && (found.meanwhile && left || !found.meanwhile && len(fields) == 0) {
 			return found, nil
 		}
@@ -284,6 +313,12 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 	if found.meanwhile {
 		for i := range fields {
 			found.fields[i].was, found.fields[i].wasUnknown = nil, true
+		}
+		if !found.deleted { // What these said is on record.
+			known := func(f changedField) bool {
+				return slices.ContainsFunc(labels, func(l changedField) bool { return l.path == f.path })
+			}
+			found.fields = append(slices.DeleteFunc(found.fields, known), labels...)
 		}
 	}
 	if found.deleted || len(found.fields) == 0 {
@@ -324,13 +359,32 @@ func (m *maker) lostMetadata(declared, there client.Object, record *choristerv1a
 	}
 	for name, value := range notes {
 		if there.GetAnnotations()[name] != value {
-			fields = append(fields, changedField{path: "metadata.annotations[" + name + "]"})
+			fields = append(fields, changedEntry("annotations", name, value, there.GetAnnotations()))
 		}
 	}
 	if owner := metav1.GetControllerOf(declared); owner != nil && !isOwnedBy(there, owner) {
-		fields = append(fields, changedField{path: "metadata.ownerReferences"})
+		fields = append(fields, changedOwner(declared, there))
 	}
 	return fields
+}
+
+// changedOwner says whose an object is, and whose it should be.
+func changedOwner(declared, there client.Object) changedField {
+	owners := func(of client.Object) any {
+		all := make([]any, 0, len(of.GetOwnerReferences()))
+		for _, owner := range of.GetOwnerReferences() {
+			one := map[string]any{"apiVersion": owner.APIVersion, "kind": owner.Kind, "name": owner.Name, "uid": string(owner.UID)}
+			if owner.Controller != nil {
+				one["controller"] = *owner.Controller
+			}
+			all = append(all, one)
+		}
+		if len(all) == 0 {
+			return nil
+		}
+		return all
+	}
+	return changedField{path: "metadata.ownerReferences", was: owners(declared), is: owners(there)}
 }
 
 // lastDeclared is for an object that nobody can change, so that it stays as an earlier declaration made it.
@@ -377,7 +431,7 @@ func (m *maker) notOurs(ctx context.Context, declared, there client.Object, reco
 		return err
 	}
 	if len(found.fields) == 0 { // It says the same as chorister's would.
-		found.fields = []changedField{{path: "metadata.ownerReferences"}}
+		found.fields = []changedField{changedOwner(declared, there)}
 	}
 	m.see(kind.Kind, declared.GetName())
 	return m.noteFound(ctx, kind, declared.GetName(), found, there, there.GetCreationTimestamp())
@@ -398,7 +452,7 @@ func (m *maker) noteFound(ctx context.Context, kind schema.GroupVersionKind, nam
 	if record != nil && lastWriter(there) == "" {
 		if left, err := m.asLeft(record, there); err != nil {
 			return err
-		} else if !left { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
+		} else if !left || len(relabeled(record, there)) > 0 { // It wasn't like this when chorister wrote it, so nothing changed it on its way into the cluster.
 			one.By = somebodyUnknown
 		}
 	}
@@ -450,6 +504,7 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 		if err != nil {
 			return err
 		}
+		ours = ours && len(relabeled(record, object)) == 0
 		if !ours {
 			now, err := m.live(ctx, kind, object)
 			if err != nil {
@@ -459,12 +514,20 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 				if ours, err = m.isOurs(record, now); err != nil {
 					return err
 				}
-				if !ours {
+				if labels := relabeled(record, now); ours && len(labels) > 0 {
+					if err := m.noteFound(ctx, kind, object.GetName(), difference{fields: labels}, now, metav1.Now()); err != nil {
+						return err
+					}
+					m.found[len(m.found)-1].PutBack = true
+				} else if !ours {
 					found := difference{fields: []changedField{{path: "metadata.generation", was: record.Version, is: versionOf(now)}}, meanwhile: true, deleted: record.UID != string(now.GetUID())}
 					if found.deleted {
 						found.fields = []changedField{{path: "metadata.uid", was: record.UID, is: string(now.GetUID())}}
-					} else if record.Writing && record.Next == "" {
-						found.by = oursOrNot
+					} else {
+						found.fields = append(found.fields, labels...)
+						if record.Writing && record.Next == "" {
+							found.by = oursOrNot
+						}
 					}
 					if err := m.noteFound(ctx, kind, object.GetName(), found, now, metav1.Now()); err != nil {
 						return err

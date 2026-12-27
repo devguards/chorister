@@ -112,4 +112,10 @@ type WrittenObject struct {
 	// refuses to be asked.
 	// +optional
 	Next string `json:"next,omitempty"`
+
+	// labels are those of the object that chorister gave it, as they were when chorister last wrote it.
+	// Nothing else shows that somebody changed one: a label is no part of content, and doesn't raise the
+	// generation. While writing is, those that chorister was about to change aren't here.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
 }

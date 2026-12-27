@@ -123,7 +123,8 @@ func TestMoreThanAnybodyCanStore(t *testing.T) {
 func TestWhatClosesIsNamedForEachDomain(t *testing.T) {
 	vouch.Use([]byte("the key of the tests"))
 	const lost, many = 600, 1000
-	programs, services, users := []string{"lion"}, []string{"api"}, []string{}
+	programs, services, users := make([]string, 0, 1+lost), make([]string, 0, 1+many), make([]string, 0, many)
+	programs, services = append(programs, "lion"), append(services, "api")
 	for i := range lost {
 		programs = append(programs, fmt.Sprintf("payroll-%d", i))
 	}
@@ -131,7 +132,7 @@ func TestWhatClosesIsNamedForEachDomain(t *testing.T) {
 		services, users = append(services, fmt.Sprintf("s%d", i)), append(users, fmt.Sprintf("program-%d", i))
 	}
 	all := []v1.ConsumeRef{{Domain: "pay", Port: 80, Services: services, Computes: users}}
-	var each []v1.ConsumeRef
+	each := make([]v1.ConsumeRef, 0, many)
 	for i := range many {
 		each = append(each, v1.ConsumeRef{Domain: "pay", Port: 80, Services: services[i : i+1], Computes: users[i : i+1]})
 	}

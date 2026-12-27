@@ -173,7 +173,9 @@ var _ = Describe("What chorister wrote last", func() {
 			func(d *appsv1.Deployment) { d.OwnerReferences[0].Controller = nil },
 		} {
 			edit(change)
-			Expect(look()).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.ownerReferences")), HaveField("PutBack", true))))
+			altered := look()
+			Expect(altered).To(ConsistOf(And(HaveField("Fields", ConsistOf("metadata.ownerReferences")), HaveField("PutBack", true))))
+			Expect(altered[0].Values).To(ConsistOf(And(HaveField("Was", ContainSubstring(`"name":"web"`)), HaveField("Is", Not(ContainSubstring("not shown"))))))
 			get(d)
 			Expect(d.OwnerReferences).To(Equal(owners))
 		}
@@ -366,6 +368,73 @@ var _ = Describe("What chorister wrote last", func() {
 		d := &appsv1.Deployment{}
 		get(d)
 		Expect(d.Spec.Template.Spec.Containers[0].Command).To(BeEmpty())
+	})
+
+	// A label of a Deployment is no part of what runs, and doesn't raise its generation. Who looks for what belongs to a domain goes by it.
+	DescribeTable("shows a changed label of the object itself, whatever happens at the same time", func(before, meanwhile func(), change func(labels map[string]string), by, is string) {
+		start(asBefore)
+		before()
+		statusDown = false
+		edit(func(d *appsv1.Deployment) { change(d.Labels) })
+		meanwhile()
+		const label = "metadata.labels[" + labelDomain + "]"
+		altered := look()
+		Expect(altered).To(ConsistOf(And(HaveField("Kind", "Deployment"), HaveField("Fields", ConsistOf(label)), HaveField("PutBack", true), HaveField("By", HavePrefix(by)),
+			HaveField("By", Not(ContainSubstring("declared at the same time"))), HaveField("Values", ConsistOf(choristerv1alpha1.AlteredValue{Field: label, Was: `"***"`, Is: is})))))
+		d := &appsv1.Deployment{}
+		get(d)
+		Expect(d.Labels).To(HaveKeyWithValue(labelDomain, "api"))
+		Expect(d.Spec.Template.Spec.Containers[0].Image).To(Equal(web.Spec.Image))
+		Expect(look()).To(ConsistOf(HaveField("PutBack", true)))
+	},
+		Entry("nothing else", func() {}, func() {}, func(labels map[string]string) { labels[labelDomain] = "another" }, `who calls itself "mallory"`, `"***" (another value, but not shown)`),
+		Entry("they take it off", func() {}, func() {}, func(labels map[string]string) { delete(labels, labelDomain) }, somebodyUnknown, notThere),
+		Entry("something else is declared", func() {}, func() { declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second }) },
+			func(labels map[string]string) { labels[labelDomain] = "another" }, `who calls itself "mallory"`, `"***" (another value, but not shown)`),
+		Entry("chorister couldn't save that it wrote", func() {
+			statusDown = true
+			declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second })
+			look()
+		}, func() {}, func(labels map[string]string) { labels[labelDomain] = "another" }, `who calls itself "mallory"`, `"***" (another value, but not shown)`),
+		Entry("chorister couldn't save that it wrote, and something else is declared", func() {
+			statusDown = true
+			declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = second })
+			look()
+		}, func() { declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Image = "example.com/web:3" }) },
+			func(labels map[string]string) { delete(labels, labelDomain) }, somebodyUnknown, notThere),
+	)
+
+	DescribeTable("accuses nobody because a new version of chorister gives other labels", func(savesIt bool) {
+		start(asBefore)
+		const old = "of-the-old-version"
+		edit(func(d *appsv1.Deployment) { d.Labels[labelDomain], d.Annotations[writtenAnnotation] = old, old })
+		for i := range web.Status.Written {
+			if one := &web.Status.Written[i]; one.Kind == "Deployment" {
+				one.Declared, one.Labels[labelDomain] = old, old
+			}
+		}
+		Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
+		statusDown = !savesIt
+		look()
+		statusDown = false
+		Expect(look()).To(BeEmpty())
+		Expect(web.Status.Written).To(ContainElement(And(HaveField("Kind", "Deployment"), HaveField("Labels", HaveKeyWithValue(labelDomain, "api")))))
+	},
+		Entry("and it can save that", true),
+		Entry("and it can't save that at once", false),
+	)
+
+	It("shows a changed label of what goes because it isn't declared any more", func() {
+		start(func(spec *choristerv1alpha1.ChoComputeSpec) {
+			spec.Metrics = &choristerv1alpha1.MetricsSpec{Port: 9090}
+		})
+		service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: compiler.MetricsService("web"), Namespace: web.Namespace}}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(service), service)).To(Succeed())
+		delete(service.Labels, labelDomain)
+		Expect(k8sClient.Update(ctx, service, client.FieldOwner("mallory"))).To(Succeed())
+		declare(func(spec *choristerv1alpha1.ChoComputeSpec) { spec.Metrics = nil })
+		Expect(look()).To(ConsistOf(And(HaveField("Kind", "Service"), HaveField("Name", service.Name), HaveField("Fields", ConsistOf("metadata.labels["+labelDomain+"]")),
+			HaveField("By", somebodyUnknown), HaveField("PutBack", true))))
 	})
 
 	DescribeTable("shows a change of what chorister wrote and couldn't record, also if chorister's note stays and something else is declared then",
