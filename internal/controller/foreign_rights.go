@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -97,6 +99,44 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 	return found, nil
 }
 
+const (
+	// roleMadeField is where addRules puts when the Role was made. It is "" if there is none.
+	roleMadeField = "roleMade"
+	noSuchRole    = "none, there is no such role"
+	// madeDetail says when a RoleBinding was made that gives these rights since later, or nobody knows since when.
+	madeDetail = "made"
+)
+
+// rightsSince returns since when a RoleBinding that is new to chorister gives somebody what it gives, or no time if nobody knows.
+// It can have been there for long without that: empty, for somebody else, or for a Role that somebody made later. The API server
+// notes when each program last wrote, and it has one time for all that this program wrote. So the right can be older, if
+// the same program came back for a label, but never older than the RoleBinding. What chorister itself wrote was right once.
+func rightsSince(binding *unstructured.Unstructured) metav1.Time {
+	var since metav1.Time
+	for _, entry := range binding.GetManagedFields() {
+		var fields map[string]any
+		if entry.Time == nil || entry.FieldsV1 == nil || json.Unmarshal(entry.FieldsV1.Raw, &fields) != nil {
+			continue
+		}
+		// Those who are in there together wrote the same. A change takes it away from all others.
+		if _, wrote := fields["f:subjects"]; wrote && (since.IsZero() || entry.Time.Before(&since)) {
+			if entry.Manager == ourName() {
+				return metav1.Time{}
+			}
+			since = *entry.Time
+		}
+	}
+	made := binding.GetCreationTimestamp()
+	role, _ := binding.Object[roleMadeField].(string)
+	if made, err := time.Parse(time.RFC3339, role); err == nil && !since.IsZero() && since.Time.Before(made) {
+		since = metav1.NewTime(made)
+	}
+	if !since.IsZero() && since.Sub(made.Time) <= time.Second { // The API server takes the two times one after the other.
+		return made
+	}
+	return since
+}
+
 // addRules gives a RoleBinding a spec, which is what the audit log shows of something that was found, with what its
 // role allows. Whoever changes the Role gives other rights with it, while the RoleBinding stays as it is. So this is
 // part of ruleState, and who wrote the Role counts like who wrote the RoleBinding.
@@ -110,11 +150,11 @@ func (k *ruleKeeper) addRules(ctx context.Context, binding *unstructured.Unstruc
 		err := k.target.Get(ctx, client.ObjectKey{Namespace: binding.GetNamespace(), Name: name}, role)
 		switch {
 		case errors.IsNotFound(err):
-			rules = "none, there is no such role"
+			rules, binding.Object[roleMadeField] = noSuchRole, ""
 		case err != nil: // As a text in the event it would look like a change.
 			return fmt.Errorf("read Role %s, which RoleBinding %s names: %w", name, binding.GetName(), err)
 		default:
-			rules = role.Object["rules"]
+			rules, binding.Object[roleMadeField] = role.Object["rules"], role.GetCreationTimestamp().UTC().Format(time.RFC3339)
 			binding.SetManagedFields(append(binding.GetManagedFields(), role.GetManagedFields()...))
 		}
 	}

@@ -596,6 +596,16 @@ func TestFindingsFromEvents(t *testing.T) {
 		}, holds: []string{
 			"**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role admin. Since 2026-01-01 02:00:00 (see event 2)",
 			"**Something in production that no promotion put there like this**: ChoCompute shop-web/api in domain web. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"rights that somebody got later than others": {events: []audit.Event{
+			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "from", "2026-01-01T00:30:00Z", "found", `{"spec":{"roleRef":{"name":"mine"},"rules":[{"verbs":["get"]}],"subjects":[{"name":"al"},{"name":"bo"}]}}`),
+			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "changed", "true", "from", "2026-01-01T01:59:58Z", "found", `{"spec":{"roleRef":{"name":"mine"},"rules":[{"verbs":["get"]}],"subjects":[{"name":"bo"},{"name":"eve"}]}}`),
+			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "changed", "true", "found", `{"spec":{"roleRef":{"name":"mine"},"rules":[{"verbs":["*"]}],"subjects":[{"name":"bo"},{"name":"eve"}]}}`),
+		}, holds: []string{`**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives bo and eve the role mine, which allows \[{"verbs":\["\*"\]}\]. ` +
+			"eve was added at 2026-01-01 01:59:58 (event 2); al was taken out at 2026-01-01 01:59:58 (event 2); what the role allows was changed at 2026-01-01 03:00:00 (event 3). Since 2026-01-01 00:30:00 (see events 1, 2 and 3)"}},
+		"rights in a RoleBinding that is older": {events: []audit.Event{
+			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "made", "2025-12-01T00:00:00Z", "from", "2026-01-01T00:59:58Z", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[{"name":"eve"}]}}`),
+		}, holds: []string{"**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role admin. The RoleBinding itself is from 2025-12-01 00:00:00. " +
+			"The cluster says only that it gives these rights since the time here at the latest. Since 2026-01-01 00:59:58 (see event 1)"}},
 		"a pod without a component": {events: []audit.Event{
 			event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found", `{"spec":{"account":"default","image":"busybox:1","since":"2026-01-01T00:59:00Z","why":"Pod miner has no owner"}}`),
 		}, holds: []string{"**Something runs in production that no component explains**: Pod shop-web/miner in domain web runs busybox:1 as account default since 2026-01-01 00:59:00: " +
@@ -1343,6 +1353,29 @@ func TestEvidenceGoesByTheNamespace(t *testing.T) {
 		if !regexp.MustCompile(kind + ` shop-web/foreign .*another application or domain`).Match(mine.Files[SummaryFile]) {
 			t.Errorf("the summary doesn't say that a %s names another application", kind)
 		}
+	}
+}
+
+// The bundle has only the first and the last event about most of what was there before the period. Who got rights between those two
+// must not look as if they had them only since the last one, or since the first.
+func TestTheBundleKeepsWhoGotRightsWhen(t *testing.T) {
+	found := func(names ...string) audit.Event {
+		subjects := make([]string, len(names))
+		for i, name := range names {
+			subjects[i] = fmt.Sprintf(`{"name":%q}`, name)
+		}
+		return logged("unknown", "ForeignRoleBindingFound", appShop, "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[`+strings.Join(subjects, ",")+`]}}`)
+	}
+	log := chainOf(t, 95, logged(ada, actionApplicationCreated, appShop), found("al"), found("al", "eve"), found("al", "eve"), found("al", "eve", "mo"), found("al", "eve", "mo"))
+	log.Keep(stillOpen(log, shop, nil))
+	if got, want := log.EarlierNumbers(), []uint64{1, 2, 3, 5, 6}; !slices.Equal(got, want) {
+		t.Errorf("want the events %v from before the period, got %v", want, got)
+	}
+	s := newSummary(&Manifest{Application: shop}, &content{access: &access.Matrix{}, log: log})
+	if !slices.ContainsFunc(s.f.holds, func(f finding) bool {
+		return strings.Contains(f.markdown(), "gives al, eve and mo the role admin. eve was added at 2025-03-03 12:00:00 (event 3); mo was added at 2025-03-05 12:00:00 (event 5). Since 2025-03-02 12:00:00")
+	}) {
+		t.Errorf("got %+v", s.f.holds)
 	}
 }
 

@@ -83,6 +83,7 @@ func aboutThing(e audit.Event) (thing, content string, gone bool) {
 		if e.Action == what.found || e.Action == what.gone {
 			delete(details, "changed") // It only says that it was there before.
 			delete(details, "from")    // The same made again is nothing new.
+			delete(details, madeDetail)
 			delete(details, "client")
 			return what.found + "/" + details[what.detail], shortHash(details), e.Action == what.gone
 		}

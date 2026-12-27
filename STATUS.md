@@ -521,7 +521,9 @@ means:
   It is forgotten a day after its last pod went (`NodeNetworkPodsGone`).
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
-  give their rights to whoever has a token. Only the bindings of StackGres are known: those
+  give their rights to whoever has a token. `from` in the event is when somebody last wrote who has the rights (or when the Role was made, if that was later), as far as the API server
+  notes that. If the RoleBinding is older, `made` says since when it is there. The API server has one time for each program, not for each field, so the rights can be older than `from` if the same
+  program wrote something else there later. Without such a note there is no `from`. The evidence says who was added or taken out later, and when. Only the bindings of StackGres are known: those
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
   **What is being deleted counts until nothing is left of it**: anybody who may write a RoleBinding or a policy can put a finalizer on it, and
   then it is still there and gives its rights or opens its ways after somebody has deleted it. The conditions say so with the name of the

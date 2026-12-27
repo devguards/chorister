@@ -17,6 +17,7 @@ limitations under the License.
 package evidence
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -657,7 +658,9 @@ type episode struct {
 	// first and last are the events that say that it is there. They are nil if there is only
 	// one that says that it is gone, or none at all.
 	first, last *audit.Record
-	end         *audit.Record
+	// states are all of these that count, in their order: it can have changed since the first one.
+	states []*audit.Record
+	end    *audit.Record
 	// over is when the cluster showed that it had ended, if no event says so.
 	over     time.Time
 	events   []uint64
@@ -956,7 +959,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			}
 			switch { // What anybody can have added must not say what it is, if there is something else.
 			case now.last != nil && now.last.Unsure && !e.Unsure:
-				now.first, now.last, now.problems = e, e, nil
+				now.first, now.last, now.problems, now.states = e, e, nil, nil
 			case now.last == nil || now.last.Unsure || !e.Unsure:
 				now.last = e
 			}
@@ -965,7 +968,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 				continue
 			}
 			now.addProblems(e.Details["problems"])
-			now.events = append(now.events, e.Seq)
+			now.events, now.states = append(now.events, e.Seq), append(now.states, e)
 		case e.Action == gone:
 			now.end, now.events = e, append(now.events, e.Seq)
 			if now.first == nil {
@@ -1047,6 +1050,9 @@ func neededFrom(log *audit.Excerpt, application string, memberships []choristerv
 	for _, e := range all {
 		if e.end == nil {
 			needed[e.first.Seq], needed[e.last.Seq] = true, true
+			for _, change := range e.changedRights() { // Or somebody who got them in between has them since the last one.
+				needed[change.seq] = true
+			}
 		}
 	}
 	later := aboutMemberships(ofApplication(log.Records(), application))
@@ -2142,25 +2148,95 @@ func (e *episode) became(values []alteredValue) string {
 
 // rights says in words whom the RoleBinding in the event gives which role.
 func (e *episode) rights() string {
-	var found struct {
-		Spec struct {
-			RoleRef  struct{ Name string }
-			Subjects []struct{ Name string }
-			Rules    json.RawMessage
-		}
-	}
-	if json.Unmarshal([]byte(e.detail("found")), &found) != nil || len(found.Spec.Subjects) == 0 {
+	found := rightsIn(e.detail("found"))
+	if found == nil {
 		return ""
 	}
 	names := []string{}
-	for _, subject := range found.Spec.Subjects {
+	for _, subject := range found.Subjects {
 		names = append(names, subject.Name)
 	}
-	text := fmt.Sprintf(" gives %s the role %s", some(names, 3), found.Spec.RoleRef.Name)
-	if rules := string(found.Spec.Rules); strings.HasPrefix(rules, "[") {
+	text := fmt.Sprintf(" gives %s the role %s", some(names, 3), found.RoleRef.Name)
+	if rules := string(found.Rules); strings.HasPrefix(rules, "[") {
 		text += ", which allows " + e.start(rules, maxSaid)
 	}
+	changes := []string{}
+	for _, change := range e.changedRights() {
+		changes = append(changes, change.text)
+	}
+	if len(changes) > 0 {
+		text += ". " + strings.Join(changes[:min(len(changes), maxChangesSaid)], "; ")
+		if more := len(changes) - maxChangesSaid; more > 0 {
+			text += fmt.Sprintf("; and %d more changes in the audit log", more)
+		}
+	}
+	if e.first != nil {
+		if made := timeIn(e.first.Details["made"]); made != "" {
+			text += ". The RoleBinding itself is from " + made + ". The cluster says only that it gives these rights since the time here at the latest"
+		}
+	}
 	return text
+}
+
+// maxChangesSaid is how many changes of who has rights a finding names.
+const maxChangesSaid = 10
+
+type rightsFound struct {
+	RoleRef  struct{ Name string }
+	Subjects []rightsOf
+	Rules    json.RawMessage
+}
+
+type rightsOf struct{ Kind, Namespace, Name string }
+
+// rightsIn reads what an event says that a RoleBinding gives. It returns nil if that isn't there, or had no room.
+func rightsIn(text string) *rightsFound {
+	var found struct{ Spec rightsFound }
+	if json.Unmarshal([]byte(text), &found) != nil || len(found.Spec.Subjects) == 0 {
+		return nil
+	}
+	return &found.Spec
+}
+
+type rightsChange struct {
+	seq  uint64
+	text string
+}
+
+// changedRights says who got rights from a RoleBinding later than others, and who lost them. Otherwise whoever was added last would
+// seem to have had them from the first day, and whoever had them until then never.
+func (e *episode) changedRights() (changes []rightsChange) {
+	for i, r := range e.states[min(1, len(e.states)):] {
+		before, now := rightsIn(e.states[i].Details["found"]), rightsIn(r.Details["found"])
+		if before == nil && now == nil {
+			continue // It isn't about rights.
+		}
+		since := r.Timestamp
+		if from, _ := time.Parse(time.RFC3339, r.Details["from"]); !from.IsZero() && from.Before(since) {
+			since = from
+		}
+		say := func(what string) {
+			changes = append(changes, rightsChange{r.Seq, fmt.Sprintf("%s at %s (event %d)", what, at(since), r.Seq)})
+		}
+		if before == nil || now == nil {
+			say("something that one of the events has no room for was changed")
+			continue
+		}
+		for _, one := range now.Subjects {
+			if !slices.Contains(before.Subjects, one) {
+				say(one.Name + " was added")
+			}
+		}
+		for _, one := range before.Subjects {
+			if !slices.Contains(now.Subjects, one) {
+				say(one.Name + " was taken out")
+			}
+		}
+		if !bytes.Equal(before.Rules, now.Rules) {
+			say("what the role allows was changed")
+		}
+	}
+	return changes
 }
 
 // leads says where an EndpointSlice leads, and who wrote it as far as that is known.

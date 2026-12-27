@@ -2116,6 +2116,61 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Patch(ctx, policy, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
 	})
 
+	It("give rights from when somebody wrote who has them, and not from when the RoleBinding was made", func() {
+		app := newApp()
+		settle(app)
+		namespace := app.Name + "-pay"
+		eve := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "eve@example.com"}}
+		binding := func(name, role string, subjects []rbacv1.Subject, by string) *rbacv1.RoleBinding {
+			b := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Subjects: subjects,
+				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "admin"}}
+			if role != "" {
+				b.RoleRef.Kind, b.RoleRef.Name = "Role", role
+			}
+			Expect(k8sClient.Create(ctx, b, client.FieldOwner(by))).To(Succeed())
+			return b
+		}
+		empty, labelled := binding("empty", "", nil, "kubectl-create"), binding("labelled", "", eve, "kubectl-create")
+		binding("roleless", "later", eve, "kubectl-create")
+		unnoted := binding("unnoted", "", eve, "kubectl-create")
+		left := binding("left", "", eve, ourName())
+		made := empty.CreationTimestamp.UTC().Format(time.RFC3339)
+
+		time.Sleep(2100 * time.Millisecond) // The API server says to the second when somebody wrote.
+		empty.Subjects = eve
+		Expect(k8sClient.Update(ctx, empty, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		added := lastWrite(empty).Time.UTC().Format(time.RFC3339)
+		Expect(added > made).To(BeTrue())
+		labelled.Labels = map[string]string{"team": "red"}
+		Expect(k8sClient.Update(ctx, labelled, client.FieldOwner("kubectl-label"))).To(Succeed())
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "later"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}}
+		Expect(k8sClient.Create(ctx, role, client.FieldOwner("kubectl-create"))).To(Succeed())
+		unnoted.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+		Expect(k8sClient.Update(ctx, unnoted)).To(Succeed())
+
+		log.Events = nil
+		settle(app)
+		says := map[string]map[string]string{}
+		for _, e := range log.GetEvents() {
+			Expect(e.Action).To(Equal("ForeignRoleBindingFound"))
+			says[strings.TrimPrefix(e.Details["binding"], "RoleBinding "+namespace+"/")] = e.Details
+		}
+		Expect(says).To(HaveLen(5))
+		Expect(says["empty"]).To(And(HaveKeyWithValue("from", added), HaveKeyWithValue("made", made)), "eve got them later")
+		Expect(says["labelled"]).To(And(HaveKeyWithValue("from", labelled.CreationTimestamp.UTC().Format(time.RFC3339)), Not(HaveKey("made"))), "a label gives nobody anything")
+		Expect(says["roleless"]).To(And(HaveKeyWithValue("from", role.CreationTimestamp.UTC().Format(time.RFC3339)), HaveKey("made")), "without the role it gave nothing")
+		for name, b := range map[string]*rbacv1.RoleBinding{"unnoted": unnoted, "left": left} {
+			Expect(says[name]).To(And(Not(HaveKey("from")), HaveKeyWithValue("made", b.CreationTimestamp.UTC().Format(time.RFC3339))), "nobody knows since when, for "+name)
+		}
+
+		By("not giving a time for what a Role that is gone took away")
+		Expect(k8sClient.Delete(ctx, role)).To(Succeed())
+		log.Events = nil
+		settle(app)
+		Expect(log.GetEvents()).To(HaveLen(1))
+		Expect(log.GetEvents()[0].Details).To(And(HaveKeyWithValue("changed", "true"), Not(HaveKey("from")), HaveKeyWithValue("found", ContainSubstring("there is no such role"))))
+	})
+
 	It("show when somebody has rights that no membership gives", func() {
 		app := newApp()
 		settle(app)
