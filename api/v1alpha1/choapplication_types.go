@@ -636,7 +636,8 @@ type GoneDatabase struct {
 	// at is when chorister saw that it was gone.
 	At metav1.Time `json:"at"`
 
-	// uids are those of its SGCluster and of the SGBackups that chorister had asked for.
+	// uids are its own, those of the SGBackups that it had then, and, if its time in the archive was over,
+	// that of its SGCluster.
 	// +listType=atomic
 	// +optional
 	UIDs []types.UID `json:"uids,omitempty"`

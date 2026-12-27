@@ -279,6 +279,11 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			maps.DeleteFunc(lost.volumes, func(_ string, volume choristerv1alpha1.PromotedVolume) bool { return volume.Component == key })
 			continue
 		}
+		if one.volume == nil && one.component.Kind == kindDatabase && one.deleted == nil { // Its last backup can be from when it was being deleted.
+			if err := r.noteGone(ctx, app, lost, key, &one, nil); err != nil {
+				return nil, nil, nil, err
+			}
+		}
 		next[key] = one.state
 		owner := key
 		if one.volume != nil {

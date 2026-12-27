@@ -115,52 +115,60 @@ func madeBefore(object, deleted client.Object) bool {
 	return !object.GetCreationTimestamp().After(deleted.GetDeletionTimestamp().Time)
 }
 
-// noteGone puts the database at key on record as gone, with what is left of it, and says in the
-// details of its event if its SGCluster went with it.
+// noteGone puts the database at key on record as gone, with its backups, and if its time in the archive was over also
+// with its SGCluster, and says in the details of its event if that went with it. It does so once for each database.
 func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv1alpha1.ChoApplication, lost *componentsLost, key string, one *loss, details map[string]string) error {
-	backups := func(namespace string) (map[types.UID]string, error) {
-		list := &unstructured.UnstructuredList{}
-		list.SetGroupVersionKind(sgBackupGVK)
-		err := r.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels{labelManagedBy: databaseManager})
-		if err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
-			return nil, fmt.Errorf("read the backups in %s: %w", namespace, err)
-		}
-		of := map[types.UID]string{}
-		for _, backup := range list.Items {
-			of[backup.GetUID()], _, _ = unstructured.NestedString(backup.Object, "spec", "sgCluster")
-		}
-		return of, nil
-	}
-	namespace := app.Name + "-" + one.domain
-	there, err := backups(namespace)
-	if err != nil {
-		return err
-	}
-	r.clusterGone.Delete(types.UID(one.component.UID))
-	gone := choristerv1alpha1.GoneDatabase{Database: key, At: metav1.Now()}
-	for uid, cluster := range there {
-		if cluster == one.domain+"-"+one.component.Name {
-			gone.UIDs = append(gone.UIDs, uid)
-		}
-	}
-	for volume, was := range app.Status.Volumes {
-		if was.Component != key || !strings.HasPrefix(volume, sgClusterGVK.Kind+"/") {
-			continue
-		}
-		gone.UIDs = append(gone.UIDs, types.UID(was.UID))
-		if cluster, ok := lost.losses[volume]; ok {
-			if wentWithDatabase(volume, &cluster) {
+	gone := choristerv1alpha1.GoneDatabase{Database: key, At: metav1.Now(), UIDs: []types.UID{types.UID(one.component.UID)}}
+	if one.expired {
+		r.clusterGone.Delete(types.UID(one.component.UID))
+		for volume, was := range app.Status.Volumes {
+			if was.Component != key || !strings.HasPrefix(volume, sgClusterGVK.Kind+"/") {
+				continue
+			}
+			gone.UIDs = append(gone.UIDs, types.UID(was.UID))
+			if cluster, ok := lost.losses[volume]; ok && wentWithDatabase(volume, &cluster) {
 				details["clusterDeleted"] = ruleName(volume)
 			}
 		}
+	} else if isNoted(app.Status.GoneDatabases, one.component.UID) {
+		return nil
+	}
+	namespace := app.Name + "-" + one.domain
+	// Also those that somebody made by hand: StackGres made the pods of those too.
+	backups := &unstructured.UnstructuredList{}
+	backups.SetGroupVersionKind(sgBackupGVK)
+	if err := r.List(ctx, backups, client.InNamespace(namespace)); err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
+		return fmt.Errorf("read the backups in %s: %w", namespace, err)
+	}
+	there := map[types.UID]bool{}
+	for _, backup := range backups.Items {
+		there[backup.GetUID()] = true
+		if cluster, _, _ := unstructured.NestedString(backup.Object, "spec", "sgCluster"); cluster == one.domain+"-"+one.component.Name {
+			gone.UIDs = append(gone.UIDs, backup.GetUID())
+		}
+	}
+	missing := map[types.UID]bool{}
+	for _, last := range app.Status.Promoted {
+		for _, component := range last.Resources {
+			missing[types.UID(component.UID)] = component.UID != one.component.UID
+		}
 	}
 	slices.Sort(gone.UIDs)
-	// Earlier ones in this namespace are forgotten once none of their backups is there.
 	app.Status.GoneDatabases = append(slices.DeleteFunc(app.Status.GoneDatabases, func(g choristerv1alpha1.GoneDatabase) bool {
+		if slices.Contains(g.UIDs, types.UID(one.component.UID)) {
+			gone.At = g.At // It has been missing since then.
+			return true
+		}
+		// Earlier ones in this namespace are forgotten once none of their backups is there.
 		return strings.HasPrefix(g.Database, kindDatabase+"/"+namespace+"/") && time.Since(g.At.Time) > leftOverTime &&
-			!slices.ContainsFunc(g.UIDs, func(uid types.UID) bool { _, still := there[uid]; return still })
+			!slices.ContainsFunc(g.UIDs, func(uid types.UID) bool { return there[uid] || missing[uid] })
 	}), gone)
 	return nil
+}
+
+// isNoted tells whether the database with this UID is on record as gone.
+func isNoted(gone []choristerv1alpha1.GoneDatabase, uid string) bool {
+	return slices.ContainsFunc(gone, func(g choristerv1alpha1.GoneDatabase) bool { return slices.Contains(g.UIDs, types.UID(uid)) })
 }
 
 // leftOver tells whether pod is what is left of a database whose deletion is on record. owner is the

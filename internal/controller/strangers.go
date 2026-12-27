@@ -244,8 +244,9 @@ type podOrigins struct {
 	differs differentFields
 	// gone are the databases whose deletion is on record.
 	gone []choristerv1alpha1.GoneDatabase
-	// ending are the SGClusters of the databases whose time in the archive is over. A database can go
-	// between checkComplete, which would write that down in gone, and this look. The next round does it.
+	// ending are the SGClusters of the databases whose time in the archive is over, and of those that aren't
+	// there and not in gone yet. A database can go between checkComplete, which would write that down, and this
+	// look. The next round does it.
 	ending []string
 	// goes tells whether an SGCluster goes with its database, see goesWithDatabase.
 	goes func(cluster *unstructured.Unstructured) bool
@@ -474,7 +475,7 @@ func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.R
 		}
 		for domain, last := range app.Status.Promoted {
 			for _, c := range last.Resources {
-				if app.Name+"-"+domain == namespace && c.Kind == kindDatabase && over(c.DeletableAfter) {
+				if app.Name+"-"+domain == namespace && c.Kind == kindDatabase && (over(c.DeletableAfter) || origins.content.get(c.Kind, c.Name) == nil && !isNoted(app.Status.GoneDatabases, c.UID)) {
 					origins.ending = append(origins.ending, domain+"-"+c.Name)
 				}
 			}

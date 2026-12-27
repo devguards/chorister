@@ -608,6 +608,84 @@ var _ = Describe("What promotions put into production", func() {
 		Entry("such as when somebody deleted the SGCluster by hand before chorister did", false, true),
 	)
 
+	// There is no StackGres here: the list of SGBackups is imitated, and the pods are made by hand with what StackGres writes into them.
+	It("raises no alarm about the ended backup pods of a database that somebody deleted before its time, but about others there", func() {
+		backups := []unstructured.Unstructured{}
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if u, ok := list.(*unstructured.UnstructuredList); ok && strings.HasPrefix(u.GetKind(), sgBackupGVK.Kind) {
+				u.Items = append(u.Items, backups...)
+				return nil
+			}
+			return c.List(ctx, list, options...)
+		}})
+		labels := map[string]string{"app": "StackGresBackup", "stackgres.io/cluster-name": "api-main"}
+		pod := func(name string, owners ...metav1.OwnerReference) {
+			GinkgoHelper()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production, Labels: labels, OwnerReferences: owners},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "create-backup", Image: "x:1"}}}}
+			restrictPod(&p.Spec, ptr.To(int64(1000)))
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			p.Status.Phase = corev1.PodSucceeded
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		}
+		of := func(name string) metav1.OwnerReference {
+			return metav1.OwnerReference{APIVersion: "stackgres.io/v1", Kind: sgBackupGVK.Kind, Name: name, UID: types.UID(name), Controller: ptr.To(true)}
+		}
+		backup := func(name string) {
+			one := unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"sgCluster": "api-main"}}}
+			one.SetGroupVersionKind(sgBackupGVK)
+			one.SetNamespace(production)
+			one.SetName(name)
+			one.SetUID(types.UID(name))
+			backups = append(backups, one)
+			pod(name+"-backup-x1", of(name))
+		}
+		found := func() (all []string) {
+			for _, e := range log.GetEvents() {
+				if e.Action == onlyComponents.found {
+					all = append(all, strings.ReplaceAll(e.Details["pods"], production+"/", ""))
+				}
+			}
+			log.Events = nil
+			return all
+		}
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		promote()
+		database := &choristerv1alpha1.ChoDatabase{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "main"}, database)).To(Succeed())
+		database.Finalizers = []string{"test/last-backup"}
+		Expect(k8sClient.Update(ctx, database)).To(Succeed())
+		backup("scheduled")
+		reconcileApp()
+		Expect(found()).To(BeEmpty())
+
+		Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+		reconcileApp()
+		backup("last") // chorister asks for it now.
+		reconcileApp()
+		Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		Expect(apps.strangers(ctx, app, []string{production})).To(BeEmpty(), "it went after the look for what is missing, in the same round")
+		reconcileApp()
+		Expect(found()).To(BeEmpty())
+		gone := app.Status.GoneDatabases
+		Expect(gone).To(HaveLen(1))
+		nextSecond()
+		apps.origins.Clear() // as after a restart
+		reconcileApp()
+		Expect(found()).To(BeEmpty())
+		Expect(app.Status.GoneDatabases).To(Equal(gone), "noted once, and not at each look")
+
+		By("pods of others with the same labels, and with the same owner after the database was gone")
+		pod("last-backup-x2")
+		pod("last-backup-x3", of("last"))
+		pod("other-backup-x1", of("other"))
+		reconcileApp()
+		Expect(found()).To(ConsistOf("Pod last-backup-x2", "Pods of SGBackup last", "Pod other-backup-x1"))
+	})
+
 	It("goes by its own note about the SGCluster of a database, and by who deleted a claim", func() {
 		database := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: production}, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api"}}
 		key, owner := "SGCluster/"+production+"/api-main", "ChoDatabase/"+production+"/main"

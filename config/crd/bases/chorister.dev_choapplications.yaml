@@ -897,8 +897,9 @@ spec:
                       description: database is what was deleted, as "ChoDatabase/namespace/name".
                       type: string
                     uids:
-                      description: uids are those of its SGCluster and of the SGBackups
-                        that chorister had asked for.
+                      description: |-
+                        uids are its own, those of the SGBackups that it had then, and, if its time in the archive was over,
+                        that of its SGCluster.
                       items:
                         description: |-
                           UID is a type that holds unique ID values, including UUIDs.  Because we

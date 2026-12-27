@@ -121,6 +121,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A database in a domain with a quota, with StackGres.** `quotas.defaultPerDomain: {cpu: "4", memory: 8Gi}` and a small ChoDatabase: does its pod start, does each of its containers have limits, and
       does the domain use 2 CPU and 3Gi? Do the containers beside PostgreSQL stay within their memory for a day, with backups? Then `{cpu: "1"}`: does `Ready` say "exceeded quota"?
       And a database from an older version: its StatefulSet gets the limits, and its pod only at its next start.
+- [ ] **The backup pods of a deleted production database, with StackGres.** Delete one that has a scheduled backup and one made with kubectl, in the foreground and in the background: no
+      `UnexplainedPodsFound` afterwards, for as long as the ended pods are there?
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and
       a RoleBinding: does `AlteredObjectFound` or `MadeByChoristerChanged` name who wrote it, once? Then restore a database and let an old backup go: nobody may be accused.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
