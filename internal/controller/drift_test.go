@@ -1614,6 +1614,100 @@ var _ = Describe("Changes by others", func() {
 			}
 		}
 
+		It("say that it can have been chorister itself, if it died after it put a rule back and before it could save that", func() {
+			app := newApp()
+			for _, host := range []string{"b.example.com", "c.example.com", "d.example.com"} {
+				app.Spec.Policy.Network.Egress.Allowlist = append(app.Spec.Policy.Network.Egress.Allowlist, choristerv1alpha1.EgressTarget{Host: host, Port: 443})
+			}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			network := newNetwork(app.Name)
+			settle(network)
+			log.Events = nil
+			rule := func() *unstructured.Unstructured {
+				GinkgoHelper()
+				o := cilium("CiliumNetworkPolicy", app.Name+"-pay", "out-egress")
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+				return o
+			}
+			writes := func(who, port string) {
+				GinkgoHelper()
+				o := rule()
+				o.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": port, "protocol": "TCP"}}}}}}
+				Expect(k8sClient.Update(ctx, o, client.FieldOwner(who))).To(Succeed())
+			}
+			dies := func() {
+				GinkgoHelper()
+				refuse = true
+				Expect(reconcileOnce(network)).To(refused)
+				restart()
+				refuse = false
+			}
+			declares := func(host string) {
+				GinkgoHelper()
+				network.Spec.Egress.Allowlist = []string{host}
+				Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			}
+			clients := func() (all []string) {
+				GinkgoHelper()
+				settle(network)
+				seen := map[string]bool{} // While chorister can't save it, the log gets it more than once.
+				for _, e := range log.GetEvents() {
+					if e.Action == actionRulesChanged && !seen[e.ID] {
+						seen[e.ID] = true
+						client, _, _ := strings.Cut(e.Details["client"], " at 20")
+						all = append(all, client)
+					}
+				}
+				log.Events = nil
+				before := network.ResourceVersion
+				aPast()
+				settle(network)
+				Expect(network.ResourceVersion).To(Equal(before))
+				return all
+			}
+
+			By("something else is declared then")
+			writes("kubectl-edit", "6661")
+			aPast()
+			dies()
+			declares("b.example.com")
+			Expect(clients()).To(Equal([]string{"kubectl-edit"}), "chorister put back what it had on record, and nobody did anything else")
+
+			By("somebody writes it under chorister's name after that")
+			writes("kubectl-edit", "6662")
+			aPast()
+			dies()
+			writes(ourName(), "6663")
+			declares("c.example.com")
+			Expect(clients()).To(ConsistOf("kubectl-edit", perhapsOurs))
+
+			By("somebody writes it under another name after that")
+			writes("kubectl-edit", "6664")
+			dies()
+			aPast()
+			writes("eve", "6665")
+			declares("d.example.com")
+			Expect(clients()).To(ConsistOf("kubectl-edit", "eve"))
+
+			By("a webhook changes what chorister puts back")
+			writes("kubectl-edit", "6666")
+			aPast()
+			webhook = func(policy *unstructured.Unstructured) {
+				if policy.GetName() == "out-egress" {
+					policy.Object["spec"].(map[string]any)["description"] = "from a webhook"
+				}
+			}
+			dies()
+			webhook = nil
+			Expect(clients()).To(ConsistOf("kubectl-edit", perhapsOurs))
+
+			By("nobody stops, and somebody takes chorister's name")
+			writes(ourName(), "6667")
+			Expect(clients()).To(Equal([]string{"somebody " + underOurName}))
+		})
+
 		It("are on record also if they are gone before a status can be saved", func() {
 			app := newApp()
 			settle(app)

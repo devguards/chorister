@@ -182,7 +182,8 @@ func (a authorship) text(unknown string, onlyNamed bool) string {
 // clientsOf says it for the details of an event, with when the first of them did it: which programs wrote these fields, and if no field is
 // known, or nobody else wrote one, whoever wrote last. That can have been somebody who took the name of chorister's program: chorister asks
 // this only about what it has no record of. Nothing is known if somebody else wrote last, but none of these fields.
-func clientsOf(object client.Object, changed []changedField, last metav1.ManagedFieldsEntry) (by string, from *metav1.Time) {
+// isPerhapsOurs says that chorister stopped before it could save what it wrote.
+func clientsOf(object client.Object, changed []changedField, last metav1.ManagedFieldsEntry, isPerhapsOurs bool) (by string, from *metav1.Time) {
 	if last.Time == nil {
 		return "", nil
 	}
@@ -194,6 +195,8 @@ func clientsOf(object client.Object, changed []changedField, last metav1.Managed
 	}
 	wrote := authorsOf(object, fields)
 	switch {
+	case len(wrote.named) == 0 && last.Manager == ourName() && isPerhapsOurs:
+		return perhapsOurs + " at " + last.Time.UTC().Format(time.RFC3339), last.Time
 	case len(wrote.named) == 0 && last.Manager == ourName():
 		return "somebody " + underOurName + " at " + last.Time.UTC().Format(time.RFC3339), last.Time
 	case len(wrote.named) == 0 && len(changed) > 0:

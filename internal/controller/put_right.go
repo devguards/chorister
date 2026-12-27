@@ -364,6 +364,9 @@ func reclaim(ctx context.Context, c client.Client, declared client.Object, kind 
 // else, or chorister itself if a restored backup lacks the record.
 const underOurName = "who wrote under the name of chorister's program, of which chorister has no record, so nobody knows who,"
 
+// perhapsOurs is who it was if chorister had saved that it is about to write, and not what became of that.
+const perhapsOurs = "chorister itself, which couldn't save what it wrote, or somebody who wrote under its name, so nobody knows who,"
+
 // ourName is what chorister calls itself when it writes, as client-go does it.
 func ourName() string { return filepath.Base(os.Args[0]) }
 
@@ -378,6 +381,8 @@ type lookedAt struct {
 	write bool
 	// meanwhile says that something else is declared than chorister wrote last.
 	meanwhile bool
+	// perhapsOurs says that chorister can have written it itself.
+	perhapsOurs bool
 }
 
 func lookAtObject(declared, there client.Object, r objectRecord, known bool, hash string) (look lookedAt, err error) {
@@ -403,7 +408,7 @@ func lookAtObject(declared, there client.Object, r objectRecord, known bool, has
 	case !look.write && isOurs(declared, there) && (isAccess(declared) || r.isOurTime(look.state)): // Whoever changes a value takes it over. This is about something else.
 	case ours && (r.mark != "" || isAccess(declared)) && (!look.write || look.meanwhile && (r.mark == isWriting || r.mark == isRemoving)): // chorister wrote it and could not save that.
 	default:
-		look.did = "was changed"
+		look.did, look.perhapsOurs = "was changed", ours && r.mark != "" // Something can have changed it on its way in before chorister stopped.
 	}
 	if isTakenAway(look.fields, there) {
 		look.last = metav1.ManagedFieldsEntry{}
@@ -533,7 +538,7 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 	if len(look.fields) == 0 || retried {
 		return nil
 	}
-	look.did, look.meanwhile = "was changed", false
+	look = lookedAt{fields: look.fields, did: "was changed"} // Whoever wrote last before chorister has nothing to do with this.
 	return savePutRight(ctx, home, obj, declared, nil, kind, look, changedOnItsWay)
 }
 
@@ -600,7 +605,7 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 		if len(fields) == 1 && fields[0].path == ownersPath {
 			fields = nil // Who wrote the owner that doesn't belong there is known already.
 		}
-		if by, from := clientsOf(there, fields, look.last); by != "" {
+		if by, from := clientsOf(there, fields, look.last, look.perhapsOurs); by != "" {
 			details["from"], details["client"] = from.UTC().Format(time.RFC3339), by
 		}
 	} else if at := look.last.Time; at != nil { // Kubernetes deleted it for an owner, and this one wrote that.

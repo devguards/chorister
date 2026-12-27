@@ -529,7 +529,8 @@ means:
   something that was only taken out, because the API server doesn't note that. The same amount written in another way (1000m and 1, 250000000 and
   250M, or less than a thousandth of a CPU, which the API server rounds up) is no change. One that somebody deleted and that a finalizer keeps still
   limits, so it is put right like before, and if it isn't declared any more, chorister takes out what it limits. Whoever writes under the name of
-  chorister's program is on record too, as somebody whom nobody knows: chorister goes by the time of its own last write, which it keeps in its status. The events about network rules
+  chorister's program is on record too, as somebody whom nobody knows: chorister goes by the time of its own last write, which it keeps in its status. If chorister stopped after it wrote something and before
+  it could save that, and what is there isn't what it wrote, the event says that it can have been chorister itself. What a webhook changes on the way into the cluster has an event that names nobody. The events about network rules
   and about what others made say it in the same way instead of naming chorister's program. Only
   a Role or a RoleBinding that is changed and changed back under that name isn't noticed. Tested with an API server, not on a cluster.
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.

@@ -207,6 +207,8 @@ type ruleChange struct {
 	From, Client string `json:",omitempty"`
 	// Look is the same for all rules that one look put back. They share an event.
 	Look string `json:",omitempty"`
+
+	perhapsOurs bool // See clientsOf.
 }
 
 func newRuleChange(key, what, then string, found *unstructured.Unstructured) ruleChange {
@@ -221,7 +223,7 @@ func newRuleChange(key, what, then string, found *unstructured.Unstructured) rul
 // wroteBy says who wrote these fields of the rule, or if none is known, what is in it.
 func (c *ruleChange) wroteBy(found *unstructured.Unstructured, changed []changedField) {
 	c.From, c.Client = "", ""
-	if by, from := clientsOf(found, changed, lastWriteOf(found, noteOfFields.hasState)); by != "" {
+	if by, from := clientsOf(found, changed, lastWriteOf(found, noteOfFields.hasState), c.perhapsOurs); by != "" {
 		c.From, c.Client = from.UTC().Format(time.RFC3339), by
 	}
 }
@@ -573,10 +575,17 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 				written[key] = declared + "/" + ruleState(found)
 				continue
 			}
+			if !declaredSo && declaredHash(found) == declared && isOursLast(found) { // It is as chorister put it back.
+				written[key] = ""
+				continue
+			}
 		}
 		change := newRuleChange(key, "was deleted", "It wasn't declared like this any more", found)
 		if found != nil {
 			change.What = "was changed"
+			if change.perhapsOurs = len(earlier) > 0; change.perhapsOurs {
+				change.wroteBy(found, nil)
+			}
 		}
 		written[key] = ""
 		if declaredSo {
@@ -606,6 +615,13 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 		changes = append(changes, change)
 	}
 	return changes, goerrors.Join(errs...)
+}
+
+// isOursLast says whether nobody wrote something that counts into a rule after chorister.
+func isOursLast(rule *unstructured.Unstructured) bool {
+	last := lastWriteOf(rule, noteOfFields.hasState)
+	ours := lastWriteOf(rule, func(n noteOfFields) bool { return n.entry.Manager == ourName() && n.hasState() })
+	return ours.Manager == ourName() && !ours.Time.Before(last.Time)
 }
 
 // namespaceGoes tells that a rule couldn't be written because its whole namespace goes.
@@ -1050,7 +1066,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 			last = lastWriteOf(found[key], noteOfFields.hasState)
 		}
 		if !isAltered && (last.Manager != ourName() || !k.held[key]) { // chorister wrote such a one, and deleted it.
-			if by, _ := clientsOf(found[key], nil, last); by != "" {
+			if by, _ := clientsOf(found[key], nil, last, false); by != "" {
 				details["client"] = by
 			}
 		}

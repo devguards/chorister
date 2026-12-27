@@ -157,8 +157,9 @@ func (r *ChoDomainMembershipReconciler) lookAtOne(ctx context.Context, m *choris
 		return nil, false, false, err
 	}
 	var look lookedAt
+	isDue := declared != nil
 	next, then := objectRecord{declared: record.declared, mark: isRemoving}, "It isn't due any more"
-	if declared != nil {
+	if isDue {
 		if there != nil && !known && !hasLabels(there, map[string]string{labelMembership: m.Name, labelMembershipNamespace: m.Namespace}) {
 			return nil, false, false, nil // Somebody else's, see hasBinding.
 		}
@@ -195,7 +196,7 @@ func (r *ChoDomainMembershipReconciler) lookAtOne(ctx context.Context, m *choris
 		}
 	}
 	recordObject(m, key, next)
-	saves = next != record && next.mark != "" && there != nil
+	saves = next != record && next.mark != "" && (there != nil || isDue) // Also if the log has only later that it was deleted.
 	if look.did == "" {
 		return nil, false, saves, nil
 	}

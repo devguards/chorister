@@ -351,6 +351,114 @@ var _ = Describe("What chorister puts right", func() {
 			Expect(events[0]).To(HaveKeyWithValue("changed", "LimitRange "+namespace+"/"+domainLimitRangeName+" was deleted. chorister makes it again"))
 		})
 
+		// A webhook that writes something else into the quota, and chorister that stops when it would save what it wrote.
+		var webhook, stops bool
+		between := func() {
+			webhook, stops = false, false
+			wrote := false
+			change := func(o client.Object) {
+				if q, ok := o.(*corev1.ResourceQuota); ok {
+					if wrote = stops; webhook {
+						q.Spec.Hard[corev1.ResourcePods] = resource.MustParse("7")
+					}
+				}
+			}
+			c = interceptor.NewClient(own, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+					change(o)
+					return c.Create(ctx, o, options...)
+				},
+				Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+					change(o)
+					return c.Update(ctx, o, options...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, o client.Object, options ...client.SubResourceUpdateOption) error {
+					if wrote {
+						return fmt.Errorf("chorister stops")
+					}
+					return c.Status().Update(ctx, o, options...)
+				},
+			})
+		}
+		// died lets chorister look once, and stop after it wrote.
+		died := func() {
+			GinkgoHelper()
+			stops = true
+			Expect(reconciled(app)).To(MatchError(ContainSubstring("chorister stops")))
+			between()
+		}
+		onItsWay := And(HaveKeyWithValue("changed", ContainSubstring("something changed it again on its way")), Not(HaveKey("client")), Not(HaveKey("from")))
+		perhaps := And(HaveKeyWithValue("client", MatchRegexp("^"+perhapsOurs+" at 20.*Z$")), HaveKeyWithValue("from", HavePrefix("20")),
+			HaveKeyWithValue("changed", ContainSubstring("was changed")))
+		quiet := func() {
+			GinkgoHelper()
+			before := app.GetResourceVersion()
+			for range 2 {
+				aPast()
+				Expect(reconciled(app)).To(Succeed())
+			}
+			Expect(app.GetResourceVersion()).To(Equal(before))
+			Expect(said()).To(BeEmpty())
+		}
+
+		It("name nobody for what changes them on their way into the cluster", func() {
+			between()
+			webhook = true
+			q := quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			settle(app)
+			Expect(said()).To(ConsistOf(HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), onItsWay))
+			quiet()
+			By("something else is declared")
+			between()
+			settle(app)
+			aPast()
+			webhook = true
+			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("8")}})
+			settle(app)
+			Expect(said()).To(ConsistOf(onItsWay))
+		})
+
+		It("say that it can have been chorister itself, if it stopped before it could save what a webhook had made of them", func() {
+			between()
+			webhook = true
+			q := quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			aPast()
+			died()
+			webhook = true
+			settle(app)
+			Expect(said()).To(ConsistOf(HaveKeyWithValue("client", HavePrefix("kubectl-edit at ")), And(perhaps, HaveKeyWithValue("altered.ResourceQuota."+domainQuotaName, "spec.hard.pods")), onItsWay))
+			quiet()
+
+			By("the webhook is gone, chorister stops after it wrote it as declared, and then something else is declared")
+			aPast()
+			webhook = false
+			died()
+			declare(&choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("8")}})
+			settle(app)
+			Expect(said()).To(ConsistOf(perhaps))
+			quiet()
+
+			By("somebody else after chorister had stopped there")
+			webhook = true
+			q = quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("200")
+			Expect(own.Update(ctx, q, kubectl)).To(Succeed())
+			aPast()
+			died()
+			aPast()
+			q = quota()
+			q.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("300")
+			Expect(own.Update(ctx, q, client.FieldOwner("eve"))).To(Succeed())
+			settle(app)
+			events := said()
+			Expect(events).To(HaveLen(2))
+			Expect(events[1]["client"]).To(HavePrefix("eve at "))
+		})
+
 		It("are on record too if whoever changes them takes the name of chorister's program", func() {
 			ours := client.FieldOwner(ourName())
 			nobody := And(HaveKeyWithValue("client", HavePrefix("somebody "+underOurName)), HaveKeyWithValue("changed", ContainSubstring("was changed")))
@@ -880,6 +988,69 @@ var _ = Describe("What chorister puts right", func() {
 			settle(member)
 			Expect(said()).To(BeEmpty())
 			Expect(member.Status.Audited.Objects).NotTo(HaveKey("RoleBinding/" + inSandbox.String()))
+		})
+
+		It("says that it can have been chorister itself, if it stopped after it made one again and before it could save that", func() {
+			var stops, webhook bool
+			made := false
+			c = interceptor.NewClient(own, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+					if role, ok := o.(*rbacv1.Role); ok && webhook {
+						role.Rules = append(role.Rules, all)
+					}
+					made = stops
+					return c.Create(ctx, o, options...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, o client.Object, options ...client.SubResourceUpdateOption) error {
+					if made {
+						return fmt.Errorf("chorister stops")
+					}
+					return c.Status().Update(ctx, o, options...)
+				},
+			})
+			dies := func() {
+				GinkgoHelper()
+				Expect(own.Delete(ctx, readRole())).To(Succeed())
+				aPast()
+				stops = true
+				Expect(reconciled(member)).To(MatchError(ContainSubstring("chorister stops")))
+				stops, made, webhook = false, false, false
+				unsaidAccess.Clear() // It starts again.
+				aPast()
+			}
+			deleted := HaveKeyWithValue("changed", "Role "+promotions.String()+" was deleted. chorister makes it again")
+			By("something else is declared then")
+			dies()
+			Expect(own.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+			member.Spec.Role = "domain-admin"
+			Expect(own.Update(ctx, member)).To(Succeed())
+			settle(member)
+			Expect(said()).To(ConsistOf(deleted))
+			By("a webhook had changed it")
+			webhook = true
+			dies()
+			settle(member)
+			Expect(said()).To(ConsistOf(deleted, And(HaveKeyWithValue("client", HavePrefix(perhapsOurs)), HaveKeyWithValue("altered.Role."+promotions.Name, "rules"))))
+			By("nobody stops, and somebody takes chorister's name")
+			role := readRole()
+			role.Rules = append(role.Rules, all)
+			Expect(own.Update(ctx, role, client.FieldOwner(ourName()))).To(Succeed())
+			settle(member)
+			Expect(said()).To(ConsistOf(HaveKeyWithValue("client", HavePrefix("somebody "+underOurName))))
+			By("it was deleted so often that the log has the last times later")
+			for range maxRepeats + 1 {
+				Expect(own.Delete(ctx, readRole())).To(Succeed())
+				settle(member)
+			}
+			Expect(said()).NotTo(BeEmpty())
+			dies()
+			member.Spec.Role = "viewer"
+			Expect(own.Update(ctx, member)).To(Succeed())
+			settle(member)
+			Expect(said()).To(BeEmpty())
+			for _, repeated := range member.Status.Audited.Repeated {
+				Expect(repeated.Held).NotTo(ContainSubstring("was changed"))
+			}
 		})
 
 		It("goes on being taken away while nothing can be saved, and the log has it later", func() {
