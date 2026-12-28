@@ -50,6 +50,7 @@ const (
 	conditionBackedUp = "BackedUp"
 
 	reasonNoBackups = "NoBackups" // Nobody said where to.
+	reasonNotSeen   = "NotSeen"   // The bucket didn't say whether the last one is there.
 	// reasonBackupMissing is that the last one isn't in the bucket any more, or not all of it.
 	reasonBackupMissing = "BackupMissing"
 	noBucket            = "spec.databaseBackups of the ChoCluster doesn't say where to"
@@ -434,6 +435,13 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 			lost = nil // An older version noted it, and it says nothing about whether that was lost. See unseenOf.
 		}
 	}
+	// What chorister saw or missed in another bucket says nothing about this one.
+	if last != nil && !isIn(last, plan.bucket.Bucket) {
+		last = nil
+	}
+	if lost != nil && !isIn(lost, plan.bucket.Bucket) {
+		lost = nil
+	}
 	after := func(one *sgBackup, other *choristerv1alpha1.DatabaseBackup) bool {
 		return one.Status.Process.Timing.Start.Truncate(time.Second).After(other.StartedAt.Time) // As it is saved.
 	}
@@ -478,6 +486,10 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 	}
 }
 
+func isIn(one *choristerv1alpha1.DatabaseBackup, bucket string) bool {
+	return strings.HasPrefix(one.Path, "s3://"+bucket+"/")
+}
+
 // eachTime is what is another one each time in why chorister couldn't look: the port of its side of a connection, and the time now where a
 // certificate is over. A status isn't to change with every look.
 var eachTime = regexp.MustCompile(`:\d+(->)|current time \S+ is `)
@@ -512,7 +524,7 @@ func (b *backups) remember(db *choristerv1alpha1.ChoDatabase, bucket string) {
 		if was != nil && i == 0 && b.unsure != nil && b.unsure.StartedAt.After(was.StartedAt.Time) {
 			continue // There is a later one to look for.
 		}
-		if was == nil || !strings.HasPrefix(was.Path, "s3://"+bucket+"/") || slices.ContainsFunc(b.complete, func(one sgBackup) bool { return one.Name == was.Name }) ||
+		if was == nil || !isIn(was, bucket) || slices.ContainsFunc(b.complete, func(one sgBackup) bool { return one.Name == was.Name }) ||
 			b.last != nil && !was.StartedAt.After(b.last.StartedAt.Time) || b.lost != nil && !was.StartedAt.After(b.lost.StartedAt.Time) {
 			continue
 		}
@@ -933,14 +945,17 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		if there := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp); there != nil {
 			was = *there
 		}
-		if was.Reason == reasonNoBackups {
+		notSeen := was.Reason == reasonNotSeen
+		if was.Reason == reasonNoBackups || notSeen {
 			was.Reason = reasonNoLastBackup // There is a bucket again, so what is wrong now is something else, and that has to be on record.
 		}
 		switch {
 		case have.lost != nil:
 			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
 		case have.unsure != nil:
-			return say(metav1.ConditionFalse, reasonNoBackups, last+next)
+			return say(metav1.ConditionFalse, reasonNotSeen, last+next)
+		case notSeen && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && db.Status.ArchivedAt.Sub(have.last.StartedAt.Time) < backupTooOld:
+			// The only thing wrong with it was that chorister couldn't look.
 		case was.Reason == reasonNoLastBackup && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && was.LastTransitionTime.After(db.Status.ArchivedAt.Time):
 			// There was no bucket for a while, and what is in it now is what was there when the database was archived.
 		case was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
@@ -980,7 +995,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	case have.lost != nil:
 		return say(metav1.ConditionFalse, reasonBackupMissing, last+". Somebody or something deleted it. While the database runs, chorister starts another one because of that, at most one an hour")
 	case have.unsure != nil && have.last == nil:
-		return say(metav1.ConditionFalse, reasonNoBackups, last)
+		return say(metav1.ConditionFalse, reasonNotSeen, last)
 	case have.last == nil && time.Since(db.CreationTimestamp.Time) < backupTooOld:
 		return say(metav1.ConditionUnknown, "FirstBackup", last)
 	case have.last == nil || time.Since(have.last.StartedAt.Time) >= backupTooOld:

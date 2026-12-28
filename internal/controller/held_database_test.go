@@ -1034,6 +1034,55 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			Entry("if the bucket never answered about it, and the database is being deleted", false, false, true),
 		)
 
+		DescribeTable("doesn't go by what it saw in another bucket", func(lost bool) {
+			answers(func() bool { return !lost })
+			completes("pay-main-1", 3*time.Hour, "base_1")
+			if lost {
+				fresh()
+				Expect(db.Status.LostBackup).To(HaveField("Name", "pay-main-1"))
+			}
+			answers(yes)
+			cluster.Spec.DatabaseBackups.Bucket = "for-a-while"
+			Expect(c.Update(ctx, cluster)).To(Succeed())
+			completes("pay-main-2", time.Hour, "base_2")
+			there := ofStackGres(db, sgBackupGVK, nil)
+			there.SetName("pay-main-2")
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+			Expect(unstructured.SetNestedField(there.Object, "for-a-while", "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")).To(Succeed())
+			Expect(c.Update(ctx, there)).To(Succeed())
+			fresh()
+			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-2"))
+			answers(nil)
+			for range 3 {
+				fresh()
+				Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNotSeen)))
+				Expect(db.Status.LastBackup).To(BeNil())
+			}
+		},
+			Entry("about one that was lost", true),
+			Entry("about one that nobody saw", false),
+		)
+
+		It("says that an archived database is backed up once the bucket answers about its last one", func() {
+			answers(nil)
+			fresh()
+			completes("pay-main-1", time.Minute, "base_1")
+			fresh()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNotSeen)))
+			aPast()
+			db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleArchived, ptr.To(metav1.Now()), ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			fresh()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNotSeen)))
+			answers(yes)
+			for range 2 {
+				fresh()
+				Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+			}
+			Expect(events(actionNotBackedUp)).To(HaveLen(1))
+			Expect(events(actionBackedUpAgain)).To(HaveLen(1))
+		})
+
 		It("still goes by the last one that it saw while the bucket doesn't answer about the next one", func() {
 			answers(yes)
 			completes("pay-main-1", 26*time.Hour, "base_1")
