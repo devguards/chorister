@@ -165,4 +165,29 @@ var _ = Describe("An update without metadata.uid", func() {
 		member.Finalizers = nil
 		Expect(k8sClient.Update(ctx, member)).To(Succeed())
 	})
+
+	// The API server takes generateName from the update, and the notes from before are sealed with it.
+	It("keeps the notes of an object whose name came from generateName", func() {
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{GenerateName: "made-", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "replaced-app", Domain: "d", Identity: "x@y", Role: "viewer"}}
+		Expect(as("alice").Create(ctx, member)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+			member.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, member)).To(Succeed())
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, member))).To(Succeed())
+		})
+		for _, prefix := range []string{"", "other-"} {
+			sent := bare(member)
+			sent.SetResourceVersion(member.GetResourceVersion())
+			sent.GenerateName = prefix
+			sent.Spec.Role = map[string]string{"": "developer", "other-": "viewer"}[prefix]
+			Expect(as("bob").Update(ctx, sent)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+			refused, _ := edits.Refused(member)
+			Expect(refused).To(BeEmpty())
+			Expect(edits.Of(member)).To(And(ContainElement(HaveField("User", "alice")), ContainElement(HaveField("User", "bob"))))
+			Expect(member.GenerateName).To(Equal("made-"))
+		}
+	})
 })
