@@ -127,7 +127,7 @@ chorister wait --for Ready --type sandbox --name dana
 chorister wait --for Ready --type sandbox --name dana-web
 # until Dana may work in the new sandboxes, usually a few seconds
 for sandbox in shop-payments-sandbox-dana shop-web-sandbox-dana-web; do
-  until kubectl auth can-i create chocomputes.chorister.dev -n $sandbox --as dana@example.com > /dev/null 2>&1; do sleep 1; done
+  for i in {1..60}; do kubectl auth can-i create chocomputes.chorister.dev -n $sandbox --as dana@example.com > /dev/null 2>&1 && break; sleep 1; done
 done
 ```
 
@@ -341,7 +341,7 @@ You have seen the whole way once. **Keep the shop**: the guides go on with it, w
 - [Cut off a domain in an emergency](isolate-a-domain.md), and open it again
 - [All other guides](README.md#how-to)
 
-Before you plan an application of your own, read [What a domain is, and where to draw the line](domains.md). [How it works](how-it-works.md) has the other ideas and all words.
+For a program of your own, take [Begin with your own application](begin-with-your-own-application.md), and before that [What a domain is, and where to draw the line](domains.md). [How it works](how-it-works.md) has the other ideas and all words.
 
 When you don't need the shop any more, take the last step.
 

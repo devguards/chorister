@@ -10,6 +10,7 @@ Two things have to be there. The *application* says which hosts are allowed at a
 - It is TCP, as HTTPS and most others are. UDP isn't possible.
 - For step 1 you are an administrator, and somebody else can approve. For step 2 a sandbox is enough.
 - **The example** is the domain `payments` of the shop from [Getting started](getting-started.md), with Dana's sandbox `dana`. If you don't have it, [make it](example-shop.md#make-the-shop). That page also says [how to type something as Dana or as Olga](example-shop.md#who-types-what).
+- If the API wants a key, read [Give a program a key or a password](give-a-program-a-key.md) as well.
 
 ## Steps
 

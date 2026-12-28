@@ -50,7 +50,7 @@ chorister wait --for Ready --type sandbox --name dana
 chorister wait --for Ready --type sandbox --name dana-web
 # until Dana may work in them, usually a few seconds
 for sandbox in shop-payments-sandbox-dana shop-web-sandbox-dana-web; do
-  until kubectl auth can-i create chocomputes.chorister.dev -n $sandbox --as dana@example.com > /dev/null 2>&1; do sleep 1; done
+  for i in {1..60}; do kubectl auth can-i create chocomputes.chorister.dev -n $sandbox --as dana@example.com > /dev/null 2>&1 && break; sleep 1; done
 done
 kubectl patch choapplication shop -n cho-system --type=merge -p '{"spec": {"domains": [
   {"name": "payments", "sensitivity": "internal", "supplies": {"services": ["payments-api"], "port": 8080}},

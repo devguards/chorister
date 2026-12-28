@@ -22,10 +22,12 @@ All guides go on with the shop from Getting started, and say who types what. [Th
 
 | Page | What it answers |
 |---|---|
+| [Begin with your own application](begin-with-your-own-application.md) | chorister runs. How does the first program of my own get into production? |
 | [Bring a change into production, and undo it](promote-and-undo.md) | It works in my sandbox. How does it get out, and how do I get it back? |
 | [Connect two domains](connect-two-domains.md) | How does a program call one in another domain? |
 | [Give another domain access to a database](share-a-database.md) | How do others read my tables, without my password? |
 | [Let a program call an outside API](call-an-outside-api.md) | How does it reach a host outside the cluster? |
+| [Give a program a key or a password](give-a-program-a-key.md) | How does it get a key of its own, such as the one for an outside API? |
 | [Publish a path to the internet](publish-to-the-internet.md) | How does somebody outside reach a program, and what is missing for that? |
 | [Add and remove people](people.md) | Somebody joins or leaves. What do I do? |
 | [Cut off a domain in an emergency](isolate-a-domain.md) | Somebody broke in. How do I stop it now? |

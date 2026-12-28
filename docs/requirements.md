@@ -18,3 +18,13 @@ chorister runs Loki, Mimir, Alloy and Grafana itself. It installs no other opera
 | Tetragon | Nobody logs which programs run in restricted domains and regulated applications |
 
 Queues (NATS), caches (Dragonfly) and image scans (Trivy) need no operator.
+
+## Install it
+
+Nobody publishes an image of chorister yet. [Build it](getting-started.md#1-build-it), push the image to a registry that your cluster can pull from, and as an administrator of the cluster:
+
+```bash
+chorister setup --image registry.example.com/chorister:1.0
+```
+
+It looks at the cluster first, and changes nothing if something necessary is missing. Then [begin with your own application](begin-with-your-own-application.md).

@@ -25,7 +25,7 @@ chorister admin member add --app shop --domain orders --identity dana@example.co
 chorister sandbox create --app shop --domain orders --name dana-orders --owner dana@example.com
 chorister wait --for Ready --type sandbox --name dana-orders
 # until Dana may work in it, usually a few seconds
-until kubectl auth can-i create chocomputes.chorister.dev -n shop-orders-sandbox-dana-orders --as dana@example.com > /dev/null 2>&1; do sleep 1; done
+for i in {1..60}; do kubectl auth can-i create chocomputes.chorister.dev -n shop-orders-sandbox-dana-orders --as dana@example.com > /dev/null 2>&1 && break; sleep 1; done
 ```
 
 As Dana, write a program that asks `payments-api` every three seconds, and ask for its promotion:
