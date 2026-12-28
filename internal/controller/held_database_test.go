@@ -449,6 +449,109 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(db.Status).To(Equal(was))
 	})
 
+	backUps := func() int {
+		GinkgoHelper()
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(sgBackupGVK)
+		Expect(c.List(ctx, list)).To(Succeed())
+		return len(list.Items)
+	}
+	// active has the database be one that nobody archived.
+	active := func() {
+		GinkgoHelper()
+		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		look()
+	}
+
+	DescribeTable("gives a database that is being deleted its bucket back, so that it can get its last backup", func(archived, before bool) {
+		if !archived {
+			active()
+		}
+		bucket, backups := cluster.Spec.DatabaseBackups.DeepCopy(), backupsIn()
+		noBucket()
+		look()
+		deletes := func() {
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			look()
+			Expect(backupsIn()).To(BeEmpty())
+			Expect(condition("Ready").Message).To(ContainSubstring("no last backup"))
+			aPast()
+			was := *db.Status.DeepCopy()
+			look()
+			Expect(db.Status).To(Equal(was))
+		}
+		if before {
+			deletes()
+		}
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		if !before { // chorister looks only after that.
+			Expect(c.Delete(ctx, db)).To(Succeed())
+		}
+		edit("bert", sgClusterGVK, set("instances", int64(7)))
+		look()
+		look()
+		Expect(backupsIn()).To(HaveLen(1))
+		Expect(backupsIn()[0]).To(HaveKeyWithValue("sgObjectStorage", backups[0].(map[string]any)["sgObjectStorage"]))
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", false, "spec.instances")), "chorister changes nothing else there")
+		Expect(condition("Ready").Message).To(ContainSubstring("has to be complete first, and chorister makes it"))
+	},
+		Entry("archived, and the bucket comes back later", true, true),
+		Entry("archived, and the bucket was back already", true, false),
+		Entry("active, and the bucket comes back later", false, true),
+		Entry("active, and the bucket was back already", false, false),
+	)
+
+	It("says what an administrator can do about a database that is being deleted also while StackGres doesn't let chorister write the bucket", func() {
+		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
+		noBucket()
+		look()
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		Expect(c.Delete(ctx, db)).To(Succeed())
+		for _, err := range []error{apierrors.NewInvalid(sgClusterGVK.GroupKind(), sgClusterName(db), nil), errors.New("connection refused")} {
+			_, err = (&ChoDatabaseReconciler{Client: refusesUpdate{c, err}, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			Expect(condition("Ready").Message).To(ContainSubstring("without-backup"))
+			Expect(backUps()).To(BeZero(), "it would have no bucket")
+		}
+	})
+
+	It("gives a database whose disk isn't allowed any more its bucket back", func() {
+		active()
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "bank"}, app)).To(Succeed())
+		app.Spec.Domains[0].Sensitivity = "confidential"
+		Expect(c.Update(ctx, app)).To(Succeed())
+		look()
+		Expect(condition("Ready").Reason).NotTo(Equal("Ready"))
+		bucket, before := cluster.Spec.DatabaseBackups.DeepCopy(), backupsIn()
+		noBucket()
+		look()
+		Expect(backupsIn()).To(BeEmpty())
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+
+		By("StackGres refuses it")
+		refuses := &ChoDatabaseReconciler{Client: refusesUpdate{c, apierrors.NewInvalid(sgClusterGVK.GroupKind(), sgClusterName(db), nil)}, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+		_, err := refuses.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("StackGres doesn't let chorister write it there again: "))))
+
+		By("it takes it")
+		look()
+		look()
+		Expect(backupsIn()).To(Equal(before))
+		Expect(db.Status.Altered).To(BeEmpty())
+		aPast()
+		was := *db.Status.DeepCopy()
+		look()
+		Expect(db.Status).To(Equal(was))
+	})
+
 	It("gives an archived database its bucket back, and says what somebody else changed in its SGCluster", func() {
 		bucket, before := cluster.Spec.DatabaseBackups.DeepCopy(), backupsIn()
 		noBucket()

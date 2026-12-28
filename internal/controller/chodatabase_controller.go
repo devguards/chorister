@@ -520,6 +520,13 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 			if _, _, err := r.backUpAsItIs(ctx, db); err != nil {
 				return ctrl.Result{}, err
 			}
+		} else if cluster, err := r.clusterOf(ctx, db); err != nil {
+			return ctrl.Result{}, err
+		} else if lastbackup.CantBackUp(cluster) == lastbackup.NoBucket {
+			// chorister took it out if the ChoCluster named none, and puts it back when there is one again. Else it would never get its last backup.
+			if _, _, err := r.backUpAsItIs(ctx, db); err != nil { // Ready has to say all the same what an administrator can do.
+				log.Error(err, "Failed to see to the backups", "name", db.Name)
+			}
 		}
 		db.Status.Ready = false
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,

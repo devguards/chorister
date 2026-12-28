@@ -108,8 +108,10 @@ type backupPlan struct {
 	gap bool
 	// running says that backUp found a backup that isn't complete.
 	running bool
-	// never says why StackGres can't make another backup of an archived database.
+	// never says why StackGres can't make another backup of a database of which chorister changes nothing else.
 	never string
+	// bucketless says that its SGCluster still names no bucket, although there is one, so that a backup would go nowhere.
+	bucketless bool
 }
 
 // planOf returns a plan that says so far whether db is in production.
@@ -666,6 +668,13 @@ func (p *backupPlan) leaves(db *choristerv1alpha1.ChoDatabase) time.Time {
 	return asked
 }
 
+// clusterOf returns the SGCluster of db, or nil if there is none.
+func (r *ChoDatabaseReconciler) clusterOf(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (*unstructured.Unstructured, error) {
+	cluster, err := clusterNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
+	there, _ := cluster.(*unstructured.Unstructured)
+	return there, err
+}
+
 // backUpAsItIs sees to the backups of a database that is otherwise left alone, and says in its status how they are.
 // It returns whether somebody wants it or its domain gone: then it gets a last one. If it is only archived it gets
 // none, but one can still run from before, or StackGres can still read the backup that it begins with. again is when to look at that, if it isn't 0.
@@ -674,27 +683,29 @@ func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv
 	if err != nil {
 		return false, 0, err
 	}
+	cluster, err := r.clusterOf(ctx, db)
+	if err != nil {
+		return false, 0, err
+	}
+	never := lastbackup.CantBackUp(cluster)
+	if never == lastbackup.NoBucket && plan.storage != "" {
+		// forgetBucket took it out, and now there is one again. Without it, the database would get no backup, not even a last one. StackGres has kept in
+		// status.backupPaths which folder it used, and goes on with that.
+		err := r.writeSettings(ctx, db, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{"backups": plan.backups()}}), keepBackupSettings)
+		switch {
+		case err == nil:
+			never = ""
+		case isLocked(err):
+			plan.bucketless, again = true, lastBackupCheck
+		case isRefused(err) && !errors.IsConflict(err): // Whoever reads BackedUp has to know, and the rest of this look has nothing to do with it.
+			never += ", and StackGres doesn't let chorister write it there again: " + redact.Item(err.Error())
+			plan.never, plan.bucketless, again = never, true, lastBackupRetry
+		default:
+			return false, 0, fmt.Errorf("name the bucket to the database again: %w", err)
+		}
+	}
 	if lifecycleOf(db).archived() {
-		cluster, err := clusterNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
-		if err != nil {
-			return false, 0, err
-		}
-		there, _ := cluster.(*unstructured.Unstructured)
-		if plan.never = lastbackup.CantBackUp(there); plan.never == lastbackup.NoBucket && plan.storage != "" {
-			// forgetBucket took it out, and now there is one again. Without it, the database would get no last backup. StackGres has kept in
-			// status.backupPaths which folder it used, and goes on with that.
-			err := r.writeSettings(ctx, db, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{"backups": plan.backups()}}), keepBackupSettings)
-			switch {
-			case err == nil:
-				plan.never = ""
-			case isLocked(err):
-				again = lastBackupCheck
-			case isRefused(err) && !errors.IsConflict(err): // Whoever reads BackedUp has to know, and the rest of this look has nothing to do with it.
-				plan.never, again = plan.never+", and StackGres doesn't let chorister write it there again: "+redact.Item(err.Error()), lastBackupRetry
-			default:
-				return false, 0, fmt.Errorf("name the bucket to the database again: %w", err)
-			}
-		}
+		plan.never = never
 		sayArchived(db, cluster != nil)
 	}
 	leaves = !plan.leaves(db).IsZero()
@@ -774,7 +785,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		since, retry, pause = asked, lastBackupRetry, lastBackupRetry
 	}
 	tooSoon := have.lost != nil && time.Since(have.lost.StartedAt.Time) < pause
-	if runs && !tooSoon && !plan.restarts && plan.storage != "" && have.due(since, retry) {
+	if runs && !tooSoon && !plan.restarts && !plan.bucketless && plan.storage != "" && have.due(since, retry) {
 		if err := r.startBackup(ctx, db, have); err != nil {
 			return "", err
 		}
@@ -836,6 +847,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	switch {
 	case plan.problem != "":
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
+	case plan.never != "" && plan.bucketless:
+		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.never)
 	case have.failed != nil:
 		why := redact.Item(strings.TrimSpace(have.failed.Status.Process.Failure))
 		if have.failed.ranOut() {
