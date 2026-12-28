@@ -120,6 +120,7 @@ var _ = Describe("The changes of a database since its last backup", func() {
 	// passes lets time pass since chorister noted what it waits for.
 	passes := func(d time.Duration) {
 		db.Status.Changes.Waits.Since.Time = db.Status.Changes.Waits.Since.Add(-d)
+		db.Status.Changes.Until.Time = db.Status.Changes.Until.Add(-d)
 	}
 	until := func() time.Duration { return time.Since(db.Status.Changes.Until.Time).Round(10 * time.Second) }
 	events := func() (all []string) {
@@ -395,6 +396,36 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		glance(7, 600, 0)
 		Expect(glance(7, 600, 0).Status).To(Equal(metav1.ConditionTrue))
 		Expect(events()[len(events())-1]).To(Equal("DatabaseChangesSavedAgain"))
+	})
+
+	It("are saved again once only new ones are on their way, as one always is of a database that writes a lot", func() {
+		file := func(n int64) string { return fmt.Sprintf("0000000100000000%08X.lz4", n) }
+		names = []string{file(2), file(4)}
+		glance(5, 600, 0)
+		Expect(look(5, 600, 0).Reason).To(Equal(reasonFileMissing))
+		db.Status.LastBackup.StartedAt, begins = ago(0), "00000001000000000000000A"
+		names = append(names, file(10), file(12))
+		Expect(glance(13, 600, 0).Status).To(Equal(metav1.ConditionFalse), "file 11 isn't there, though 12 is")
+		names = append(names, file(11))
+		for n := int64(13); n < 20; n++ {
+			names = append(names, file(n))
+			Expect(glance(n+2, 600, 0)).To(HaveField("Status", metav1.ConditionTrue), "only file %d is on its way", n+1)
+		}
+		Expect(events()[len(events())-1]).To(Equal("DatabaseChangesSavedAgain"))
+
+		By("after a long time in which none came")
+		Expect(glance(22, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+		passes(2 * changesPatience)
+		db.Status.LastBackup.StartedAt = ago(2 * changesPatience)
+		Expect(glance(40, 600, 0).Status).To(Equal(metav1.ConditionFalse))
+		for n := int64(20); n < 30; n++ { // Those from then, and not all that came since.
+			names = append(names, file(n))
+		}
+		Expect(glance(41, 600, 0).Status).To(Equal(metav1.ConditionFalse))
+		for n := int64(30); n < 42; n++ {
+			names = append(names, file(n))
+		}
+		Expect(glance(43, 600, 0).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("don't need a backup when the file comes a minute later", func() {
