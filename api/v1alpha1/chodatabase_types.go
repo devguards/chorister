@@ -252,7 +252,8 @@ type ChoDatabaseStatus struct {
 
 	// stackGres has, for each object of StackGres that the database runs from, a hash of what
 	// chorister wrote, or of what StackGres made at first and its version then. For a Secret it has the UID and
-	// a hash of the names of its entries, and nothing of what they say.
+	// a hash of the names of its entries, and nothing of what they say. If something in an object can be a secret,
+	// its hash takes the key of chorister to make, so nobody can find out by it what the secret is.
 	// +optional
 	StackGres map[string]string `json:"stackGres,omitempty"`
 
@@ -263,7 +264,8 @@ type ChoDatabaseStatus struct {
 
 	// stackGresFields has, for each of these that StackGres made, a hash of what each field said then. So
 	// chorister can name what somebody changes or takes away. It is missing if the fields need too much room.
-	// For each object that chorister made it also has a hash of each label that chorister wrote there.
+	// For each object that chorister made it also has a hash of each label that chorister wrote there. A field that chorister
+	// was about to write, without knowing yet whether it did, has the hash of before and the one of after.
 	// +optional
 	StackGresFields map[string]map[string]string `json:"stackGresFields,omitempty"`
 

@@ -669,8 +669,8 @@ func writtenHashes(before, after *unstructured.Unstructured) map[string]string {
 	hashes := map[string]string{}
 	was, is := endsOf("", map[string]any{"spec": before.Object["spec"]}), endsOf("", map[string]any{"spec": after.Object["spec"]})
 	for field, value := range is {
-		if hash := shortHash(value); shortHash(was[field]) != hash {
-			hashes[field] = hash
+		if shortHash(was[field]) != shortHash(value) {
+			hashes[field] = fieldHash(after.GetKind(), field, value)
 		}
 	}
 	for field := range was {
@@ -679,6 +679,24 @@ func writtenHashes(before, after *unstructured.Unstructured) map[string]string {
 		}
 	}
 	return hashes
+}
+
+// newest returns what chorister was about to write, see orLeft, or what is noted if there is nothing pending.
+func newest(noted string) (last string, isPending bool) {
+	at := strings.LastIndex(noted, orLeft)
+	return noted[at+1:], at >= 0
+}
+
+// stillPending says whether chorister was about to write an object, and it doesn't say yet what it would then.
+func stillPending(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) bool {
+	left, hashes := strings.TrimSuffix(db.Status.StackGres[key+leftKey], refused), db.Status.StackGresFields[key+leftKey]
+	for _, noted := range hashes {
+		if _, isPending := newest(noted); isPending {
+			return true
+		}
+	}
+	last, isPending := newest(left)
+	return isPending && !strings.HasPrefix(left, byFields) && !isHashOf(last, map[string]any{"spec": there.Object["spec"]}, string(there.GetUID()))
 }
 
 // setField notes the hash of a field, which is empty if the field isn't there.
@@ -696,13 +714,14 @@ func isOneOf(noted, hash string) bool { return slices.Contains(strings.Split(not
 func settlePending(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) {
 	hashes, ends, wrote := db.Status.StackGresFields[key+leftKey], endsOf("", map[string]any{"spec": there.Object["spec"]}), false
 	for field, noted := range hashes {
-		is := ""
-		if value, has := ends[field]; has {
-			is = shortHash(value)
+		value, has := ends[field]
+		if last, isPending := newest(noted); !isPending || has && !isHashOf(last, value) || !has && last != "" {
+			continue
 		}
-		if at := strings.LastIndex(noted, orLeft); at >= 0 && noted[at+len(orLeft):] == is {
-			setField(hashes, field, is)
-			wrote = true
+		if wrote = true; has {
+			hashes[field] = fieldHash(there.GetKind(), field, value)
+		} else {
+			delete(hashes, field)
 		}
 	}
 	last := alteredEntry(db, there.GetKind(), there.GetName())
@@ -731,11 +750,11 @@ func isLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.U
 		hashes := db.Status.StackGresFields[key+leftKey]
 		return uid == string(there.GetUID()) && hashes != nil && len(changedSince(hashes, map[string]any{"spec": there.Object["spec"]})) == 0
 	}
-	return isOneOf(left, leftHash(there))
+	return isHashOfAll(left, db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]}, string(there.GetUID()))
 }
 
 func leftHash(there *unstructured.Unstructured) string {
-	return shortHash(map[string]any{"spec": there.Object["spec"]}, string(there.GetUID()))
+	return wholeHash(there.GetKind(), map[string]any{"spec": there.Object["spec"]}, string(there.GetUID()))
 }
 
 // lookHeld is lookHeld for what StackGres runs a database from. It returns whether chorister could compare all that it made.
@@ -788,7 +807,7 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 	labels := changedLabels(db, key, there)
 	var changed []changedField
 	if isLeft(db, key, there) {
-		if strings.HasSuffix(left, orLeft+leftHash(there)) {
+		if !stillPending(db, key, there) { // It also replaces hashes of an earlier version of chorister, or with another key.
 			setLeft(db, key, there)
 		}
 		isPending = false

@@ -593,7 +593,8 @@ means:
   accused of that one, which chorister knows by its UID, nor of what StackGres made for it before the deletion. If somebody changes or deletes an SGCluster, SGInstanceProfile, SGScript or SGObjectStorage that chorister made, it puts that
   right and `AlteredObjectFound` names the fields. The same event tells of a change in what StackGres filled into the SGCluster or made itself
   (SGPoolingConfig, SGPostgresConfig, its own SGScript, and the rules of the Roles that its RoleBindings give to the pods of the database): all fields that differ or are gone since then, and who wrote which, also if StackGres wrote something
-  else later. It has a hash of each field only (`status.stackGresFields`), so it can't say what it said before. chorister can't put that right, so `AsPromoted=False` names it until it
+  else later. It has a hash of each field only (`status.stackGresFields`), so it can't say what it said before. What can be a secret has a
+  hash that takes the key of chorister to make, so nobody can try passwords with it. chorister can't put that right, so `AsPromoted=False` names it until it
   says again what it did when chorister first saw it. That first look is in the audit log with who wrote what (`DatabaseFirstSeen`): it can't
   tell what somebody changed before. If StackGres has a new version, chorister takes the new content for right after one report.
   If somebody writes the annotation `stackgres.io/reconciliation-pause: "true"` on the SGCluster or an SGScript that chorister made, StackGres leaves the database alone: what somebody changes in what it made

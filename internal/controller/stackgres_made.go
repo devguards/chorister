@@ -156,7 +156,8 @@ func (k *ruleKeeper) foreignDatabaseParts(ctx context.Context, namespaces []stri
 func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured)) error {
 	kind, key := own.GetKind(), own.GetKind()+"/"+own.GetName()
 	declared := runtime.DeepCopyJSON(map[string]any{"spec": own.Object["spec"]})
-	hash, wrote := shortHash(declared), db.Status.StackGres[key]
+	hash, wrote := wholeHash(kind, declared), db.Status.StackGres[key]
+	isUnknown := wrote == "" || isOtherKey(wrote) // Then nobody can tell whether chorister declared the same before.
 	there, err := r.writeOwnFields(ctx, own, keep, func(before, after *unstructured.Unstructured) error {
 		// If chorister can't save what it writes now, the next look must not take that for something that somebody else wrote.
 		_, wasLeft := db.Status.StackGres[key+leftKey]
@@ -167,7 +168,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 		switch {
 		case before == nil && wrote != "" && !isMine && kind != sgClusterGVK.Kind: // An SGCluster that is gone has an event of its own.
 			one.Fields, one.By = []string{allDeleted}, nameless
-		case before != nil && (wrote == hash || wrote == ""): // If chorister doesn't know what it wrote, only what has a writer counts.
+		case before != nil && (isUnknown || isHashOf(wrote, declared)): // If chorister doesn't know what it wrote, only what has a writer counts.
 			var changed []changedField
 			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string, was, is any) {
 				changed = append(changed, changedField{path: field, was: was, is: is})
@@ -184,7 +185,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 			}
 			changed = inOrder(changed)
 			one.Fields, one.Values = namesOf(changed), valuesOf(changed)
-			if one.By = whoWrote(before, changed); wrote == "" && one.By == nameless {
+			if one.By = whoWrote(before, changed); isUnknown && one.By == nameless {
 				one.Fields, one.Values = nil, nil
 			}
 		}
@@ -410,9 +411,9 @@ func (r *ChoDatabaseReconciler) compareRoles(ctx context.Context, db *choristerv
 // that: this goes on record too, and from then on the new content counts. version is the one of StackGres that wrote it.
 func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name, version string, content, declared map[string]any) {
 	key := one.GetKind() + "/" + name
-	hash := shortHash(content)
+	hash := wholeHash(one.GetKind(), content)
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
-	if !known || was == hash {
+	if !known || isHashOfAll(was, db.Status.StackGresFields[key], content) {
 		setMade(db, key, hash+" "+version, content)
 		settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		return
@@ -507,8 +508,9 @@ const maxFieldHashes = 16 << 10
 func setMade(db *choristerv1alpha1.ChoDatabase, key, value string, content map[string]any) {
 	setStackGres(db, key, value)
 	hashes, size := map[string]string{}, 0
+	kind, _, _ := strings.Cut(key, "/")
 	for field, value := range endsOf("", content) {
-		hashes[field] = shortHash(value)
+		hashes[field] = fieldHash(kind, field, value)
 		size += len(field) + len(hashes[field])
 	}
 	if size > maxFieldHashes {
@@ -553,7 +555,7 @@ func changedSince(hashes map[string]string, content map[string]any) (changed []c
 	}
 	ends := endsOf("", content)
 	for field, value := range ends {
-		if was, known := hashes[field]; !isOneOf(was, shortHash(value)) {
+		if was, known := hashes[field]; !isHashOf(was, value) {
 			changed = append(changed, changedField{path: field, is: value, wasUnknown: known})
 		}
 	}

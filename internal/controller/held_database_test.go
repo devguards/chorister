@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -37,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // losesAnswer is an API server that does what it is asked, or doesn't, while the connection breaks.
@@ -425,6 +427,109 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(err).NotTo(HaveOccurred())
 		_, has, _ := unstructured.NestedSlice(sg.Object, "spec", "configurations", "backups")
 		Expect(has).To(BeTrue())
+	})
+
+	It("keeps nothing in the status from which a password could be guessed that somebody wrote into such an object", func() {
+		const password = "Winter26"
+		containers := func(password string) []any {
+			return []any{map[string]any{"name": "sidecar", "image": "example.com/sidecar", "env": []any{map[string]any{"name": "PGPASSWORD", "value": password}}}}
+		}
+		content := func(sg *unstructured.Unstructured) map[string]any { return map[string]any{"spec": sg.Object["spec"]} }
+		// Whoever tries passwords may know all else that is there.
+		cantBeGuessed := func() {
+			GinkgoHelper()
+			sg, err := read(sgClusterGVK)
+			Expect(err).NotTo(HaveOccurred())
+			tries := append(make([]string, 0, 7), password, shortHash(password), shortHash(containers(password)))
+			for _, c := range []map[string]any{content(sg), filledIn(sg, map[string]any{"spec": ofStackGres(db, sgClusterGVK, map[string]any{}).Object["spec"]})} {
+				tries = append(tries, shortHash(c), shortHash(c, string(sg.GetUID())))
+			}
+			status, err := json.Marshal(db.Status)
+			Expect(err).NotTo(HaveOccurred())
+			for _, one := range tries {
+				Expect(string(status)).NotTo(ContainSubstring(one))
+			}
+		}
+		withPassword := func(password string) func(map[string]any) {
+			return func(spec map[string]any) { spec["pods"].(map[string]any)["customContainers"] = containers(password) }
+		}
+		change := HaveField("Fields", ConsistOf(ContainSubstring("spec.pods.customContainers")))
+		live := func(is bool) {
+			GinkgoHelper()
+			db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+			if !is {
+				db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now()}, &metav1.Time{Time: time.Now().Add(1000 * time.Hour)}
+			}
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		}
+
+		By("which chorister leaves there, because it doesn't declare this field")
+		live(true)
+		edit("anna", sgClusterGVK, withPassword(password))
+		look()
+		Expect(db.Status.Altered).To(ContainElement(HaveField("Kind", "SGCluster")))
+		cantBeGuessed()
+		db.Status.Altered = nil
+		delete(db.Status.StackGres, "SGCluster/"+sgClusterName(db)+filledInKey) // As if chorister saw it for the first time.
+		live(true)
+		look()
+		live(false)
+		Expect(look().Status).To(Equal(metav1.ConditionTrue), "%v", db.Status.Altered)
+		cantBeGuessed()
+
+		By("and sees another one")
+		edit("bert", sgClusterGVK, withPassword("Summer27"))
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(And(change, HaveField("By", ContainSubstring("bert")))))
+		cantBeGuessed()
+		edit("bert", sgClusterGVK, withPassword(password))
+		look()
+		Expect(db.Status.Altered).To(HaveEach(HaveField("PutBack", true)))
+
+		By("with the status of an earlier version")
+		db.Status.Altered = nil
+		sg, err := read(sgClusterGVK)
+		Expect(err).NotTo(HaveOccurred())
+		key := "SGCluster/" + sgClusterName(db)
+		db.Status.StackGres[key+leftKey] = shortHash(content(sg), string(sg.GetUID()))
+		db.Status.StackGresFields[key+leftKey]["spec.pods.customContainers"] = shortHash(containers(password))
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		Expect(look().Status).To(Equal(metav1.ConditionTrue))
+		Expect(db.Status.Altered).To(BeEmpty())
+		cantBeGuessed()
+		field, old := "spec.pods.customContainers", map[string]any{"spec": map[string]any{"pods": map[string]any{"customContainers": containers(password)}}}
+		db.Status.StackGres["SGCluster/x"], db.Status.StackGresFields["SGCluster/x"] = shortHash(old)+" 1", map[string]string{field: shortHash(containers(password))}
+		r.compareMade(ctx, db, sg, "x", "1", old, nil)
+		Expect(db.Status.Altered).To(BeEmpty())
+		Expect(db.Status.StackGres["SGCluster/x"]).To(HaveSuffix(" 1"))
+		cantBeGuessed()
+		Expect(db.Status.StackGres["SGCluster/x"]).NotTo(ContainSubstring(shortHash(old)))
+		delete(db.Status.StackGres, "SGCluster/x")
+
+		By("with another key")
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		look()
+		Expect(db.Status.Altered).To(BeEmpty())
+		vouch.Use([]byte("and one more for this, 32 bytes long"))
+		edit("carl", sgClusterGVK, set("instances", int64(7)))
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("carl", false, "spec.instances")))
+	})
+
+	It("isn't confused by another key while chorister runs the database", func() {
+		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		look()
+		Expect(db.Status.Altered).To(BeEmpty())
+		vouch.Use([]byte("and one more for this, 32 bytes long"))
+		script, err := read(sgScriptGVK)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Delete(ctx, script)).To(Succeed())
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGScript"), HaveField("Fields", ConsistOf(allDeleted)))))
 	})
 
 	DescribeTable("says of what somebody took away whether it can have been chorister", func(err error, by string) {
