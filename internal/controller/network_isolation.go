@@ -124,22 +124,15 @@ func closingRules(app *choristerv1alpha1.ChoApplication, domains []choristerv1al
 }
 
 // leftRules returns the policies for the domains that left the spec and whose namespaces are still
-// there. They close all but what the databases in them need to run: chorister waits for a last
-// backup of those before it deletes the namespace.
-func leftRules(app *choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) []*unstructured.Unstructured {
-	left := leftDomains(app)
-	rules := closingRules(app, left, owners)
-	for _, domain := range left {
-		namespace := app.Name + "-" + domain.Name
-		if !owners.HasDomain(app, domain.Name) || app.IsIsolated(domain.Name) || len(databases.AccountsIn(namespace)) == 0 {
-			continue
-		}
-		labels := map[string]string{labelApplication: app.Name}
-		open := append(compiler.CompileDatabaseAccess(namespace, labels, databases, dns), compiler.CompileAllowDNS(namespace, labels, dns))
-		for _, policy := range open {
-			rule := toUnstructured(policy)
-			setDomainLabels(app, domain.Name, rule)
-			rules = append(rules, rule)
+// there: the same ones that pruneDomain leaves there. A database in them needs its way to the bucket, because chorister waits
+// for a last backup before it deletes the namespace, and what somebody changes in any of them has to get into the log.
+func leftRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, metrics compiler.Metrics) []*unstructured.Unstructured {
+	var rules []*unstructured.Unstructured
+	for _, domain := range leftDomains(app) {
+		if owners.HasDomain(app, domain.Name) {
+			rules = append(rules, slices.DeleteFunc(domainObjects(app, domain, neighbours, owners, dns, databases, metrics), func(o *unstructured.Unstructured) bool {
+				return !slices.Contains(pathKinds, o.GroupVersionKind())
+			})...)
 		}
 	}
 	return rules
@@ -513,7 +506,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	keeper := r.keeper(app)
 	keeper.unseen = unseen
 	rules, others := wantedRules(app, neighbours, owners, dns, databases, metrics)
-	left := leftRules(app, owners, dns, databases)
+	left := leftRules(app, neighbours, owners, dns, databases, metrics)
 	if err := keeper.prepare(ctx, append(slices.Clone(rules), left...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
@@ -572,13 +565,14 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	}
 	declared := stillDeclared(app)
 	var namespaces []string
-	for _, domain := range declared.Spec.Domains {
+	waiting := slices.DeleteFunc(leftDomains(declared), func(d choristerv1alpha1.DomainSpec) bool { return app.Status.NamespaceUIDs[d.Name] == "" }) // See letGo.
+	for _, domain := range append(slices.Clone(declared.Spec.Domains), waiting...) {
 		if owners.HasDomain(app, domain.Name) {
 			namespaces = append(namespaces, app.Name+"-"+domain.Name)
 		}
 	}
 	rules, _ := wantedRules(declared, neighbours, owners, dns, databases, metrics)
-	rules = append(rules, leftRules(declared, owners, dns, databases)...)
+	rules = append(rules, leftRules(declared, neighbours, owners, dns, databases, metrics)...)
 	keeper := r.keeper(app)
 	keeper.left, keeper.unseen = leftWithFindings(app, namespaces, owners), unseen
 	keeper.goes = func(ctx context.Context, namespace string) (bool, error) {
@@ -641,7 +635,7 @@ func isForgotten(ctx context.Context, app *choristerv1alpha1.ChoApplication, nam
 }
 
 // leftWithFindings returns the namespaces that something on record is in, that still belong to the application and that it
-// doesn't declare any more. They can stay for a long time: until the last backup of a database, or until everything in them has gone.
+// doesn't declare any more. They can stay for a long time, until everything in them has gone.
 func leftWithFindings(app *choristerv1alpha1.ChoApplication, declared []string, owners ownership.Owners) []string {
 	left := map[string]bool{}
 	for key := range networkRulesOf(app).Foreign {

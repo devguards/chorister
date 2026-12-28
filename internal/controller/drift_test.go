@@ -1355,6 +1355,74 @@ var _ = Describe("Changes by others", func() {
 		opensAgain("auth")
 	})
 
+	It("say what somebody opens in a domain that was taken out and waits for a last backup", func() {
+		monitoring := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("drift%d-monitoring", run), Labels: map[string]string{compiler.LabelMonitoring: compiler.MonitoringComponent}}}
+		Expect(k8sClient.Create(ctx, monitoring)).To(Succeed())
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "with-monitoring"},
+			Spec: choristerv1alpha1.ChoClusterSpec{Observability: &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: monitoring.Name}}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		app := newApp()
+		settle(app)
+		namespace := app.Name + "-auth"
+		waitingDatabase(app, "auth")
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: namespace}, Spec: choristerv1alpha1.ChoComputeSpec{
+			Application: app.Name, Domain: "auth", Image: "a:1", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}})).To(Succeed())
+		settle(app)
+		app.Spec.Domains = app.Spec.Domains[:1] // without auth
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		looks := func() {
+			GinkgoHelper()
+			for range 3 {
+				Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("auth/main")))
+			}
+		}
+		looks()
+		said()
+
+		same := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-same-namespace"), same)).To(Succeed())
+		same.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+		Expect(k8sClient.Update(ctx, same, client.FieldOwner("mallory"))).To(Succeed())
+		looks()
+		Expect(said()).To(Equal([]string{"auth: NetworkPolicy " + namespace + "/allow-same-namespace was changed. chorister put it back"}))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(same), same)).To(Succeed())
+		Expect(same.Spec.Ingress).NotTo(Equal([]networkingv1.NetworkPolicyIngressRule{{}}))
+
+		metrics := cilium("CiliumNetworkPolicy", "", "")
+		Expect(k8sClient.Get(ctx, keyOf(namespace, "api-metrics"), metrics)).To(Succeed())
+		Expect(unstructured.SetNestedSlice(metrics.Object, []any{map[string]any{"fromEntities": []any{"all"}}}, "spec", "ingress")).To(Succeed())
+		Expect(k8sClient.Update(ctx, metrics, client.FieldOwner("mallory"))).To(Succeed())
+		looks()
+		Expect(said()).To(Equal([]string{"auth: CiliumNetworkPolicy " + namespace + "/api-metrics was changed. chorister put it back"}))
+
+		own := cilium("CiliumNetworkPolicy", namespace, "own")
+		Expect(k8sClient.Create(ctx, own)).To(Succeed())
+		looks()
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyFound CiliumNetworkPolicy " + namespace + "/own"}))
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionFalse))
+		version := app.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		looks()
+		Expect(app.ResourceVersion).To(Equal(version))
+		Expect(k8sClient.Delete(ctx, own)).To(Succeed())
+		looks()
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyGone CiliumNetworkPolicy " + namespace + "/own"}))
+
+		By("and nobody is accused when its namespace goes at last")
+		volume := &corev1.PersistentVolumeClaim{}
+		Expect(k8sClient.Get(ctx, keyOf(namespace, "auth-main-data-auth-main-0"), volume)).To(Succeed())
+		volume.Finalizers = nil
+		Expect(k8sClient.Update(ctx, volume)).To(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, volume))).To(Succeed())
+		for range 3 {
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
+		Expect(said()).To(BeEmpty())
+	})
+
 	It("show when a pod in production comes from no component", func() {
 		app := newApp()
 		settle(app)

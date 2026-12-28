@@ -2427,12 +2427,13 @@ var _ = Describe("A database with StackGres", func() {
 			Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "bank-pay", "web": "bank-web"}}}
 		owners := ownership.Owners{"bank-pay": ownership.ApplicationOwner(app), "bank-web": ownership.ApplicationOwner(app)}
 		databases := compiler.Databases{List: []choristerv1alpha1.ChoDatabase{*db}, APIPort: 6443, Bucket: &compiler.BucketAddress{Host: "s3.example.com", Port: 443}}
-		rules := leftRules(app, owners, choristerv1alpha1.DNSSpec{}, databases)
+		rules := leftRules(app, nil, owners, choristerv1alpha1.DNSSpec{}, databases, compiler.Metrics{})
 		names := make([]string, len(rules))
 		for i, rule := range rules {
 			names[i] = rule.GetNamespace() + "/" + rule.GetName()
 		}
-		Expect(names).To(ConsistOf("bank-pay/default-deny", "bank-web/default-deny",
+		Expect(names).To(ConsistOf("bank-pay/default-deny", "bank-pay/allow-same-namespace",
+			"bank-web/default-deny", "bank-web/allow-same-namespace", "bank-web/allow-dns", // which it had before, too
 			"bank-pay/"+compiler.DatabasePolicy, "bank-pay/"+compiler.BackupPolicy, "bank-pay/allow-dns"))
 	})
 
