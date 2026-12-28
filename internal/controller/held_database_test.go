@@ -504,6 +504,65 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(names(bucket)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNoLastBackup), HaveField("Message", ContainSubstring("Its last backup is of "))))
 	})
 
+	Context("when its SGCluster goes", func() {
+		// The fake API server counts no versions, so this does.
+		version := func(who string, n int64, change func(sg *unstructured.Unstructured)) {
+			GinkgoHelper()
+			sg, err := read(sgClusterGVK)
+			Expect(err).NotTo(HaveOccurred())
+			sg.SetGeneration(n)
+			change(sg)
+			Expect(c.Update(ctx, sg, client.FieldOwner(who))).To(Succeed())
+		}
+		goes := func(n int64) {
+			GinkgoHelper()
+			version("api-server", n-1, func(sg *unstructured.Unstructured) { sg.SetFinalizers([]string{"example.com/keeps"}) })
+			sg, err := read(sgClusterGVK)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Delete(ctx, sg)).To(Succeed())
+			version("api-server", n, func(*unstructured.Unstructured) {})
+		}
+		isGone := func() { version("api-server", 9, func(sg *unstructured.Unstructured) { sg.SetFinalizers(nil) }) }
+
+		It("doesn't say that it is as chorister left it", func() {
+			goes(3)
+			Expect(look()).To(HaveField("Reason", reasonAsLeft), "%v", db.Status.Altered)
+			isGone()
+			Expect(look()).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", reasonGone),
+				HaveField("Message", HavePrefix("Of what chorister made for this, these are gone: SGCluster "+sgClusterName(db)+". The rest is as chorister left it"))))
+			Expect(db.Status.Altered).To(BeEmpty(), "ProductionDatabaseLost says who did it, if anybody knows")
+			was := *db.Status.DeepCopy()
+			aPast()
+			look()
+			Expect(db.Status).To(Equal(was))
+		})
+
+		It("tells nobody to put right what is gone, and takes the deletion for no change", func() {
+			version("bert", 2, func(sg *unstructured.Unstructured) { sg.Object["spec"].(map[string]any)["instances"] = int64(7) })
+			look()
+			found := db.Status.Altered
+			Expect(found).To(ConsistOf(changedIt("bert", false, "spec.instances")))
+			goes(3)
+			look()
+			Expect(db.Status.Altered).To(HaveLen(1))
+			Expect(db.Status.Altered[0]).To(And(HaveField("Fields", found[0].Fields), HaveField("By", found[0].By), HaveField("Earlier", BeEmpty())))
+			was := *db.Status.DeepCopy()
+			aPast()
+			look()
+			Expect(db.Status).To(Equal(was))
+
+			By("somebody takes something away while it is being deleted")
+			version("api-server", 4, func(*unstructured.Unstructured) {})
+			look()
+			Expect(db.Status.Altered[0]).To(And(HaveField("Fields", ContainElement(generationPath)), HaveField("By", ContainSubstring(changedAgain))))
+			Expect(db.Status.Altered[0].Values).To(ContainElement(And(HaveField("Was", ContainSubstring("3")), HaveField("Is", Not(ContainSubstring("deleted"))))))
+
+			isGone()
+			asWritten := look()
+			Expect(asWritten).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(HavePrefix(heldGoneMessage), ContainSubstring("spec.instances"), Not(ContainSubstring("by hand"))))))
+		})
+	})
+
 	// The state in the last event is what the evidence says of a problem that lasts.
 	It("puts on record why an archived database still has a problem when it isn't the bucket any more", func() {
 		log := r.AuditLogger.(*switchLogger)

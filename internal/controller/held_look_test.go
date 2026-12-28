@@ -280,7 +280,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(k8sClient.Delete(ctx, queue)).To(Succeed())
 		altered, asWritten, _ := look(queue)
 		Expect(altered).To(BeEmpty())
-		Expect(asWritten).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", HaveSuffix("because it is being deleted"))))
+		Expect(asWritten).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", And(HavePrefix("Of what chorister made for this, these are gone: "), HaveSuffix("because it is being deleted")))))
 		set := &appsv1.StatefulSet{ObjectMeta: named("leaving")}
 		edit(set, func() { set.Spec.Template.Spec.Containers[0].Image = otherImage })
 		altered, asWritten, _ = look(queue)
@@ -746,7 +746,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		By("in a look in which StackGres takes nothing")
 		there.Object["spec"].(map[string]any)["memory"] = "8Gi"
 		Expect(r.Update(ctx, there)).To(Succeed())
-		compared, err := r.lookHeld(ctx, db)
+		compared, _, err := r.lookHeld(ctx, db)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(compared).To(BeTrue())
 		made := &maker{Client: r.Client, found: db.Status.Altered, failed: true, compared: compared}

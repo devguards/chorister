@@ -463,7 +463,9 @@ type maker struct {
 	waits bool
 	// held says that chorister changes nothing now, and failed that it couldn't go on. compared says that it has a record to go by. See held_look.go.
 	held, failed, compared bool
-	finished               bool
+	// gone is what isn't there any more, as "kind name", and is no finding: something else says who did that, or it goes with the component.
+	gone     []string
+	finished bool
 }
 
 func (m *maker) ofCluster() bool {
@@ -1004,12 +1006,26 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 	case m.held:
 		condition.Reason, condition.Message = reasonAsLeft, heldMessage
 	}
+	if len(m.gone) > 0 {
+		if condition.Status == metav1.ConditionTrue && component.GetDeletionTimestamp().IsZero() { // Otherwise it is meant to go.
+			condition.Status, condition.Reason = metav1.ConditionUnknown, reasonGone
+		}
+		condition.Message = "Of what chorister made for this, these are gone: " + joinMessages(m.gone) + ". " + strings.Replace(condition.Message, "What chorister made for this is as", "The rest is as", 1)
+	}
 	if len(m.found) > 0 {
 		message := alteredMessage
+		var goneSince []string
+		for _, one := range m.found {
+			if name := one.Kind + " " + one.Name; slices.Contains(m.gone, name) {
+				goneSince = append(goneSince, name)
+			}
+		}
 		if m.ofCluster() {
 			message = stackAlteredMessage
 		} else if m.failed {
 			message = failedAlteredMessage
+		} else if m.held && len(goneSince) == len(m.found) {
+			message = heldGoneMessage
 		} else if m.held {
 			message = heldAlteredMessage
 		}
@@ -1024,6 +1040,9 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 			message = joinMessages(gone) + ". " + takeFinalizerOff + ". " + message
 		}
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reasonAltered, message+describeAltered(m.found)
+		if message == heldAlteredMessage && len(goneSince) > 0 {
+			condition.Message += ". Gone since, so nobody can put that right there any more: " + joinMessages(goneSince)
+		}
 		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
 			res.RequeueAfter = uneditedInterval
 		}

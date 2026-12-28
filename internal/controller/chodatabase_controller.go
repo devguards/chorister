@@ -445,7 +445,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	made := &maker{Client: r.Client}
 	if clusterErr != nil { // What came after the first error wasn't looked at.
 		made.failed = true
-		if made.compared, err = r.lookHeld(ctx, db); err != nil {
+		if made.compared, made.gone, err = r.lookHeld(ctx, db); err != nil {
 			log.Error(err, "Failed to compare what StackGres runs the database from", "name", db.Name)
 			made.compared = false
 		}

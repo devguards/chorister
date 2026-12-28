@@ -74,6 +74,11 @@ const (
 
 	reasonAsLeft      = "AsLeft"
 	reasonNotCompared = "NotCompared"
+	// reasonGone is for what isn't there any more, and nobody is accused of that here: something else says who did it, or it goes with the component.
+	reasonGone = "Gone"
+	// heldGoneMessage is for changes in what is gone, see alteredMessageOf.
+	heldGoneMessage = "Somebody else changed what chorister made for this, or StackGres for it, and what these are about is gone since. So nobody can put that right there any more, " +
+		"and chorister changes nothing because of this now" + readySaysWhy + ": "
 	// notAllNamed is what the log says about fields that are found without what they said before.
 	// changedAgain is what it says when it finds other content than at the last look, and nobody who is noted for that.
 	changedAgain = ". Somebody changed it again after the last finding about it, and chorister doesn't know which fields"
@@ -92,11 +97,11 @@ func lookHeld(ctx context.Context, c client.Client, component client.Object) (ag
 	}
 	m := newMaker(c, component)
 	if isDatabase {
-		compared, err := (&ChoDatabaseReconciler{Client: c}).lookHeld(ctx, db)
+		compared, gone, err := (&ChoDatabaseReconciler{Client: c}).lookHeld(ctx, db)
 		if err != nil {
 			return 0, err
 		}
-		m = &maker{Client: c, found: db.Status.Altered, compared: compared}
+		m = &maker{Client: c, found: db.Status.Altered, compared: compared, gone: gone}
 	} else if err := m.lookAtRest(ctx); err != nil {
 		return 0, err
 	}
@@ -494,12 +499,25 @@ func unlike(name string, value any) any {
 	return value
 }
 
+// ofDeleted ends AlteredObject.Version of an object of StackGres that was being deleted at the last look.
+const ofDeleted = " deleted"
+
+// madeVersion is AlteredObject.Version of an object of StackGres.
+func madeVersion(there client.Object) string {
+	if there.GetDeletionTimestamp().IsZero() {
+		return versionOf(there)
+	}
+	return versionOf(there) + ofDeleted
+}
+
 // noteGone keeps that something chorister made isn't there any more, while chorister doesn't make it again.
 func (m *maker) noteGone(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, last *choristerv1alpha1.AlteredObject) error {
 	if kind.Kind == kindClaim || !m.component.GetDeletionTimestamp().IsZero() { // missing.go tells of those, and Kubernetes deletes what belongs to it.
+		m.gone = append(m.gone, kind.Kind+" "+record.Name)
 		return nil
 	}
 	if goes, err := isGoing(ctx, m.Client, m.component.GetNamespace()); err != nil || goes {
+		m.gone = append(m.gone, kind.Kind+" "+record.Name)
 		return err
 	}
 	if last != nil && isGoneFinding(*last, record.UID) {
@@ -672,8 +690,8 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 			setStackGres(db, key+leftKey, pending+refused+at)
 		}
 	}
-	if last := alteredEntry(db, object.GetKind(), object.GetName()); err == nil && before != nil && last != nil && last.Version == versionOf(before) {
-		last.Version = versionOf(there)
+	if last := alteredEntry(db, object.GetKind(), object.GetName()); err == nil && before != nil && last != nil && last.Version == madeVersion(before) {
+		last.Version = madeVersion(there)
 	}
 	return err
 }
@@ -794,8 +812,9 @@ func settlePending(db *choristerv1alpha1.ChoDatabase, key string, there *unstruc
 	if !wrote || last == nil {
 		return
 	}
-	if was, err := strconv.ParseInt(last.Version, 10, 64); err == nil && versionOf(there) == strconv.FormatInt(was+1, 10) {
-		last.Version = versionOf(there)
+	seen, wasGoing := strings.CutSuffix(last.Version, ofDeleted)
+	if was, err := strconv.ParseInt(seen, 10, 64); err == nil && versionOf(there) == strconv.FormatInt(was+1, 10) && wasGoing == !there.GetDeletionTimestamp().IsZero() {
+		last.Version = madeVersion(there)
 	}
 }
 
@@ -824,7 +843,7 @@ func leftHash(there *unstructured.Unstructured) string {
 }
 
 // lookHeld is lookHeld for what StackGres runs a database from. It returns whether chorister could compare all that it made.
-func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (compared bool, err error) {
+func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (compared bool, gone []string, err error) {
 	compared = true
 	some := false
 	for _, kind := range madeForDatabases {
@@ -846,22 +865,26 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 					forgetMade(db, key)
 					settleAltered(ctx, r.Client, db, kind.Kind, name)
 				}
-				if _, known = db.Status.StackGres[key+leftKey]; !known {
-					continue
+				told := false
+				if _, known = db.Status.StackGres[key+leftKey]; known {
+					if told, err = r.noteMadeGone(ctx, db, kind.Kind, name); err != nil {
+						return false, nil, err
+					}
 				}
-				if err := r.noteMadeGone(ctx, db, kind.Kind, name); err != nil {
-					return false, err
+				if _, made := db.Status.StackGres[key]; made && !told {
+					gone = append(gone, kind.Kind+" "+name)
 				}
 				continue
 			} else if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			if notePause(ctx, r.Client, db, there); known {
 				r.lookAtMade(ctx, db, kind, there)
 			}
 		}
 	}
-	return compared && some, r.compareDefaults(ctx, db)
+	slices.Sort(gone)
+	return compared && some, gone, r.compareDefaults(ctx, db)
 }
 
 // lookAtMade compares an object of StackGres with how chorister left it.
@@ -902,7 +925,7 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 	if version := there.GetAnnotations()[versionAnnotation]; version != "" && had != "" && version != had {
 		one.By += ". It may have been StackGres, which has version " + version + " since and had " + had
 	}
-	one.By, one.Version = cutTo(one.By, maxBy), versionOf(there)
+	one.By, one.Version = cutTo(one.By, maxBy), madeVersion(there)
 	if last == nil || !isSameMade(last, &one, there) {
 		noteAltered(ctx, r.Client, db, one)
 	}
@@ -910,6 +933,8 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 
 // isSameMade says whether one, what was found now, is what last says already. If the object is another version since and nothing else shows it, one
 // says that, see noteHeldFinding. Here the generation is enough: nobody starts new pods or decides how many run by changing these.
+//
+// The version of what is being deleted ends with ofDeleted, so that the next look knows that it has counted the deletion.
 func isSameMade(last, one *choristerv1alpha1.AlteredObject, there client.Object) bool {
 	if last.PutBack {
 		return false
@@ -922,11 +947,16 @@ func isSameMade(last, one *choristerv1alpha1.AlteredObject, there client.Object)
 	if !strings.Contains(last.By, one.By) || !hasAll(*one, *last) || !hasAll(seen, *one) {
 		return false
 	}
-	if last.Version == "" || last.Version == one.Version { // An earlier version of chorister didn't keep it.
+	was, wasGoing := strings.CutSuffix(last.Version, ofDeleted)
+	is, goes := strings.CutSuffix(one.Version, ofDeleted)
+	if before, err := strconv.ParseInt(was, 10, 64); err == nil && goes && !wasGoing && there.GetGeneration() == before+1 {
+		was = is // Its deletion makes one more version, and that changes nothing in it. Another one after that is a change.
+	}
+	if last.Version == "" || was == is { // An earlier version of chorister didn't keep it.
 		last.Version = one.Version
 		return true
 	}
-	changed := []changedField{{path: versionFieldOf(there), was: last.Version, is: one.Version}}
+	changed := []changedField{{path: versionFieldOf(there), was: was, is: is}}
 	one.Fields, one.Values = append(namesOf(changed), one.Fields...), append(valuesOf(changed), one.Values...)
 	one.By = cutTo(redact.Sprintf("%s; %s (%s)%s", one.By, somebodyUnknown, changed[0].path, changedAgain), maxBy)
 	return false
@@ -961,16 +991,17 @@ func alteredEntry(db *choristerv1alpha1.ChoDatabase, kind, name string) *chorist
 	return &db.Status.Altered[at]
 }
 
-func (r *ChoDatabaseReconciler) noteMadeGone(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind, name string) error {
+// noteMadeGone keeps that something of StackGres isn't there any more, and says whether that is a finding.
+func (r *ChoDatabaseReconciler) noteMadeGone(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind, name string) (told bool, err error) {
 	if kind == sgClusterGVK.Kind || !db.DeletionTimestamp.IsZero() { // It has an event of its own, and chorister deletes the others with the database.
-		return nil
+		return false, nil
 	}
 	if goes, err := isGoing(ctx, r.Client, db.Namespace); err != nil || goes {
-		return err
+		return false, err
 	}
 	one := choristerv1alpha1.AlteredObject{Kind: kind, Name: name, Fields: []string{allDeleted}, By: nameless, Written: metav1.Now()}
 	if last := alteredEntry(db, kind, name); last == nil || last.PutBack || !slices.Equal(last.Fields, one.Fields) {
 		noteAltered(ctx, r.Client, db, one)
 	}
-	return nil
+	return true, nil
 }
