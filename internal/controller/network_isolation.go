@@ -1168,7 +1168,7 @@ func ensureIsolatedNamespace(ctx context.Context, home, target client.Client, ob
 		return err
 	}
 	return putRight(ctx, home, target, obj, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: claim.Namespace, Labels: desired, Annotations: map[string]string{ownership.Annotation: claim.Owner},
+		Name: claim.Namespace, UID: ns.UID, Labels: desired, Annotations: map[string]string{ownership.Annotation: claim.Owner},
 	}})
 }
 

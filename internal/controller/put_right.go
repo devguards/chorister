@@ -462,11 +462,18 @@ func lookFor(ctx context.Context, target client.Client, declared client.Object, 
 	if there, err = (&maker{Client: target}).live(ctx, kind, declared); err != nil {
 		return nil, look, err
 	}
-	if _, ok := declared.(*corev1.Namespace); ok && there != nil && !slices.Contains([]string{"", declared.GetAnnotations()[ownership.Annotation]}, there.GetAnnotations()[ownership.Annotation]) {
+	if _, ok := declared.(*corev1.Namespace); ok && there != nil && !isStillOurs(declared, there) {
 		return nil, look, errors.NewConflict(corev1.Resource("namespaces"), declared.GetName(), goerrors.New("the cache has another one"))
 	}
 	look, err = lookAtObject(declared, there, r, known, hash)
 	return there, look, err
+}
+
+// isStillOurs says whether there, a namespace as it is now, is one that chorister may write to. The claim to it was checked with the cache. Somebody can
+// have deleted that one since and made another with its name, so one without an owner has to be the very same, which declared has the UID of.
+func isStillOurs(declared, there client.Object) bool {
+	owner := there.GetAnnotations()[ownership.Annotation]
+	return owner == declared.GetAnnotations()[ownership.Annotation] || owner == "" && declared.GetUID() != "" && there.GetUID() == declared.GetUID()
 }
 
 // putRight writes what chorister declares for obj into the target cluster, and puts on record what somebody

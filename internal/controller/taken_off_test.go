@@ -160,6 +160,34 @@ var _ = Describe("The owner on the namespace of a domain", func() {
 		settled()
 	})
 
+	DescribeTable("isn't written on a namespace that somebody else made while the cache still has the one of before", func(kept bool) {
+		old := pay()
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), old)).To(Succeed())
+		stale := old.DeepCopy()
+		stale.DeletionTimestamp, stale.Status.Phase = nil, corev1.NamespaceActive
+		delete(stale.Labels, ownership.LabelDomain)
+		if !kept {
+			delete(stale.Annotations, ownership.Annotation)
+		}
+		old.Spec.Finalizers = nil // envtest has no controller of namespaces.
+		Expect(k8sClient.SubResource("finalize").Update(ctx, old)).To(Succeed())
+		theirs := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: old.Name, Labels: map[string]string{"team": "theirs"}}}
+		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
+		apps.Client, apps.APIReader = staleNamespace{k8sClient, stale}, k8sClient
+		_ = look()
+		Expect(pay()).To(Equal(theirs))
+		apps.Client = k8sClient
+		for range 3 {
+			_ = look()
+		}
+		Expect(pay()).To(Equal(theirs))
+		Expect(meta.FindStatusCondition(app.Status.Conditions, "Ready").Status).To(Equal(metav1.ConditionFalse))
+	},
+		Entry("with the owner", true),
+		Entry("without the owner", false),
+	)
+
 	It("doesn't come back on the word of a status that chorister didn't write, or of an older version", func() {
 		app.Status.NamespaceSeals["pay"] = app.Status.NamespaceSeals["web"]
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
@@ -249,6 +277,32 @@ func (c withoutOwner) List(ctx context.Context, list client.ObjectList, opts ...
 		for i := range namespaces.Items {
 			if namespaces.Items[i].Name == c.name {
 				delete(namespaces.Items[i].Annotations, ownership.Annotation)
+			}
+		}
+	}
+	return err
+}
+
+// staleNamespace is a cache that has old for the namespace with its name.
+type staleNamespace struct {
+	client.Client
+	old *corev1.Namespace
+}
+
+func (c staleNamespace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if ns, ok := obj.(*corev1.Namespace); ok && key.Name == c.old.Name {
+		c.old.DeepCopyInto(ns)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c staleNamespace) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := c.Client.List(ctx, list, opts...)
+	if namespaces, ok := list.(*corev1.NamespaceList); ok {
+		for i := range namespaces.Items {
+			if namespaces.Items[i].Name == c.old.Name {
+				c.old.DeepCopyInto(&namespaces.Items[i])
 			}
 		}
 	}
