@@ -94,4 +94,6 @@ chorister approve    is for somebody else, who sees every change first
 only confidential and restricted domains. [SECURITY_COMPLIANCE.md](../SECURITY_COMPLIANCE.md) has the rest, and which controls of SOC 2, ISO 27001 and the
 CIS benchmark each check of `chorister admin compliance report` supports. It makes nobody compliant.
 
+[All fields](reference/fields.md) has every field with its default, and says which ones aren't built yet.
+
 [config/samples](../config/samples/README.md) has one file for each kind, with comments, that you can apply.

@@ -99,7 +99,10 @@ type HAPolicy struct {
 
 // HAClusters names the primary and failover clusters.
 type HAClusters struct {
-	Primary  string `json:"primary"`
+	// primary is the cluster where everything runs as long as it is there.
+	Primary string `json:"primary"`
+
+	// failover is the cluster that would take over.
 	Failover string `json:"failover,omitempty"`
 }
 
@@ -136,10 +139,15 @@ type QuotaPolicy struct {
 // gets a quarter of the quota for each of its pods. A database needs its size (small 1 CPU and 2Gi, medium 2 and 4Gi, large 4 and
 // 8Gi) and 1 CPU and 1Gi more for what StackGres puts beside it, twice with ha, and each of its backups 50m and 128Mi while it runs.
 type DomainQuota struct {
+	// cpu is how much CPU all pods of a domain may ask for together, for example 4 or 500m.
 	// +optional
 	CPU resource.Quantity `json:"cpu,omitempty"`
+
+	// memory is how much memory all pods of a domain may ask for together, for example 8Gi.
 	// +optional
 	Memory resource.Quantity `json:"memory,omitempty"`
+
+	// storage is how much room on disks a domain may ask for, for example 100Gi.
 	// +optional
 	Storage resource.Quantity `json:"storage,omitempty"`
 }
@@ -199,8 +207,11 @@ type IngressPolicy struct {
 
 // IdPReference is a reference to an OIDC identity provider.
 type IdPReference struct {
+	// issuer is the address of the identity provider, as its tokens name it.
 	// +kubebuilder:validation:Pattern=`^https?://[!-~]+$`
 	Issuer string `json:"issuer"`
+
+	// jwksUri is where the keys are that its tokens are signed with.
 	// +kubebuilder:validation:Pattern=`^(https?://[!-~]+)?$`
 	JWKSUri string `json:"jwksUri"`
 }
@@ -271,11 +282,16 @@ type DomainSandboxPolicy struct {
 
 // ConsumeRef declares a dependency on another domain's service.
 type ConsumeRef struct {
+	// domain is the domain of this application that is used. It has to offer it in its supplies.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
 	Domain string `json:"domain"`
+
+	// services are what is used there: names of a ChoCompute, ChoDatabase, ChoQueue or ChoCache.
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Services []string `json:"services"`
-	Port     int      `json:"port"`
+
+	// port is the one that supplies names for a ChoCompute, 5432 for a database, 6379 for a cache and 4222 for a queue.
+	Port int `json:"port"`
 
 	// computes are the names of the ChoComputes of this domain that need it. The way is closed for
 	// everything else in the domain. Without names, everything in the domain gets in.
@@ -344,13 +360,23 @@ type SupplyConsumer struct {
 // LinkSpec asks for access to the services another application supplies. The
 // target is looked up in the namespace of this application.
 type LinkSpec struct {
+	// name is what this link is called, for messages and the audit log.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][-_.:A-Za-z0-9]*$`
 	Name string `json:"name"`
+
+	// target is the other application. It has to name this one in supplies.consumers of its domain.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Target string `json:"target"`
+
+	// targetDomain is the domain of the other application that is used.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
 	TargetDomain string `json:"targetDomain"`
-	Port         int    `json:"port"`
+
+	// port is the one of what is used there: that of its supplies for a ChoCompute, 5432 for a database, 6379 for a
+	// cache and 4222 for a queue.
+	Port int `json:"port"`
+
+	// consumers are the domains of this application that use it.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:items:Pattern=`^[a-z][a-z0-9-]*$`
 	Consumers []string `json:"consumers"`

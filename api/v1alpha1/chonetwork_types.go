@@ -68,8 +68,13 @@ type NetworkAuthSpec struct {
 
 // JWTAuthSpec defines JWT verification parameters.
 type JWTAuthSpec struct {
-	JWKSUri  string   `json:"jwksUri"`
-	Issuer   string   `json:"issuer"`
+	// jwksUri is where the keys are that the tokens are signed with.
+	JWKSUri string `json:"jwksUri"`
+
+	// issuer is the address of the identity provider. The application has to name it in allowedIdPs.
+	Issuer string `json:"issuer"`
+
+	// audience is for whom a token has to be made out.
 	Audience []string `json:"audience,omitempty"`
 }
 

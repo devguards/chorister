@@ -72,12 +72,18 @@ spec:
                         description: jwt defines JWT-based authentication.
                         properties:
                           audience:
+                            description: audience is for whom a token has to be made
+                              out.
                             items:
                               type: string
                             type: array
                           issuer:
+                            description: issuer is the address of the identity provider.
+                              The application has to name it in allowedIdPs.
                             type: string
                           jwksUri:
+                            description: jwksUri is where the keys are that the tokens
+                              are signed with.
                             type: string
                         required:
                         - issuer

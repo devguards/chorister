@@ -250,12 +250,19 @@ type ObservabilitySpec struct {
 
 // ObservabilityVersions specifies the version of each observability component.
 type ObservabilityVersions struct {
+	// alloy is the version of Alloy, which collects logs and metrics.
 	// +optional
 	Alloy string `json:"alloy,omitempty"`
+
+	// mimir is the version of Mimir, which keeps the metrics.
 	// +optional
 	Mimir string `json:"mimir,omitempty"`
+
+	// loki is the version of Loki, which keeps the logs and the audit log.
 	// +optional
 	Loki string `json:"loki,omitempty"`
+
+	// grafana is the version of Grafana, which shows them.
 	// +optional
 	Grafana string `json:"grafana,omitempty"`
 }

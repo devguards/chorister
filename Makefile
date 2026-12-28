@@ -52,7 +52,7 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and
 
 .PHONY: docs
 docs: ## Write the pages in docs/reference that come from the commands and the kinds.
-	UPDATE_DOCS=1 go test ./cmd/chorister -count=1 -run 'Reference'
+	UPDATE_DOCS=1 go test ./cmd/chorister ./config -count=1 -run 'CommandReference|FieldReference'
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.

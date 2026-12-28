@@ -311,12 +311,20 @@ spec:
                       version has none, unless it is written with it: "3.5.5@sha256:...".
                     properties:
                       alloy:
+                        description: alloy is the version of Alloy, which collects
+                          logs and metrics.
                         type: string
                       grafana:
+                        description: grafana is the version of Grafana, which shows
+                          them.
                         type: string
                       loki:
+                        description: loki is the version of Loki, which keeps the
+                          logs and the audit log.
                         type: string
                       mimir:
+                        description: mimir is the version of Mimir, which keeps the
+                          metrics.
                         type: string
                     type: object
                 type: object

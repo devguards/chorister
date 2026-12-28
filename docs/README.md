@@ -40,6 +40,7 @@
 | Page | What it answers |
 |---|---|
 | [All commands](reference/commands.md) | Which command do I need, and what are its flags? |
+| [All fields](reference/fields.md) | What can I write in a file, what are the defaults, and what does a field really do today? |
 | [Security and compliance](../SECURITY_COMPLIANCE.md) | What does each level of `compliance` change, and which controls of SOC 2, ISO 27001 and CIS does a check support? |
 | [Examples](../config/samples/README.md) | What does a file of each kind look like, with comments? |
 

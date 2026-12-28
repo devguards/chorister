@@ -74,11 +74,18 @@ spec:
                             type: array
                             x-kubernetes-list-type: set
                           domain:
+                            description: domain is the domain of this application
+                              that is used. It has to offer it in its supplies.
                             pattern: ^[a-z][a-z0-9-]*$
                             type: string
                           port:
+                            description: port is the one that supplies names for a
+                              ChoCompute, 5432 for a database, 6379 for a cache and
+                              4222 for a queue.
                             type: integer
                           services:
+                            description: 'services are what is used there: names of
+                              a ChoCompute, ChoDatabase, ChoQueue or ChoCache.'
                             items:
                               pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                               type: string
@@ -227,20 +234,31 @@ spec:
                       type: array
                       x-kubernetes-list-type: set
                     consumers:
+                      description: consumers are the domains of this application that
+                        use it.
                       items:
                         pattern: ^[a-z][a-z0-9-]*$
                         type: string
                       minItems: 1
                       type: array
                     name:
+                      description: name is what this link is called, for messages
+                        and the audit log.
                       pattern: ^[A-Za-z0-9][-_.:A-Za-z0-9]*$
                       type: string
                     port:
+                      description: |-
+                        port is the one of what is used there: that of its supplies for a ChoCompute, 5432 for a database, 6379 for a
+                        cache and 4222 for a queue.
                       type: integer
                     target:
+                      description: target is the other application. It has to name
+                        this one in supplies.consumers of its domain.
                       pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                       type: string
                     targetDomain:
+                      description: targetDomain is the domain of the other application
+                        that is used.
                       pattern: ^[a-z][a-z0-9-]*$
                       type: string
                   required:
@@ -287,8 +305,11 @@ spec:
                           (for multi-cluster).
                         properties:
                           failover:
+                            description: failover is the cluster that would take over.
                             type: string
                           primary:
+                            description: primary is the cluster where everything runs
+                              as long as it is there.
                             type: string
                         required:
                         - primary
@@ -366,9 +387,13 @@ spec:
                                 identity provider.
                               properties:
                                 issuer:
+                                  description: issuer is the address of the identity
+                                    provider, as its tokens name it.
                                   pattern: ^https?://[!-~]+$
                                   type: string
                                 jwksUri:
+                                  description: jwksUri is where the keys are that
+                                    its tokens are signed with.
                                   pattern: ^(https?://[!-~]+)?$
                                   type: string
                               required:
@@ -418,6 +443,8 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
+                            description: cpu is how much CPU all pods of a domain
+                              may ask for together, for example 4 or 500m.
                             maxLength: 64
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
@@ -425,6 +452,8 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
+                            description: memory is how much memory all pods of a domain
+                              may ask for together, for example 8Gi.
                             maxLength: 64
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
@@ -432,6 +461,8 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
+                            description: storage is how much room on disks a domain
+                              may ask for, for example 100Gi.
                             maxLength: 64
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
