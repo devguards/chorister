@@ -355,9 +355,10 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 			found.after = saidAfter(last.By, rightPerhaps)
 		}
 	}
-	// The record still has the hash of what chorister made, with the key that is lost. So whoever wrote this may just as well have put it right.
-	if foundBefore && found.content && !found.deleted && hasOtherKey(record.Content) &&
-		(strings.Contains(last.By, perhapsRight) || !isSameContent(last.Content, content)) {
+	// Nothing says any more what chorister made: the record has a hash of that with the key that is lost, or see renew. So whoever wrote this may just as
+	// well have put it right.
+	if found.content && !found.deleted && (record.NotCompared != nil || foundBefore && hasOtherKey(record.Content) &&
+		(strings.Contains(last.By, perhapsRight) || hasOtherKey(last.Content) && last.Version != version || !isSameContent(last.Content, content))) {
 		found.after += perhapsRight
 	}
 	if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
@@ -670,7 +671,7 @@ func staysOpen(db *choristerv1alpha1.ChoDatabase, key, kind, name string) bool {
 	if last == nil || last.PutBack {
 		return false
 	}
-	if strings.HasSuffix(last.By, perhapsRight) {
+	if strings.Contains(last.By, perhapsRight) {
 		return true
 	}
 	hashes := db.Status.StackGresFields[key]
@@ -1059,6 +1060,9 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 	_, had, _ := strings.Cut(db.Status.StackGres[sgClusterGVK.Kind+"/"+sgClusterName(db)+filledInKey], " ")
 	if version := there.GetAnnotations()[versionAnnotation]; version != "" && had != "" && version != had {
 		one.By += ". It may have been StackGres, which has version " + version + " since and had " + had
+	}
+	if _, unknown := db.Status.StackGres[key+unknownKey]; unknown || open { // As noteHeldFinding does.
+		one.By = cutTo(one.By, maxBy-len(perhapsRight)) + perhapsRight
 	}
 	one.By, one.Version = cutTo(one.By, maxBy), madeVersion(there)
 	if last == nil || !isSameMade(last, &one, there) {

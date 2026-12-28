@@ -1455,6 +1455,27 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(db.Status.Altered).To(ConsistOf(changedIt("carl", false, "spec.instances")))
 	})
 
+	It("says that whoever changes something after chorister got another key may have put it right", func() {
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		Expect(look()).To(HaveField("Status", metav1.ConditionTrue))
+		edit("anna", sgScriptGVK, func(spec map[string]any) { spec["continueOnError"] = true })
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(HaveField("By", And(ContainSubstring("anna"), Not(ContainSubstring(perhapsRight))))))
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		look()
+
+		By("carl putting right what anna did")
+		edit("carl", sgScriptGVK, func(spec map[string]any) { delete(spec, "continueOnError") })
+		for range 2 {
+			look()
+			Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGScript"), HaveField("PutBack", false), HaveField("By", ContainSubstring(perhapsRight)))))
+		}
+		was := db.Status.DeepCopy()
+		aPast()
+		look()
+		Expect(&db.Status).To(Equal(was))
+	})
+
 	It("says that nobody knows what somebody changed in a field that can be a secret before chorister looked with another key", func() {
 		containers := func(password string) func(map[string]any) {
 			return func(spec map[string]any) {

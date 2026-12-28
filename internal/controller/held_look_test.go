@@ -816,6 +816,31 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		same(compute)
 	})
 
+	It("says so too if that was before chorister first looked with the other key", func() {
+		compute, deploy := heldCompute("rekeyed-right-2", withSecret)
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		finds(compute, kindDeployment)
+		anotherKey()
+		as("carl", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = "good:1" })
+		one, _ := finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("PutBack", false), HaveField("By", And(ContainSubstring(perhapsAgain), HaveSuffix(perhapsRight)))))
+		same(compute)
+	})
+
+	It("says so too if somebody made the change before chorister first looked with the other key, and nobody can be named for it", func() {
+		compute, deploy := heldCompute("rekeyed-right-3", withSecret)
+		anotherKey()
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		altered, says, _ := look(compute)
+		Expect(altered).To(BeEmpty())
+		Expect(says.Reason).To(Equal(reasonNotCompared))
+		aPast()
+		as("carl", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = "good:1" })
+		one, _ := finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("PutBack", false), HaveField("By", And(ContainSubstring(`"carl"`), HaveSuffix(perhapsRight)))))
+		same(compute)
+	})
+
 	It("doesn't count as right again because chorister has another key", func() {
 		compute, deploy := heldCompute("rekeyed", func(spec *choristerv1alpha1.ChoComputeSpec) {
 			spec.Env = []corev1.EnvVar{{Name: "PASSWORD", Value: "made-up"}}
