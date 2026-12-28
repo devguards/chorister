@@ -1230,6 +1230,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Archives {
 		safeLine(&b, "  archives in production: %s. The sandbox doesn't have it", r)
 	}
+	if waits := query.PromotionInClear(pr); waits != "" {
+		safeLine(&b, "  note: %s", waits)
+	}
 	for _, warning := range pr.Status.Content.Warnings {
 		safeLine(&b, "  note: %s", warning)
 	}

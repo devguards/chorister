@@ -40,6 +40,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -335,13 +336,17 @@ var _ = Describe("Application isolation", func() {
 		Expect(fromPay.GetUID()).To(Equal(uid))
 		Expect(reconcileApp(app)).To(Succeed())
 
-		encrypted := meta.FindStatusCondition(app.Status.Conditions, "TrafficEncrypted")
-		Expect(encrypted).NotTo(BeNil())
-		Expect(encrypted.Status).To(Equal(metav1.ConditionUnknown))
-		ready := meta.FindStatusCondition(app.Status.Conditions, "Ready") // This API server has no Cilium.
-		Expect(ready.Status).To(Equal(metav1.ConditionUnknown))
-		Expect(ready.Reason).To(Equal("CannotTell"))
-		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
+		By("asking the nodes for every application, also without a sensitive domain")
+		InTransit = encryption.InTransit // This API server has no Cilium.
+		DeferCleanup(func() { InTransit = everyNodeEncrypts })
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(reconcileApp(shop)).To(Succeed())
+		for _, one := range []*choristerv1alpha1.ChoApplication{app, shop} {
+			Expect(meta.FindStatusCondition(one.Status.Conditions, "TrafficEncrypted").Status).To(Equal(metav1.ConditionUnknown))
+			ready := meta.FindStatusCondition(one.Status.Conditions, "Ready")
+			Expect(ready.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(ready.Reason).To(Equal("CannotTell"))
+		}
 
 		By("closing internet ingress when the domain turns restricted, on whatever port it is")
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}

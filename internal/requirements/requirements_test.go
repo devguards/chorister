@@ -94,6 +94,19 @@ func TestCheck(t *testing.T) {
 	const cilium, stackgres, tetragon = "CiliumNetworkPolicy.v2.cilium.io", "SGCluster.v1.stackgres.io", "TracingPolicyNamespaced.v1alpha1.cilium.io"
 	gateways := []string{"GatewayClass.v1.gateway.networking.k8s.io", "Gateway.v1.gateway.networking.k8s.io", "HTTPRoute.v1.gateway.networking.k8s.io"}
 	agent := podOnA("k8s-app", "cilium", corev1.ConditionTrue)
+	const ciliumNodes = "CiliumNode.v2.cilium.io"
+	agentOn := func(name string) client.Object {
+		pod := podOnA("k8s-app", "cilium", corev1.ConditionTrue).(*corev1.Pod)
+		pod.Name, pod.Spec.NodeName, pod.Spec.HostNetwork = "cilium-"+name, name, true
+		return pod
+	}
+	agentOnA := agentOn("a")
+	ciliumNode := func(name string, key int64) client.Object {
+		n := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"encryption": map[string]any{"key": key}}}}
+		n.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNode"})
+		n.SetName(name)
+		return n
+	}
 	standard := settings(map[string]string{"enable-policy": "default", "enable-l7-proxy": "true"})
 	storage := func(standard string) client.Object {
 		return &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "disk", Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": standard}}}
@@ -115,6 +128,9 @@ func TestCheck(t *testing.T) {
 		"no proxy for DNS":             {Cilium, []string{cilium}, []client.Object{agent, settings(map[string]string{"enable-l7-proxy": "false"})}, broken, "enable-l7-proxy"},
 		"Cilium on one node of two":    {Cilium, []string{cilium}, []client.Object{agent, standard, node("b")}, unknown, "ready there: b"},
 		"settings out of reach":        {Cilium, []string{cilium}, []client.Object{agent}, unknown, "log of its agent can't be read"},
+		"nodes that encrypt":           {Encryption, []string{ciliumNodes}, []client.Object{agentOnA, ciliumNode("a", 255), node("b"), agentOn("b"), ciliumNode("b", 255)}, works, ""},
+		"a node that doesn't encrypt":  {Encryption, []string{ciliumNodes}, []client.Object{agentOnA, ciliumNode("a", 255), node("b"), agentOn("b"), ciliumNode("b", 0)}, broken, "don't encrypt: b. Without it no promotion"},
+		"a node that can't be asked":   {Encryption, []string{ciliumNodes}, []client.Object{agentOnA, ciliumNode("a", 255), node("b")}, unknown, "no CiliumNode"},
 		"no StorageClass":              {StorageClass, nil, nil, missing, "Loki gets no disk"},
 		"none is the default":          {StorageClass, nil, []client.Object{storage("false")}, missing, "Loki gets no disk"},
 		"a default StorageClass":       {StorageClass, nil, []client.Object{storage("true")}, works, ""},

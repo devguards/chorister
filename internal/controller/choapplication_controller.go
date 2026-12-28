@@ -270,7 +270,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Before anything that can fail, so that a failure can't leave behind what was true before it.
-	encrypted := r.checkTrafficEncrypted(ctx, app)
+	encrypted := encryptedCondition(InTransit(ctx, r.Client), app.Generation)
+	setCondition(&app.Status.Conditions, encrypted)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 
 	// The network first: a problem further down must not keep a path open.
@@ -355,8 +356,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	} else if len(validationErrors) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "ValidationFailed"
 		ready.Message = "The spec has problems, see condition Valid. What is right in it is in place"
-	} else if encrypted != nil && encrypted.Status != metav1.ConditionTrue {
-		// Everything is in place, but sensitive traffic can be read on the way, or nobody knows.
+	} else if encrypted.Status != metav1.ConditionTrue {
+		// Everything is in place, but traffic can be read on the way, or nobody knows.
 		ready.Status, ready.Reason, ready.Message = encrypted.Status, encrypted.Reason, encrypted.Message
 	}
 	setCondition(&app.Status.Conditions, ready)
@@ -366,11 +367,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	again := ctrl.Result{}
+	again := ctrl.Result{RequeueAfter: encryptionCheckInterval}
 	if len(waiting) > 0 {
 		again.RequeueAfter = linkCheckInterval // Nothing wakes us when the target writes its policy.
-	} else if encrypted != nil {
-		again.RequeueAfter = encryptionCheckInterval
 	}
 	if len(app.WithoutBackup()) > 0 && (again.RequeueAfter == 0 || again.RequeueAfter > retryAtMost) {
 		again.RequeueAfter = retryAtMost // Nor when the last volume of a database is gone.

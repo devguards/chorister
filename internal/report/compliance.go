@@ -156,7 +156,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkBackups(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
-		checkEncryptionInTransit(ctx, q.Client(), app),
+		checkEncryptionInTransit(ctx, q.Client()),
 		checkSpecEnforced(ctx, q.Client(), app),
 		checkTimeLimitedAccess(ctx, q, app), // A restricted domain needs an end in every application.
 	)
@@ -690,24 +690,13 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 	return check
 }
 
-// checkEncryptionInTransit asks the nodes whether they encrypt what the confidential
-// and restricted domains send over the network.
-func checkEncryptionInTransit(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+// checkEncryptionInTransit asks the nodes whether they encrypt what goes from one to another.
+func checkEncryptionInTransit(ctx context.Context, c client.Client) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "traffic-encrypted",
-		Description: "Encryption between nodes for confidential and restricted domains",
-	}
-	var names []string
-	for _, d := range app.Spec.Domains {
-		if d.Sensitivity == "confidential" || d.Sensitivity == "restricted" {
-			names = append(names, d.Name)
-		}
+		Description: "Encryption between nodes",
 	}
 	var f findings
-	if len(names) == 0 {
-		f.apply(&check, "Read the sensitivity of each domain: none is confidential or restricted")
-		return check
-	}
 	found := encryption.InTransit(ctx, c)
 	switch found.Status {
 	case metav1.ConditionTrue:
@@ -717,8 +706,7 @@ func checkEncryptionInTransit(ctx context.Context, c client.Client, app *chorist
 	default:
 		f.unknown = append(f.unknown, found.Detail)
 	}
-	f.apply(&check, "Read which encryption the Cilium agent of each node says it runs, and whether that agent is ready, for the domains "+
-		strings.Join(names, ", ")+". No traffic was captured. "+encryption.NotCovered)
+	f.apply(&check, "Read which encryption the Cilium agent of each node says it runs, and whether that agent is ready. No traffic was captured. "+encryption.NotCovered)
 	return check
 }
 

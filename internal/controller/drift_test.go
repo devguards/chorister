@@ -690,7 +690,7 @@ var _ = Describe("Changes by others", func() {
 		Expect(all[10]).To(Equal(there), "The log must not say that it is over while it comes back again and again")
 		result, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(And(BeNumerically(">", 9*time.Minute), BeNumerically("<=", repeatInterval)))
+		Expect(result.RequeueAfter).To(Equal(encryptionCheckInterval), "sooner than repeatInterval, when it lets out what waits")
 
 		By("saying how often it was")
 		waited()

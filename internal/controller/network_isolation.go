@@ -43,7 +43,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
-	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -722,46 +721,6 @@ func setDomainLabels(app *choristerv1alpha1.ChoApplication, domain string, objec
 
 func isSensitive(domain choristerv1alpha1.DomainSpec) bool {
 	return domain.Sensitivity == "confidential" || domain.Sensitivity == "restricted"
-}
-
-// encryptionCheckInterval is how old TrafficEncrypted can be. Nothing wakes the
-// controller when somebody changes Cilium.
-const encryptionCheckInterval = 5 * time.Minute
-
-// checkTrafficEncrypted sets the condition TrafficEncrypted of an application with
-// confidential or restricted domains, and returns it. Without such a domain it returns nil.
-func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, app *choristerv1alpha1.ChoApplication) *metav1.Condition {
-	var names []string
-	for _, domain := range opening.InForce(app).Spec.Domains {
-		if isSensitive(domain) {
-			names = append(names, domain.Name)
-		}
-	}
-	if len(names) == 0 {
-		meta.RemoveStatusCondition(&app.Status.Conditions, "TrafficEncrypted")
-		return nil
-	}
-	found := encryption.InTransit(ctx, r.Client)
-	condition := metav1.Condition{
-		Type:   "TrafficEncrypted",
-		Status: found.Status,
-		Message: fmt.Sprintf("Confidential and restricted domains (%s) need encryption between nodes, checked every %s: %s. ",
-			redact.Join(names, ", "), encryptionCheckInterval, found.Detail),
-		ObservedGeneration: app.Generation,
-	}
-	switch found.Status {
-	case metav1.ConditionTrue:
-		condition.Reason = "Encrypted"
-		condition.Message += encryption.NotCovered
-	case metav1.ConditionFalse:
-		condition.Reason = "NotEncrypted"
-		condition.Message += encryption.HowToTurnOn
-	default:
-		condition.Reason = "CannotTell"
-	}
-	condition.Message = strings.TrimSpace(condition.Message)
-	setCondition(&app.Status.Conditions, condition)
-	return &condition
 }
 
 // pruneDomain deletes what the application made in the namespace of a domain and

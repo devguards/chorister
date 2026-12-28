@@ -445,6 +445,7 @@ func portsText(r *access.Row) string {
 
 func (s *summary) accessSection() {
 	s.accessNow()
+	s.encryptionSection()
 	s.linksSection()
 }
 

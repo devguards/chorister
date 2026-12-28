@@ -18,6 +18,7 @@ package pages
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"slices"
 	"strings"
@@ -157,5 +158,20 @@ func TestThePageShowsWhatARequestRestores(t *testing.T) {
 		if !bytes.Contains(page.Bytes(), []byte(">"+want+"<")) {
 			t.Errorf("the page lacks %q", want)
 		}
+	}
+}
+
+// Approvers have to know that nothing goes into production yet, and why.
+func TestThePageShowsThatNodesDontEncrypt(t *testing.T) {
+	pr := &choristerv1alpha1.ChoPromotionRequest{}
+	pr.Status.Phase, pr.Status.Content = "Pending", &choristerv1alpha1.PromotionContent{}
+	pr.Status.Conditions = []metav1.Condition{{Type: "TrafficEncrypted", Status: metav1.ConditionFalse, Message: "it begins only when every node encrypts"}}
+	var out strings.Builder
+	info := query.PromotionInfo{Phase: "Pending", Content: pr.Status.Content, InClear: query.PromotionInClear(pr)}
+	if err := promotionRow(info).Render(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "it begins only when every node encrypts") {
+		t.Errorf("the page doesn't say it:\n%s", out.String())
 	}
 }

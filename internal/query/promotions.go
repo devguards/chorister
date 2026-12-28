@@ -55,6 +55,8 @@ type PromotionInfo struct {
 	Content *choristerv1alpha1.PromotionContent
 	// ImagesProblem says why it isn't known which images the request is for.
 	ImagesProblem string
+	// InClear says that it can't begin yet, see PromotionInClear.
+	InClear string
 }
 
 // listRequests lists where filters says. Members may only read them where their application is.
@@ -110,6 +112,7 @@ func (q *Querier) ListPromotionRequests(ctx context.Context, filters PromotionFi
 			ExternalRef:   pr.Spec.ExternalRef,
 			Content:       pr.Status.Content,
 			ImagesProblem: approval.ImagesProblem(&pr),
+			InClear:       PromotionInClear(&pr),
 		})
 	}
 	return result, nil

@@ -110,6 +110,9 @@ type ChoClusterReconciler struct {
 	leftOver map[string]map[types.UID]time.Time
 	// noLonger are pods of the stack that new ones no longer become like, by namespace, with when this process first saw that, see comesNoLonger.
 	noLonger map[string]map[types.UID]time.Time
+
+	// now is the clock of checkEncryption, or nil for that of the machine.
+	now func() time.Time
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch;create;update;patch;delete
@@ -207,6 +210,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.checkEncryption(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 		if more, err = r.checkGuests(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -255,6 +261,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		settling = settling || more
 		if err := r.checkNodePods(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.checkEncryption(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 		if more, err = r.checkGuests(ctx, cluster); err != nil {

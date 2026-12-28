@@ -222,6 +222,15 @@ func PromotionWaitsFor(pr *choristerv1alpha1.ChoPromotionRequest) string {
 	return cmp.Or(strings.Join(messages, ". "), audit)
 }
 
+// PromotionInClear says that a request waits because a node doesn't encrypt what goes to other nodes, or can't be asked. It
+// is "" for all others.
+func PromotionInClear(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	if c := meta.FindStatusCondition(pr.Status.Conditions, "TrafficEncrypted"); c != nil && c.Status == metav1.ConditionFalse {
+		return c.Message
+	}
+	return ""
+}
+
 // PromotionState says how far a promotion is, and why it is there.
 func PromotionState(pr *choristerv1alpha1.ChoPromotionRequest) string {
 	if problem := PromotionWaitsFor(pr); problem != "" {
@@ -232,7 +241,7 @@ func PromotionState(pr *choristerv1alpha1.ChoPromotionRequest) string {
 		why = cmp.Or(meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut), why)
 	}
 	// These are there only while they stop it, in any phase.
-	for _, stop := range []string{"ChangesRecorded", "ClusterConnected", "DatabasesSettled"} {
+	for _, stop := range []string{"TrafficEncrypted", "ChangesRecorded", "ClusterConnected", "DatabasesSettled"} {
 		if c := meta.FindStatusCondition(pr.Status.Conditions, stop); c != nil && c.Status == metav1.ConditionFalse {
 			why = c
 		}

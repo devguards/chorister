@@ -93,6 +93,28 @@ func TestInTransit(t *testing.T) {
 	}
 }
 
+// TestInTransitOneNode verifies that a cluster with one node isn't called encrypted, and stops nothing: nothing
+// goes from node to node there. With a second node that is over.
+func TestInTransitOneNode(t *testing.T) {
+	off := []client.Object{node("a"), agent("a", true, "True"), ciliumNode("a", "", 0)}
+	for name, tt := range map[string]struct {
+		objects []client.Object
+		status  metav1.ConditionStatus
+		one     bool
+		detail  string
+	}{
+		"off":            {off, metav1.ConditionTrue, true, "one node"},
+		"its agent away": {off[:1], metav1.ConditionTrue, true, "one node"},
+		"on":             {[]client.Object{node("a"), agent("a", true, "True"), ciliumNode("a", "keyA", 255)}, metav1.ConditionTrue, false, "a (WireGuard)"},
+		"a second node":  {append([]client.Object{node("b")}, off...), metav1.ConditionFalse, false, "don't encrypt: a"},
+	} {
+		c := fake.NewClientBuilder().WithScheme(scheme()).WithObjects(tt.objects...).Build()
+		if got := InTransit(context.Background(), c); got.Status != tt.status || got.OneNode != tt.one || !strings.Contains(got.Detail, tt.detail) {
+			t.Errorf("%s: got %+v, want %s, one node %t, %q", name, got, tt.status, tt.one, tt.detail)
+		}
+	}
+}
+
 // TestInTransitCannotRead verifies that an error is never taken for an answer.
 func TestInTransitCannotRead(t *testing.T) {
 	for kind, err := range map[string]error{

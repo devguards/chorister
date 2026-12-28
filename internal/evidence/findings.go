@@ -263,6 +263,7 @@ func (s *summary) find() *findings {
 	s.findScans(f)
 	s.findFailures(f)
 	s.findChecks(f)
+	s.findInClear(f)
 	s.findLogging(f)
 	s.findNodeNetwork(f)
 	s.findNotCompared(f)
@@ -1182,7 +1183,7 @@ func wroteAfterDeletion(r *audit.Record) bool {
 // is over, and those that say that, and the events about access and about what is declared. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationDeleted, actionApplicationGone}, slices.Concat(declaring, asking, ending, membershipEvents)...)
+	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationDeleted, actionApplicationGone}, slices.Concat(declaring, asking, ending, membershipEvents, aboutEncryption)...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
@@ -1246,6 +1247,15 @@ func neededFrom(log *audit.Excerpt, application string, memberships []choristerv
 				needed[change.seq] = true
 			}
 		}
+	}
+	last := uint64(0)
+	for _, e := range events {
+		if slices.Contains(aboutEncryption, e.Action) {
+			last = e.Seq
+		}
+	}
+	if last > 0 {
+		needed[last] = true // It holds when the period begins.
 	}
 	later := aboutMemberships(ofApplication(log.Records(), application))
 	for key, said := range aboutMemberships(events) {

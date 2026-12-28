@@ -260,6 +260,21 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 	}
 
+	// Before anybody approves, so that they know. What has begun goes on: half of it would be worse.
+	inClear := false
+	if pr.Status.Phase != choristerv1alpha1.PromotionExecuting {
+		var changed bool
+		if inClear, changed = awaitEncryption(ctx, pr, production); changed && pr.Status.Phase != "" {
+			if err := r.Status().Update(ctx, pr); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	nextLook := encryptionCheckInterval // Or the approvers would read what was so long ago.
+	if inClear {
+		nextLook = clusterRetryInterval
+	}
+
 	// Initial state: set to Pending
 	if pr.Status.Phase == "" {
 		toPending(pr)
@@ -267,7 +282,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 		log.Info("Created promotion request", "name", pr.Name, "phase", "Pending")
-		return ctrl.Result{}, nil
+		return ctrl.Result{RequeueAfter: nextLook}, nil
 	}
 
 	// If Pending, check if approvals are sufficient
@@ -282,8 +297,15 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 
-		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil || !proceed {
+		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil {
 			return res, err
+		} else if !proceed {
+			if !isTerminalPromotion(pr) && (res.RequeueAfter == 0 || res.RequeueAfter > nextLook) {
+				res.RequeueAfter = nextLook
+			}
+			return res, nil
+		} else if inClear {
+			return ctrl.Result{RequeueAfter: nextLook}, r.Status().Update(ctx, pr) // With what the scan said.
 		}
 		rules := opening.InForce(app).Spec.Policy.Promotion
 		approvals := len(validApprovals(pr, rules.AllowedRoles))
@@ -331,6 +353,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// If Approved, execute the promotion
 	if pr.Status.Phase == "Approved" {
+		if inClear {
+			return ctrl.Result{RequeueAfter: nextLook}, r.Status().Update(ctx, pr)
+		}
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
 			"Started copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
 			return ctrl.Result{}, err
@@ -769,6 +794,7 @@ func endWaiting(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	changed := meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded)
 	changed = meta.RemoveStatusCondition(&pr.Status.Conditions, conditionClusterConnected) || changed
 	changed = meta.RemoveStatusCondition(&pr.Status.Conditions, conditionDatabasesSettled) || changed
+	changed = meta.RemoveStatusCondition(&pr.Status.Conditions, conditionTrafficEncrypted) || changed
 	for _, c := range slices.Clone(pr.Status.Conditions) {
 		before := c
 		switch c.Type {

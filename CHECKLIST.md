@@ -19,11 +19,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## To build
 
-- [ ] **Everything between nodes is encrypted, for every application** (decided by the owner). Today chorister checks Cilium's encryption (WireGuard or
-      IPsec) only for applications with a confidential or restricted domain, and traffic goes on without it. To build: check it for all, let no promotion
-      into production begin while a node doesn't encrypt, and say so in the evidence, along with what isn't encrypted (pods on the same node, and
-      what enters or leaves the cluster). What is open already stays open, so that one restarting node stops nobody. Look at Cilium's strict mode, which drops what
-      would leave a node in clear. No certificates and no mTLS between pods: who may talk to whom is up to the network rules, and logins are another matter.
 - [ ] **Links promise a login and a rate limit that nobody builds** (decided). Take `auth` and `rateLimit` out of `spec.links` until a user asks for them.
 - [ ] **What a database with two instances promises** (decided: best effort, said clearly). It takes over by itself, and the last moment before a crash can be
       lost. The field says so. The page for approvers, the README and the evidence have to say it too, where they name `ha`.

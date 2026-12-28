@@ -233,7 +233,7 @@ Domain-level, not per-resource. The domain IS the sensitivity boundary.
 
 > **Encryption at rest is required for sensitive data, not provided.** Disks and keys are the platform's. A confidential or restricted domain, and a sandbox of one, gets no database, queue, persistent cache or storage until the StorageClass is known to encrypt. Other domains get it with a warning in the condition `DiskEncrypted`. Backups and object storage aren't checked.
 
-> **Encryption between nodes is checked, not set.** It is a setting of Cilium for the whole cluster (WireGuard or IPsec), so it stays the platform's. An application with a confidential or restricted domain is `Ready` only while every node encrypts. The condition `TrafficEncrypted` says what the nodes run, and what to change. Traffic isn't stopped when encryption is off.
+> **Encryption between nodes is checked, not set.** It is a setting of Cilium for the whole cluster (WireGuard or IPsec), so it stays the platform's. Every application is `Ready` only while every node encrypts, and no promotion into production begins before that. What is open or runs isn't stopped: a node that starts anew says nothing for a moment, and that must stop nobody. In a cluster with one node nothing goes from node to node, so nothing waits there. There are no certificates and no mTLS between pods: who may talk to whom is up to the network rules. See [docs/encryption.md](docs/encryption.md).
 
 Application compliance profile sets the org baseline. Domain `sensitivity` can only escalate above it, never weaken it.
 

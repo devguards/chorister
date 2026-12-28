@@ -344,7 +344,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			Expect(details("ClusterRecordRefused", "reason")).To(ContainSubstring("this did not come from chorister"))
 			Expect(details("ClusterChanged", "previous.generation")).To(BeEmpty())
 			Expect(details("ClusterChanged", "note")).To(ContainSubstring("nobody knows whether the spec changed"))
-			Expect(all()).To(Equal([]string{"ClusterRecordRefused", "WebhooksRecorded", "ClusterEdited", "ClusterChanged"}))
+			Expect(all()).To(Equal([]string{"ClusterRecordRefused", "WebhooksRecorded", actionEncrypted, "ClusterEdited", "ClusterChanged"}))
 			look()
 			Expect(all()).To(BeEmpty())
 
@@ -353,7 +353,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			record.Pending = []string{`{"action":"ClusterChanged","actor":"olga@x"}`}
 			save(record, "")
 			look()
-			Expect(all()).To(Equal([]string{"AuditEventsRefused", "ClusterRecordRefused", "WebhooksRecorded", "ClusterEdited", "ClusterChanged"}))
+			Expect(all()).To(Equal([]string{"AuditEventsRefused", "ClusterRecordRefused", "WebhooksRecorded", actionEncrypted, "ClusterEdited", "ClusterChanged"}))
 
 			By("without a note about the last edit, because its event is long in the log")
 			cluster.Annotations = nil
@@ -361,7 +361,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			save(asNow(), "")
 			look()
 			Expect(details("ClusterChanged", "actorUnknown")).To(And(ContainSubstring("the log may have the name already"), Not(ContainSubstring("not running"))))
-			Expect(all()).To(Equal([]string{"ClusterRecordRefused", "WebhooksRecorded", "ClusterChanged"}))
+			Expect(all()).To(Equal([]string{"ClusterRecordRefused", "WebhooksRecorded", actionEncrypted, "ClusterChanged"}))
 
 			By("going on as before afterwards")
 			away()
@@ -380,7 +380,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			away()
 			gone()
 			look()
-			Expect(all()).To(Equal([]string{"ClusterCreated", "WebhooksRecorded"}))
+			Expect(all()).To(Equal([]string{"ClusterCreated", "WebhooksRecorded", actionEncrypted}))
 
 			head.Data = map[string]string{"head": `{"chain":"c","seq":1,"hash":"h","began":"2026-01-01T00:00:00Z"}`}
 			Expect(k8sClient.Create(ctx, head)).To(Succeed())
@@ -424,7 +424,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			save(old, first)
 			look()
 			Expect(details("WebhooksRecorded", "notBefore")).To(BeEmpty(), "chorister was away")
-			Expect(all()).To(Equal([]string{"WebhooksRecorded"}))
+			Expect(all()).To(Equal([]string{"WebhooksRecorded", actionEncrypted}))
 			save(old, first)
 			look()
 			Expect(details("WebhooksRecorded", "notBefore")).NotTo(BeEmpty())

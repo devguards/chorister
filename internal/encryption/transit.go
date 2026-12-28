@@ -48,6 +48,8 @@ type Transit struct {
 	// Status is True when every node encrypts, False when one says that it
 	// doesn't, and Unknown when that can't be told.
 	Status metav1.ConditionStatus
+	// OneNode says that Status is True only because there is no other node to send something to.
+	OneNode bool
 	// Detail says what was found, for people.
 	Detail string
 }
@@ -61,12 +63,12 @@ type Transit struct {
 // the agent is ready.
 func InTransit(ctx context.Context, c client.Client) Transit {
 	unknown := func(err error) Transit {
-		return Transit{metav1.ConditionUnknown, fmt.Sprintf("could not read what the nodes encrypt: %v", err)}
+		return Transit{Status: metav1.ConditionUnknown, Detail: fmt.Sprintf("could not read what the nodes encrypt: %v", err)}
 	}
 	ciliumNodes := &unstructured.UnstructuredList{}
 	ciliumNodes.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNodeList"})
 	if err := c.List(ctx, ciliumNodes); meta.IsNoMatchError(err) || errors.IsNotFound(err) {
-		return Transit{metav1.ConditionUnknown, "this cluster doesn't run Cilium, and chorister can't read other network plugins"}
+		return Transit{Status: metav1.ConditionUnknown, Detail: "this cluster doesn't run Cilium, and chorister can't read other network plugins"}
 	} else if err != nil {
 		return unknown(err)
 	}
@@ -114,14 +116,17 @@ func InTransit(ctx context.Context, c client.Client) Transit {
 		}
 	}
 	switch {
+	case len(nodes.Items) == 1 && len(on) == 0:
+		return Transit{Status: metav1.ConditionTrue, OneNode: true, Detail: "the cluster has one node, so nothing goes from node to node. " +
+			"That node isn't known to encrypt, so turn encryption on before you add another one"}
 	case len(off) > 0:
-		return Transit{metav1.ConditionFalse, "nodes that don't encrypt: " + list(off)}
+		return Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: " + list(off)}
 	case len(unclear) > 0:
-		return Transit{metav1.ConditionUnknown, "can't tell whether these nodes encrypt: " + list(unclear)}
+		return Transit{Status: metav1.ConditionUnknown, Detail: "can't tell whether these nodes encrypt: " + list(unclear)}
 	case len(on) == 0:
-		return Transit{metav1.ConditionUnknown, "no nodes found"}
+		return Transit{Status: metav1.ConditionUnknown, Detail: "no nodes found"}
 	}
-	return Transit{metav1.ConditionTrue, "nodes that encrypt: " + list(on)}
+	return Transit{Status: metav1.ConditionTrue, Detail: "nodes that encrypt: " + list(on)}
 }
 
 // howEncrypted returns what the traffic to a node is encrypted with, or "".

@@ -145,6 +145,8 @@ install_cilium() {
 		--set gatewayAPI.enabled=true \
 		--set envoyConfig.enabled=true \
 		--set kubeProxyReplacement=true \
+		--set encryption.enabled=true \
+		--set encryption.type=wireguard \
 		--set k8sServiceHost="${CLUSTER_NAME}-control-plane" \
 		--set k8sServicePort=6443
 

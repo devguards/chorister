@@ -223,7 +223,7 @@ var _ = Describe("Isolation in unusual states", func() {
 			Expect(reconcileApp(target)).To(Succeed())
 			result, err = r.Reconcile(ctx, request)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(BeZero())
+			Expect(result.RequeueAfter).To(Equal(encryptionCheckInterval), "when it asks the nodes again")
 			Expect(k8sClient.Get(ctx, request.NamespacedName, app)).To(Succeed())
 			Expect(condition(app, "LinksReady").Status).To(Equal(metav1.ConditionTrue), condition(app, "LinksReady").Message)
 		}

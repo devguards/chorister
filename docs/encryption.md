@@ -1,6 +1,6 @@
 # Encryption
 
-chorister doesn't encrypt anything itself. For domains with `sensitivity: confidential` or `restricted` it checks that the platform does.
+chorister doesn't encrypt anything itself, it checks that the platform does: between nodes for every application, on disks for domains with `sensitivity: confidential` or `restricted`.
 
 ## Between nodes
 
@@ -14,17 +14,43 @@ kubectl -n kube-system rollout restart daemonset/cilium
 
 IPsec works too, see [Cilium's documentation](https://docs.cilium.io/en/stable/security/network/encryption/).
 
-Every five minutes the controller asks each node what it runs. An application with a sensitive domain is `Ready` only while all of them encrypt:
+Every five minutes the controller asks each node what it runs. The answer is the condition `TrafficEncrypted` of every application and of the ChoCluster, and an application is `Ready` only while it is `True`:
 
 | `TrafficEncrypted` | Reason | Meaning |
 |---|---|---|
 | `True` | `Encrypted` | Every node encrypts |
+| `True` | `OneNode` | The cluster has one node, so nothing goes from node to node. Turn encryption on before you add another one |
 | `False` | `NotEncrypted` | At least one node says that it doesn't. The message names it |
 | `Unknown` | `CannotTell` | A node has no Cilium agent that is ready, or this isn't Cilium |
 
-This is a check, not a lock: traffic goes on when encryption is off. The check `traffic-encrypted` in `chorister admin compliance report` asks the nodes again, and fails when one doesn't encrypt.
+**No promotion into production begins unless it is `True`** in the cluster of production. People can approve meanwhile: `chorister promote`, `chorister approve` and the page say what it waits for, and it goes on by itself, about half a minute after the last node encrypts. A sandbox isn't held up.
 
-What Cilium leaves in clear: traffic between pods on the same node, to and from a node itself and pods on its network, and what enters or leaves the cluster. If that isn't enough for your data, use TLS in the services as well.
+**What is open or runs stays so.** Otherwise one node that starts anew would stop everybody. So traffic goes on in clear when encryption ends, and a promotion that has begun is brought to its end.
+
+The audit log has each change once, by nobody, because chorister sees it and not who made it: `TrafficNotEncrypted`, `TrafficEncrypted`, `TrafficOnOneNode`, and `TrafficEncryptionUnknown` when a node couldn't be asked for 15 minutes. The first look is there too. So `chorister admin evidence collect` can say for each moment of its period whether all nodes encrypted, or that nobody knows. What was over between two looks isn't there. The log is about its own cluster: with production in another one, look at the chorister over there.
+
+The check `traffic-encrypted` in `chorister admin compliance report` asks the nodes again, and `chorister admin cluster requirements` shows how to turn encryption on.
+
+### What stays in clear
+
+- Traffic between pods on the same node. It doesn't leave the machine.
+- Traffic to and from a node itself, and pods on its network.
+- What enters or leaves the cluster.
+
+If that isn't enough for your data, use TLS in the services as well. chorister makes no certificates for that.
+
+### Strict mode of Cilium
+
+Cilium has to know that an address belongs to a pod before it encrypts what goes there. Its [documentation](https://docs.cilium.io/en/v1.18/security/network/encryption/#egress-traffic-to-not-yet-discovered-remote-endpoints-may-be-unencrypted) says that the first packets to a pod that has just started can leave a node in clear, if the sender may reach addresses outside the cluster. A policy that doesn't let it is one of the ways out that it names. By default chorister's policies let programs reach only what is declared, so this is left for domains that may reach addresses on the internet.
+
+The other way is strict mode, which drops what would leave a node in clear. For Cilium 1.18, by the same page:
+
+- Set `encryption.strictMode.enabled=true` and `encryption.strictMode.cidr=<the addresses of pods>`.
+- It works with WireGuard only, not with IPsec, and with IPv4 only. IPv6 isn't protected.
+- Unless Cilium routes directly and the addresses of nodes and pods are apart, it also needs `encryption.strictMode.allowRemoteNodeIdentities=true`, and then lets through in clear what goes to or comes from the address of a node.
+- A pod that has just started can't be reached until the other nodes know it.
+
+chorister neither asks for it nor checks it: it doesn't fit every cluster, a wrong range of addresses would protect nothing or cut something off, and nothing that a node says tells whether the range is right. Nobody has tried chorister with it.
 
 ## At rest
 

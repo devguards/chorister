@@ -151,6 +151,9 @@ templ promotionRow(pr query.PromotionInfo) {
 		</td>
 		<td class="px-4 py-3">
 			@phaseBadge(pr.Phase)
+			if pr.InClear != "" {
+				<div class="text-xs text-red-600">{ pr.InClear }</div>
+			}
 		</td>
 		<td class="px-4 py-3">
 			if pr.Phase == "Pending" && pr.Content == nil {

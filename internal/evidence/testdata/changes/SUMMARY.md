@@ -117,6 +117,12 @@ To know when reading this:
 - Cilium counts with the settings that its agents started with. What somebody changed inside a running agent, from its pod or its node, can't be seen here. It ends when the agent restarts.
 - Ingress from the internet also needs a route at the gateway. This compares what the network lets through.
 
+Whether this cluster encrypted what goes from node to node, by what its nodes told chorister. It asks every five minutes, so what was over before it asked isn't here, and it only puts on record that a node couldn't be asked if that took 15 minutes:
+
+- From 2026-09-27 05:52:16 to 2026-12-26 05:52:16: the audit log doesn't say it, so it isn't known
+
+Cilium encrypts what pods send to pods on other nodes. It doesn't encrypt between pods on the same node, to or from a node itself and pods on its network, or what enters or leaves the cluster.
+
 ### Links opened or taken back in the period
 
 **A link opens only after somebody else approved it**, who has a role for that and changed nothing in the application since the last approval. Whoever has the right to change an application can declare one alone, and until the approval it is closed. Taking one back needs nobody, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one request is about both. A link between two applications needs an approval in both, which can be of the same person.
@@ -311,6 +317,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 31 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 32 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

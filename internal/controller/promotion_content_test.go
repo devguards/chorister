@@ -55,7 +55,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -63,6 +65,20 @@ import (
 )
 
 type scannerFunc func() error
+
+// failsOnce has the first look for what a promotion makes in production fail, so that it has begun and isn't done.
+type failsOnce struct {
+	client.Client
+	failed *bool
+}
+
+func (c failsOnce) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*choristerv1alpha1.ChoCompute); ok && !*c.failed {
+		*c.failed = true
+		return apierrors.NewConflict(schema.GroupResource{Resource: "chocomputes"}, obj.GetName(), errors.New("somebody was faster"))
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
 
 func (f scannerFunc) ScanImages(context.Context, []string, []registry.Credentials) (scanning.ScanResult, error) {
 	return scanning.ScanResult{Scanner: "test"}, f()
@@ -1594,6 +1610,65 @@ var _ = Describe("What was approved is what runs", func() {
 			&choristerv1alpha1.ChoVulnerabilityReport{}))).To(BeTrue())
 	})
 
+	It("begins nothing in production before every node there encrypts, says so to the approvers, and goes on by itself", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		scans := 0
+		r.Scanner = scannerFunc(func() error { scans++; return nil })
+		nodesSay(encryption.Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: b"})
+		waits := func() string {
+			GinkgoHelper()
+			c := meta.FindStatusCondition(pr.Status.Conditions, conditionTrafficEncrypted)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			Expect(query.PromotionState(pr)).To(ContainSubstring(c.Message))
+			return c.Message
+		}
+
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Pending"), "people can approve meanwhile")
+		Expect(waits()).To(And(ContainSubstring("don't encrypt: b"), ContainSubstring("goes on by itself"), ContainSubstring("encryption.enabled=true")))
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		version := pr.ResourceVersion
+		again, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", time.Minute)), "nothing wakes it")
+		settle()
+		Expect(pr.ResourceVersion).To(Equal(version), "each write wakes it again")
+		Expect(pr.Status.Phase).To(Equal("Pending"))
+		Expect(inProduction()).To(BeEmpty())
+		Expect(scans).To(Equal(1), "the images are the same")
+
+		By("waiting too while a node can't be asked")
+		nodesSay(encryption.Transit{Status: metav1.ConditionUnknown, Detail: "can't tell whether these nodes encrypt: b"})
+		settle()
+		Expect(waits()).To(And(ContainSubstring("can't tell"), Not(ContainSubstring("encryption.enabled"))))
+		Expect(inProduction()).To(BeEmpty())
+
+		nodesSay(encryption.Transit{Status: metav1.ConditionTrue})
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, conditionTrafficEncrypted)).To(BeNil())
+		Expect(inProduction()).NotTo(BeEmpty())
+	})
+
+	It("ends what it began in production, also if a node stops encrypting", func() {
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		r.Client = failsOnce{everythingRuns{k8sClient}, new(bool)}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).To(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+		Expect(pr.Status.Phase).To(Equal("Executing"))
+		nodesSay(encryption.Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: b"})
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+	})
+
 	It("says what the last scan came to, not what an earlier one did", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
@@ -1911,11 +1986,11 @@ var _ = Describe("What was approved is what runs", func() {
 	It("waits until the audit log has the membership of an approver, and looks again when it ends", func() {
 		settle()
 		approve("olga@example.com")
-		soon := metav1.NewTime(time.Now().Add(time.Hour))
+		soon := metav1.NewTime(time.Now().Add(2 * time.Minute))
 		olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = &soon })
 		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically("~", time.Hour, 5*time.Second))
+		Expect(result.RequeueAfter).To(BeNumerically("~", 2*time.Minute, 5*time.Second))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
 		approve("bob@example.com") // puts olga's on record in the tests
 		olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = nil })

@@ -1198,9 +1198,10 @@ func TestComplianceReport_EncryptionInTransit(t *testing.T) {
 		status, evidence string
 	}{
 		{"restricted", node(3), CheckPass, "doesn't encrypt between pods on the same node"},
-		{"confidential", node(0), CheckFail, "encryption.enabled=true"},
-		{"restricted", nil, CheckUnknown, "no nodes found"},
-		{"internal", node(0), CheckNotApplicable, "none is confidential"},
+		{"confidential", append(node(0), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "b"}}), CheckFail, "encryption.enabled=true"},
+		{"internal", nil, CheckUnknown, "no nodes found"},
+		{"internal", append(node(0), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "b"}}), CheckFail, "encryption.enabled=true"},
+		{"internal", node(0), CheckPass, "one node"},
 	} {
 		app := testReportApp("myproduct", "essential", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: tt.sensitivity}})
 		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()

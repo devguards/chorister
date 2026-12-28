@@ -27,12 +27,14 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/redact"
 )
@@ -44,6 +46,7 @@ import (
 // Names of the requirements.
 const (
 	Cilium       = "cilium"
+	Encryption   = "encryption-between-nodes"
 	StorageClass = "default-storage-class"
 	Gateway      = "gateway-class"
 	StackGres    = "stackgres"
@@ -82,6 +85,16 @@ var requirements = []requirement{{
 		"kubectl -n kube-system rollout restart ds/cilium",
 	},
 	check: checkCilium,
+}, {
+	// Not required: what runs goes on without it, and setup has to be able to repair chorister then.
+	name:    Encryption,
+	without: "no promotion into production begins",
+	repair: []string{
+		"# The nodes need UDP port 51871 open between them. See docs/encryption.md",
+		"helm upgrade cilium cilium/cilium --version <the installed one> --namespace kube-system --reuse-values --set encryption.enabled=true --set encryption.type=wireguard",
+		"kubectl -n kube-system rollout restart ds/cilium",
+	},
+	check: checkEncryption,
 }, {
 	name:    StorageClass,
 	without: "Loki gets no disk, so the audit log is only in the output of the controller, and Mimir gets none, so there are no metrics. Storage, queues and databases without a class of their own don't start either",
@@ -211,6 +224,21 @@ func checkCilium(ctx context.Context, c *cluster) (state, problem string, err er
 		return choristerv1alpha1.RequirementUnknown, "It can't be told " + redact.Join(enforcement.Unchecked, ", or "), nil
 	}
 	return choristerv1alpha1.RequirementWorks, "", nil
+}
+
+// checkEncryption says nothing without Cilium, which checkCilium is about.
+func checkEncryption(ctx context.Context, c *cluster) (state, problem string, err error) {
+	if served, err := c.serves(schema.GroupKind{Group: "cilium.io", Kind: "CiliumNode"}, "v2"); err != nil || !served {
+		return "", "", err
+	}
+	switch found := encryption.InTransit(ctx, c); found.Status {
+	case metav1.ConditionTrue:
+		return choristerv1alpha1.RequirementWorks, "", nil
+	case metav1.ConditionFalse:
+		return choristerv1alpha1.RequirementNotWorking, "Not every node encrypts what goes to other nodes: " + found.Detail, nil
+	default:
+		return choristerv1alpha1.RequirementUnknown, "It isn't known whether every node encrypts what goes to other nodes: " + found.Detail, nil
+	}
 }
 
 func checkStorageClass(ctx context.Context, c *cluster) (state, problem string, err error) {

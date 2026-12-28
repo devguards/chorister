@@ -131,6 +131,7 @@ chorister runs Loki, Mimir, Alloy and Grafana itself. It installs no other opera
 | | Without it |
 |---|---|
 | **Cilium**, required | Nothing closes the paths between applications. The ChoCluster isn't `Ready` |
+| Encryption between nodes, a setting of Cilium | No promotion into production begins, and no application is `Ready`. With a single node nothing goes from node to node, so there it isn't needed. See [docs/encryption.md](docs/encryption.md) |
 | A default StorageClass | Loki gets no disk, so the audit log is only in the output of the controller. Mimir gets none either, so there are no metrics |
 | Cilium's Gateway API | Nothing can be published to the internet |
 | StackGres | A ChoDatabase gets no database. With StackGres it runs. For backups, name a bucket in `spec.databaseBackups` of the ChoCluster |
@@ -142,7 +143,7 @@ Queues (NATS), caches (Dragonfly) and image scans (Trivy) need no operator.
 
 ## Quick start
 
-You need a cluster with Kubernetes 1.33 or later and [Cilium](https://docs.cilium.io/en/v1.18/gettingstarted/k8s-install-default/), and a kubeconfig of a cluster administrator. The commands below are all it takes; `test/quick-start.sh` runs exactly these, but for the build.
+You need a cluster with Kubernetes 1.33 or later and [Cilium](https://docs.cilium.io/en/v1.18/gettingstarted/k8s-install-default/), and a kubeconfig of a cluster administrator. With more than one node, [turn on encryption between them](docs/encryption.md#between-nodes) first, or the promotion below waits for it. The commands below are all it takes; `test/quick-start.sh` runs exactly these, but for the build.
 
 **Build it.** Nobody publishes chorister yet, so you build the program and the image of the controller, in this repository:
 

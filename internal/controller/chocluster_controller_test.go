@@ -345,7 +345,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, &appsv1.Deployment{})).To(Succeed())
 			fakeLoki.Refuse(0)
 			Expect(auditReady()).To(Equal("True Loki"))
-			Expect(fakeLoki.Texts()).To(HaveLen(2), "created, without admission rules in this test")
+			Expect(fakeLoki.Texts()).To(HaveLen(3), "created, without admission rules in this test, and what the nodes said about encryption")
 
 			By("knowing since when, although somebody else wrote another time there, or none")
 			key := types.NamespacedName{Name: cluster.Name}

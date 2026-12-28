@@ -215,7 +215,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |
 | `databases-backed-up` | Backups of each database in production work, with a complete one of the last two days, and later changes get into the bucket within minutes | all profiles | A1.2 | A.8.13 | — |
 | `kube-bench-result` | CIS Kubernetes Benchmark (kube-bench) | all profiles | CC7.1 | A.8.9 | — |
-| `traffic-encrypted` | Encryption between nodes for confidential and restricted domains | all profiles | CC6.7 | A.8.20, A.8.24 | — |
+| `traffic-encrypted` | Encryption between nodes | all profiles | CC6.7 | A.8.20, A.8.24 | — |
 | `spec-enforced` | No setting in use that chorister doesn't act on | all profiles | — | — | — |
 | `restricted-access-expires` | Time-limited membership in restricted domains and regulated applications | all profiles | CC6.2, CC6.3 | A.5.18 | — |
 | `images-scanned` | Images in production scanned every day, without critical vulnerabilities | `standard`, `regulated` | CC7.1 | A.8.8 | — |
@@ -305,7 +305,7 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 | Access reviews | `chorister admin member audit` lists memberships that expired or have no end. Nobody is reminded |
 | Ticket number for a promotion, two approvers required by a profile | `requireTicketRef` has no effect; the number of approvers is what the application sets |
 | Warnings about old images, monthly reports | Nothing |
-| TLS between domains, checks of etcd encryption, AppArmor, SELinux, a wider audit policy of the API server | Nothing. Traffic between nodes is encrypted if Cilium is set up for it, which the report checks |
+| TLS between domains, checks of etcd encryption, AppArmor, SELinux, a wider audit policy of the API server | Nothing. Traffic between nodes is encrypted if Cilium is set up for it. The report checks it, and no promotion begins without it |
 | Rollback of a promotion | Nothing |
 
 ## 5. What chorister doesn't look at
