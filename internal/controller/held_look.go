@@ -233,6 +233,10 @@ func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.Writ
 		return nil
 	}
 	if last != nil && !last.PutBack && !isOwnerFinding(*last) {
+		if record.Version != versionOf(there) && hasOtherKey(record.Content) { // Nobody can tell whether it is right again.
+			asBefore()
+			return nil
+		}
 		// chorister was about to put it right and couldn't: its record is of what somebody else wrote.
 		if meant, err := m.asMeant(record, there); err != nil {
 			return err
@@ -319,10 +323,10 @@ func (m *maker) heldContent(record *choristerv1alpha1.WrittenObject, there clien
 	return content, err
 }
 
-func isSameContent(a, b string) bool {
-	was, replicas, _ := strings.Cut(a, ".")
-	is, replicasNow, _ := strings.Cut(b, ".")
-	return was == is && (replicas == replicasNow || replicas == "" || replicasNow == "")
+func isSameContent(noted, now string) bool {
+	was, replicas, _ := strings.Cut(noted, ".")
+	is, replicasNow, _ := strings.Cut(now, ".")
+	return isSameHash(was, is) && (replicas == replicasNow || replicas == "" || replicasNow == "")
 }
 
 // versionFieldOf is the field that shows that somebody changed something, if nothing says what.

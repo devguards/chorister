@@ -259,9 +259,9 @@ func (m *maker) contentHash(object client.Object) (string, error) {
 	replicas, _, _ := unstructured.NestedInt64(content, "spec", "replicas")
 	unstructured.RemoveNestedField(content, "spec", "replicas")
 	if m.scaled {
-		return shortHash(content) + ".", nil
+		return contentHashOf(object, content) + ".", nil
 	}
-	return fmt.Sprintf("%s.%d", shortHash(content), replicas), nil
+	return fmt.Sprintf("%s.%d", contentHashOf(object, content), replicas), nil
 }
 
 // asLeft says whether an object is as it was when the record was made.
@@ -273,9 +273,7 @@ func (m *maker) asLeft(record *choristerv1alpha1.WrittenObject, there client.Obj
 		return true, nil
 	}
 	now, err := m.contentHash(there)
-	was, replicas, _ := strings.Cut(record.Content, ".")
-	is, replicasNow, _ := strings.Cut(now, ".")
-	return was == is && (replicas == replicasNow || replicas == "" || replicasNow == ""), err
+	return isSameContent(record.Content, now), err
 }
 
 // relabeled returns which labels that chorister gave an object don't say any more what they said when the record was made.

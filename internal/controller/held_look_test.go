@@ -40,6 +40,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // refusesDeployments is an API server where a webhook of somebody else refuses each change of a Deployment.
@@ -670,6 +671,20 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		now, still := finds(compute, kindDeployment)
 		Expect(now).To(Equal(was))
 		Expect(still).To(Equal(state))
+	})
+
+	It("doesn't count as right again because chorister has another key", func() {
+		compute, deploy := heldCompute("rekeyed", func(spec *choristerv1alpha1.ChoComputeSpec) {
+			spec.Env = []corev1.EnvVar{{Name: "PASSWORD", Value: "made-up"}}
+		})
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		finds(compute, kindDeployment)
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		aPast()
+		altered, asWritten, _ := look(compute)
+		Expect(altered).To(ConsistOf(And(HaveField("PutBack", false), HaveField("By", ContainSubstring("anna")))))
+		Expect(asWritten.Status).To(Equal(metav1.ConditionFalse))
 	})
 
 	It("is compared for a database too, and an earlier version of chorister accuses nobody", func() {

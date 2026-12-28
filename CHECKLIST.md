@@ -54,8 +54,6 @@ Here is only what somebody would notice, the most important first. Finished line
       does Kubernetes then refuse what it says? With something in the archive too.
 - [ ] **Whoever takes the same away a second time within a minute is in no event**, if chorister has put it right in between (by reading). It is an owner or a label, for example, and
       Kubernetes keeps nobody for what is gone, so it looks the same as a webhook that takes it off on its way in each time.
-- [ ] **The status keeps a hash of each object that chorister made, which can include a password** (by reading). Somebody who writes one into a Deployment past the rules leaves an unkeyed hash of
-      the whole object in `status.written`, from which a short one could be guessed. For a ChoDatabase such hashes need chorister's key already (`secret_hashes.go`).
 - [ ] **Pods that a deletion leaves behind in a sandbox run on without an event** (seen, watched for 1.5 minutes). `kubectl delete --cascade=orphan` does that. In production the log has `UnexplainedPodsFound`.
 - [ ] **A last backup that StackGres was told to leave alone gives the wrong reason** (by reading). With `stackgres.io/reconciliation-pause` on the SGBackup, chorister gives up after its time and says that the pod
       didn't run. It should name the annotation.
