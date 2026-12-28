@@ -1,5 +1,9 @@
 # Who approves a link
 
+**When you need it:** you declared a way between two domains, or to a host outside, and it doesn't open. Or somebody asks you to approve one.
+
+**Who does it:** an administrator declares the link, and somebody else approves it, usually an `org-admin`. To write a first link, begin with [Connect two domains](connect-two-domains.md).
+
 A link lets one program reach another, or something outside the cluster. In production it opens only after a second person has approved it. Until then it stays closed, and what was open before stays open.
 
 You declare links in the ChoApplication. You don't have to ask for the approval: as soon as something waits, chorister makes a request itself.

@@ -1,12 +1,18 @@
 # Evidence for an audit
 
+**When you need it:** somebody asks you to show who could reach what, who changed production and who allowed it. If the audit is still months away, begin with [Prepare for an audit](prepare-for-an-audit.md).
+
+**Who does it:** an administrator of the cluster collects it. The auditor checks it, and needs no cluster for that: see [Checking a bundle](#checking-a-bundle).
+
+This opens a way to the audit log, collects everything about one application, and writes it into one file:
+
 ```bash
 kubectl port-forward -n cho-monitoring svc/loki 3100:3100 &
 export CHORISTER_LOKI_URL=http://localhost:3100
 chorister admin evidence collect --app myproduct --since 90d --output myproduct.tar.gz
 ```
 
-writes one bundle for somebody who has no access to the cluster. `SUMMARY.html` says in words what is in it. It is one file without scripts that opens in any browser, also without a network, and can be printed; `SUMMARY.md` is the same as plain text. Its first line says whether anything was found wrong. Part 1 lists that, the worst first, one line for each cause with when it began and where to look; then what was wrong and is over; then what the rules allow and somebody should look at all the same; then what could not be checked, first what could hide an open path. What happened several times, such as a rule that somebody took away again and again, is one line too: how often, how long in all, the first and the last time, and what to look at. One more part then lists every single time with its events. Part 2 has the paths: first any that isn't as declared, each in its own line, then the ways between domains and to the world outside, then in one line for each reason what every program needs, such as looking up names. It explains the words in its tables. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
+The bundle is for somebody who has no access to the cluster. `SUMMARY.html` says in words what is in it. It is one file without scripts that opens in any browser, also without a network, and can be printed; `SUMMARY.md` is the same as plain text. Its first line says whether anything was found wrong. Part 1 lists that, the worst first, one line for each cause with when it began and where to look; then what was wrong and is over; then what the rules allow and somebody should look at all the same; then what could not be checked, first what could hide an open path. What happened several times, such as a rule that somebody took away again and again, is one line too: how often, how long in all, the first and the last time, and what to look at. One more part then lists every single time with its events. Part 2 has the paths: first any that isn't as declared, each in its own line, then the ways between domains and to the world outside, then in one line for each reason what every program needs, such as looking up names. It explains the words in its tables. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
 
 - **It holds personal data**: who asked, who approved, who has access. The files can only be read by the user who made them. The audit log in the bundle is that of the whole cluster, also with the events of other applications, because its chain can't be checked otherwise.
 - `--since` is about the audit log. Everything else is as it is at that moment, not over the period.

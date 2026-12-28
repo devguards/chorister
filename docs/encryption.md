@@ -1,5 +1,9 @@
 # Encryption
 
+**When you need it:** before the first promotion, if your cluster has more than one machine, because without encryption between them nothing goes into production. And before you store data that is `confidential` or `restricted`.
+
+**Who does it:** whoever runs the cluster. If you only develop, you don't need this page.
+
 chorister doesn't encrypt anything itself, it checks that the platform does: between nodes for every application, on disks for domains with `sensitivity: confidential` or `restricted`.
 
 ## Between nodes

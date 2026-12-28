@@ -1,5 +1,16 @@
 # Getting a database back
 
+**When you need it:** a database in production is gone, or somebody deleted or changed rows that you need back. If a promotion took it out less than 30 days ago, you may not need a backup: a promotion that has it again brings it back with its data.
+
+**Who does it:** a developer writes it into a sandbox, and somebody else approves the promotion. It only works if whoever runs the cluster set up a place for backups before.
+
+| What happened | Where to read on |
+|---|---|
+| The whole database is gone | Right below |
+| You want it as it was at a certain time | [As it was at a certain time](#as-it-was-at-a-certain-time) |
+| Only some rows are missing, and the database runs | [A few rows, while the database runs](#a-few-rows-while-the-database-runs) |
+| A machine is lost | [When a machine is lost for good](#when-a-machine-is-lost-for-good) |
+
 A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
 
 ```bash

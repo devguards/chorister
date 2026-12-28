@@ -1,5 +1,15 @@
 # Who can reach what
 
+**When you need it:** you want to know whether only that is open which should be, after a change, in a pipeline, or because an auditor asks. Or a program can't reach another one, and you wonder why.
+
+**Who does it:** an administrator of the cluster. It changes nothing. Here is how to begin, with the application `shop`:
+
+```bash
+chorister admin access --app shop
+```
+
+Read the first word of each line. If all of them say `declared-and-open`, only what was declared is open.
+
 `chorister admin access --app myproduct` compares what an application declares with what the network policies in the cluster allow, whoever wrote them. It covers the paths into, out of and between its domains and sandboxes:
 
 | Verdict | Meaning |

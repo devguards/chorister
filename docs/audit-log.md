@@ -1,5 +1,13 @@
 # The audit log
 
+**When you need it:** you run the platform and want to know where the log of all changes is, how long it stays and who may read it. Or a change waits with `WaitingForAuditLog`, because the log is down.
+
+**Who does it:** whoever runs the cluster. If you only want to know who did what, this is enough, once [the way to the log is open](prepare-for-an-audit.md#4-collect-the-evidence):
+
+```bash
+chorister admin audit --since 7d
+```
+
 The controller writes structured audit events to [Loki](https://grafana.com/oss/loki/) and waits until Loki has each one. If that fails, reconciliation stops, so that nothing changes without a record. The one exception: the `ChoCluster` controller keeps deploying and repairing Loki itself.
 
 ## Configuration
