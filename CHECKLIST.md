@@ -50,6 +50,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Pods that a deletion leaves behind in a sandbox run on without an event** (seen, watched for 1.5 minutes). `kubectl delete --cascade=orphan` does that. In production the log has `UnexplainedPodsFound`.
 - [ ] **A last backup that StackGres was told to leave alone gives the wrong reason** (by reading). With `stackgres.io/reconciliation-pause` on the SGBackup, chorister gives up after its time and says that the pod
       didn't run. It should name the annotation.
+- [ ] **The first last backup after the bucket came back always fails** (seen twice), because StackGres hasn't given it to the pod yet. That costs five
+      minutes and a finding. To try again sooner, chorister has to know when it wrote the bucket itself, and not only the SGCluster.
 - [ ] **`DatabaseLoginGone` doesn't say when PostgreSQL was never asked** (by reading), because its server was gone. If the database starts again on its old volume, the user is still in there for about a minute.
 - [ ] **While a look at a live database fails early, what chorister made isn't compared** (by reading). For archived and deleted ones it is. The longer it fails, the rarer the looks, up to 16 minutes apart, and
       what somebody changes and takes back in between isn't on record.
