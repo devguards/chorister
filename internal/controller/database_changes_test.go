@@ -367,6 +367,36 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(slices.Index(events(), "DatabaseChangesSavedAgain")).To(Equal(len(events()) - 1))
 	})
 
+	It("aren't called saved because chorister begins to look anew, or because one of the files that were missing came", func() {
+		some := []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4", "000000010000000000000006.lz4"}
+		names = some
+		glance(7, 600, 0)
+		Expect(look(7, 600, 0).Reason).To(Equal("FileMissing"))
+		for name, happens := range map[string]func(){
+			"a time that is still to come": func() { db.Status.Changes.CheckedAt = ago(-1000 * time.Hour) },
+			"nothing on record":            func() { db.Status.Changes = nil },
+			"and the bucket is away":       func() { db.Status.Changes, away = nil, true },
+		} {
+			By(name)
+			happens()
+			Expect(r.saveChanges(ctx, db, plan, begins)).To(Succeed())
+			Expect(*meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("would lack the later ones"))))
+			away = false
+			Expect(glance(7, 600, 0).Status).To(Equal(metav1.ConditionFalse))
+			Expect(glance(7, 600, 0).Reason).To(Equal("FileMissing"))
+		}
+		By("file 3, while file 5 is still missing")
+		names = append(slices.Clone(some), "000000010000000000000003.lz4")
+		for range 2 {
+			Expect(glance(7, 600, 0)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("File 5 isn't there"))))
+		}
+		Expect(events()).NotTo(ContainElement("DatabaseChangesSavedAgain"))
+		names = append(names, "000000010000000000000005.lz4")
+		glance(7, 600, 0)
+		Expect(glance(7, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+		Expect(events()[len(events())-1]).To(Equal("DatabaseChangesSavedAgain"))
+	})
+
 	It("don't need a backup when the file comes a minute later", func() {
 		names = []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4"}
 		glance(6, 600, 0)

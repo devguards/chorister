@@ -260,7 +260,9 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 
 	until := is.Until.UTC().Format(time.RFC3339)
 	was := meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved)
-	isBehind := was != nil && was.Status == metav1.ConditionFalse && was.Reason != reasonFileMissing // Then it is until all have arrived, and not only some.
+	// Then it is until all have arrived, and not only some. After a missing file, a new backup is enough, unless chorister has forgotten which one was missing
+	// or misses another one now.
+	isBehind := wasBehind && (was.Reason != reasonFileMissing || isFirst || is.MissingSince != nil)
 	if is.MissingSince != nil && is.MissingSince.Before(&is.CheckedAt) {
 		plan.gap = !unread
 		return say(metav1.ConditionFalse, reasonFileMissing, fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
