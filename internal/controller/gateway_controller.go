@@ -19,6 +19,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -173,8 +176,26 @@ func gatewayOf(ctx context.Context, c client.Client, namespace string) (*unstruc
 // publishes for nobody. A promotion doesn't wait for those.
 const reasonPathsStayClosed = "PathsStayClosed"
 
-// staysClosed says which declared paths of a ChoNetwork stay closed whoever approves them, or nothing.
-func staysClosed(network *choristerv1alpha1.ChoNetwork) string {
+// reasonPathTaken is why a ChoNetwork isn't Ready if another one in its domain has the same path.
+const reasonPathTaken = "PathTaken"
+
+// samePaths names the ChoNetworks that have these paths, see compiler.OwnPaths, or returns nothing.
+func samePaths(others map[string]string) string {
+	of := map[string][]string{}
+	for path, name := range others {
+		of[name] = append(of[name], path)
+	}
+	says := make([]string, 0, len(of))
+	for _, name := range slices.Sorted(maps.Keys(of)) {
+		slices.Sort(of[name])
+		says = append(says, redact.Sprintf("ChoNetwork %s declares these too, and only one can answer there, so that one decides whether they are open and to whom: ", name)+opening.Some(of[name], ", "))
+	}
+	return redact.Join(says, ". ")
+}
+
+// staysClosed says which declared paths of a ChoNetwork stay closed whoever approves them, or nothing. elsewhere are
+// those that another one has too: whether these are open isn't for this one to say. beside are all in the domain.
+func staysClosed(network *choristerv1alpha1.ChoNetwork, beside []choristerv1alpha1.ChoNetwork, elsewhere ...string) string {
 	ingress := network.Spec.Ingress
 	if ingress == nil {
 		return ""
@@ -184,11 +205,26 @@ func staysClosed(network *choristerv1alpha1.ChoNetwork) string {
 	}
 	var why []string
 	asking, inexact := compiler.ClosedPaths(ingress)
+	asking, inexact = without(asking, elsewhere), without(inexact, elsewhere)
 	if len(asking) > 0 {
 		why = append(why, "Closed, because chorister can't check a login, claims or a signature yet: "+opening.Some(asking, ", "))
 	}
 	if len(inexact) > 0 {
 		why = append(why, "Closed, because chorister publishes only exact paths: "+opening.Some(inexact, ", "))
+	}
+	// A wildcard names more than itself, and some of that can be declared open.
+	var open []string
+	for _, pattern := range slices.Concat(asking, inexact) {
+		below, _, wild := strings.Cut(pattern, "*")
+		for i := range beside {
+			if other := beside[i].Spec.Ingress; wild && other != nil {
+				open = append(open, slices.DeleteFunc(compiler.PublicPaths(other), func(path string) bool { return !strings.HasPrefix(path, below) })...)
+			}
+		}
+	}
+	if len(open) > 0 {
+		slices.Sort(open)
+		why = append(why, "This isn't about paths below them that are declared open by themselves: "+opening.Some(slices.Compact(open), ", "))
 	}
 	return redact.Join(why, ". ")
 }

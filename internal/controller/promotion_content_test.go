@@ -503,6 +503,32 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(meta.FindStatusCondition(pr.Status.Conditions, "RolledOut").Message).To(Equal("The promoted resources run in production. ChoNetwork/pay: Closed: /admin"))
 	})
 
+	It("is refused while two ChoNetworks have the same path, with their names, and says of none that it stays closed", func() {
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
+			AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		putOnRecord(app)
+		network := func(name, namespace string, routes ...choristerv1alpha1.NetworkRouteSpec) *choristerv1alpha1.ChoNetwork {
+			return &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Ingress: &choristerv1alpha1.NetworkIngressSpec{
+					From: "internet", Port: 8080, Routes: routes,
+					Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/keys", Issuer: "https://idp.example"}}}}}
+		}
+		open, asks := choristerv1alpha1.NetworkRouteSpec{Path: "/paid", Auth: "none"}, choristerv1alpha1.NetworkRouteSpec{Path: "/paid"}
+		Expect(k8sClient.Create(ctx, network("hook", compute.Namespace, open))).To(Succeed())
+		Expect(k8sClient.Create(ctx, network("boss", compute.Namespace, asks, choristerv1alpha1.NetworkRouteSpec{Path: "/paid/all"}))).To(Succeed())
+		settle()
+		Expect(failure()).To(Equal("Promotion blocked: the ChoNetworks boss and hook both declare /paid, and only one of them can answer there. Take it out of one of them in the sandbox, and ask again"))
+		Expect(pr.Status.Content.Warnings).To(ContainElement(HaveSuffix("a signature yet: /paid/all")))
+
+		By("looking at what is in production")
+		there := promotionContent{{kindNetwork, network("old", app.Name+"-api", asks)}, {kindNetwork, network("hook", app.Name+"-api", asks)}}
+		content := promotionContent{{kindNetwork, network("hook", compute.Namespace, open)}}
+		Expect(content.samePath(there, &choristerv1alpha1.PromotionContent{Removes: []choristerv1alpha1.PromotedResource{{Kind: kindNetwork, Name: "old"}}})).To(BeEmpty(), "the approvers see that it goes")
+		Expect(content.samePath(there, &choristerv1alpha1.PromotionContent{})).To(And(ContainSubstring("ChoNetwork old"), ContainSubstring("/paid")))
+	})
+
 	It("an event has all changes of a promotion, and one with more than its approvers can see is refused", func() {
 		content := &choristerv1alpha1.PromotionContent{Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web", NotShown: 2}}}
 		for i := range 1000 {

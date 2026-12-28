@@ -8,6 +8,7 @@
 - It is **HTTP**, not HTTPS. What goes through can be read on the way.
 - The host is `<application>-<domain>.chorister.internal`, a name that nobody can look up. Something in front of the cluster has to send it.
 - A path counts exactly as written. No wildcards.
+- A path belongs to one program. If two ChoNetworks of a domain declare the same one, and one of them opens it, chorister refuses the second in the sandbox, and the promotion. To move a path, take it out of the first, apply that, and then add it to the other.
 - Only production. Nothing in a sandbox can be reached from the internet.
 - Nothing comes into a domain with `sensitivity: restricted`.
 
@@ -108,6 +109,7 @@ kubectl describe chonetwork hook -n shop-callbacks
 | `WaitingForGateway`, with something else | The message says what: Cilium's Gateway API may be off, or the gateway didn't accept the path |
 | `NotApproved` | Step 1 waits for somebody: `chorister requests --app shop` |
 | `ValidationFailed` | The message says what doesn't fit |
+| `PathTaken` | Another ChoNetwork in this domain has the same path, and the message names it. Only that one decides whether the path is open. Take it out of one of them |
 | `PathsStayClosed` | The rest is open. The paths that it names stay closed, because they ask for a login or have a wildcard. The approvers were warned of them, and the promotion doesn't wait for them |
 
 ## To close it

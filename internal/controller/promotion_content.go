@@ -45,6 +45,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -258,13 +259,53 @@ func (content promotionContent) unseen(production promotionContent, shown *chori
 	return unseen, nil
 }
 
-// closedPaths says which paths stay closed though the promotion brings their ChoNetwork into production.
-func (content promotionContent) closedPaths() (warnings []string) {
+// networks returns the ChoNetworks in content.
+func (content promotionContent) networks() (networks []choristerv1alpha1.ChoNetwork) {
 	for _, r := range content {
 		if network, ok := r.object.(*choristerv1alpha1.ChoNetwork); ok {
-			if closed := staysClosed(network); closed != "" {
-				warnings = append(warnings, redact.Sprintf("ChoNetwork/%s: these paths stay closed to the internet also after the promotion. %s", network.Name, closed))
+			networks = append(networks, *network)
+		}
+	}
+	return networks
+}
+
+// samePath says which path two ChoNetworks would have in production, or nothing. Those that production has, and that
+// the approvers don't see going away, stay there. chorister publishes such a path for one of them only.
+func (content promotionContent) samePath(production promotionContent, shown *choristerv1alpha1.PromotionContent) string {
+	networks := content.networks()
+	for i := range networks {
+		for j := range networks[:i] {
+			if paths := compiler.SharedPaths(&networks[j], &networks[i]); len(paths) > 0 {
+				return redact.Sprintf("the ChoNetworks %s and %s both declare %s, and only one of them can answer there. Take it out of one of them in the sandbox",
+					networks[j].Name, networks[i].Name, opening.Some(paths, ", "))
 			}
+		}
+		for _, there := range content.leftovers(production).networks() {
+			if shown.WillRemove(kindNetwork, there.Name) {
+				continue
+			}
+			mine := networks[i].DeepCopy()
+			mine.Namespace = there.Namespace
+			if paths := compiler.SharedPaths(mine, &there); len(paths) > 0 {
+				return redact.Sprintf("ChoNetwork %s declares %s, and ChoNetwork %s, which came into production after this request, does so too. Only one of them can answer there. See why it is there",
+					mine.Name, opening.Some(paths, ", "), there.Name)
+			}
+		}
+	}
+	return ""
+}
+
+// closedPaths says which paths stay closed though the promotion brings their ChoNetwork into production. A path that
+// another one opens isn't among them.
+func (content promotionContent) closedPaths() (warnings []string) {
+	networks := content.networks()
+	for i := range networks {
+		elsewhere := make([]string, 0, len(networks))
+		for j := range networks {
+			elsewhere = append(elsewhere, compiler.SharedPaths(&networks[i], &networks[j])...)
+		}
+		if closed := staysClosed(&networks[i], networks, elsewhere...); closed != "" {
+			warnings = append(warnings, redact.Sprintf("ChoNetwork/%s: these paths stay closed to the internet also after the promotion. %s", networks[i].Name, closed))
 		}
 	}
 	slices.Sort(warnings)

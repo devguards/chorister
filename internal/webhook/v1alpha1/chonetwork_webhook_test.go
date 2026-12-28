@@ -22,6 +22,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("ChoNetwork Webhook", func() {
@@ -88,6 +89,54 @@ var _ = Describe("ChoNetwork Webhook", func() {
 			warnings, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).To(BeNil())
+		})
+
+		It("Should deny a path that another ChoNetwork in the sandbox has, with its name", func() {
+			homeOf("default", "myapp", "payments")
+			sandbox := "myapp-payments-sandbox-paths"
+			ownNamespace("default", sandbox)
+			home := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: sandbox, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: "myapp", Domain: "payments", Name: "paths", Owner: "dana@example.com"}}
+			Expect(k8sClient.Create(ctx, home)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, home)).To(Succeed()) })
+			network := func(name, namespace string, routes ...choristerv1alpha1.NetworkRouteSpec) *choristerv1alpha1.ChoNetwork {
+				return &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+					Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myapp", Domain: "payments", Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Routes: routes,
+						Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://idp.example.com", JWKSUri: "https://idp.example.com/keys"}}}}}
+			}
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "myapp"}, app)).To(Succeed())
+			app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = true
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = false
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			})
+			open, asks := choristerv1alpha1.NetworkRouteSpec{Path: "/paid", Auth: "none"}, choristerv1alpha1.NetworkRouteSpec{Path: "/paid"}
+			hook := network("hook", sandbox, open)
+			Expect(k8sClient.Create(ctx, hook)).To(Succeed())
+			taken := MatchError(ContainSubstring("ChoNetwork hook declares /paid too, and only one of them can answer there. Take it out of that one first"))
+			Expect(k8sClient.Create(ctx, network("boss", sandbox, asks))).To(taken)
+			Expect(k8sClient.Create(ctx, network("boss", sandbox, open))).To(taken)
+
+			By("having others beside it, and giving one of them the path")
+			boss := network("boss", sandbox, choristerv1alpha1.NetworkRouteSpec{Path: "/paid/back", Auth: "none"}, choristerv1alpha1.NetworkRouteSpec{Path: "/paid/"})
+			Expect(k8sClient.Create(ctx, boss)).To(Succeed())
+			boss.Spec.Ingress.Routes = append(boss.Spec.Ingress.Routes, asks)
+			Expect(k8sClient.Update(ctx, boss)).To(taken)
+			Expect(k8sClient.Update(ctx, hook)).To(Succeed(), "its own path is no problem")
+
+			By("replacing one in production, which only a promotion does")
+			validator := ChoNetworkCustomValidator{Reader: k8sClient}
+			_, err := validator.ValidateCreate(ctx, network("hook", "myapp-payments", open))
+			Expect(err).NotTo(HaveOccurred())
+			for _, obj := range []*choristerv1alpha1.ChoNetwork{hook, boss} {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+				obj.Finalizers = nil
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+			}
 		})
 
 		It("Should deny wildcard egress", func() {

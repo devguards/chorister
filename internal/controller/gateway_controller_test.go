@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -228,5 +230,97 @@ var _ = Describe("The gateway to the internet", func() {
 		Expect(k8sClient.Delete(ctx, docs)).To(Succeed())
 		reconcileBoth(production, "docs")
 		Expect(gateway(production)).To(BeNil())
+	})
+
+	// The webhook and the promotion refuse this. It takes that they were off, or that both came at once.
+	It("publishes a path that two ChoNetworks declare for one of them only, and says so", func() {
+		const home, production = "twice-home", "twice-web"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home}})).To(Succeed())
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "twice", Namespace: home}, Spec: choristerv1alpha1.ChoApplicationSpec{
+			Owners: []string{"o@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}},
+			Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+				Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+				Network: &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
+					AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}}}}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		approved(app)
+		putOnRecord(app)
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: production, Labels: map[string]string{labelApplication: "twice", labelDomain: "web"},
+			Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}}})).To(Succeed())
+		log := audit.NewMemoryLogger()
+		networks.AuditLogger = log
+		of := func(name string, routes ...choristerv1alpha1.NetworkRouteSpec) *choristerv1alpha1.ChoNetwork {
+			made := network(production, name, routes...)
+			made.Spec.Application = "twice"
+			return made
+		}
+		// paths returns those that the route of a ChoNetwork leads to it.
+		paths := func(name string) (paths []string) {
+			GinkgoHelper()
+			route := &unstructured.Unstructured{}
+			route.SetGroupVersionKind(httpRouteKind)
+			err := k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: name + "-ingress"}, route)
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+			for _, rule := range rules {
+				for _, match := range rule.(map[string]any)["matches"].([]any) {
+					path, _, _ := unstructured.NestedString(match.(map[string]any), "path", "value")
+					paths = append(paths, path)
+				}
+			}
+			return paths
+		}
+		condition := func(name string) *metav1.Condition {
+			GinkgoHelper()
+			found := &choristerv1alpha1.ChoNetwork{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: name}, found)).To(Succeed())
+			return meta.FindStatusCondition(found.Status.Conditions, "Ready")
+		}
+		paid := choristerv1alpha1.NetworkRouteSpec{Path: "/paid", Auth: "none"}
+		Expect(k8sClient.Create(ctx, of("hook", paid))).To(Succeed())
+		reconcileBoth(production, "hook")
+		Expect(paths("hook")).To(ConsistOf("/paid"))
+
+		time.Sleep(1100 * time.Millisecond) // A creationTimestamp has no fractions.
+
+		By("asking for a login in the other one, whose name comes first, on a path that is open")
+		Expect(k8sClient.Create(ctx, of("boss", choristerv1alpha1.NetworkRouteSpec{Path: "/paid"}, choristerv1alpha1.NetworkRouteSpec{Path: "/admin/*"},
+			choristerv1alpha1.NetworkRouteSpec{Path: "/admin/health", Auth: "none"}))).To(Succeed())
+		reconcileBoth(production, "boss", "hook")
+		Expect(paths("hook")).To(ConsistOf("/paid"))
+		Expect(paths("boss")).To(ConsistOf("/admin/health"))
+		Expect(condition("boss").Reason).To(Equal("PathTaken"))
+		Expect(condition("boss").Message).To(And(ContainSubstring("ChoNetwork hook declares these too, and only one can answer there, so that one decides whether they are open and to whom: /paid"),
+			ContainSubstring("a signature yet: /admin/*. This isn't about paths below them that are declared open by themselves: /admin/health"), Not(ContainSubstring("yet: /admin/*, /paid"))))
+		Expect(condition("hook").Message).NotTo(ContainSubstring("boss"))
+
+		By("publishing it from both: requests would go to either program")
+		boss := &choristerv1alpha1.ChoNetwork{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "boss"}, boss)).To(Succeed())
+		boss.Spec.Ingress.Routes = []choristerv1alpha1.NetworkRouteSpec{paid}
+		Expect(k8sClient.Update(ctx, boss)).To(Succeed())
+		reconcileBoth(production, "boss", "hook")
+		Expect(paths("hook")).To(ConsistOf("/paid"))
+		Expect(paths("boss")).To(BeEmpty())
+		Expect(condition("boss").Reason).To(Equal("PathTaken"))
+
+		By("finding both open, as a chorister from before left them")
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "boss"}, boss)).To(Succeed())
+		boss.Status.Audited.Facts = []string{"open=internet to twice/web:8080/paid without a login"}
+		Expect(k8sClient.Status().Update(ctx, boss)).To(Succeed())
+		reconcileBoth(production, "hook")
+		hook := &choristerv1alpha1.ChoNetwork{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "hook"}, hook)).To(Succeed())
+		reconcileBoth(production, "boss", "hook")
+		Expect(paths("hook")).To(ConsistOf("/paid"))
+		events := log.GetEvents()
+		last := events[len(events)-1]
+		Expect(last.Details).To(And(HaveKeyWithValue("closed", "internet to twice/web:8080/paid without a login"), HaveKeyWithValue("stillOpen", "/paid through ChoNetwork hook")))
+
+		By("giving it to the other one when the first is gone")
+		Expect(k8sClient.Delete(ctx, hook)).To(Succeed())
+		reconcileBoth(production, "hook", "boss")
+		Expect(paths("boss")).To(ConsistOf("/paid"))
+		Expect(condition("boss").Reason).NotTo(Equal("PathTaken"))
 	})
 })

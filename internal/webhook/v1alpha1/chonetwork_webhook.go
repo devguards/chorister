@@ -29,7 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -140,5 +142,29 @@ func (v *ChoNetworkCustomValidator) problems(ctx context.Context, network *chori
 	for _, e := range ingress {
 		allErrs = append(allErrs, field.Invalid(path, nil, e))
 	}
-	return allErrs, nil
+	same, err := v.samePaths(ctx, network)
+	for _, e := range same {
+		allErrs = append(allErrs, field.Invalid(path.Child("routes"), nil, e))
+	}
+	return allErrs, err
+}
+
+// samePaths says which paths another ChoNetwork in the sandbox has too. Only chorister writes into production, where both can be for a
+// moment while one takes the place of the other. The promotion looks there itself.
+func (v *ChoNetworkCustomValidator) samePaths(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (problems []string, err error) {
+	if compiler.SandboxOf(network) == "" {
+		return nil, nil
+	}
+	list := &choristerv1alpha1.ChoNetworkList{}
+	if err := v.Reader.List(ctx, list, client.InNamespace(network.Namespace)); err != nil {
+		return nil, err
+	}
+	for i := range list.Items {
+		if other := &list.Items[i]; other.DeletionTimestamp.IsZero() {
+			for _, shared := range compiler.SharedPaths(network, other) {
+				problems = append(problems, redact.Sprintf("ChoNetwork %s declares %s too, and only one of them can answer there. Take it out of that one first", other.Name, redact.Item(shared)))
+			}
+		}
+	}
+	return problems, nil
 }

@@ -233,6 +233,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		} else if problem != "" {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantResize", "Promotion blocked: "+problem)
 		}
+		if problem := content.samePath(there, pr.Status.Content); problem != "" {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonPathTaken, "Promotion blocked: "+problem+", and ask again")
+		}
 		if problems, waits, err := r.notAllowed(ctx, pr, content); err != nil {
 			return ctrl.Result{}, err
 		} else if waits {

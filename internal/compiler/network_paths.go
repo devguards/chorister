@@ -18,6 +18,7 @@ package compiler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -51,5 +52,75 @@ func IngressPath(network *choristerv1alpha1.ChoNetwork, urlPath string) string {
 		return fmt.Sprintf("route to sandbox %s of %s/%s:%d%s, which has no gateway: nothing reaches it from the internet",
 			sandbox, network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
 	}
-	return fmt.Sprintf("internet to %s/%s:%d%s without a login", network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
+	return fmt.Sprintf("internet to %s/%s:%d%s"+withoutLogin, network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
+}
+
+const withoutLogin = " without a login"
+
+// StillOpen returns the paths among closed, which IngressPath made for network, that others go on publishing on the same host,
+// each with the name of the ChoNetwork that does.
+func StillOpen(network *choristerv1alpha1.ChoNetwork, others []choristerv1alpha1.ChoNetwork, closed []string) (open []string) {
+	for _, said := range closed {
+		rest, public := strings.CutPrefix(said, fmt.Sprintf("internet to %s/%s:", network.Spec.Application, network.Spec.Domain))
+		_, path, _ := strings.Cut(strings.TrimSuffix(rest, withoutLogin), "/") // behind the port, which can be another one there
+		for i := range others {
+			if other := &others[i]; public && other.Name != network.Name && other.Namespace == network.Namespace && other.Spec.Ingress != nil && isOpen(other, "/"+path) {
+				open = append(open, fmt.Sprintf("/%s through ChoNetwork %s", path, other.Name))
+			}
+		}
+	}
+	return open
+}
+
+// SharedPaths returns the paths that two ChoNetworks of one domain both declare, if at least one of them would publish them.
+// They have the same host, so both would answer for such a path, and one that asks for a login there would be passed by.
+// chorister publishes only exact paths: two different ones, such as /a and /a/b, never meet the same request.
+func SharedPaths(a, b *choristerv1alpha1.ChoNetwork) (paths []string) {
+	if a.Namespace != b.Namespace || a.Name == b.Name || a.Spec.Application != b.Spec.Application || a.Spec.Domain != b.Spec.Domain || a.Spec.Ingress == nil || b.Spec.Ingress == nil {
+		return nil
+	}
+	published := append(PublicPaths(a.Spec.Ingress), PublicPaths(b.Spec.Ingress)...)
+	for _, route := range a.Spec.Ingress.Routes {
+		if slices.Contains(published, route.Path) && !slices.Contains(paths, route.Path) &&
+			slices.ContainsFunc(b.Spec.Ingress.Routes, func(other choristerv1alpha1.NetworkRouteSpec) bool { return other.Path == route.Path }) {
+			paths = append(paths, route.Path)
+		}
+	}
+	return paths
+}
+
+// OwnPaths returns network without the paths that another one of all declares too and that this one leaves to it, and
+// which ChoNetwork has each of those. A path belongs to the one that has it open already, or else to the older one.
+func OwnPaths(network *choristerv1alpha1.ChoNetwork, all []choristerv1alpha1.ChoNetwork) (own *choristerv1alpha1.ChoNetwork, others map[string]string) {
+	for i := range all {
+		for _, path := range SharedPaths(network, &all[i]) {
+			if comesFirst(&all[i], network, path) {
+				if others == nil {
+					others = map[string]string{}
+				}
+				others[path] = all[i].Name
+			}
+		}
+	}
+	if len(others) == 0 {
+		return network, nil
+	}
+	own = network.DeepCopy()
+	own.Spec.Ingress.Routes = slices.DeleteFunc(own.Spec.Ingress.Routes, func(route choristerv1alpha1.NetworkRouteSpec) bool { return others[route.Path] != "" })
+	return own, others
+}
+
+func comesFirst(a, b *choristerv1alpha1.ChoNetwork, path string) bool {
+	if open := isOpen(a, path); open != isOpen(b, path) {
+		return open
+	}
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.Name < b.Name
+}
+
+// isOpen tells whether the audit log has that network opened this path.
+func isOpen(network *choristerv1alpha1.ChoNetwork, path string) bool {
+	return network.Status.Audited != nil && slices.Contains(network.Status.Audited.Facts, OpenFact+IngressPath(network, path))
 }

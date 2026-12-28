@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -158,6 +159,10 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 	if len(events) == 0 && next.SpecParts == nil && len(opened)+len(closed) == 0 {
 		return nil
 	}
+	still, err := stillOpen(ctx, r, network, closed)
+	if err != nil {
+		return err
+	}
 	// Many paths take more than one event, so that people can read each of them.
 	for part := 0; len(opened)+len(closed) > 0; part++ {
 		if part > 0 || len(events) == 0 {
@@ -172,12 +177,29 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 		}
 		if len(closed) > 0 {
 			event.Details["closed"], closed = joinSome(closed)
+			if len(still) > 0 {
+				event.Details[detailStillOpen], still = joinSome(still)
+			}
 		}
 		if reopened {
 			event.Details["order"] = "A path that is under closed and under opened was closed first"
 		}
 	}
 	return recordChange(ctx, r.Client, r.AuditLogger, network, next, events...)
+}
+
+// detailStillOpen is beside "closed" if another ChoNetwork has the same path and goes on publishing it.
+const detailStillOpen = "stillOpen"
+
+func stillOpen(ctx context.Context, r *ChoNetworkReconciler, network *choristerv1alpha1.ChoNetwork, closed []string) ([]string, error) {
+	if len(closed) == 0 {
+		return nil, nil
+	}
+	beside := &choristerv1alpha1.ChoNetworkList{}
+	if err := r.List(ctx, beside, client.InNamespace(network.Namespace)); err != nil {
+		return nil, err
+	}
+	return compiler.StillOpen(network, beside.Items, closed), nil
 }
 
 // joinSome joins as many texts as fit into one detail of an event, and returns the rest.
@@ -200,6 +222,13 @@ func auditNetworkEnd(ctx context.Context, r *ChoNetworkReconciler, network *chor
 	details := map[string]string{}
 	if closed := append(pathsOnRecord(network), closingPaths(network)...); len(closed) > 0 {
 		details["closed"] = redact.Join(closed, ", ")
+		still, err := stillOpen(ctx, r, network, closed)
+		if err != nil {
+			return err
+		}
+		if len(still) > 0 {
+			details[detailStillOpen] = redact.Join(still, ", ")
+		}
 	}
 	who := deleter(network, map[string]string{})
 	if err := noteNetworkEditors(ctx, r.Client, network, nil, map[string]time.Time{who: network.DeletionTimestamp.Time}); err != nil {

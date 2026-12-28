@@ -273,13 +273,13 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		if compiler.SandboxOf(network) == "" { // An isolation closes nothing in a sandbox.
 			suspended = isolated(app, network.Spec.Domain)
 		}
-		objects, problems := validation.CompileNetwork(network, withoutIsolation(app), in.DNS)
+		objects, problems := validation.CompileNetwork(network, withoutIsolation(app), in.DNS, in.Networks...)
 		notAgreed = append(notAgreed, problems...)
 		for _, object := range objects {
 			if object.GetKind() == kindCiliumPolicy && network.Spec.Ingress != nil && object.GetName() == network.Name+"-ingress" {
 				declared = append(declared, declaration{from: peer{entity: "ingress"}, to: pods(network.Namespace, network.Name),
 					ports: []portRange{port("TCP", network.Spec.Ingress.Port)}, by: name + " ingress", suspended: suspended,
-					unrecorded: waitsForLog(app, network, publishes(network)...)})
+					unrecorded: waitsForLog(app, network, publishes(network, in.Networks)...)})
 			}
 		}
 		if network.Spec.Egress == nil || app.Spec.Policy.Network == nil || app.Spec.Policy.Network.Egress == nil {
@@ -350,8 +350,9 @@ func (p peer) namespace() string {
 	return ""
 }
 
-func publishes(network *choristerv1alpha1.ChoNetwork) (paths []string) {
-	for _, path := range compiler.PublicPaths(network.Spec.Ingress) {
+func publishes(network *choristerv1alpha1.ChoNetwork, beside []choristerv1alpha1.ChoNetwork) (paths []string) {
+	own, _ := compiler.OwnPaths(network, beside)
+	for _, path := range compiler.PublicPaths(own.Spec.Ingress) {
 		paths = append(paths, compiler.IngressPath(network, path))
 	}
 	return paths

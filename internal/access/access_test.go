@@ -748,3 +748,24 @@ func TestWayToTheDataOfAnotherDomain(t *testing.T) {
 	bad(t, in, "{apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: x, namespace: shop-auth}, spec: {podSelector: {}, policyTypes: [Ingress]}}")
 	expect(t, "without the policies", between(Closed), ways[1:]...)
 }
+
+// Two ChoNetworks with the same path: only the one that it belongs to declares a way in.
+func TestAPathOfAnotherNetworkIsNotDeclared(t *testing.T) {
+	in := shop(t, nil)
+	first := in.Networks[0].DeepCopy()
+	path := compiler.PublicPaths(first.Spec.Ingress)
+	second := first.DeepCopy()
+	second.Name = "zz-second"
+	second.Spec.Ingress.Routes = []choristerv1alpha1.NetworkRouteSpec{{Path: path[0], Auth: "none"}}
+	in.Networks = append(in.Networks, *second)
+	declared, _ := declarations(in, map[string]string{first.Namespace: first.Spec.Domain})
+	var by []string
+	for _, d := range declared {
+		if strings.HasSuffix(d.by, " ingress") {
+			by = append(by, d.by)
+		}
+	}
+	if !slices.Equal(by, []string{"ChoNetwork " + first.Namespace + "/" + first.Name + " ingress"}) {
+		t.Errorf("declared by %v", by)
+	}
+}

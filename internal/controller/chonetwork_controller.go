@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -144,22 +145,27 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	var validationErrors []string
 	var wanted, left []*unstructured.Unstructured
 	var waiting, unapproved []string
-	open := network // as far as its paths may be open
+	beside := &choristerv1alpha1.ChoNetworkList{}
+	if err := r.List(ctx, beside, client.InNamespace(network.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	own, others := compiler.OwnPaths(network, beside.Items)
+	open := own // as far as its paths may be open
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
-		wanted, validationErrors = validation.CompileNetwork(network, allowed, dns)
+		wanted, validationErrors = validation.CompileNetwork(network, allowed, dns, beside.Items...)
 		// The same by what the application declares, for the message only: what that allows and is closed waits for an approval.
-		rules, forbidden := validation.CompileNetwork(network, app, dns)
-		if unapproved = without(openedBy(network, app, rules), openedBy(network, allowed, wanted)); len(unapproved) > 0 {
+		rules, forbidden := validation.CompileNetwork(network, app, dns, beside.Items...)
+		if unapproved = without(openedBy(own, app, rules), openedBy(own, allowed, wanted)); len(unapproved) > 0 {
 			validationErrors = forbidden
 		}
 		// What is still declared of the paths that the audit log has.
-		known, knownApp := onlyPaths(network, allowed, pathsOnRecord(network))
+		known, knownApp := onlyPaths(own, allowed, pathsOnRecord(network))
 		left, _ = validation.CompileNetwork(known, knownApp, dns)
 		if app != nil && !onRecord(app) {
 			// The latest change of the application may be what allows the others.
-			declared := openedBy(network, allowed, wanted)
+			declared := openedBy(own, allowed, wanted)
 			open, allowed = known, knownApp
 			wanted, _ = validation.CompileNetwork(open, allowed, dns)
 			waiting = without(declared, openedBy(open, allowed, wanted))
@@ -191,7 +197,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		left = slices.DeleteFunc(left, func(rule *unstructured.Unstructured) bool {
 			return !strings.HasPrefix(written[ruleKey(rule)], declaredHash(rule)+"/")
 		})
-		open, wanted = network, left
+		open, wanted = own, left
 	}
 	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(open, allowed, wanted)); err != nil {
 		return r.stillOpen(ctx, network, err)
@@ -210,11 +216,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 	jwt := jwtCondition(open, wanted)
-	if closed := staysClosed(network); closed != "" {
+	if closed := staysClosed(network, beside.Items, slices.Collect(maps.Keys(others))...); closed != "" {
 		if ready.Status == metav1.ConditionTrue { // Otherwise the gateway is what is missing, and that can still come.
 			ready.Status, ready.Reason = metav1.ConditionFalse, reasonPathsStayClosed
 		}
 		ready.Message = closed + ". " + ready.Message
+	}
+	if same := samePaths(others); same != "" {
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonPathTaken, same+". Take each path out of one of them. "+ready.Message
 	}
 	if len(unapproved) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "NotApproved"
@@ -432,6 +441,9 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// Isolating a domain is an annotation. What waits for the audit log goes on when
 			// the application is on record.
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord, comesInForce))).
+		// Two can declare the same path, and one gets it when the other gives it up.
+		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.networksOfGateway),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// The paths of a sandbox close when it is being deleted, which counts as a new generation.
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.networksOfSandbox),
 															builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -448,7 +460,7 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return watchRules(mgr, c, networkOf, httpRouteKind, pathKinds[1])
 }
 
-// networksOfGateway returns the ChoNetworks beside a gateway: whether they are Ready
+// networksOfGateway returns the ChoNetworks beside a gateway, or beside another one: whether they are Ready
 // depends on it.
 func (r *ChoNetworkReconciler) networksOfGateway(ctx context.Context, gateway client.Object) []reconcile.Request {
 	return r.networksIn(ctx, gateway.GetNamespace())

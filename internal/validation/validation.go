@@ -164,8 +164,9 @@ func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alph
 }
 
 // CompileNetwork returns the objects for what is valid in a ChoNetwork, and the problems
-// with the rest. The compiler itself can't tell, because this package builds on it.
-func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication, dns choristerv1alpha1.DNSSpec) (objects []*unstructured.Unstructured, problems []string) {
+// with the rest. The compiler itself can't tell, because this package builds on it. beside are the ChoNetworks in the
+// same namespace: what belongs to one of them isn't compiled, see compiler.OwnPaths.
+func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication, dns choristerv1alpha1.DNSSpec, beside ...choristerv1alpha1.ChoNetwork) (objects []*unstructured.Unstructured, problems []string) {
 	// Isolating a domain is about production. Its repair is made in a sandbox, from where nothing gets there.
 	if app != nil && compiler.SandboxOf(network) == "" && app.IsIsolated(network.Spec.Domain) {
 		return nil, []string{fmt.Sprintf("domain %q is isolated, so nothing of this ChoNetwork is open", network.Spec.Domain)}
@@ -178,6 +179,7 @@ func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha
 		return nil, []string{fmt.Sprintf("domain %q isn't part of application %q, so nothing of this ChoNetwork is open", network.Spec.Domain, app.Name)}
 	}
 	ingress, egress := ValidateNetwork(network, app)
+	network, _ = compiler.OwnPaths(network, beside)
 	if network.Spec.Ingress != nil && len(ingress) == 0 && len(compiler.PublicPaths(network.Spec.Ingress)) > 0 {
 		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))
 	}

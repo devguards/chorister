@@ -108,7 +108,7 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 		if network.Spec.Application != app.Name || network.Spec.Domain != domain {
 			continue // chorister refuses it
 		}
-		objects, _ := validation.CompileNetwork(network, app, dns)
+		objects, _ := validation.CompileNetwork(network, app, dns, networks...)
 		for _, object := range objects {
 			if object.GetKind() != kindCiliumPolicy {
 				continue
