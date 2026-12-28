@@ -60,7 +60,7 @@ chorister wait --for Ready --type compute --name payments-api --namespace shop-p
 kubectl create secret generic stripe-1 -n shop-payments --from-file=key=stripe-key.txt
 ```
 
-Without it the new version can't start there. The one before goes on running, and the promotion waits. If the Secret comes within ten minutes, it goes on by itself. Otherwise it ends as `Failed`. If the Secret or its key wasn't there when somebody asked for the promotion, `promote` says so, and Olga reads it before the approval. It is a warning: the promotion can be approved all the same.
+Without it the new version can't start there. The one before goes on running, and the promotion waits. For a `cronjob` it doesn't wait: only the runs don't start until the Secret is there. If the Secret comes within ten minutes, it goes on by itself. Otherwise it ends as `Failed`. If the Secret or its key wasn't there when somebody asked for the promotion, `promote` says so, and Olga reads it before the approval. It is a warning: the promotion can be approved all the same.
 
 **4. [Promote it](promote-and-undo.md).** As Dana:
 

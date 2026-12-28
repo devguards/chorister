@@ -330,7 +330,7 @@ func (content promotionContent) closedPaths() (warnings []string) {
 }
 
 // withoutSecrets says which Secrets and keys that a program names aren't in production. The promotion would wait for them,
-// and fail in the end. It only speaks of what the program names. One that is there and that the program may not have counts as
+// and fail in the end, unless only the runs of a cronjob need them. It only speaks of what the program names. One that is there and that the program may not have counts as
 // missing, or whoever asks for a promotion could find out by guessing that it is there. The login or the address of
 // something in chorister comes by itself.
 func (content promotionContent) withoutSecrets(ctx context.Context, target client.Client, app *choristerv1alpha1.ChoApplication, namespace string) (warnings []string, err error) {
@@ -369,7 +369,11 @@ func (content promotionContent) withoutSecrets(ctx context.Context, target clien
 				}
 				needs = redact.Sprintf("ChoCompute %s needs the key %s in Secret %s, and production had that Secret without this key", compute.Name, strconv.Quote(ref.Key), ref.Name)
 			}
-			warnings = append(warnings, needs+redact.Sprintf(" when this was asked for. Until an administrator adds it in %s, the program can't start there, and the promotion waits and then fails", namespace))
+			then := "the program can't start there, and the promotion waits and then fails"
+			if compute.Spec.Variant == "cronjob" { // Nobody waits for its runs.
+				then = "its runs can't start there, and the promotion doesn't wait for that"
+			}
+			warnings = append(warnings, needs+redact.Sprintf(" when this was asked for. Until an administrator adds it in %s, %s", namespace, then))
 		}
 	}
 	return warnings, nil

@@ -699,6 +699,27 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(pr.Status.Phase).To(Equal("Pending"), "it is a warning")
 	})
 
+	It("says of a cronjob that its runs can't start without the Secret, and not that the promotion waits", func() {
+		compute.Spec.Variant, compute.Spec.Schedule = "cronjob", "0 3 * * *"
+		compute.Spec.Env = []corev1.EnvVar{{Name: "A", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "absent"}, Key: "token"}}}}
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		settle()
+		Expect(pr.Status.Content.Warnings).To(ContainElement(`ChoCompute web needs Secret absent with the key "token", and production had none of that name that it may use when this was asked for. ` +
+			"Until an administrator adds it in " + app.Name + "-api, its runs can't start there, and the promotion doesn't wait for that"))
+	})
+
+	It("says nothing about Secrets in a namespace of somebody else", func() {
+		compute.Spec.Env = []corev1.EnvVar{{Name: "A", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "absent"}, Key: "token"}}}}
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		theirs := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: app.Name + "-api"}, theirs)).To(Succeed())
+		theirs.Annotations = nil
+		Expect(k8sClient.Update(ctx, theirs)).To(Succeed())
+		settle()
+		Expect(pr.Status.Content).NotTo(BeNil(), "it is read anyway")
+		Expect(pr.Status.Content.Warnings).NotTo(ContainElement(ContainSubstring("Secret")))
+	})
+
 	// envtest runs no programs: the test says in the status of the ChoCompute what its controller would.
 	Context("when a program gets a new name", func() {
 		there := func(obj client.Object, name string) bool {
