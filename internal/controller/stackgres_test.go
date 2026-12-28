@@ -3474,8 +3474,12 @@ var _ = Describe("A database that names another domain than its namespace is for
 		}
 		Expect(c.Status().Update(ctx, wrong)).To(Succeed())
 		if !where.both {
+			does := "delete it"
+			if where.unlabelled { // The component can be right, and the namespace wrong.
+				does = "If somebody changed or took off that annotation"
+			}
 			Expect(looks(wrong, 2)).To(Succeed())
-			Expect(wrong.Status.Conditions).To(ContainElement(And(HaveField("Type", "Ready"), HaveField("Reason", ownership.ReasonWrongNamespace), HaveField("Message", ContainSubstring("delete it")))))
+			Expect(wrong.Status.Conditions).To(ContainElement(And(HaveField("Type", "Ready"), HaveField("Reason", ownership.ReasonWrongNamespace), HaveField("Message", ContainSubstring(does)))))
 			Expect(wrong.Status.Conditions).NotTo(ContainElement(HaveField("Type", BeElementOf(conditionAsWritten, conditionBackedUp, conditionChangesSaved))))
 			Expect(wrong.Status.StackGres).To(BeEmpty())
 			Expect(wrong.Status.StackGresFields).To(BeEmpty())
