@@ -731,6 +731,8 @@ type episode struct {
 	// again says how often it came without an event of its own each time, and clients who wrote it then, if the event for all of them doesn't say it.
 	again   again
 	clients []string
+	// with are all clients that its events name, also those of the events that wait.
+	with []string
 	// says are the events that say that it is over, and that somebody can have written who took a line out.
 	says []*audit.Record
 	// alike says that the log has the name in another way than the cluster, so that another one can look the same there.
@@ -1068,7 +1070,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			}
 			switch { // What anybody can have added must not say what it is, if there is something else.
 			case now.last != nil && now.last.Unsure && !e.Unsure:
-				now.first, now.last, now.problems, now.states = e, e, nil, nil
+				now.first, now.last, now.problems, now.states, now.with = e, e, nil, nil, nil
 			case now.last == nil || now.last.Unsure || !e.Unsure:
 				now.last = e
 			}
@@ -1080,14 +1082,14 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			now.addProblems(e.Details["problems"])
 			now.addProblems(e.Details["previous.problems"])
 			now.addProblems(e.Details[repeatedProblems])
-			now.addClients(e.Details[repeatedClients])
+			now.addClients(e.Details[repeatedClients], e.Details["client"])
 			now.events, now.states = append(now.events, e.Seq), append(now.states, e)
 		case e.Action == gone:
 			now.end, now.events = e, append(now.events, e.Seq)
 			// With events that were held back, what was wrong at the end is in no other one.
 			now.addProblems(e.Details["previous.problems"])
 			now.addProblems(e.Details[repeatedProblems])
-			now.addClients(e.Details[repeatedClients])
+			now.addClients(e.Details[repeatedClients], e.Details["client"])
 			delete(open, key)
 		}
 	}
@@ -1122,12 +1124,23 @@ func (e *episode) problemsNow() (now, back []string) {
 	return now, back
 }
 
-func (e *episode) addClients(clients string) {
-	for client := range strings.SplitSeq(clients, "; ") {
+// addClients adds who wrote it by one event, in the order of time: those of the events that it stands for, and its own.
+func (e *episode) addClients(repeated, own string) {
+	for client := range strings.SplitSeq(repeated, "; ") {
 		if client != "" && !slices.Contains(e.clients, client) {
 			e.clients = append(e.clients, client)
 		}
 	}
+	e.with = slices.Concat(e.with, strings.Split(repeated, "; "), strings.Split(own, "; "))
+}
+
+// changedWith names all clients of e, for what has no other sentence about them.
+func (e *episode) changedWith() string {
+	e.clients = nil // or finding would name a part of them once more
+	if with := clientNames(e.with); with != "" {
+		return ". Changed with " + with
+	}
+	return ""
 }
 
 // losses returns an episode for each loss in e. What is missing counts as missing until a promotion has settled it, and in that time what
@@ -1510,7 +1523,7 @@ func (s *summary) withWaiting(all []*episode, events []audit.Record, found, gone
 	for i, w := range waiting {
 		records[i].Action, records[i].Timestamp, records[i].Resource = w.Action, w.At, "ChoCluster/"
 		records[i].Details = map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown, "repeated": w.Repeated, "problems": cmp.Or(w.Still, w.Problems), "previous.problems": w.Problems,
-			"from": w.From, "notBefore": w.NotBefore, "reason": w.Reason, "client": w.Client}
+			"from": w.From, "notBefore": w.NotBefore, "reason": w.Reason, "client": w.Client, repeatedClients: w.RepeatedClients}
 	}
 	for _, e := range episodes(records, found, gone, "") {
 		e.unfiled, e.events = true, nil
@@ -1524,6 +1537,7 @@ func (e *episode) goesOn(waiting []waitingEvent, gone string, isOver bool) []wai
 	for i, w := range waiting {
 		e.again = e.again.and(w.Repeated)
 		e.addProblems(w.Problems)
+		e.addClients(w.RepeatedClients, w.Client)
 		if w.Action != gone && w.Problems != "" {
 			e.still = w.Still
 		}
@@ -2347,10 +2361,9 @@ func (s *summary) findRulesOff(f *findings, e *episode, what string) {
 	if len(again) > 0 {
 		text += ". These were off too, and are right again: " + some(again, len(again))
 	}
+	with := e.changedWith()
 	found := e.finding(rulesOff, title, text)
-	if client := e.detail("client"); what == ofSchemas && client != "" {
-		found.detail += ". Changed with " + client
-	}
+	found.detail += with
 	found.about, found.gap = names, s.gap(what, names)
 	e.asTold(&found)
 	f.add(found)
@@ -2402,21 +2415,9 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 	if len(back) > 0 {
 		text += ". This was wrong too, and is right again: " + strings.Join(back, "; ")
 	}
+	with := e.changedWith()
 	one := e.finding(how, title, text)
-	var with []string
-	for _, state := range append(slices.Clone(e.states), e.end) {
-		if state == nil {
-			continue
-		}
-		for client := range strings.SplitSeq(state.Details["client"], "; ") {
-			if client != "" && !slices.Contains(with, client) {
-				with = append(with, client)
-			}
-		}
-	}
-	if len(with) > 0 {
-		one.detail += ". Changed with " + clientNames(with)
-	}
+	one.detail += with
 	one.advice = advice + ". " + whoDidIt // Without what it is about, together says what the first was.
 	e.asTold(&one)
 	if e.first != nil && e.first.Details["from"] == "" && e.first.Details["reason"] != "" {

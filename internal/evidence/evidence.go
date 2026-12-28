@@ -229,6 +229,8 @@ type waitingEvent struct {
 	NotBefore string `json:"notBefore,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 	Client    string `json:"client,omitempty"`
+	// RepeatedClients is one more of those, with who wrote it by the events that this one stands for. It came later than the others.
+	RepeatedClients string `json:"repeatedClients,omitempty"`
 }
 
 // content is what the files say. What is missing is nil.

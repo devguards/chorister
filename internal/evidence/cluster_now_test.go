@@ -140,6 +140,8 @@ func TestTheEndOfAGapThatIsNotInTheLogYet(t *testing.T) {
 		"one about another rule that waits": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{
 			"previous.problems": "ValidatingAdmissionPolicyBinding chorister-volumes is missing", "repeated.problems": "ValidatingAdmissionPolicyBinding chorister-parts is missing"})}},
 			until: later, says: "chorister-volumes and chorister-parts. "},
+		"one with who else took it away": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{"repeated": "3 times since " + soon.UTC().Format(time.RFC3339),
+			"repeated.clients": "tool-b at 2026-01-01T19:05:00Z"})}}, until: later, says: ". Changed with tool-b at 2026-01-01T19:05:00Z"},
 		"nobody knows when": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{"untilUnknown": "why"})}}, until: later,
 			says: "and nothing says since when", noEnd: true},
 		"one of the gap before": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(began.Add(-time.Minute), nil)}}, says: "no event says when it ended", noEnd: true},
@@ -301,5 +303,52 @@ func TestAGapThatIsOnlyInEventsThatWait(t *testing.T) {
 				t.Errorf("want one line without %q, got:\n%s", c.no, got)
 			}
 		})
+	}
+}
+
+// Whoever is named must not be the only one if there was somebody else.
+func TestEverybodyWhoTurnedARuleOffIsNamed(t *testing.T) {
+	start := time.Date(2026, 1, 1, 19, 0, 0, 0, time.UTC)
+	at := func(minute int, action string, details ...string) audit.Event {
+		e := logged("unknown", action, "ChoCluster/default", append([]string{"problems", "Kind x is changed"}, details...)...)
+		e.Timestamp = start.Add(time.Duration(minute) * time.Minute)
+		return e
+	}
+	a, b, c := "tool-a at 2026-01-01T19:00:00Z", "tool-b at 2026-01-01T19:05:00Z", "tool-c at 2026-01-01T19:11:00Z"
+	for _, of := range []string{"Webhooks", "Schemas", "AdmissionRules", "WebhookService", "OwnRights"} {
+		found, gone := of+"Missing", of+"Restored"
+		for name, test := range map[string]struct {
+			events  []audit.Event
+			waiting []waitingEvent
+			with    string
+		}{
+			"two events": {[]audit.Event{at(0, found, "client", a), at(5, found, "client", b), at(20, gone)}, nil, a + " and " + b},
+			"one that stands for others": {[]audit.Event{at(0, found, "client", a), at(11, found, "client", c, "repeated", "3 times since 2026-01-01T19:01:00Z",
+				"repeated.clients", b+"; and others"), at(20, gone)}, nil, a + ", " + b + ", " + c + " and others that the log had no room for"},
+			"by the end": {[]audit.Event{at(0, found, "client", a), at(20, gone, "repeated", "3 times since 2026-01-01T19:01:00Z", "repeated.clients", b)}, nil, a + " and " + b},
+			"one that waits": {[]audit.Event{at(0, found, "client", a)}, []waitingEvent{{Action: found, At: start.Add(11 * time.Minute), Problems: "Kind x is changed",
+				Repeated: "3 times since 2026-01-01T19:01:00Z", RepeatedClients: b, Client: c}}, a + ", " + b + " and " + c},
+			"only one that waits": {nil, []waitingEvent{{Action: found, At: start.Add(11 * time.Minute), Problems: "Kind x is changed",
+				Repeated: "3 times since 2026-01-01T19:01:00Z", RepeatedClients: b, Client: c}}, b + " and " + c},
+			"nobody known": {[]audit.Event{at(0, found), at(20, gone)}, nil, ""},
+		} {
+			with := foreign()
+			with.declared.Cluster = &clusterNow{Waiting: test.waiting}
+			f := foundIn(events(start, test.events...), with)
+			says := make([]string, 0, len(f.holds)+len(f.ended))
+			for _, one := range slices.Concat(f.holds, f.ended) {
+				says = append(says, one.markdown())
+			}
+			text := strings.Join(says, "\n")
+			if test.with == "" {
+				if strings.Contains(text, "Changed with") || len(says) == 0 {
+					t.Errorf("%s, %s: got %q", of, name, text)
+				}
+				continue
+			}
+			if strings.Count(text, ". Changed with "+test.with) != 1 || strings.Contains(text, "also written with") {
+				t.Errorf("%s, %s: want it changed with %s, got %q", of, name, test.with, text)
+			}
+		}
 	}
 }
