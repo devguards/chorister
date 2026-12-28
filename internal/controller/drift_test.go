@@ -2312,6 +2312,48 @@ var _ = Describe("Changes by others", func() {
 		})
 	})
 
+	DescribeTable("name who did it, also when that comes while chorister looks at something else", func(name string) {
+		app := newApp()
+		settle(app)
+		said()
+		namespace := app.Name + "-pay"
+		ways := func() *networkingv1.NetworkPolicy {
+			policy := &networkingv1.NetworkPolicy{}
+			ExpectWithOffset(1, k8sClient.Get(ctx, keyOf(namespace, name), policy)).To(Succeed())
+			return policy
+		}
+		before, opened := ways().Spec, false
+		c = interceptor.NewClient(c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+			err := inner.SubResource(sub).Update(ctx, o, options...)
+			if !opened && err == nil { // The look at the policies is over, and what it found is saved.
+				opened = true
+				policy := ways()
+				policy.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
+				Expect(k8sClient.Update(ctx, policy, client.FieldOwner("mallory"))).To(Succeed())
+			}
+			return err
+		}})
+		own := cilium("CiliumNetworkPolicy", namespace, "own")
+		Expect(k8sClient.Create(ctx, own)).To(Succeed())
+		Expect(reconcileOnce(app)).To(Succeed())
+		Expect(opened).To(BeTrue())
+		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + namespace + "/own"}))
+
+		Expect(reconcileOnce(app)).To(Succeed())
+		Expect(ways().Spec).To(Equal(before))
+		var details map[string]string
+		for _, e := range log.GetEvents() {
+			if e.Action == actionRulesChanged {
+				details = e.Details
+			}
+		}
+		Expect(details).To(And(HaveKeyWithValue("client", HavePrefix("mallory at ")), HaveKeyWithValue("found.NetworkPolicy."+name, ContainSubstring(`"egress":[{}]`))))
+		settle(app)
+		Expect(said()).To(Equal([]string{"pay: NetworkPolicy " + namespace + "/" + name + " was changed. chorister put it back"}))
+	},
+		Entry("in a policy within the domain", "allow-same-namespace"),
+		Entry("in one of a declared way", "allow-egress-to-auth-8080"))
+
 	It("call a binding chorister's own from the moment chorister makes it", func() {
 		app := newApp()
 		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-early", Namespace: "default"},

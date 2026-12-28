@@ -772,6 +772,9 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 		}
 		for i := range list.Items {
 			object := &list.Items[i]
+			if _, state, known := strings.Cut(networkRulesOf(app).Written[ruleKey(object)], "/"); known && !sameState(state, ruleState(object)) {
+				continue // Somebody changed it since inspect looked, and only the next inspect puts on record who and what, and puts it right.
+			}
 			if want := wanted[object.GetKind()+"/"+object.GetName()]; want != nil {
 				if !slices.Contains(pathKinds, gvk) || triedAt(networkRulesOf(app), want) != nil {
 					continue
