@@ -545,6 +545,11 @@ means:
   the log again (`AuditLogBegunAgain`), and nobody is named. `SealKeyKept` is False then (`AnotherKey`) for as long as that key is there, and it and `MadeByChoristerChanged` say since when.
   Which key it was is on record as a checksum that takes the key to make (`sealKeyMark=` in `status.audited.facts`), so nobody can write there that it is the same. A record from an older version
   doesn't have it: if its seal doesn't fit either, `SealKeyKept` is Unknown (`NotCompared`). If the watch was interrupted just then, the key and the log go on, and the event says that nobody knows whether there was an owner.
+  Hashes in a status that could give a password away take the key too. With another key, chorister goes on like this. An object that it made for a component and changes nothing of now, and that is still the
+  same version, gets a hash with the new key. If it is another version, nobody knows what changed: `AsWritten` is Unknown (`NotCompared`) and names it, `ComponentNotCompared` is in the log for production, and nobody
+  is accused. That stays until chorister compares it with what is declared, for example after the next promotion. What StackGres runs has no version that shows this, so there each object with a hash of that kind, such as
+  an SGScript, is named like this. A finding from before stays, and says if nothing shows any more whether it was put right. Something in production that others made for StackGres gets one more event, with
+  `doubt`. What changes later is found in all of them. Of a component that chorister looks after as usual, it finds what differs from what is declared; only if that changed at the same time, a change by somebody else can be missing.
   If somebody puts another key in place of the deleted one, chorister starts again with that one, `SealKeyKept` is False, and what it approved counts as forged. Not tried on a cluster yet.
   A Secret whose key is shorter than 32 bytes, or that has none, is as good as gone. While chorister runs, it deletes that Secret, because nobody can change what is in an immutable one, and puts
   the key from its memory back; until then `SealKeyKept` is False (`NoUsableKey`). A start makes a new key in its place (`AnotherKey`), because a chorister that doesn't start writes no evidence.

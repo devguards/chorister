@@ -668,6 +668,7 @@ func (r *ChoClusterReconciler) keepSealKey(ctx context.Context, cluster *chorist
 	case !isOurs:
 	case another && (known != now || changeable || had.Reason == keyIsAnother):
 		part.then = "Another key is there than before. " + keySince() + ", and what it approved and wrote with the one before counts as forged. " +
+			"What somebody changed after chorister last looked with the one before, and before it looks with this one, can be missing in the log. " +
 			"That there was another one comes from a record without a seal of this key, so ClusterRecordRefused is in the log too"
 		switch {
 		case known != now:

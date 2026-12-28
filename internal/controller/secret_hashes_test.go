@@ -143,3 +143,50 @@ func TestTheStateOfWhatOthersMadeGivesNoPasswordAway(t *testing.T) {
 		t.Errorf("the state %s needs the key, although all of the SGCluster may be in the log", state)
 	}
 }
+
+// Nobody can tell after that whether somebody changed what others made. The log says so once, and what changes later is found.
+func TestAnotherKeyLeavesADoubtAboutWhatOthersMade(t *testing.T) {
+	vouch.Use([]byte("made up for this test, 32 bytes long"))
+	t.Cleanup(func() { vouch.Use([]byte("the key of the tests")) })
+	cluster := func(password string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"env": []any{map[string]any{"name": "DATABASE_PASSWORD", "value": password}}}}}
+		o.SetGroupVersionKind(sgClusterGVK)
+		o.SetNamespace("shop")
+		o.SetName("theirs")
+		o.SetUID("one")
+		return o
+	}
+	plain := cluster("")
+	plain.Object["spec"] = map[string]any{"instances": int64(1)}
+	plain.SetName("plain")
+	k := &ruleKeeper{obj: &choristerv1alpha1.ChoApplication{}}
+	rules := &choristerv1alpha1.NetworkRules{}
+	look := func(password string) (doubts, changed int) {
+		t.Helper()
+		found := map[string]*unstructured.Unstructured{}
+		for _, o := range []*unstructured.Unstructured{cluster(password), plain} {
+			found[ruleKey(o)] = o
+		}
+		for _, event := range k.foreignEvents(rules, found, nil) {
+			if event.Details[doubtDetail] != "" {
+				doubts++
+			}
+			if event.Details["changed"] != "" {
+				changed++
+			}
+		}
+		return doubts, changed
+	}
+	expect := func(password string, doubts, changed int, when string) {
+		t.Helper()
+		if d, c := look(password); d != doubts || c != changed {
+			t.Errorf("%s: %d doubts and %d changes, want %d and %d", when, d, c, doubts, changed)
+		}
+	}
+	expect("made-up", 0, 0, "at first")
+	expect("made-up", 0, 0, "again")
+	vouch.Use([]byte("and one more for this, 32 bytes long"))
+	expect("another", 1, 0, "with another key")
+	expect("another", 0, 0, "and again")
+	expect("a third", 0, 1, "changed since")
+}

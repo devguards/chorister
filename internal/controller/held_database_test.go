@@ -1455,6 +1455,55 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(db.Status.Altered).To(ConsistOf(changedIt("carl", false, "spec.instances")))
 	})
 
+	It("says that nobody knows what somebody changed in a field that can be a secret before chorister looked with another key", func() {
+		containers := func(password string) func(map[string]any) {
+			return func(spec map[string]any) {
+				spec["pods"].(map[string]any)["customContainers"] = []any{map[string]any{"name": "x", "env": []any{map[string]any{"name": "DATABASE_PASSWORD", "value": password}}}}
+			}
+		}
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		about := func(kind string) string { return "Nobody knows whether these still say what they should: " + kind }
+		Expect(look()).To(HaveField("Status", metav1.ConditionTrue))
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		edit("anna", sgScriptGVK, func(spec map[string]any) { spec["continueOnError"] = true })
+		says := look()
+		Expect(db.Status.Altered).To(BeEmpty())
+		Expect(says).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", reasonNotCompared), HaveField("Message", ContainSubstring(about("SGScript ")))))
+		began, _ := notComparedSince(db)
+		Expect(began).NotTo(BeNil())
+		look()
+		was := db.Status.DeepCopy()
+		aPast()
+		Expect(look()).To(Equal(says))
+		Expect(&db.Status).To(Equal(was))
+
+		By("and finds it from then on")
+		edit("bert", sgScriptGVK, func(spec map[string]any) { spec["continueOnError"] = false })
+		edit("bert", sgClusterGVK, containers("made-up-1"))
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGScript"), HaveField("By", ContainSubstring("bert"))), And(HaveField("Kind", "SGCluster"), HaveField("By", ContainSubstring("bert")))))
+		Expect(meta.FindStatusCondition(db.Status.Conditions, conditionAsWritten).Message).To(ContainSubstring(about("SGScript ")))
+
+		By("and doesn't call that right because of one more key")
+		vouch.Use([]byte("and one more for this, 32 bytes long"))
+		for range 3 {
+			Expect(look()).To(HaveField("Status", metav1.ConditionFalse))
+			Expect(db.Status.Altered).To(ConsistOf(
+				And(HaveField("Kind", "SGScript"), HaveField("PutBack", false), HaveField("By", HaveSuffix(perhapsRight))),
+				And(HaveField("Kind", "SGCluster"), HaveField("PutBack", false), HaveField("By", Not(ContainSubstring(perhapsRight)))))) // What chorister left has no secret in it.
+		}
+		edit("carl", sgClusterGVK, containers("made-up-2"))
+		look()
+		Expect(db.Status.Altered).To(ContainElement(And(HaveField("Kind", "SGCluster"), HaveField("PutBack", false), HaveField("By", ContainSubstring("carl")))))
+
+		By("until chorister goes on")
+		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		look()
+		now, _ := notComparedSince(db)
+		Expect(now).To(BeNil())
+	})
+
 	It("isn't confused by another key while chorister runs the database", func() {
 		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
 		Expect(c.Status().Update(ctx, db)).To(Succeed())

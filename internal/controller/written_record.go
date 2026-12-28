@@ -286,9 +286,14 @@ func relabeled(record *choristerv1alpha1.WrittenObject, there client.Object) (fi
 	return fields
 }
 
+// hasNext says whether chorister can tell what it was about to write. It can't with a hash that takes a key which it doesn't have any more.
+func hasNext(record *choristerv1alpha1.WrittenObject) bool {
+	return record.Next != "" && !hasOtherKey(record.Next)
+}
+
 // asMeant says whether an object is as chorister was about to write it when the record was made.
 func (m *maker) asMeant(record *choristerv1alpha1.WrittenObject, there client.Object) (bool, error) {
-	if !record.Writing || record.Next == "" {
+	if !record.Writing || !hasNext(record) {
 		return false, nil
 	}
 	as := *record
@@ -389,7 +394,7 @@ func (m *maker) compare(declared, there client.Object, record *choristerv1alpha1
 			} else if written {
 				return onlyLabels()
 			}
-			if record.Next == "" {
+			if !hasNext(record) {
 				found.by = oursOrNot
 			}
 		}
@@ -658,7 +663,7 @@ func (m *maker) drop(ctx context.Context, object client.Object, options ...clien
 						}
 						found.unnamed = true
 						found.fields = inOrder(append(found.fields, labels...))
-						if record.Writing && record.Next == "" {
+						if record.Writing && !hasNext(record) {
 							found.by = oursOrNot
 						}
 					}

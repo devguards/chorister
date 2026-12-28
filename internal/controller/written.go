@@ -1006,6 +1006,15 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 	case m.held:
 		condition.Reason, condition.Message = reasonAsLeft, heldMessage
 	}
+	unknown := ""
+	if m.held || m.failed {
+		if unknown = saysUnknown(component); unknown != "" && condition.Status == metav1.ConditionTrue {
+			condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotCompared, unknownMessage+unknown
+			if m.failed {
+				condition.Message = failedUnknownMessage + unknown
+			}
+		}
+	}
 	if len(m.gone) > 0 {
 		if condition.Status == metav1.ConditionTrue && component.GetDeletionTimestamp().IsZero() { // Otherwise it is meant to go.
 			condition.Status, condition.Reason = metav1.ConditionUnknown, reasonGone
@@ -1045,6 +1054,9 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 		}
 		if others := slices.DeleteFunc(slices.Clone(m.gone), func(name string) bool { return slices.Contains(goneSince, name) }); len(others) > 0 {
 			condition.Message += ". Of what chorister made for this, these are gone too: " + joinMessages(others)
+		}
+		if unknown != "" {
+			condition.Message += ". " + unknown
 		}
 		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
 			res.RequeueAfter = uneditedInterval

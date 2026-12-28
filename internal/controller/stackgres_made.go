@@ -204,6 +204,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	settleAltered(ctx, r.Client, db, kind, own.GetName())
 	setStackGres(db, key, hash)
 	delete(db.Status.StackGres, key+goesKey)
+	delete(db.Status.StackGres, key+unknownKey)
 	if there != nil {
 		setLeft(db, key, there)
 		setLabels(db, key, own.GetLabels())
@@ -414,8 +415,10 @@ func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1
 	hash := wholeHash(one.GetKind(), content)
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
 	if !known || isHashOfAll(was, db.Status.StackGresFields[key], content) {
+		if !staysOpen(db, key, one.GetKind(), name) {
+			settleAltered(ctx, r.Client, db, one.GetKind(), name)
+		}
 		setMade(db, key, hash+" "+version, content)
-		settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		return
 	}
 	altered := choristerv1alpha1.AlteredObject{Kind: one.GetKind(), Name: name, Kept: true, Written: metav1.Now()}

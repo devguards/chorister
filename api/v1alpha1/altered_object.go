@@ -153,4 +153,10 @@ type WrittenObject struct {
 	// did that later, whatever the object says. Without it, chorister doesn't doubt what the object says.
 	// +optional
 	At *metav1.Time `json:"at,omitempty"`
+
+	// notCompared is when chorister found that the object isn't the version any more that it was, while content had a hash that takes a key which
+	// chorister doesn't have any more. So nobody knows whether it still says what it should, and the other fields say what was there then. It is
+	// there until chorister compares the object with what is declared.
+	// +optional
+	NotCompared *metav1.Time `json:"notCompared,omitempty"`
 }

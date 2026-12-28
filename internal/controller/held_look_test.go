@@ -699,6 +699,102 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(still).To(Equal(state))
 	})
 
+	anotherKey := func() {
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		aPast()
+	}
+	withSecret := func(spec *choristerv1alpha1.ChoComputeSpec) {
+		spec.Env = []corev1.EnvVar{{Name: "PASSWORD", Value: "made-up"}}
+	}
+	DescribeTable("finds what somebody changes after chorister looked with another key", func(name string, change func(*choristerv1alpha1.ChoComputeSpec), before func(*appsv1.Deployment)) {
+		compute, deploy := heldCompute(name, change)
+		if before != nil { // It is right again, as chorister saw with the key from before.
+			as("somebody", deploy, func() { before(deploy) })
+			finds(compute, kindDeployment)
+			as("somebody", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = "good:1" })
+			one, _ := finds(compute, kindDeployment)
+			Expect(one.PutBack).To(BeTrue())
+			later(compute)
+		}
+		anotherKey()
+		altered, asWritten, _ := look(compute)
+		Expect(altered).To(BeEmpty())
+		Expect(asWritten).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", reasonAsLeft)))
+		same(compute)
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		one, _ := finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("PutBack", false), HaveField("By", ContainSubstring("anna")), HaveField("Fields", ContainElement(ContainSubstring("image")))))
+		same(compute)
+	},
+		Entry("with a password in it", "rekeyed-secret", withSecret, nil),
+		Entry("without one", "rekeyed-plain", nil, nil),
+		Entry("that was changed and changed back before", "rekeyed-back", withSecret, func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].Image = otherImage }),
+	)
+
+	It("says that nobody knows whether it is right if somebody changed it before chorister looked with another key", func() {
+		compute, deploy := heldCompute("rekeyed-meanwhile", withSecret)
+		anotherKey()
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		altered, asWritten, _ := look(compute)
+		Expect(altered).To(BeEmpty(), "Kubernetes can have done it too")
+		unknown := ContainSubstring("Nobody knows whether these still say what they should: Deployment " + deploy.Name + ". ")
+		Expect(asWritten).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", reasonNotCompared), HaveField("Message", And(unknown, Not(ContainSubstring("anna"))))))
+		same(compute)
+		Expect(meta.FindStatusCondition(compute.Status.Conditions, conditionAsWritten)).To(Equal(asWritten))
+		began, _ := notComparedSince(compute)
+		Expect(began).NotTo(BeNil())
+
+		By("and changes it again")
+		as("ben", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = "third:1" })
+		one, _ := finds(compute, kindDeployment)
+		Expect(one).To(HaveField("By", ContainSubstring("ben")))
+		same(compute)
+		Expect(meta.FindStatusCondition(compute.Status.Conditions, conditionAsWritten)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", unknown)))
+		still, _ := notComparedSince(compute)
+		Expect(still.Time).To(BeTemporally("==", began.Time), "it is still so, though something else is wrong as well")
+
+		By("until chorister goes on")
+		c = k8sClient
+		look(compute)
+		for i := range compute.Status.Altered {
+			compute.Status.Altered[i].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+		}
+		Expect(k8sClient.Status().Update(ctx, compute)).To(Succeed())
+		look(compute)
+		look(compute)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deploy), deploy)).To(Succeed())
+		Expect(deploy.Spec.Template.Spec.Containers[0].Image).To(Equal("good:1"))
+		now, _ := notComparedSince(compute)
+		Expect(now).To(BeNil())
+		moves()
+		_, asWritten, _ = look(compute)
+		Expect(asWritten.Message).NotTo(unknown)
+	})
+
+	It("finds that somebody changes again what was found before chorister had another key", func() {
+		compute, deploy := heldCompute("rekeyed-found", withSecret)
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		first, _ := finds(compute, kindDeployment)
+		anotherKey()
+		one, state := finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("By", first.By), HaveField("Since", first.Since), HaveField("Content", Not(Equal(first.Content)))))
+		same(compute)
+		as("ben", deploy, unconfined(deploy))
+		_, now := finds(compute, kindDeployment)
+		Expect(now).NotTo(Equal(state))
+		same(compute)
+
+		By("and once more, before chorister looks with yet another key")
+		vouch.Use([]byte("and one more for this, 32 bytes long"))
+		aPast()
+		as("ben", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = "third:1" })
+		one, last := finds(compute, kindDeployment)
+		Expect(last).NotTo(Equal(now))
+		Expect(one).To(And(HaveField("PutBack", false), HaveField("By", ContainSubstring(perhapsAgain))))
+		same(compute)
+	})
+
 	It("doesn't count as right again because chorister has another key", func() {
 		compute, deploy := heldCompute("rekeyed", func(spec *choristerv1alpha1.ChoComputeSpec) {
 			spec.Env = []corev1.EnvVar{{Name: "PASSWORD", Value: "made-up"}}

@@ -279,6 +279,9 @@ func declaredHash(o *unstructured.Unstructured) string {
 // stateFormat has to go up when ruleState looks at other fields than before.
 const stateFormat = "5"
 
+// doubtDetail is what an event about something that others made says instead of what changed, if nobody can tell whether anything did.
+const doubtDetail = "doubt"
+
 // ruleState changes when anybody changes the rule, or deletes and creates it again. A
 // RoleBinding has no generation, but nothing except its subjects can change, and what its Role allows. Pods without a
 // component are here only with what they run and may do.
@@ -317,6 +320,12 @@ func ruleState(o *unstructured.Unstructured) string {
 func sameState(recorded, now string) bool {
 	then, is := strings.Split(recorded, "."), strings.Split(now, ".")
 	return recorded == now || len(then) == 3 && len(is) == 3 && isSameHash(then[1], is[1]) && (then[0] != is[0] || isSameHash(then[2], is[2]))
+}
+
+// isLostState says whether a state on record has a hash that takes a key which chorister doesn't have any more.
+func isLostState(recorded string) bool {
+	parts := strings.Split(recorded, ".")
+	return len(parts) == 3 && slices.ContainsFunc(parts[1:], hasOtherKey)
 }
 
 // readRule reads a rule from the API server, not from a cache: a reader of unstructured
@@ -1069,7 +1078,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		} else if k.unclear[key] {
 			now[key] = rules.Foreign[key]
 		}
-		if !sameState(rules.Foreign[key], now[key]) {
+		if !sameState(rules.Foreign[key], now[key]) || isLostState(rules.Foreign[key]) {
 			newOnes = append(newOnes, key)
 		}
 	}
@@ -1096,6 +1105,11 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 			if since := rightsSince(found[key]); !since.Equal(&from) {
 				details[madeDetail], from = from.UTC().Format(time.RFC3339), since
 			}
+		}
+		if sameState(rules.Foreign[key], now[key]) {
+			details[doubtDetail] = "chorister has another key for its hashes since it last saw this, so nobody knows whether it is still the same. A change from now on is found"
+			events = append(events, k.newEvent(what.found, found[key].GetNamespace(), details, key, rules.Foreign[key], now[key]))
+			continue
 		}
 		if isAltered {
 			details["altered"], details["values"] = redact.Join(namesOf(rule.changed), ", "), valuesText(rule.changed)

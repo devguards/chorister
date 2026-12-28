@@ -84,6 +84,8 @@ const (
 	changedAgain = ". Somebody changed it again after the last finding about it, and chorister doesn't know which fields"
 	// rightPerhaps is what it says of such a change when somebody with a name changed something after that: chorister has only hashes.
 	rightPerhaps = ". What nobody is noted for may have been put right again since. chorister can't tell"
+	// perhapsAgain is what it says when chorister lost the key of the hash of what it found.
+	perhapsAgain = ". It is another version now than at the last finding about it, from when chorister had another key. So nobody knows what was changed in between"
 	notAllNamed  = ". chorister doesn't know what these fields said before, and names none that was taken away"
 )
 
@@ -211,6 +213,9 @@ func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.Writ
 		} else if err != nil {
 			return err
 		}
+		if err = m.renew(record, last, there, live); err != nil {
+			return err
+		}
 		if found, err = m.compareRecord(there, record); err != nil {
 			return err
 		} else if !found.foreign {
@@ -235,10 +240,6 @@ func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.Writ
 		return nil
 	}
 	if last != nil && !last.PutBack && !isOwnerFinding(*last) {
-		if record.Version != versionOf(there) && hasOtherKey(record.Content) { // Nobody can tell whether it is right again.
-			asBefore()
-			return nil
-		}
 		// chorister was about to put it right and couldn't: its record is of what somebody else wrote.
 		if meant, err := m.asMeant(record, there); err != nil {
 			return err
@@ -248,6 +249,47 @@ func (m *maker) lookAtRecord(ctx context.Context, record *choristerv1alpha1.Writ
 	}
 	asBefore()
 	return nil
+}
+
+// renew is for a record that has a hash with a key that chorister doesn't have any more. If the object is still the version that it was, the record gets
+// a hash with the key of now, or no later change would ever be found. If it is another one, nobody can tell what changed: the record says so, and is of
+// what is there now. If there is a finding about it already, that one says that it isn't right, see noteHeldFinding. live is false for what
+// comes from the cache, which may not have yet what chorister wrote last.
+func (m *maker) renew(record *choristerv1alpha1.WrittenObject, last *choristerv1alpha1.AlteredObject, there client.Object, live bool) error {
+	if !hasOtherKey(record.Content) && !hasOtherKey(record.Next) || record.UID != string(there.GetUID()) || record.Kind == kindClaim {
+		return nil
+	}
+	content, err := m.contentHash(there)
+	if err != nil {
+		return err
+	}
+	if record.Version != versionOf(there) && (hasOtherKey(record.Content) || !isSameContent(record.Content, content)) {
+		if !live || !record.Writing && isAboutContent(last) {
+			return nil // compareRecord takes it as changed.
+		}
+		record.Writing = record.Writing && there.GetAnnotations()[writtenAnnotation] != record.Declared
+		if record.NotCompared == nil {
+			record.NotCompared = &metav1.Time{Time: time.Now().Truncate(time.Second)}
+		}
+	}
+	record.Content, record.Next, record.Version = likeRecord(record, content), "", versionOf(there)
+	m.setRecord(*record)
+	return nil
+}
+
+// isAboutContent says whether a finding is about what an object says, and not only about its labels, notes or owners, and still holds.
+func isAboutContent(last *choristerv1alpha1.AlteredObject) bool {
+	return last != nil && !last.PutBack && slices.ContainsFunc(last.Fields, func(name string) bool {
+		return !strings.HasPrefix(name, "metadata.") || name == generationPath || name == versionPath
+	})
+}
+
+// likeRecord is a hash of contentHash without how many run, if the record says that an autoscaler decides that.
+func likeRecord(record *choristerv1alpha1.WrittenObject, content string) string {
+	if hash, _, _ := strings.Cut(content, "."); strings.HasSuffix(record.Content, ".") {
+		return hash + "."
+	}
+	return content
 }
 
 // noteHeldFinding is noteFound for what was compared with the record. The API server keeps nobody who takes something away, and a value can be one that
@@ -282,6 +324,13 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 		if found.content && !found.deleted && !found.named {
 			changed(record.Version, version)
 		}
+	case hasOtherKey(last.Content) && last.Version != version:
+		was, is, said := saidBefore()
+		if !said {
+			was, is = last.Version, version
+		}
+		changed(was, is)
+		found.after = saidAfter(last.By, perhapsAgain)
 	case isSameContent(last.Content, content):
 		if was, is, said := saidBefore(); said && found.content {
 			version = is
@@ -290,6 +339,7 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 		}
 		if saysAll(*last, found, authorsOf(there, found.fields)) {
 			m.found = append(m.found, *last)
+			m.found[len(m.found)-1].Content = content // It can have been with another key.
 			return false, nil
 		}
 	case found.content && !namesAnother(*last, found, there):
@@ -321,11 +371,7 @@ func (m *maker) heldContent(record *choristerv1alpha1.WrittenObject, there clien
 		there = set
 	}
 	content, err := m.contentHash(there)
-	if strings.HasSuffix(record.Content, ".") { // An autoscaler decides how many run.
-		content, _, _ = strings.Cut(content, ".")
-		content += "."
-	}
-	return content, err
+	return likeRecord(record, content), err
 }
 
 func isSameContent(noted, now string) bool {
@@ -353,7 +399,7 @@ func isRetention(field changedField) bool { return strings.HasPrefix(field.path,
 
 // saidAfter is what by says at its end about changes that nobody is noted for, and more.
 func saidAfter(by string, more ...string) (after string) {
-	for _, text := range []string{changedAgain, rightPerhaps} {
+	for _, text := range []string{changedAgain, rightPerhaps, perhapsAgain} {
 		if strings.Contains(by, text) || slices.Contains(more, text) {
 			after += text
 		}
@@ -430,6 +476,12 @@ func (m *maker) compareRecord(there client.Object, record *choristerv1alpha1.Wri
 		if ours, err = m.isOurs(record, there); err != nil {
 			return found, err
 		}
+		ours = ours && (record.Version == versionOf(there) || !hasOtherKey(record.Content)) // See renew.
+		if ours && !record.Writing && (there.GetGeneration() != 0 || strings.Contains(record.Content, contentKey)) {
+			// Whoever changed it back made another version of it, and with another key only that says that it is right. Some kinds get another one all the time.
+			record.Version = versionOf(there)
+			m.setRecord(*record)
+		}
 	}
 	found.fields = relabeled(record, there)
 	if !record.Writing && !isWithoutNote(record.Kind) {
@@ -446,7 +498,7 @@ func (m *maker) compareRecord(there client.Object, record *choristerv1alpha1.Wri
 	found.named = len(written) > 0
 	found.fields = inOrder(append(found.fields, written...))
 	found.content, found.foreign, found.unnamed = true, true, true
-	if record.Writing && record.Next == "" && there.GetAnnotations()[writtenAnnotation] == record.Declared {
+	if record.Writing && !hasNext(record) && there.GetAnnotations()[writtenAnnotation] == record.Declared {
 		found.by = oursOrNot
 	}
 	return found, nil
@@ -582,9 +634,53 @@ const leftKey = " (as chorister left it)"
 // goesKey is the key of status.stackGres that says that chorister is about to delete an object of StackGres that it made.
 const goesKey = " (chorister deletes it)"
 
+// unknownKey is the key of status.stackGres that says since when nobody knows whether an object of StackGres that chorister made is as chorister left it,
+// as WrittenObject.NotCompared does for others. The generation doesn't show that nobody changed it: StackGres writes the status there, and that counts too.
+const unknownKey = " (not compared since)"
+
+// noteUnknown is for a look at an object of StackGres of which chorister can't compare all, because it has another key since it noted what it left. It has
+// to come before anything takes what is there as right, with hashes that take the key of now.
+func noteUnknown(db *choristerv1alpha1.ChoDatabase, key string) {
+	if _, noted := db.Status.StackGres[key+unknownKey]; !noted && isLost(db, key+leftKey) {
+		setStackGres(db, key+unknownKey, time.Now().UTC().Format(time.RFC3339))
+	}
+}
+
+// isLost says whether what is noted here has a hash that takes a key which chorister doesn't have any more.
+func isLost(db *choristerv1alpha1.ChoDatabase, key string) bool {
+	noted, _, _ := strings.Cut(strings.TrimPrefix(db.Status.StackGres[key], byFields), " ") // Or a UID that has no dot.
+	return slices.ContainsFunc(strings.Split(noted, orLeft), isOtherKey) || slices.ContainsFunc(slices.Collect(maps.Values(db.Status.StackGresFields[key])), hasLost)
+}
+
+// hasLost is isLost for the hashes of one field.
+func hasLost(noted string) bool { return slices.ContainsFunc(strings.Split(noted, orLeft), isOtherKey) }
+
+// perhapsRight is what a finding says at its end when nothing shows any more whether that was put right.
+const perhapsRight = ". chorister has another key since then, so it can't tell whether that is right again"
+
+// staysOpen says whether a finding about an object of StackGres that says now what is noted here is still not settled: chorister lost the key of the hash
+// of a field that it is about. It has to be asked before the note is replaced.
+func staysOpen(db *choristerv1alpha1.ChoDatabase, key, kind, name string) bool {
+	last := alteredEntry(db, kind, name)
+	if last == nil || last.PutBack {
+		return false
+	}
+	if strings.HasSuffix(last.By, perhapsRight) {
+		return true
+	}
+	hashes := db.Status.StackGresFields[key]
+	if !isLost(db, key) || !slices.ContainsFunc(last.Fields, func(field string) bool {
+		return hashes == nil && !strings.HasPrefix(field, "metadata.") || hasLost(hashes[field]) || strings.HasPrefix(field, andMore)
+	}) {
+		return false
+	}
+	last.By = cutTo(last.By, maxBy-len(perhapsRight)) + perhapsRight
+	return true
+}
+
 // forgetMade forgets an object that chorister doesn't want any more. Whoever deletes it now, or did, that is no change.
 func forgetMade(db *choristerv1alpha1.ChoDatabase, key string) {
-	for _, of := range []string{"", leftKey, goesKey, labelsKey} {
+	for _, of := range []string{"", leftKey, goesKey, labelsKey, unknownKey} {
 		delete(db.Status.StackGres, key+of)
 		delete(db.Status.StackGresFields, key+of)
 	}
@@ -669,6 +765,7 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 		if was == nil || !known {
 			return nil
 		}
+		noteUnknown(db, key)
 		settlePending(db, key, was)
 		before, wasLeft = was.DeepCopy(), isLeft(db, key, was)
 		if !wasLeft {
@@ -919,6 +1016,8 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 // lookAtMade compares an object of StackGres with how chorister left it.
 func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, there *unstructured.Unstructured) {
 	key := kind.Kind + "/" + there.GetName()
+	noteUnknown(db, key)
+	open := staysOpen(db, key+leftKey, kind.Kind, there.GetName())
 	if last := partsOf(db.Status.StackGres[key+leftKey]); stillPending(db, key, there) && time.Since(last.at) > askedFor {
 		dropPending(db, key, there)
 	}
@@ -933,7 +1032,9 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 		}
 		isPending = false
 		if len(labels) == 0 {
-			settleAltered(ctx, r.Client, db, kind.Kind, there.GetName())
+			if !open {
+				settleAltered(ctx, r.Client, db, kind.Kind, there.GetName())
+			}
 			return
 		}
 	} else if changed = changedSince(db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]}); len(changed) == 0 {
