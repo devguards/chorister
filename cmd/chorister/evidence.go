@@ -34,7 +34,8 @@ import (
 func newAdminEvidenceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "evidence",
-		Short: "Evidence for an auditor",
+		Short: "Collect evidence for an auditor, and check it",
+		Long:  `Collect what an auditor asks for in one file, and check such a file.`,
 	}
 	cmd.AddCommand(newAdminEvidenceCollectCmd(), newAdminEvidenceVerifyCmd())
 	return cmd

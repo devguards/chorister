@@ -35,7 +35,7 @@ const defaultServeAddr = "127.0.0.1:8080"
 func newServeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Serve the local web dashboard",
+		Short: "Show applications, requests and changes in your browser",
 		Long: `Hosts the chorister web dashboard on a loopback address.
 
 The dashboard acts with your kubeconfig credentials: anyone who can reach the port can approve promotions as you.

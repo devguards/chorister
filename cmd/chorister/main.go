@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/cobra/doc"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -87,9 +86,17 @@ func main() {
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "chorister",
-		Short: "Opinionated infrastructure platform for Kubernetes",
-		Long: `chorister is an opinionated infrastructure platform that runs as a K8s operator.
-It provides sandbox-first workflow, deterministic promotion, and compliance built in.`,
+		Short: "Run applications on Kubernetes with walls between their parts, and evidence for audits",
+		Long: `chorister runs an application on Kubernetes with walls between its parts, the domains. One
+reaches another only where that is declared and somebody else approved it. You try changes in a sandbox, a
+closed room of your own, and ask for a promotion to bring them into production. What happens is written into an
+audit log.
+
+These commands talk to the cluster of your kubeconfig, with your rights there. Where to begin:
+  chorister status      how things are in the domains
+  chorister requests    what waits for an approval
+  chorister apply       puts a file into your sandbox
+  chorister setup       installs chorister into a cluster`,
 		SilenceUsage: true,
 	}
 
@@ -117,7 +124,6 @@ It provides sandbox-first workflow, deterministic promotion, and compliance buil
 		newExportCmd(),
 		newGetCmd(),
 		newWaitCmd(),
-		newDocsCmd(root),
 	)
 
 	return root
@@ -127,8 +133,10 @@ It provides sandbox-first workflow, deterministic promotion, and compliance buil
 
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:     "version",
-		Short:   "Print build information",
+		Use:   "version",
+		Short: "Print build information",
+		Long: `Says which version of this program you have, and from which commit it was built. Name both when
+you report a problem.`,
 		Example: "  chorister version",
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("chorister %s (commit: %s, built: %s)\n", version, commit, date)
@@ -143,9 +151,13 @@ func newLoginCmd() *cobra.Command {
 	var clientID string
 
 	cmd := &cobra.Command{
-		Use:     "login",
-		Short:   "Authenticate via OIDC",
-		Long:    `Initiates an OIDC device-flow authentication and stores credentials for subsequent CLI calls. The OIDC provider is configured in the ChoCluster resource.`,
+		Use:   "login",
+		Short: "Log in with the identity provider of your company",
+		Long: `Logs you in with the identity provider of your company (OIDC), if your cluster trusts it. It
+shows an address and a code: open the address in a browser and type the code there. Then it writes the login
+into your kubeconfig, so that kubectl and chorister use it. You don't need this if kubectl works for you
+already. Whoever runs the cluster knows the address of the provider and the client ID. They can also be in the
+environment variables CHORISTER_OIDC_ISSUER and CHORISTER_OIDC_CLIENT_ID.`,
 		Example: "  chorister login --issuer https://idp.example.com --client-id chorister-cli",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if issuerURL == "" {
@@ -338,11 +350,12 @@ func storeTokenInKubeconfig(issuerURL, clientID, token, refreshToken string) err
 func newApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
-		Short: "Apply a YAML file to a sandbox (always sandbox, never production)",
-		Long: `Reads the YAML file and creates/updates CRDs in the target sandbox namespace.
-Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
-If one part of the file is refused, nothing of it is applied. That includes a field that doesn't exist,
-such as a misspelt one. What the sandbox has and the file doesn't stays there.`,
+		Short: "Put a file into your sandbox (never into production)",
+		Long: `Reads a file with programs, databases and so on, and puts them into your sandbox. The file
+doesn't have to say to which application and domain they belong. For production, ask with chorister promote.
+
+If one part of the file is refused, nothing of it is applied. That includes a field that doesn't exist, such as
+a misspelt one. What the sandbox has and the file doesn't stays there.`,
 		Example: `  chorister apply --domain payments --sandbox alice --file infra.yaml
   chorister apply -d payments -s alice -f infra.yaml`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -473,8 +486,9 @@ func merged(base, over map[string]string) map[string]string {
 func newSandboxCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sandbox",
-		Short: "Manage sandbox lifecycle",
-		Long:  `Create, list, inspect, and destroy sandboxes. Sandboxes are isolated namespaces for development and testing. All 'chorister apply' changes target a sandbox — use 'chorister promote' to push to production.`,
+		Short: "Make, list and remove sandboxes",
+		Long: `A sandbox is a closed namespace that belongs to one person, for trying things. It begins empty,
+reaches no other domain, and never touches production. An administrator makes it, and its owner works in it.`,
 	}
 
 	cmd.AddCommand(
@@ -489,10 +503,11 @@ func newSandboxCmd() *cobra.Command {
 func newSandboxCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
-		Short: "Create a new sandbox",
-		Long:  `Provisions a new isolated namespace for development. The sandbox inherits the domain's resource limits and network policies but is fully isolated from production.`,
-		Example: `  chorister sandbox create --domain payments --name alice
-  chorister sandbox create --domain payments --name feature-x --app myproduct`,
+		Short: "Make a sandbox for somebody",
+		Long: `Makes an empty sandbox in a domain for one person. This takes an administrator. Name the person
+with --owner: only the owner, with a membership in the domain, can work in it.`,
+		Example: `  chorister sandbox create --domain payments --name alice --owner alice@corp.com
+  chorister sandbox create --domain payments --name feature-x --owner alice@corp.com --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domain, _ := cmd.Flags().GetString("domain")
 			name, _ := cmd.Flags().GetString("name")
@@ -554,15 +569,17 @@ func newSandboxCreateCmd() *cobra.Command {
 	cmd.Flags().StringP("domain", "d", "", "Target domain")
 	cmd.Flags().StringP("name", "n", "", "Sandbox name")
 	cmd.Flags().String("app", "", "Application name")
-	cmd.Flags().String("owner", "", "Sandbox owner identity (defaults to cli-user)")
+	cmd.Flags().String("owner", "",
+		"Who works in it, by the name that Kubernetes knows them by. Without it the owner is cli-user, which is nobody")
 	return cmd
 }
 
 func newSandboxDestroyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "destroy",
-		Short: "Destroy a sandbox and all its resources",
-		Long:  `Permanently deletes a sandbox namespace and all resources within it. This action is irreversible. Stateful resources (databases, queues) will be deleted without archiving.`,
+		Short: "Delete a sandbox with everything in it",
+		Long: `Deletes a sandbox with everything in it, also its databases, at once and for good. Nothing is
+archived and there is no backup. This takes an administrator. Production isn't touched.`,
 		Example: `  chorister sandbox destroy --domain payments --name alice
   chorister sandbox destroy --domain payments --name alice --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -678,8 +695,8 @@ Filter by domain or application. Members see their own.`,
 func newDiffCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "diff",
-		Short: "Compare sandbox vs production",
-		Long:  `Shows resource-level differences between sandbox and production namespaces: added, changed, removed resources.`,
+		Short: "Compare your sandbox with production",
+		Long:  `Shows what a promotion of this sandbox would add to production, change and remove. It changes nothing.`,
 		Example: `  chorister diff --domain payments --sandbox alice
   chorister diff --domain payments --sandbox alice --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -819,11 +836,9 @@ func domainResourcesToUnstructured(dr *query.DomainResources) ([]*unstructured.U
 func newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status [domain]",
-		Short: "Show domain health across environments",
-		Long: `Show health summary for all domains in an application, or detailed status for a specific domain.
-
-Without a domain argument, lists all domains with their phase, resource counts, and isolation state.
-With a domain argument, shows production resource health and all active sandboxes.`,
+		Short: "Show how the domains are",
+		Long: `Without a domain, lists the domains of an application: how each is, how much runs in it, and
+whether it is isolated. With one, shows whether each part of it in production is ready, and its sandboxes.`,
 		Example: `  # Show all domains for a single-app cluster
   chorister status
 
@@ -949,10 +964,11 @@ With a domain argument, shows production resource health and all active sandboxe
 func newPromoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "promote",
-		Short: "Create a ChoPromotionRequest to promote sandbox to production",
-		Long: `Creates a ChoPromotionRequest that makes production what the sandbox is. What production has and the sandbox
+		Short: "Ask to bring your sandbox into production",
+		Long: `Asks to make production what the sandbox is. What production has and the sandbox
 doesn't is removed or archived. promote shows that first, and nothing happens before somebody approves.
-The controller handles approval gating (if configured) and security scan requirements.`,
+Somebody else has to approve: not you, and nobody who changed the sandbox. chorister requests shows for whom it waits.
+If the application asks for it, the images are scanned first.`,
 		Example: `  chorister promote --domain payments --sandbox alice
   chorister promote --domain payments --sandbox alice --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1457,8 +1473,10 @@ func sayWaiting(out io.Writer, waiting []query.WaitingInfo) {
 func newAdminCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "admin",
-		Short: "Platform administration commands (org-admin only)",
-		Long:  `Platform administration: manage applications, domains, members, compliance, FinOps, vulnerability reports, and cluster upgrades. These commands require org-admin role.`,
+		Short: "Commands for whoever runs the platform",
+		Long: `Commands for whoever runs the platform: applications, domains, people, checks, evidence, costs.
+They take the rights of an administrator of the cluster. A role in an application, org-admin included, doesn't
+give those.`,
 	}
 
 	cmd.AddCommand(
@@ -1487,7 +1505,8 @@ func newAdminAppCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "app",
 		Short: "Manage applications",
-		Long:  `List, inspect, create, and delete ChoApplication resources. An application is the top-level boundary that owns domains, policies, and quotas.`,
+		Long: `List, look at, make and delete applications. An application has domains, people and rules, such
+as who may approve.`,
 	}
 
 	cmd.AddCommand(
@@ -1503,8 +1522,12 @@ func newAdminAppCmd() *cobra.Command {
 func newAdminAppCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create a ChoApplication",
-		Long:  `Creates a new ChoApplication resource with the specified owners, compliance level, and initial domains.`,
+		Short: "Make an application",
+		Long: `Makes an application with its first domains. chorister then makes a namespace for each domain, called
+<application>-<domain>. That is production. Links between the domains and everything else you add to the
+ChoApplication later, with kubectl edit or kubectl apply.
+--owners says who is responsible. It gives them no rights: see chorister admin member add.
+Approvals count from people with the role org-admin.`,
 		Example: `  chorister admin app create myproduct --owners admin@corp.com
   chorister admin app create myproduct --owners admin@corp.com,lead@corp.com --compliance standard --domains payments,auth`,
 		Args: cobra.ExactArgs(1),
@@ -1567,6 +1590,7 @@ func newAdminAppListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List all applications",
+		Long:  `Lists the applications that you may read, with their domains and how strict they are.`,
 		Example: `  chorister admin app list
   chorister admin app list --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1593,6 +1617,7 @@ func newAdminAppGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <name>",
 		Short: "Show application details",
+		Long:  `Shows one application: its domains with their namespaces, its rules, and the conditions that say how it is.`,
 		Example: `  chorister admin app get myproduct
   chorister admin app get myproduct --output yaml`,
 		Args: cobra.ExactArgs(1),
@@ -1634,11 +1659,11 @@ func newAdminAppDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <name>",
 		Short: "Delete an application",
-		Long: `Deletes the ChoApplication and all that belongs to it: the namespaces of its
-domains, its sandboxes, memberships and promotion requests. The controller does
-it, rights first, and puts each into the audit log. A database with production
-data has no last backup, so an administrator has to allow that first; the refusal
-says how. Use --dry-run to preview impact. Requires --confirm to proceed.`,
+		Long: `Deletes the application with everything in it: the namespaces of its domains, sandboxes,
+memberships and requests for promotions. Rights go first, and the audit log has each. Before a database in
+production goes, chorister makes a last backup. If it can't, for example because no place for backups is set up,
+it refuses, and says how to give up the data by name. --dry-run shows what would go. Without --confirm nothing
+is deleted.`,
 		Example: `  chorister admin app delete myproduct --dry-run
   chorister admin app delete myproduct --confirm`,
 		Args: cobra.ExactArgs(1),
@@ -1766,8 +1791,9 @@ func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 func newAdminAppSetPolicyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-policy <name>",
-		Short: "Update application policy",
-		Long:  `Updates the policy for a ChoApplication. Only flags that are explicitly set are changed; unspecified fields retain their current values.`,
+		Short: "Change the rules of an application",
+		Long: `Changes rules of an application. What you don't name stays as it is. Rules that make production
+less protected or easier to change wait until somebody else approves them, see chorister requests.`,
 		Example: `  chorister admin app set-policy myproduct --compliance standard
   chorister admin app set-policy myproduct --required-approvers 2 --require-security-scan
   chorister admin app set-policy myproduct --max-idle-days 7 --archive-retention 90d`,
@@ -1828,9 +1854,10 @@ func newAdminAppSetPolicyCmd() *cobra.Command {
 	}
 	cmd.Flags().String("compliance", "", "Compliance profile: essential, standard, regulated")
 	cmd.Flags().Int("required-approvers", 0, "Number of required promotion approvers")
-	cmd.Flags().Bool("require-security-scan", false, "Gate promotion on security scan results")
+	cmd.Flags().Bool("require-security-scan", false,
+		"Promote only images that were scanned and have no critical vulnerability")
 	cmd.Flags().String("archive-retention", "", "Archive retention duration (e.g. 30d, 90d, 1y)")
-	cmd.Flags().Int("max-idle-days", 0, "Maximum sandbox idle days before auto-destroy")
+	cmd.Flags().Int("max-idle-days", 0, "Remove a sandbox in which nobody changed anything for this many days")
 	return cmd
 }
 
@@ -1838,7 +1865,9 @@ func newAdminDomainCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
 		Short: "Manage domains",
-		Long:  `List, inspect, create, delete, and configure domains within applications. Domains are bounded contexts (DDD) that own a set of resources and enforce a sensitivity level.`,
+		Long: `List, look at, make, change and delete domains. A domain is a part of the application that
+belongs together, such as payments, with its own namespace, people and databases. Between domains everything is
+closed that isn't declared.`,
 	}
 
 	cmd.AddCommand(
@@ -1854,8 +1883,10 @@ func newAdminDomainCmd() *cobra.Command {
 func newAdminDomainCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create a domain within an application",
-		Long:  `Adds a new domain to an existing ChoApplication. The domain is appended to the application's domains list and the controller creates the namespace.`,
+		Short: "Add a domain to an application",
+		Long: `Adds a domain to an application. chorister makes its namespace, <application>-<domain>, and
+closes it to all others. A domain can't get another name later. Who works in it you say with chorister admin
+member add.`,
 		Example: `  chorister admin domain create payments --app myproduct
   chorister admin domain create payments --app myproduct --sensitivity confidential`,
 		Args: cobra.ExactArgs(1),
@@ -1906,6 +1937,8 @@ func newAdminDomainListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List domains across applications",
+		Long: `Lists the domains of one application or of all, with their namespaces, how sensitive their data
+is, and whether one is isolated.`,
 		Example: `  chorister admin domain list
   chorister admin domain list --app myproduct
   chorister admin domain list --output json`,
@@ -1936,6 +1969,8 @@ func newAdminDomainGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <name>",
 		Short: "Show domain details",
+		Long: `Shows one domain in production: its namespace, how sensitive its data is, whether it is
+isolated, and what runs in it.`,
 		Example: `  chorister admin domain get payments --app myproduct
   chorister admin domain get payments --app myproduct --output yaml`,
 		Args: cobra.ExactArgs(1),
@@ -2004,9 +2039,9 @@ func newAdminDomainDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <name>",
 		Short: "Delete a domain from an application",
-		Long: `Removes the domain from ChoApplication.spec.domains. The controller deletes its
-namespace, with the data of its databases, queues, caches and storage. Use
---dry-run to preview impact.`,
+		Long: `Takes the domain out of the application. chorister then deletes its namespace with everything in
+it: programs, databases, queues, caches and storage. Before a database in production goes, chorister makes a
+last backup, or refuses if it can't. --dry-run shows what would go. Without --confirm nothing is deleted.`,
 		Example: `  chorister admin domain delete payments --app myproduct --dry-run
   chorister admin domain delete payments --app myproduct --confirm`,
 		Args: cobra.ExactArgs(1),
@@ -2102,8 +2137,9 @@ namespace, with the data of its databases, queues, caches and storage. Use
 func newAdminMemberCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "member",
-		Short: "Manage domain memberships",
-		Long:  `Add, remove, list, and audit ChoDomainMembership resources. Memberships grant RBAC roles within a domain. Restricted domains and regulated applications require an expiry date.`,
+		Short: "Say who may work in a domain",
+		Long: `Give people access and take it away. A membership says who, in which domain, with which role,
+and until when. In restricted domains and regulated applications it has to have an end.`,
 	}
 
 	cmd.AddCommand(
@@ -2118,8 +2154,10 @@ func newAdminMemberCmd() *cobra.Command {
 func newAdminMemberRemoveCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove",
-		Short: "Remove a member from a domain",
-		Long:  `Deletes a ChoDomainMembership resource, revoking the identity's access to the domain. The controller will clean up the associated RoleBindings.`,
+		Short: "Take away somebody's access to a domain",
+		Long: `Takes away somebody's access to one domain, at once. Do it for each domain that they are in:
+chorister admin member list. Their sandboxes stay: chorister sandbox destroy. Without --confirm it only shows
+the membership.`,
 		Example: `  chorister admin member remove --app myproduct --domain payments --identity alice@corp.com
   chorister admin member remove --app myproduct --domain payments --identity alice@corp.com --confirm`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -2187,8 +2225,15 @@ func newAdminMemberRemoveCmd() *cobra.Command {
 func newAdminMemberAddCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add",
-		Short: "Add a member to a domain",
-		Long:  `Creates a ChoDomainMembership granting the identity a role in the specified domain. For restricted domains or regulated applications, --expires-at is required.`,
+		Short: "Give somebody a role in a domain",
+		Long: `Gives somebody a role in one domain.
+  developer      works in their own sandboxes, sees production, asks for promotions
+  viewer         sees, and can't ask for promotions
+  domain-admin   like a developer, and approves if the application counts this role
+  org-admin      the same, and if the application counts this role, it approves in all of its domains
+--identity is the name that Kubernetes knows somebody by: they see it with kubectl auth whoami.
+In restricted domains and regulated applications, --expires-at has to say when the access ends.
+Whoever shall approve a change needs the role before somebody makes that change.`,
 		Example: `  chorister admin member add --app myproduct --domain payments --identity alice@corp.com --role developer
   chorister admin member add --app myproduct --domain hr --identity bob@corp.com --role viewer --expires-at 2026-12-31T00:00:00Z`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -2286,7 +2331,9 @@ func newAdminMemberAddCmd() *cobra.Command {
 func newAdminMemberListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List domain members",
+		Short: "List who has access",
+		Long: `Lists who has which role in which domain, and until when. What has ended is left out, unless you
+add --include-expired.`,
 		Example: `  chorister admin member list --app myproduct
   chorister admin member list --app myproduct --domain payments --role developer
   chorister admin member list --app myproduct --include-expired`,
@@ -2328,7 +2375,7 @@ func newAdminMemberListCmd() *cobra.Command {
 func newAdminMemberAuditCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Audit memberships for access that expired, soon expires or never ends",
+		Short: "Find access that expired, soon expires or never ends",
 		Long: `Scans all memberships in the application and flags those that expired or expire
 within 30 days, and those without an expiry in restricted domains and regulated applications. Whether somebody
 still uses their access is not looked at.`,
@@ -2364,10 +2411,10 @@ still uses their access is not looked at.`,
 func newAdminComplianceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "compliance",
-		Short: "Compliance reporting",
-		Long: `Generate compliance reports and status summaries. The compliance profile of the application
-(essential/standard/regulated) decides which checks are made. Each names the controls it supports in
-SOC 2, ISO/IEC 27001:2022 and the CIS Kubernetes Benchmark. No check satisfies a control by itself.`,
+		Short: "Check an application for an audit",
+		Long: `Check an application against the rules of its level (compliance: essential, standard or
+regulated), which decides what is checked. Each check names the controls it supports in SOC 2, ISO/IEC
+27001:2022 and the CIS Kubernetes Benchmark. No check satisfies a control by itself.`,
 	}
 	cmd.AddCommand(
 		newAdminComplianceReportCmd(),
@@ -2429,8 +2476,10 @@ never Pass.`,
 
 func newAdminComplianceStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "status",
-		Short:   "Compliance status summary for an application",
+		Use:   "status",
+		Short: "Compliance status summary for an application",
+		Long: `The short form of chorister admin compliance report: how many of its checks passed, failed or
+couldn't be made.`,
 		Example: `  chorister admin compliance status --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			appName, _ := cmd.Flags().GetString("app")
@@ -2484,8 +2533,9 @@ It works by the annotation chorister.dev/isolate-<domain>=true on the ChoApplica
 closes the network at once, also while the audit log is down. This command waits until it has.
 
 What stays possible: traffic between the pods of the domain, and traffic from the node a pod runs on to
-the pod (Kubernetes checks the health of pods that way). Nothing is stopped or deleted. Sandboxes of the
-domain have namespaces of their own and are not affected.`,
+the pod (Kubernetes checks the health of pods that way). Nothing is deleted.
+Programs go on running, but a database stops within about 30 seconds, because it can't reach Kubernetes any more. It
+comes back with its data. Sandboxes of the domain have namespaces of their own and are not affected.`,
 		Example: `  chorister admin isolate --domain payments --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domainName, _ := cmd.Flags().GetString("domain")
@@ -2634,13 +2684,18 @@ Its declared network paths open once the audit log has recorded this. While the 
 func newAdminResourceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resource",
-		Short: "Manage resources (e.g. list, delete archived)",
-		Long:  `List all resources in a domain or delete resources that have entered the Archived/Deletable lifecycle state after domain deletion.`,
+		Short: "See what a domain has, and delete what is archived",
+		Long:  `See what a domain has in production, and delete for good what a promotion took out of it.`,
 	}
 
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List all resources in a domain",
+		Long: `Lists what a domain has in production: programs, databases, queues, caches, storage. With
+--archived only what a promotion took out. Its data stays for at least 30 days, and comes back if a promotion
+has it again.`,
+		Example: `  chorister admin resource list --app myproduct --domain payments
+  chorister admin resource list --app myproduct --domain payments --archived`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			appName, _ := cmd.Flags().GetString("app")
 			domainName, _ := cmd.Flags().GetString("domain")
@@ -2698,6 +2753,8 @@ func newAdminResourceCmd() *cobra.Command {
 		Long: `Deletes what a promotion took out of production, with its data, once its time is over (Deletable).
 This takes the rights of a platform admin, who may delete in that namespace. A role in a domain,
 org-admin included, only lets its holder look at production.`,
+		Example: `  chorister admin resource delete --archived ledger --namespace myproduct-payments
+  chorister admin resource delete --archived jobs --type queue --namespace myproduct-payments`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			archived, _ := cmd.Flags().GetString("archived")
 			if archived == "" {
@@ -2844,17 +2901,20 @@ From then on only a controller of the stable revision looks after namespaces wit
 func newAdminAuditCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Query the audit log for platform events",
-		Long: `Queries the Loki audit log for chorister platform events: promotions, approvals, member changes, isolation events, and resource deletions.
+		Short: "Show who did what, from the audit log",
+		Long: `Shows who did what: promotions, approvals, links, people, domains that were isolated, things
+that were deleted. The newest comes first. --action takes the exact name of an event, as the column ACTION shows
+it.
 
-Loki is where --loki-url says, or the environment variable CHORISTER_LOKI_URL. Without either, the Loki
-that the ChoCluster runs is used, by default http://loki.cho-monitoring.svc:3100, which only resolves inside
-the cluster. From outside, and when chorister was uninstalled and no ChoCluster says where Loki is:
+The log is in Loki. --loki-url says where, or the environment variable CHORISTER_LOKI_URL. Without either, it is
+the one that the ChoCluster runs, by default http://loki.cho-monitoring.svc:3100, which only resolves inside the
+cluster. From outside, and when chorister was uninstalled and no ChoCluster says where Loki is:
+
   kubectl port-forward -n cho-monitoring svc/loki 3100:3100
   chorister admin audit --loki-url http://localhost:3100`,
 		Example: `  chorister admin audit --since 24h
   chorister admin audit --domain payments --actor alice@corp.com
-  chorister admin audit --action promote --since 7d
+  chorister admin audit --action PromotionCompleted --since 7d
   chorister admin audit verify`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := getClient(cmd)
@@ -2900,7 +2960,8 @@ the cluster. From outside, and when chorister was uninstalled and no ChoCluster 
 		},
 	}
 	cmd.Flags().String("domain", "", "Filter by domain name")
-	cmd.Flags().String("action", "", "Filter by action type (e.g. create, delete, promote)")
+	cmd.Flags().String("action", "",
+		"Only events with exactly this name, e.g. PromotionCompleted, MembershipGranted, DomainIsolated")
 	cmd.Flags().String("actor", "", "Filter by actor email")
 	cmd.Flags().String("since", "24h", "Show events since (e.g. 24h, 7d)")
 	cmd.Flags().Int("limit", 100, "Maximum number of audit entries to return, newest first")
@@ -3033,9 +3094,9 @@ func auditLokiURL(cmd *cobra.Command, q *query.Querier) (string, error) {
 func newAdminFinOpsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "finops",
-		Short: "FinOps cost reporting and budget tracking",
-		Long: `Cost reporting and budget tracking across domains and sandboxes.
-Rates are sourced from ChoCluster.spec.finops.rates. Sandbox costs include idle-warning detection.`,
+		Short: "Estimate what sandboxes cost",
+		Long: `Estimates of what sandboxes cost. They are only there if the ChoCluster has rates
+(spec.finops.rates), and they are no bill: they go by what the programs ask for, not by what they use.`,
 	}
 	cmd.AddCommand(
 		newAdminFinOpsReportCmd(),
@@ -3048,6 +3109,7 @@ func newAdminFinOpsReportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "Cost breakdown by domain and sandbox",
+		Long:  `Shows what each sandbox costs in a month, by estimate, and which ones nobody uses.`,
 		Example: `  chorister admin finops report --app myproduct
   chorister admin finops report --app myproduct --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3080,7 +3142,9 @@ func newAdminFinOpsReportCmd() *cobra.Command {
 func newAdminFinOpsBudgetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "budget",
-		Short: "Budget utilization per domain",
+		Short: "How much of its budget a domain has used",
+		Long: `Shows how much of its budget each domain has used up with its sandboxes, by estimate. The budget is
+policy.sandbox.defaultBudgetPerDomain of the application. Over it, chorister makes no new sandbox there.`,
 		Example: `  chorister admin finops budget --app myproduct
   chorister admin finops budget --app myproduct --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3115,8 +3179,9 @@ func newAdminFinOpsBudgetCmd() *cobra.Command {
 func newAdminQuotasCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "quotas",
-		Short: "Resource quota utilization per domain",
-		Long:  `Shows CPU, memory, storage, and pod count utilization versus ResourceQuota limits for each domain namespace.`,
+		Short: "How much each domain has asked for, and may have",
+		Long: `Shows how much CPU, memory, storage and how many pods each domain has asked for in production,
+next to the most that it may have.`,
 		Example: `  chorister admin quotas --app myproduct
   chorister admin quotas --app myproduct --domain payments`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3154,11 +3219,12 @@ func newAdminQuotasCmd() *cobra.Command {
 func newAdminDomainSetSensitivityCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-sensitivity <domain-name>",
-		Short: "Set the sensitivity level for a domain",
-		Long: `Updates a domain's sensitivity level. Sensitivity can be escalated but never reduced below the application's compliance baseline.
-
-Sensitivity levels (ascending): public < internal < confidential < restricted
-Compliance minimums: essential=public, standard=internal, regulated=confidential`,
+		Short: "Say how sensitive the data of a domain is",
+		Long: `Says how sensitive the data of a domain is. From least to most: public, internal, confidential, restricted.
+From confidential on, disks have to be encrypted. In a restricted domain, access also has to end some day, nothing
+comes in from the internet, and other domains only get HTTP through.
+A lower level than before waits until somebody else approves it. The application sets the lowest one that is
+possible: public if its compliance is essential, internal if it is standard, confidential if it is regulated.`,
 		Example: `  chorister admin domain set-sensitivity payments --app myproduct --level confidential
   chorister admin domain set-sensitivity hr --app myproduct --level restricted`,
 		Args: cobra.ExactArgs(1),
@@ -3227,8 +3293,9 @@ Compliance minimums: essential=public, standard=internal, regulated=confidential
 func newAdminExportConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export-config",
-		Short: "Export application configuration as CRD YAML for backup or migration",
-		Long:  `Exports ChoApplication and ChoDomainMembership CRDs as YAML files to a local directory. Use for disaster recovery, cluster migration, or configuration audits.`,
+		Short: "Write an application and its people into files",
+		Long: `Writes the ChoApplication and its memberships into YAML files. Approvals aren't in them: in
+another cluster somebody has to approve again what opens. What runs in a domain is written by chorister export.`,
 		Example: `  chorister admin export-config --app myproduct
   chorister admin export-config --app myproduct --output-dir ./backup/2026-04-15`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3316,8 +3383,8 @@ func newAdminExportConfigCmd() *cobra.Command {
 func newAdminClusterCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cluster",
-		Short: "Cluster status and operator management",
-		Long:  `Inspect ChoCluster status, operator health, CIS benchmark results, and observability stack readiness.`,
+		Short: "See how chorister is in this cluster",
+		Long:  `See how chorister itself is in this cluster, and what it needs from it.`,
 	}
 	cmd.AddCommand(
 		newAdminClusterStatusCmd(),
@@ -3329,7 +3396,9 @@ func newAdminClusterCmd() *cobra.Command {
 func newAdminClusterStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show cluster status and operator health",
+		Short: "Show how chorister is in this cluster",
+		Long: `Shows what chorister says about itself in the ChoCluster: whether what it needs is there,
+whether the audit log and the monitoring run, and what is wrong.`,
 		Example: `  chorister admin cluster status
   chorister admin cluster status --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3389,7 +3458,7 @@ func newAdminClusterRequirementsCmd() *cobra.Command {
 func newSandboxStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show detailed sandbox status",
+		Short: "Show how a sandbox is",
 		Long: `Shows owner, age, estimated cost, when somebody last changed something in it,
 when it is removed if nobody uses it, resource breakdown, and conditions for a specific sandbox.`,
 		Example: `  chorister sandbox status --domain payments --name alice
@@ -3457,7 +3526,7 @@ when it is removed if nobody uses it, resource breakdown, and conditions for a s
 func newLogsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logs [component]",
-		Short: "Stream logs from a sandbox component",
+		Short: "Show the logs of a program in your sandbox",
 		Long: `Resolves the sandbox namespace from --domain and --sandbox, then streams logs from the pod of the
 component: a ChoCompute, ChoQueue or ChoCache. The pods of a database belong to StackGres, so ask
 kubectl for their logs.
@@ -3589,8 +3658,10 @@ Always targets a sandbox — use kubectl for production log access.`,
 func newEventsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "events",
-		Short: "List chorister-related Kubernetes events",
-		Long:  `Lists Kubernetes Events related to chorister resources. Scope to a domain or sandbox to narrow results. Defaults to the last hour with a limit of 100 events.`,
+		Short: "Show what Kubernetes and chorister said about a domain lately",
+		Long: `Lists events of Kubernetes about what chorister runs, such as an image that can't be found. Look
+here if a program doesn't start. Kubernetes forgets them after an hour or so. For who did what, see chorister
+admin audit.`,
 		Example: `  chorister events
   chorister events --domain payments --since 24h
   chorister events --sandbox alice`,
@@ -3664,8 +3735,9 @@ func newEventsCmd() *cobra.Command {
 func newAdminVulnerabilitiesCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "vulnerabilities",
-		Short: "Vulnerability report management",
-		Long:  `List and inspect ChoVulnerabilityReport resources. Reports are generated by automated image scans and are used as a promotion gate for regulated applications.`,
+		Short: "See known holes in the images",
+		Long: `See known holes in the images that run in production. chorister scans them before a promotion and each day, if
+the compliance of the application is standard or regulated.`,
 	}
 	cmd.AddCommand(
 		newAdminVulnListCmd(),
@@ -3678,6 +3750,7 @@ func newAdminVulnListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List vulnerability reports across domains",
+		Long:  `Lists for each domain how many critical and high holes the last scan found, and when that was.`,
 		Example: `  chorister admin vulnerabilities list --app myproduct
   chorister admin vulnerabilities list --app myproduct --severity critical`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3718,6 +3791,8 @@ func newAdminVulnGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <domain>",
 		Short: "Show vulnerability report details for a domain",
+		Long: `Shows each hole that the last scan of a domain found: the image, the package, how bad it is, and
+which version repairs it.`,
 		Example: `  chorister admin vulnerabilities get payments --app myproduct
   chorister admin vulnerabilities get payments --app myproduct --output json`,
 		Args: cobra.ExactArgs(1),
@@ -3841,8 +3916,9 @@ func parseDuration(s string) (time.Duration, error) {
 func newExportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export",
-		Short: "Export domain Cho CRDs as static YAML for GitOps",
-		Long:  `Fetches all Cho CRDs from a live domain namespace and writes them as static YAML manifests to a directory. Suitable for backup, cluster migration, or GitOps workflows.`,
+		Short: "Write what a domain has in production into a file",
+		Long: `Writes what a domain has in production into one YAML file: programs, databases, queues, caches, storage and
+ways out. Only what was declared, not the data in it.`,
 		Example: `  chorister export --domain payments
   chorister export --domain payments --app myproduct --output ./gitops/payments`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3997,12 +4073,12 @@ func cleanExportMeta(meta *metav1.ObjectMeta) {
 func newGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <type> <name>",
-		Short: "Inspect a chorister resource (compute, database, queue, cache, storage, network, sandbox, promotion)",
-		Long: `Shows the full spec and status of a specific chorister resource.
+		Short: "Look at one thing: a program, a database, a sandbox, a promotion",
+		Long: `Shows what was declared for one thing, and how it is.
 
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion
 
-Components need a namespace: use --app and --domain for production, or pass --namespace directly.
+Components need a namespace: use --namespace, or --app and --domain for production if you may read applications.
 A sandbox and a promotion are found by their name. How a promotion is and why comes last, on standard error.`,
 		Example: `  chorister get database ledger --domain payments --app myproduct
   chorister get compute api --domain payments --app myproduct --output yaml
@@ -4068,7 +4144,7 @@ A sandbox and a promotion are found by their name. How a promotion is and why co
 func newWaitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wait",
-		Short: "Wait for a chorister resource to reach a condition",
+		Short: "Wait until something is ready, approved or completed",
 		Long: `Blocks until a chorister resource reaches the specified condition, then exits 0.
 Exits 1 if the timeout is reached before the condition is met, and says how things are. Exits 1 at once
 if waiting can't help: you may not read the resource, there is no such sandbox (both after 20 seconds
@@ -4129,37 +4205,6 @@ You may wait for a sandbox if you own it and your membership works, or if you ma
 	cmd.Flags().String("namespace", "", "Namespace of the resource. "+
 		"A sandbox and a promotion are where their application is: cho-system if not given")
 	cmd.Flags().String("timeout", "5m", "Maximum wait duration")
-	return cmd
-}
-
-// --- docs ---
-
-// newDocsCmd generates Markdown documentation for all commands.
-// It is hidden from the help output but available as `chorister docs`.
-func newDocsCmd(root *cobra.Command) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:    "docs",
-		Short:  "Generate Markdown reference documentation",
-		Long:   `Writes one Markdown file per command to the specified output directory. Suitable for publishing to a docs site or checking into a repository.`,
-		Hidden: true,
-		Example: `  chorister docs
-  chorister docs --output-dir ./docs/cli`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			outputDir, _ := cmd.Flags().GetString("output-dir")
-			if outputDir == "" {
-				outputDir = "./docs/cli"
-			}
-			if err := os.MkdirAll(outputDir, 0750); err != nil {
-				return fmt.Errorf("create output directory: %w", err)
-			}
-			if err := doc.GenMarkdownTree(root, outputDir); err != nil {
-				return fmt.Errorf("generate docs: %w", err)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Documentation written to %s\n", outputDir)
-			return nil
-		},
-	}
-	cmd.Flags().String("output-dir", "./docs/cli", "Directory to write Markdown files")
 	return cmd
 }
 

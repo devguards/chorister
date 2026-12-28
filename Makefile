@@ -50,6 +50,10 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt" paths="./..."
 
+.PHONY: docs
+docs: ## Write the pages in docs/reference that come from the commands and the kinds.
+	UPDATE_DOCS=1 go test ./cmd/chorister -count=1 -run 'Reference'
+
 .PHONY: fmt
 fmt: ## Run go fmt against code.
 	go fmt ./...

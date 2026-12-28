@@ -47,7 +47,7 @@ chorister apply --app shop --domain payments --sandbox dana --file outside.yaml
 ## How you see that it worked
 
 ```bash
-chorister get network outside --app shop --domain payments
+chorister get network outside --namespace shop-payments
 ```
 
 `Ready` is `True`. `chorister admin access --app shop` has a line for the way to the host.

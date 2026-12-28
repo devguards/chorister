@@ -65,7 +65,7 @@ curl -H "Host: shop-payments.chorister.internal" http://$address/paid
 
 ## If it doesn't work
 
-`chorister get network payments-api --app shop --domain payments` shows `Ready`. It is always `False` here, with the reason `JWTNotEnforced`. The message says what is open, and what the gateway still waits for, such as an address. Any other reason keeps the path closed: `NotApproved` waits for somebody, and `ValidationFailed` says what doesn't fit.
+`chorister get network payments-api --namespace shop-payments` shows `Ready`. It is always `False` here, with the reason `JWTNotEnforced`. The message says what is open, and what the gateway still waits for, such as an address. Any other reason keeps the path closed: `NotApproved` waits for somebody, and `ValidationFailed` says what doesn't fit.
 
 ## To close it
 

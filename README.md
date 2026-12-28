@@ -50,7 +50,7 @@ chorister is early. Nobody runs production with it so far, and nobody publishes 
 | **[Getting started](docs/getting-started.md)** | See it work on your own computer: a request that is blocked, a second person who approves, and the same request that gets through |
 | **[How-to guides](docs/README.md#how-to)** | Bring a change into production, connect two domains, add people, cut off a domain in an emergency, prepare for an audit |
 | **[Understand it](docs/README.md#understand-it)** | [What a domain is, and where to draw the line](docs/domains.md), and [how the rest works](docs/how-it-works.md) |
-| **[Look something up](docs/README.md#look-something-up)** | What each level of strictness changes, and examples of every kind |
+| **[Look something up](docs/README.md#look-something-up)** | [All commands](docs/reference/commands.md), what each level of strictness changes, and examples of every kind |
 
 ## For contributors
 
