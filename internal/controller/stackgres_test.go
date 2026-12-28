@@ -961,6 +961,26 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(&w.db.Status).To(Equal(was))
 				Expect(unsure()).To(HaveLen(i + 1))
 			}
+
+			By("the same while the database is archived and chorister changes nothing of it")
+			setPassword := func(password string) {
+				GinkgoHelper()
+				one := &list(w, sgPoolingConfigGVK)[0]
+				Expect(unstructured.SetNestedField(one.Object, password, "spec", "password")).To(Succeed())
+				Expect(w.client.Update(ctx, one)).To(Succeed())
+			}
+			setPassword("made-up-3")
+			w.db.Status.Lifecycle = "Archived"
+			forgetMade(w.db, "SGPoolingConfig/pay-main-default")
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			look()
+			Expect(unsure()).To(HaveLen(2))
+			setPassword("made-up-4")
+			vouch.Use([]byte("a third one made up for it, 32 bytes"))
+			look()
+			look()
+			Expect(unsure()).To(HaveLen(3))
+			Expect(unsure()[2]).To(HaveKeyWithValue("objects", And(HavePrefix("SGPoolingConfig/pay-main-default: spec.password"), Not(ContainSubstring("made-up")))))
 		})
 
 		It("doesn't count the backup of a database that had its name before", func() {

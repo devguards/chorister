@@ -2676,6 +2676,226 @@ var _ = Describe("Changes by others", func() {
 		Entry("of an application that is being deleted", "application", opens, "was changed"),
 		Entry("and is the end of the policy", "domain", func(policy *networkingv1.NetworkPolicy) error { return k8sClient.Delete(ctx, policy) }, "was deleted"))
 
+	Describe("at the end of a rule", func() {
+		lookAt := func(obj client.Object) error {
+			if app, is := obj.(*choristerv1alpha1.ChoApplication); is {
+				apps.Client = SavesStatus(c)
+				_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+				return err
+			}
+			_, err := (&ChoNetworkReconciler{Client: everythingPromoted{SavesStatus(c)}, Scheme: c.Scheme(), AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+			return err
+		}
+		changes := func() (all []map[string]string) {
+			for _, e := range log.GetEvents() {
+				if e.Action == actionRulesChanged {
+					all = append(all, e.Details)
+				}
+			}
+			return all
+		}
+		egressOf := func(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
+			policy := cilium("CiliumNetworkPolicy", "", "")
+			if err := k8sClient.Get(ctx, keyOf(network.Namespace, "out-egress"), policy); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+				return nil
+			}
+			return policy
+		}
+		opensEgress := func(network *choristerv1alpha1.ChoNetwork) {
+			policy := egressOf(network)
+			policy.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"all"}}}
+			Expect(k8sClient.Update(ctx, policy, client.FieldOwner("mallory"))).To(Succeed())
+		}
+		start := func() *choristerv1alpha1.ChoNetwork {
+			app := newApp()
+			settle(app)
+			network := newNetwork(app.Name)
+			settle(network)
+			said()
+			aPast()
+			return network
+		}
+		noWebhook := apierrors.NewInternalError(fmt.Errorf("conversion webhook failed"))
+		byMallory := HaveKeyWithValue("client", HavePrefix("mallory at "))
+
+		It("accuse nobody if Kubernetes deletes them before their ChoNetwork, as somebody asked for", func() {
+			network := start()
+			Expect(k8sClient.Delete(ctx, network, client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+			for _, name := range []string{"out-egress", "out-ingress"} {
+				Expect(k8sClient.Delete(ctx, cilium("CiliumNetworkPolicy", network.Namespace, name))).To(Succeed()) // as the garbage collector does
+			}
+			_, _ = lookAt(network), lookAt(network)
+			Expect(changes()).To(BeEmpty())
+		})
+
+		It("don't keep a ChoNetwork that has no room for what somebody did to them", func() {
+			network := start()
+			hosts := func(n int) error {
+				one := network.DeepCopy()
+				one.Spec.Egress.Allowlist = nil
+				for i := range n {
+					one.Spec.Egress.Allowlist = append(one.Spec.Egress.Allowlist, fmt.Sprintf("h%06d.example.com", i))
+				}
+				return k8sClient.Update(ctx, one)
+			}
+			fits, tooMany := 70_000, 73_000
+			for tooMany-fits > 20 {
+				if n := (fits + tooMany) / 2; hosts(n) == nil {
+					fits = n
+					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+				} else {
+					tooMany = n
+				}
+			}
+			Expect(hosts(fits - 20)).To(Succeed()) // Its deletion has room, an event doesn't.
+			opensEgress(network)
+			Expect(k8sClient.Delete(ctx, network)).To(Succeed())
+			for range 4 {
+				_ = lookAt(network)
+			}
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
+			Expect(changes()).To(ConsistOf(byMallory))
+		})
+
+		DescribeTable("close although another one can't be read", func(isDeleted bool) {
+			network := start()
+			unreadable := false
+			c = interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, inner client.WithWatch, k client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if unreadable && o.GetObjectKind().GroupVersionKind().Kind == "HTTPRoute" {
+					return noWebhook
+				}
+				return inner.Get(ctx, k, o, options...)
+			}, Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				if isDeleted && o.GetObjectKind().GroupVersionKind().Kind == "HTTPRoute" {
+					unreadable = true
+					return noWebhook
+				}
+				if o.GetName() == "out-egress" && !unreadable {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "ciliumnetworkpolicies"}, "out-egress", fmt.Errorf("so that it comes after the HTTPRoute"))
+				}
+				return inner.Delete(ctx, o, options...)
+			}, SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+				err := inner.SubResource(sub).Update(ctx, o, options...)
+				n, is := o.(*choristerv1alpha1.ChoNetwork)
+				if !is || err != nil || unreadable || egressOf(network) == nil {
+					return err
+				}
+				if entry, known := n.Status.Rules.Written["CiliumNetworkPolicy/"+network.Namespace+"/out-egress"]; isDeleted || known && entry == "" {
+					opensEgress(network)
+					unreadable = !isDeleted
+				}
+				return err
+			}})
+			if isDeleted {
+				Expect(k8sClient.Delete(ctx, network)).To(Succeed())
+			} else {
+				network.Spec.Egress, network.Spec.Ingress = nil, nil
+				Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			}
+			for range 6 {
+				_ = lookAt(network)
+			}
+			Expect(unreadable).To(BeTrue())
+			Expect(egressOf(network)).To(BeNil())
+		}, Entry("when nobody declares them any more", false), Entry("when somebody deletes the ChoNetwork", true))
+
+		It("are on record with who changed them after chorister was refused to delete them", func() {
+			network := start()
+			isRefused := true
+			c = interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				if isRefused && o.GetName() == "out-egress" {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "ciliumnetworkpolicies"}, "out-egress", fmt.Errorf("a webhook says no"))
+				}
+				return inner.Delete(ctx, o, options...)
+			}})
+			noEgress(network)
+			_ = lookAt(network)
+			opensEgress(network)
+			_ = lookAt(network)
+			isRefused = false
+			_, _ = lookAt(network), lookAt(network)
+			Expect(egressOf(network)).To(BeNil())
+			Expect(changes()).To(ConsistOf(byMallory))
+		})
+
+		DescribeTable("are on record with who changed them after chorister was refused to change them for an application", func(edit func(*choristerv1alpha1.ChoApplicationSpec)) {
+			app := newApp()
+			app.Spec.Domains[0].Consumes[0].Services = []string{"api", "more"}
+			app.Spec.Domains[1].Supplies.Services = []string{"api", "more"}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			said()
+			isRefused, name := true, "allow-egress-to-auth-8080"
+			refusal := func(o client.Object) error {
+				if isRefused && o.GetName() == name {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "networkpolicies"}, name, fmt.Errorf("a webhook says no"))
+				}
+				return nil
+			}
+			c = interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				if err := refusal(o); err != nil {
+					return err
+				}
+				return inner.Delete(ctx, o, options...)
+			}, Update: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+				if err := refusal(o); err != nil {
+					return err
+				}
+				return inner.Update(ctx, o, options...)
+			}})
+			edit(&app.Spec)
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			_ = lookAt(app)
+			aPast()
+			policy := &networkingv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", name), policy)).To(Succeed())
+			Expect(opens(policy)).To(Succeed())
+			_ = lookAt(app)
+			isRefused = false
+			_, _, _ = lookAt(app), lookAt(app), lookAt(app)
+			Expect(changes()).To(ConsistOf(byMallory))
+		}, Entry("to delete them", noWay), Entry("to make them narrower", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+			spec.Domains[0].Consumes[0].Services = []string{"api"}
+		}))
+
+		DescribeTable("are on record once, right before chorister deletes their namespace", func(what string) {
+			app := newApp()
+			settle(app)
+			said()
+			namespace, isDone, isConflict := app.Name+"-auth", false, false
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+			aPast()
+			c = interceptor.NewClient(c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+				app, is := o.(*choristerv1alpha1.ChoApplication)
+				if is = is && app.Status.NamespaceUIDs["auth"] == ""; is && isDone && !isConflict && what == "conflict" {
+					isConflict = true
+					return apierrors.NewConflict(schema.GroupResource{Resource: "choapplications"}, app.Name, fmt.Errorf("made up"))
+				}
+				if err := inner.SubResource(sub).Update(ctx, o, options...); err != nil || !is || isDone {
+					return err
+				}
+				isDone = true
+				policy := &networkingv1.NetworkPolicy{}
+				Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-same-namespace"), policy)).To(Succeed())
+				Expect(opens(policy)).To(Succeed())
+				if what == "gone" { // Somebody deletes the namespace, and its controller has only begun.
+					Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+					Expect(k8sClient.Delete(ctx, deny(namespace))).To(Succeed())
+				}
+				return nil
+			}})
+			for range 4 {
+				_ = lookAt(app)
+			}
+			Expect(isDone).To(BeTrue())
+			Expect(isConflict).To(Equal(what == "conflict"))
+			Expect(changes()).To(ConsistOf(And(byMallory, HaveKeyWithValue("changed", HavePrefix("NetworkPolicy "+namespace+"/allow-same-namespace was changed.")))))
+		}, Entry("also if saving that has to be tried again", "conflict"), Entry("also if somebody deletes the namespace at that moment", "gone"))
+	})
+
 	It("call a binding chorister's own from the moment chorister makes it", func() {
 		app := newApp()
 		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-early", Namespace: "default"},

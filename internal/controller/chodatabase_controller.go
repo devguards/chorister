@@ -202,6 +202,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			}
 		}
 		result, err := reconcileArchived(ctx, r.Client, db)
+		if err == nil {
+			err = r.sayTakenOver(ctx, db)
+		}
 		if err == nil && len(db.Status.Consumers) > 0 {
 			result.RequeueAfter = appliedCheck
 		}

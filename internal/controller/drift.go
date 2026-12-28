@@ -388,14 +388,13 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	for key, entry := range rules.Written {
 		rules.Written[key] = strings.TrimSuffix(entryNow(k.obj.GetUID(), key, entry), ownEntry)
 	}
-	if err := k.forget(ctx, wanted); err != nil {
-		return err
-	}
+	forgetErr := k.forget(ctx, wanted)
 	k.altered, k.unread = map[string]alteredRule{}, false
 	repaired, err := k.repair(ctx, wanted)
 	if errors.IsConflict(err) {
 		return err
 	}
+	err = goerrors.Join(forgetErr, err)
 	changes = append(changes, repaired...)
 	var gone []audit.Event
 	var missing, elsewhere []string
@@ -571,20 +570,22 @@ func (k *ruleKeeper) notSeen() string {
 // saves that at once. While the audit log is down nobody else would, and what somebody
 // puts there under the same name would be removed without a trace.
 func (k *ruleKeeper) forget(ctx context.Context, wanted []*unstructured.Unstructured) error {
+	var errs []error
 	written := k.rules().Written
 	for key, entry := range written {
 		if entry != "" || slices.ContainsFunc(wanted, func(o *unstructured.Unstructured) bool { return ruleKey(o) == key }) {
 			continue
 		}
 		found, err := k.readRule(ctx, key)
-		if err != nil {
-			return err
+		if err != nil { // The others go on, so that this one keeps no way open.
+			errs = append(errs, err)
+			continue
 		}
 		if found == nil || k.managedBy != "" && found.GetLabels()[labelManagedBy] != k.managedBy {
 			delete(written, key)
 		}
 	}
-	return nil
+	return goerrors.Join(errs...)
 }
 
 // repair puts back rules that are declared as they were when chorister wrote them.
@@ -641,6 +642,10 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 				written[key] = ""
 				continue
 			}
+		}
+		if found == nil && slices.Contains(k.obj.GetFinalizers(), metav1.FinalizerDeleteDependents) {
+			written[key] = "" // Kubernetes deletes what the object owns before the object itself.
+			continue
 		}
 		if found == nil {
 			ns, err := liveNamespace(ctx, k.target, strings.Split(key, "/")[1])
@@ -835,7 +840,7 @@ func changedJustNow(key string) error {
 // writeOwn is for each write of chorister to a rule on record, and each deletion.
 func writeOwn(of types.UID, key string, write func() error) error {
 	err := write()
-	if !errors.IsConflict(err) { // Then it wrote nothing.
+	if !isRefused(err) || errors.IsNotFound(err) {
 		emptiedEntries.Store(entryKey{of, key}, ownEntry)
 	}
 	return err

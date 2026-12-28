@@ -1107,7 +1107,25 @@ func (r *ChoDatabaseReconciler) holds(ctx context.Context, db *choristerv1alpha1
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: min(again, next)}, r.Status().Update(ctx, db)
+	if err := r.Status().Update(ctx, db); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: min(again, next)}, r.sayTakenOver(ctx, db)
+}
+
+// sayTakenOver is recordTakenOver after a look at a database that chorister leaves as it is. Its status is saved, so that nothing gets lost if the log is down.
+func (r *ChoDatabaseReconciler) sayTakenOver(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	if !hasTakenOver(db) {
+		return nil
+	}
+	production, err := r.planOf(ctx, db)
+	if err != nil {
+		return err
+	}
+	if err := r.recordTakenOver(ctx, production.app, db); err != nil {
+		return err
+	}
+	return r.Status().Update(ctx, db)
 }
 
 // compareAllTheSame is for a look at an archived database, or one that is being deleted, that ends with an error, which it returns. The error can last, for

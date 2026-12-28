@@ -91,7 +91,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if _, err := r.closePaths(ctx, req.NamespacedName, network.UID, nil, true); err != nil {
 			return r.stillOpen(ctx, network, err)
 		}
-		if inspectErr != nil {
+		if inspectErr != nil && !leavesNoRoom(network, inspectErr) { // auditNetworkEnd writes what the object has no room for.
 			return ctrl.Result{}, inspectErr
 		}
 		if err := sayEmptied(ctx, r.Client, r.AuditLogger, network); err != nil {
@@ -309,10 +309,7 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 	}
 	name := client.ObjectKeyFromObject(network)
 	keeper := &ruleKeeper{home: r.Client, target: placedFor(r.Client, network), obj: network, managedBy: managedByNetwork}
-	leftover, err := r.closePaths(ctx, name, network.UID, left, false)
-	if err != nil {
-		return err
-	}
+	leftover, lookErr := r.closePaths(ctx, name, network.UID, left, false) // What can't be read keeps nothing else open.
 	var posing []ruleChange
 	for _, object := range leftover {
 		if _, written := keeper.rules().Written[ruleKey(object)]; !written && object.GetDeletionTimestamp() == nil {
@@ -323,8 +320,8 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 	if errors.IsConflict(inspectErr) {
 		return inspectErr
 	}
-	_, err = r.closePaths(ctx, name, network.UID, left, true)
-	failed = goerrors.Join(failed, inspectErr, err, r.writeRules(ctx, keeper, network, left))
+	_, err := r.closePaths(ctx, name, network.UID, left, true)
+	failed = goerrors.Join(failed, lookErr, inspectErr, err, r.writeRules(ctx, keeper, network, left))
 	if failed != nil {
 		return goerrors.Join(failed, deliverAudit(ctx, r.Client, r.AuditLogger, network))
 	}

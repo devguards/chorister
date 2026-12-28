@@ -488,6 +488,16 @@ func noteLost(db *choristerv1alpha1.ChoDatabase, key string) {
 	}
 }
 
+// hasTakenOver says whether recordTakenOver has something to write.
+func hasTakenOver(db *choristerv1alpha1.ChoDatabase) bool {
+	for key, fields := range db.Status.StackGresFields {
+		if strings.HasSuffix(key, lostKey) && slices.Contains(slices.Collect(maps.Values(fields)), notSaid) {
+			return true
+		}
+	}
+	return false
+}
+
 // recordTakenOver writes to the audit log which fields that StackGres filled in chorister took over without comparing them. Somebody can have changed
 // them just before chorister got another key, and nothing else would ever show that. The caller saves the status.
 func (r *ChoDatabaseReconciler) recordTakenOver(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase) error {
