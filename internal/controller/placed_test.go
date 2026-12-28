@@ -83,8 +83,11 @@ var _ = Describe("What chorister writes into a namespace", func() {
 		Expect(k8sClient.SubResource("finalize").Update(ctx, old)).To(Succeed())
 		theirs = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Labels: map[string]string{"team": "theirs"}}}
 		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
-		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "default-deny", Namespace: namespace},
-			Spec: networkingv1.NetworkPolicySpec{Ingress: []networkingv1.NetworkPolicyIngressRule{{}}}})).To(Succeed())
+		// For a moment the API server can still take it for the one that is being deleted.
+		Eventually(func() error {
+			return k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "default-deny", Namespace: namespace},
+				Spec: networkingv1.NetworkPolicySpec{Ingress: []networkingv1.NetworkPolicyIngressRule{{}}}})
+		}, "10s", "50ms").Should(Succeed())
 		return stale, theirs
 	}
 	untouched := func(theirs *corev1.Namespace, all []string) {
