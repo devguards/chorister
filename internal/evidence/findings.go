@@ -265,6 +265,7 @@ func (s *summary) find() *findings {
 	s.findLogging(f)
 	s.findNodeNetwork(f)
 	s.findNotCompared(f)
+	s.findNotLogged(f)
 	if s.c.log != nil {
 		for _, r := range s.unrecorded() {
 			if s.beforeIt(r.until) {

@@ -67,7 +67,7 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 	add := b.add
 
 	application, err := collectDeclared(ctx, c, r.App)
-	add(applicationFile, application, err)
+	applicationErr := err // Added below, when the rest that can have events of it is there.
 
 	var matrix *access.Matrix
 	var policies []unstructured.Unstructured
@@ -90,15 +90,20 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 			p.Spec.Diff = redact.Hidden // It can quote anything that the change is about.
 		}
 	}
-	add(promotionsFile, own(promotions.Items, r.App.Name, func(p *choristerv1alpha1.ChoPromotionRequest) (client.Object, string) {
+	requests := own(promotions.Items, r.App.Name, func(p *choristerv1alpha1.ChoPromotionRequest) (client.Object, string) {
 		return p, p.Spec.Application
-	}), err)
+	})
+	add(promotionsFile, requests, err)
 	memberships := &choristerv1alpha1.ChoDomainMembershipList{}
 	err = c.List(ctx, memberships)
 	members := own(memberships.Items, r.App.Name, func(m *choristerv1alpha1.ChoDomainMembership) (client.Object, string) {
 		return m, m.Spec.Application
 	})
 	add(membershipsFile, members, err)
+	if applicationErr == nil {
+		application.NotLogged = collectNotLogged(application, members, requests)
+	}
+	add(applicationFile, application, applicationErr)
 	scans := &choristerv1alpha1.ChoVulnerabilityReportList{}
 	err = c.List(ctx, scans, client.InNamespace(r.App.Namespace))
 	add(scansFile, own(scans.Items, r.App.Name, func(s *choristerv1alpha1.ChoVulnerabilityReport) (client.Object, string) {
@@ -236,14 +241,12 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 				now.Policies = append(now.Policies, named(key))
 			}
 		}
-		waiting := slices.Clone(audited.Pending)
-		for _, thing := range slices.Sorted(maps.Keys(audited.Repeated)) {
-			waiting = append(waiting, audited.Repeated[thing].Held)
-		}
-		for _, line := range waiting {
-			if e, err := audit.Unpack(line); err == nil && slices.ContainsFunc(remarkable, func(kind struct{ found, gone, detail string }) bool {
+		for _, one := range notLoggedIn("ChoCluster", cluster, audited, cluster.Status.Rules) {
+			if e := one.Event; e == nil || !slices.ContainsFunc(remarkable, func(kind struct{ found, gone, detail string }) bool {
 				return (kind.gone == e.Action || kind.found == e.Action) && (kind.detail == "" || kind.detail == ofItself)
 			}) {
+				now.NotLogged = append(now.NotLogged, one)
+			} else {
 				now.Waiting = append(now.Waiting, waitingEvent{Action: e.Action, At: e.Timestamp.UTC(), Until: e.Details["until"], UntilUnknown: e.Details[untilUnknown], Repeated: e.Details["repeated"],
 					From: e.Details["from"], NotBefore: e.Details["notBefore"], Reason: e.Details["reason"], Client: e.Details["client"],
 					Problems: strings.Join(slices.DeleteFunc([]string{e.Details["problems"], e.Details["previous.problems"], e.Details[repeatedProblems]}, func(text string) bool { return text == "" }), "; ")})

@@ -190,6 +190,8 @@ type declared struct {
 	Cluster     *clusterNow                      `json:"cluster,omitempty"`
 	// NotCompared is null in bundles of older versions, which don't say anything about that.
 	NotCompared []notCompared `json:"notCompared"`
+	// NotLogged are the events that only the status of the application, or of something in it, has. Bundles of older versions don't have them.
+	NotLogged []notLogged `json:"notLogged,omitempty"`
 }
 
 // clusterNow is what the ChoClusters say now of what their events are about, each as "kind namespace/name". What is null is not
@@ -206,6 +208,8 @@ type clusterNow struct {
 	// Waiting are the events that chorister has noted and that aren't in the audit log yet, if they say that rules of a kind are
 	// missing or that all are there again. What comes and goes all the time waits for up to ten minutes.
 	Waiting []waitingEvent `json:"waiting,omitempty"`
+	// NotLogged are the others.
+	NotLogged []notLogged `json:"notLogged,omitempty"`
 }
 
 // waitingEvent is what an event says that isn't in the audit log yet.

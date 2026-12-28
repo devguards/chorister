@@ -114,7 +114,7 @@ func newScheme(t *testing.T) *runtime.Scheme {
 }
 
 // collect collects from a cluster with two applications, secrets, and no Cilium.
-func collect(t *testing.T, fail func(client.ObjectList) error) *Bundle {
+func collect(t *testing.T, fail func(client.ObjectList) error, more ...func(*choristerv1alpha1.ChoApplication) []client.Object) *Bundle {
 	t.Helper()
 	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: shop, Namespace: "cho-system",
 		Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: "removed-later"}},
@@ -125,7 +125,11 @@ func collect(t *testing.T, fail func(client.ObjectList) error) *Bundle {
 	}
 	env := []corev1.EnvVar{{Name: "PASSWORD", Value: secret}}
 	in := metav1.ObjectMeta{Name: "api", Namespace: "shop-web"}
-	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(app,
+	others := make([]client.Object, 0, len(more))
+	for _, objects := range more {
+		others = append(others, objects(app)...)
+	}
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(others...).WithObjects(app,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "cluster-1"}},
 		member("mine", shop), member("theirs", "bank"),
 		&corev1.Secret{ObjectMeta: in, Data: map[string][]byte{"password": []byte(secret)}},
