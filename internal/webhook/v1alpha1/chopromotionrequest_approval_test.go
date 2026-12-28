@@ -131,6 +131,70 @@ func sealed(t *testing.T, v *ChoPromotionRequestCustomValidator, pr *choristerv1
 	return pr
 }
 
+// Whoever asks or approves while the domain is isolated hears it at once: the controller would let it fail afterwards. A member
+// can't read the application, so chorister promote doesn't know. The fake client stands for the API server.
+func TestIsolatedDomainTakesNoPromotion(t *testing.T) {
+	const bob, requester = "bob@chorister.dev", "requester@chorister.dev"
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	try := func(what, want string) {
+		t.Helper()
+		asked := approvalPR()
+		asked.Status = choristerv1alpha1.ChoPromotionRequestStatus{}
+		_, asking := v.ValidateCreate(approvalCtx(requester), asked)
+		approved := sealed(t, v, approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.Now()}))
+		_, approving := v.ValidateUpdate(approvalCtx(bob), approvalPR(), approved)
+		for did, err := range map[string]error{"asked": asking, "approved": approving} {
+			if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("%s, %s: want %q, got %v", what, did, want, err)
+			}
+		}
+	}
+	isolate := func(domain string) {
+		t.Helper()
+		app := &choristerv1alpha1.ChoApplication{}
+		if err := v.Client.Get(context.Background(), client.ObjectKey{Namespace: approvalTestNS, Name: "myproduct"}, app); err != nil {
+			t.Fatal(err)
+		}
+		app.Annotations = nil
+		if domain != "" {
+			app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + domain: "true"}
+		}
+		if err := v.Client.Update(context.Background(), app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	try("open", "")
+	isolate("payments")
+	try("isolated", `domain "payments" is isolated, so nothing gets into its production`)
+	rejected := approvalPR()
+	rejected.Status.Phase = choristerv1alpha1.PromotionRejected
+	rejected.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: bob, Role: "domain-admin", RejectedAt: metav1.Now()}
+	if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), sealed(t, v, rejected)); err != nil {
+		t.Errorf("a rejection does no harm: %v", err)
+	}
+	isolate("orders")
+	try("another domain is isolated", "")
+	isolate("")
+	try("open again", "")
+}
+
+// Whoever approves a request that has ended hears why it did.
+func TestApprovalOfAnEndedRequestSaysWhy(t *testing.T) {
+	const bob = "bob@chorister.dev"
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	end := func(pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoPromotionRequest {
+		pr.Status.Phase = choristerv1alpha1.PromotionFailed
+		pr.Status.Conditions = []metav1.Condition{{Type: "Failed", Status: metav1.ConditionTrue, Reason: "SandboxChanged",
+			Message: "The sandbox changed after the request, ask again"}}
+		return pr
+	}
+	approved := end(approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.Now()}))
+	_, err := v.ValidateUpdate(approvalCtx(bob), end(approvalPR()), approved)
+	if err == nil || !strings.Contains(err.Error(), "The sandbox changed after the request, ask again") {
+		t.Errorf("want the reason, got %v", err)
+	}
+}
+
 // The seal stands for everything the validator checks, also while somebody has switched the
 // validator off. And the validator lets nothing through that the controller wouldn't count.
 func TestDecisionSealer(t *testing.T) {

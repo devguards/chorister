@@ -386,6 +386,16 @@ func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.Ch
 	return opening.InForce(app).Spec.Policy.Promotion.AllowedRoles, nil
 }
 
+// CheckIsolated returns an error if the domain of pr is isolated, for whoever asks or approves. Without an application to
+// read it returns nil: the controller looks again before it changes anything.
+func CheckIsolated(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) error {
+	app, err := applicationOf(ctx, c, pr)
+	if err != nil || !app.IsIsolated(pr.Spec.Domain) {
+		return nil
+	}
+	return redact.Errorf("domain %q is isolated, so nothing gets into its production. Try again after the isolation", pr.Spec.Domain)
+}
+
 func applicationOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) (*choristerv1alpha1.ChoApplication, error) {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
@@ -473,7 +483,11 @@ func noMembership(pr *choristerv1alpha1.ChoPromotionRequest, rejection *choriste
 
 func checkPending(pr *choristerv1alpha1.ChoPromotionRequest) error {
 	if pr.Status.Phase != "" && pr.Status.Phase != choristerv1alpha1.PromotionPending {
-		return redact.Errorf("promotion request %q is in phase %q, not Pending", pr.Name, pr.Status.Phase)
+		why := ""
+		if c := meta.FindStatusCondition(pr.Status.Conditions, pr.Status.Phase); c != nil && c.Message != "" {
+			why = ": " + c.Message
+		}
+		return redact.Errorf("promotion request %q is in phase %q, not Pending%s", pr.Name, pr.Status.Phase, why)
 	}
 	return nil
 }

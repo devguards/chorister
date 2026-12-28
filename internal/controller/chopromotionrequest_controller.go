@@ -1087,7 +1087,14 @@ func (r *ChoPromotionRequestReconciler) resolveProductionClient(ctx context.Cont
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoPromotionRequestReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	// A promotion copies labels as well.
+	edited := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}))
+	b := ctrl.NewControllerManagedBy(mgr)
+	for _, o := range []client.Object{&choristerv1alpha1.ChoCompute{}, &choristerv1alpha1.ChoDatabase{}, &choristerv1alpha1.ChoQueue{},
+		&choristerv1alpha1.ChoCache{}, &choristerv1alpha1.ChoNetwork{}, &choristerv1alpha1.ChoStorage{}} {
+		b = b.Watches(o, handler.EnqueueRequestsFromMapFunc(r.requestsOfSandbox), edited)
+	}
+	return b.
 		WithEventFilter(seesDeletions).
 		For(&choristerv1alpha1.ChoPromotionRequest{}).
 		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(r.requestsOfMember)).

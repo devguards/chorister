@@ -89,6 +89,9 @@ func (v *ChoPromotionRequestCustomValidator) ValidateCreate(ctx context.Context,
 		return nil, forbidPromotion(obj, "requestedBy is %q but the authenticated user is %q — a promotion can only be requested in your own name",
 			obj.Spec.RequestedBy, req.UserInfo.Username)
 	}
+	if err := approval.CheckIsolated(ctx, v.Client, obj); err != nil {
+		return nil, forbidPromotion(obj, "%w", err)
+	}
 	return nil, nil
 }
 
@@ -278,6 +281,9 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 		if !approval.HasRole(allowed, a.Role) {
 			return forbidPromotion(newPR, "%w", approval.NotCounted(newPR, a.Approver, []string{a.Role}, allowed,
 				approval.WhyNoRole(ctx, v.Client, newPR, a.Approver, true, time.Now())))
+		}
+		if err := approval.CheckIsolated(ctx, v.Client, newPR); err != nil {
+			return forbidPromotion(newPR, "%w", err)
 		}
 		if !approval.Sealed(newPR, a) && !wouldHaveSeal(req, a.Seal) {
 			return forbidPromotion(newPR, notSealed, "approval")

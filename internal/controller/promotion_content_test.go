@@ -43,12 +43,17 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -2170,6 +2175,48 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(r.requestsOfMember(ctx, m)).To(BeEmpty())
 		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "elsewhere"}} // Its links can open ways here.
 		Expect(r.requestsOfApplication(ctx, other)).To(ContainElement(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)}))
+	})
+
+	// Or somebody approves what can't be promoted any more, and hears of it only afterwards.
+	It("is woken by a change in its sandbox until it begins", func() {
+		settle()
+		me := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)}
+		in := func(namespace string) client.Object {
+			return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: namespace}}
+		}
+		sandbox := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
+		Expect(r.requestsOfSandbox(ctx, in(sandbox))).To(ConsistOf(me))
+		Expect(r.requestsOfSandbox(ctx, in(pr.Spec.Application+"-"+pr.Spec.Domain))).To(BeEmpty(), "production")
+		Expect(r.requestsOfSandbox(ctx, in(sandbox+"2"))).To(BeEmpty(), "another sandbox")
+		pr.Status.Phase = choristerv1alpha1.PromotionExecuting
+		Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+		Expect(r.requestsOfSandbox(ctx, in(sandbox))).To(BeEmpty(), "what has begun")
+	})
+
+	It("ends soon after its sandbox changed, also by a label", func() {
+		settle()
+		noName := true // Another test may have used the name of this controller.
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: k8sClient.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+			Controller: config.Controller{SkipNameValidation: &noName},
+			// The requests of other tests are in the same namespace.
+			Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{&choristerv1alpha1.ChoPromotionRequest{}: {Field: fields.OneTermEqualSelector("metadata.name", pr.Name)}}}})
+		Expect(err).NotTo(HaveOccurred())
+		managed := &ChoPromotionRequestReconciler{Client: everythingRuns{mgr.GetClient()}, Scheme: mgr.GetScheme(), AuditLogger: log}
+		Expect(managed.SetupWithManager(mgr)).To(Succeed())
+		running, stop := context.WithCancel(ctx)
+		stopped := make(chan error, 1)
+		go func() { stopped <- mgr.Start(running) }()
+		defer func() { stop(); Expect(<-stopped).To(Succeed()) }()
+		Expect(mgr.GetCache().WaitForCacheSync(running)).To(BeTrue())
+		phase := func() string {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			return pr.Status.Phase
+		}
+		Consistently(phase, "2s").Should(Equal("Pending")) // It looks once at the start, and then not for minutes.
+		compute.Labels = map[string]string{"team": "another"}
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		Eventually(phase, "20s").Should(Equal("Failed"))
+		Expect(failure()).To(Equal("The sandbox changed after the request, ask again"))
 	})
 
 	It("follows stricter rules and an isolation at once, also after it was approved", func() {

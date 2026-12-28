@@ -190,6 +190,15 @@ func (r *ChoPromotionRequestReconciler) requestsOfApplication(ctx context.Contex
 	return r.openRequests(ctx, func(*choristerv1alpha1.ChoPromotionRequest) bool { return true })
 }
 
+// requestsOfSandbox returns those that a change of o puts an end to, because o is in their sandbox: what somebody approves
+// then can't be promoted. One that has begun isn't among them.
+func (r *ChoPromotionRequestReconciler) requestsOfSandbox(ctx context.Context, o client.Object) []reconcile.Request {
+	return r.openRequests(ctx, func(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+		return pr.Status.Phase != choristerv1alpha1.PromotionExecuting &&
+			o.GetNamespace() == SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
+	})
+}
+
 // openRequests returns those that aren't decided yet, and that concern somebody.
 func (r *ChoPromotionRequestReconciler) openRequests(ctx context.Context, concerns func(*choristerv1alpha1.ChoPromotionRequest) bool) []reconcile.Request {
 	list := &choristerv1alpha1.ChoPromotionRequestList{}

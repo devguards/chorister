@@ -1006,7 +1006,7 @@ If the application asks for it, the images are scanned first.`,
 			}
 
 			// Check if domain is isolated. Members can't read the application. Then the
-			// controller tells them, which refuses the promotion as well.
+			// webhook tells them, which refuses the request.
 			choApp, err := q.GetApplication(cmd.Context(), app)
 			if apierrors.IsForbidden(err) {
 				choApp = &choristerv1alpha1.ChoApplication{}
