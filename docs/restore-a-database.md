@@ -14,20 +14,20 @@
 A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
 
 ```bash
-path=$(kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.lastBackup.path}')
+path=$(kubectl get chodatabase main -n shop-payments -o jsonpath='{.status.lastBackup.path}')
 ```
 
-If nobody did: in the bucket, each time the database was made has a folder of its own, `sgbackups.stackgres.io/shop-pay/pay-main/<time>/16`. The path is `s3://<bucket>/` and the latest of them. Make the application and a sandbox with the ChoDatabase and its computes as before, under the same names, and add the path. The sandbox itself stays empty. Production gets the data when the promotion is approved, and the approvers see the path:
+If nobody did: in the bucket, each time the database was made has a folder of its own, `sgbackups.stackgres.io/shop-payments/payments-main/<time>/16`. The path is `s3://<bucket>/` and the latest of them. Make the application and a sandbox with the ChoDatabase and its computes as before, under the same names, and add the path. The sandbox itself stays empty. Production gets the data when the promotion is approved, and the approvers see the path:
 
 ```bash
-kubectl patch chodatabase main -n shop-pay-sandbox-dana --type merge -p "{\"spec\":{\"restoreFrom\":\"$path\"}}"
-chorister promote --app shop --domain pay --sandbox dana
+kubectl patch chodatabase main -n shop-payments-sandbox-dana --type merge -p "{\"spec\":{\"restoreFrom\":\"$path\"}}"
+chorister promote --app shop --domain payments --sandbox dana
 ```
 
 After the approval, this says from which backup, and since when it runs:
 
 ```bash
-kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
+kubectl get chodatabase main -n shop-payments -o jsonpath='{.status.restored}'
 ```
 
 It comes back as it was at the last change that reached the bucket, or at an earlier time of your choice, see below, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. There are two exceptions, see below: a database that never began, and data that can't come back.
@@ -35,7 +35,7 @@ It comes back as it was at the last change that reached the bucket, or at an ear
 PostgreSQL sends its changes to the bucket once a minute while there are any, so the last minute or so can be missing (tried: with three changes a second, 38 seconds of confirmed ones were gone after the machine was lost. Before chorister set that minute, it was all since the last backup). Up to when they are there for certain, chorister says, and so does the evidence. It is usually two to three minutes ago, because chorister looks once a minute and counts only what it knows from the look before:
 
 ```bash
-kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.changes.until}'
+kubectl get chodatabase main -n shop-payments -o jsonpath='{.status.changes.until}'
 ```
 
 If they don't arrive for more than five minutes, the condition `ChangesSaved` is `False` and says why. Look at that before you restore: what came later isn't in the bucket.
@@ -53,8 +53,8 @@ While the bucket is away, PostgreSQL keeps its changes on its volume. When that 
 If somebody deleted rows at 14:32, the last change is of no use to you. Name a time before the mistake, beside the path and in the same way, with its time zone (`2026-12-26T14:30:00Z`, or `2026-12-26T15:30:00+01:00` for the same):
 
 ```bash
-kubectl patch chodatabase main -n shop-pay-sandbox-dana --type merge -p "{\"spec\":{\"restoreFrom\":\"$path\",\"restoreTime\":\"2026-12-26T14:30:00Z\"}}"
-chorister promote --app shop --domain pay --sandbox dana
+kubectl patch chodatabase main -n shop-payments-sandbox-dana --type merge -p "{\"spec\":{\"restoreFrom\":\"$path\",\"restoreTime\":\"2026-12-26T14:30:00Z\"}}"
+chorister promote --app shop --domain payments --sandbox dana
 ```
 
 chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. If the bucket doesn't answer when somebody asks for the promotion, the approvers see the time and a warning, but not which backup it will be. chorister then waits for the bucket after the approval. Which one it was, the event `DatabaseRestored` says as soon as the database runs, and part 3 of the evidence.
@@ -110,7 +110,7 @@ If it is refused and you know that nothing ever ran in it, archiving it takes at
 
 ```bash
 kubectl delete choapplication shop -n cho-system --wait=false
-kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=pay/main
+kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=payments/main
 ```
 
 What is in the bucket stays. Then make the application and the sandbox again, and promote the same path without `restoreTime` (tried with an application that had only this database: it was gone after a few seconds, and the next one began with all changes).
@@ -126,7 +126,7 @@ Wait until `status.changes.until` of the database is later than the time you wan
 
 ```bash
 set -e
-from=shop-pay; db=pay-main; time=2026-12-26T14:30:00Z      # in UTC, with the Z
+from=shop-payments; db=payments-main; time=2026-12-26T14:30:00Z      # in UTC, with the Z
 kubectl create namespace rescue
 kubectl create -f - <<EOF
 apiVersion: networking.k8s.io/v1
@@ -162,15 +162,15 @@ EOF
 `managedLifecycle: false` matters: with `true`, StackGres looks after the backup in the bucket through this object, and may delete it together with the object (not tried). Leave `configurations.backups` out as well: without it, the second database writes nothing into the bucket. Give it as much room as the first one has. Look at the rows, and save the ones you need:
 
 ```bash
-kubectl exec -n rescue rescue-0 -c patroni -- psql -d pay-main -c "select * from t"
-kubectl exec -n rescue rescue-0 -c patroni -- psql -d pay-main -qAt -c "copy (select * from t where id in (2, 3)) to stdout" > rows.txt
+kubectl exec -n rescue rescue-0 -c patroni -- psql -d payments-main -c "select * from t"
+kubectl exec -n rescue rescue-0 -c patroni -- psql -d payments-main -qAt -c "copy (select * from t where id in (2, 3)) to stdout" > rows.txt
 ```
 
 Put them back, and clean up:
 
 ```bash
 kubectl delete validatingadmissionpolicybinding chorister-connections      # wait a few seconds
-kubectl exec -i -n shop-pay pay-main-0 -c patroni -- psql -d pay-main -v ON_ERROR_STOP=1 -c "copy t from stdin" < rows.txt
+kubectl exec -i -n shop-payments payments-main-0 -c patroni -- psql -d payments-main -v ON_ERROR_STOP=1 -c "copy t from stdin" < rows.txt
 chorister setup                                                            # puts the rule back
 kubectl delete namespace rescue
 rm rows.txt

@@ -6,7 +6,9 @@ chorister makes nobody compliant. It collects what the auditor asks for, and [th
 
 ## Before you begin
 
-You are an administrator of the cluster who may read its pods, nodes, network policies and logs. The example is the application `shop`.
+You are an administrator of the cluster who may read its pods, nodes, network policies and logs. The administrator types everything on this page, except for the last check, which is the auditor's.
+
+**The example** is the shop from [Getting started](getting-started.md). If you don't have it, [make it](example-shop.md#make-the-shop).
 
 ## 1. When the period begins
 
@@ -16,6 +18,8 @@ You are an administrator of the cluster who may read its pods, nodes, network po
 - **Set up backups**, if you have databases: [Get a database back](restore-a-database.md). Restore one, too. An auditor asks whether you tried.
 
 ## 2. Each month
+
+As the administrator:
 
 ```bash
 chorister admin compliance report --app shop
@@ -33,7 +37,7 @@ You can't take an old finding out, and shouldn't try: a gap in the log is a find
 
 ## 4. Collect the evidence
 
-The audit log is inside the cluster. The first command opens a way to it from your computer, and has to go on running:
+The audit log is inside the cluster. The first command opens a way to it from your computer, and has to go on running. As the administrator:
 
 ```bash
 kubectl -n cho-monitoring port-forward service/loki 3100 > /dev/null &
@@ -53,7 +57,7 @@ If something couldn't be read, the file is there all the same, and the command e
 
 - **The file.** It has names of people in it, and the log of the *whole* cluster, also of other applications. Send it only to those who may see that.
 - **The digest, in another way**, for example by phone. Otherwise whoever can change the file can change the digest too.
-- **How to check it.** They need the program `chorister`, but not your cluster:
+- **How to check it.** They need the program `chorister`, but not your cluster. As the auditor:
 
 ```bash
 chorister admin evidence verify shop.tar.gz --digest sha256:5c4c...

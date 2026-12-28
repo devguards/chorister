@@ -6,15 +6,16 @@ Think twice first. If both domains need the same tables all the time, [they may 
 
 ## Before you begin
 
+- Your cluster has StackGres. Without it there are no databases. `chorister admin cluster requirements` says whether it is there.
 - The database is in production. In a sandbox no other domain gets in.
 - The domain that has the database isn't `sensitivity: restricted`. Into such a domain others can only send HTTP, so its databases, queues and caches stay closed for them.
 - You are an administrator, and somebody else can approve: their membership has to be there before you write the link.
 
-The example: the domain `reports` has a program `monthly`. It reads the ChoDatabase `orders` in the domain `orders` of the application `shop`.
+**The example** goes on with the shop from [Getting started](getting-started.md). It needs two more domains: `orders` with the ChoDatabase `orders`, and `reports` with the program `monthly`, which reads it. [Connect two domains](connect-two-domains.md#the-new-domain) shows how to add a domain with a sandbox. [How to type something as Dana or as Olga](example-shop.md#who-types-what) is on the page about the shop.
 
 ## Steps
 
-**1. Declare both sides** in the ChoApplication, with `kubectl edit choapplication shop -n cho-system`:
+**1. Declare both sides** in the ChoApplication. The administrator does that with `kubectl edit choapplication shop -n cho-system`:
 
 ```yaml
 domains:
@@ -64,6 +65,8 @@ The Secret also has `host`, `port`, `database`, `username` and `password`.
 **4. Bring the program into production** with a [promotion](promote-and-undo.md). In a sandbox the Secret isn't there, so the program doesn't start in it. You can promote it all the same.
 
 ## How you see that it worked
+
+As the administrator:
 
 ```bash
 kubectl describe choapplication shop -n cho-system

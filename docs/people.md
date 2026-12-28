@@ -18,31 +18,36 @@ A person gets access by a **membership**: who, in which domain, with which role,
 ## Before you begin
 
 - You are an administrator of the cluster. No role above can give access.
-- You know the exact name, such as `dana@example.com`. That person sees it with `kubectl auth whoami`.
+- You know the exact name, such as `robin@example.com`. That person sees it with `kubectl auth whoami`.
+- **The example** is the shop from [Getting started](getting-started.md). If you don't have it, [make it](example-shop.md#make-the-shop). Robin is new, and shall develop in the domain `payments`. The administrator types everything on this page.
 
 ## Add somebody
 
+As the administrator:
+
 ```bash
-chorister admin member add --app shop --domain payments --identity dana@example.com --role developer
+chorister admin member add --app shop --domain payments --identity robin@example.com --role developer
 ```
 
 A membership is for one domain. Do it again for each other one.
 
 In a domain with `sensitivity: restricted`, and everywhere in an application with `compliance: regulated`, access has to end some day. Then add when, for example `--expires-at 2027-06-30T00:00:00Z`.
 
-Somebody who develops also needs a sandbox, and only an administrator makes one:
+Somebody who develops also needs a sandbox, and only an administrator makes one. As the administrator:
 
 ```bash
-chorister sandbox create --app shop --domain payments --name dana --owner dana@example.com
+chorister sandbox create --app shop --domain payments --name robin --owner robin@example.com
 ```
 
 **Somebody who shall approve** has to be there before the change that they approve. If you write a link and make an approver afterwards, their approval of that link doesn't count, because otherwise you could choose who agrees with you.
 
 ## How you see that it worked
 
+As the administrator:
+
 ```bash
 chorister admin member list --app shop
-kubectl auth can-i create chocomputes.chorister.dev -n shop-payments-sandbox-dana --as dana@example.com
+kubectl auth can-i create chocomputes.chorister.dev -n shop-payments-sandbox-robin --as robin@example.com
 ```
 
 The second one says `yes`, usually after a few seconds.
@@ -53,24 +58,24 @@ Remove the membership and add one with the other role. What the person approved 
 
 ## Remove somebody
 
-**1.** See in which domains they are:
+**1.** See in which domains they are. As the administrator:
 
 ```bash
 chorister admin member list --app shop --include-expired
 ```
 
-**2.** For each of them, first look, then confirm:
+**2.** For each of them, first look, then confirm. As the administrator:
 
 ```bash
-chorister admin member remove --app shop --domain payments --identity dana@example.com
-chorister admin member remove --app shop --domain payments --identity dana@example.com --confirm
+chorister admin member remove --app shop --domain payments --identity robin@example.com
+chorister admin member remove --app shop --domain payments --identity robin@example.com --confirm
 ```
 
-**3.** Look after their sandboxes. They stay, although their owner can't get in any more:
+**3.** Look after their sandboxes. They stay, although their owner can't get in any more. As the administrator:
 
 ```bash
 chorister sandbox list --app shop
-chorister sandbox destroy --app shop --domain payments --name dana
+chorister sandbox destroy --app shop --domain payments --name robin
 ```
 
 `destroy` deletes everything in it, also databases.

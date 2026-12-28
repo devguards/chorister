@@ -10,7 +10,7 @@ It names the domains, what one of them offers to others (`supplies`), and what o
 apiVersion: chorister.dev/v1alpha1
 kind: ChoApplication
 metadata:
-  name: bank
+  name: shop
   namespace: cho-system
 spec:
   owners: [platform@example.com]

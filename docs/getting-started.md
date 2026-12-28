@@ -6,17 +6,17 @@ You need to know what a container and a Kubernetes pod are, and have used `kubec
 
 ## The idea
 
-A shop has a part that shows web pages and a part that takes payments. Different people look after them, and a hole in the web pages shouldn't lead to the payments. chorister calls such a part a **domain**. Here they are called `web` and `pay`.
+A shop has a part that shows web pages and a part that takes payments. Different people look after them, and a hole in the web pages shouldn't lead to the payments. chorister calls such a part a **domain**. Here they are called `web` and `payments`.
 
 ```mermaid
 flowchart LR
   subgraph web
     page
   end
-  subgraph pay
-    api
+  subgraph payments
+    payments-api
   end
-  page -- "closed, until you declare it and somebody approves" --> api
+  page -- "closed, until you declare it and somebody approves" --> payments-api
 ```
 
 chorister puts a wall around each domain. Two people work with it: **Dana** develops, and **Olga** approves what goes into production. You play both, and also the administrator who sets it up.
@@ -72,7 +72,7 @@ The audit log is where chorister writes down who did what. If the last line says
 
 ## 3. Two people
 
-Nobody can approve their own work, so you need a second person. In a company, people come from the login that you already have. Here each gets a certificate and a file with it, `dana.kubeconfig` and `olga.kubeconfig`. Whoever uses that file is that person:
+Nobody can approve their own work, so you need a second person. In a company, people come from the login that you already have. Here each gets a certificate and a file with it, `dana.kubeconfig` and `olga.kubeconfig`. Whoever uses that file is that person. Below, `--kubeconfig dana.kubeconfig` in a command means that Dana types it. A command without it is typed by you, the administrator:
 
 ```bash
 for person in dana olga; do
@@ -101,32 +101,32 @@ For each of the two you see, among other lines, `User "dana" set.`
 You, the administrator, make an application called `shop` with the two domains, and say who may do what:
 
 ```bash
-chorister admin app create shop --owners platform@example.com --domains pay,web
-chorister admin member add --app shop --domain pay --identity dana@example.com --role developer
+chorister admin app create shop --owners platform@example.com --domains payments,web
+chorister admin member add --app shop --domain payments --identity dana@example.com --role developer
 chorister admin member add --app shop --domain web --identity dana@example.com --role developer
-chorister admin member add --app shop --domain pay --identity olga@example.com --role org-admin
+chorister admin member add --app shop --domain payments --identity olga@example.com --role org-admin
 ```
 
 ```
 Application shop created with 2 domain(s)
-Membership added: dana@example.com as developer in shop/pay
+Membership added: dana@example.com as developer in shop/payments
 Membership added: dana@example.com as developer in shop/web
-Membership added: olga@example.com as org-admin in shop/pay
+Membership added: olga@example.com as org-admin in shop/payments
 ```
 
 `org-admin` is the role that may approve, and it counts for all domains of the shop.
 
-chorister has now made two Kubernetes namespaces, `shop-pay` and `shop-web`. That is **production**. Nobody can start a program there by hand, not even you.
+chorister has now made two Kubernetes namespaces, `shop-payments` and `shop-web`. That is **production**. Nobody can start a program there by hand, not even you.
 
 So Dana needs a place to try things. That is a **sandbox**: a closed, empty namespace that belongs to one person. Dana gets one for each domain:
 
 ```bash
-chorister sandbox create --app shop --domain pay --name dana --owner dana@example.com
+chorister sandbox create --app shop --domain payments --name dana --owner dana@example.com
 chorister sandbox create --app shop --domain web --name dana-web --owner dana@example.com
 chorister wait --for Ready --type sandbox --name dana
 chorister wait --for Ready --type sandbox --name dana-web
 # until Dana may work in the new sandboxes, usually a few seconds
-for sandbox in shop-pay-sandbox-dana shop-web-sandbox-dana-web; do
+for sandbox in shop-payments-sandbox-dana shop-web-sandbox-dana-web; do
   until kubectl auth can-i create chocomputes.chorister.dev -n $sandbox --as dana@example.com > /dev/null 2>&1; do sleep 1; done
 done
 ```
@@ -135,16 +135,16 @@ At the end stands `Condition "Ready" met on sandbox/dana-web`.
 
 ## 5. Dana develops
 
-Dana writes two programs. `api` belongs to payments and answers "hello". `page` belongs to the web pages and asks `api` every three seconds. It prints the answer, or `no answer`.
+Dana writes two programs. `payments-api` belongs to payments and answers "hello". `page` belongs to the web pages and asks `payments-api` every three seconds. It prints the answer, or `no answer`.
 
 A `ChoCompute` is a program that chorister runs for you. `runAsUser` is there because no program may run as root:
 
 ```bash
-cat > api.yaml <<EOF
+cat > payments.yaml <<EOF
 apiVersion: chorister.dev/v1alpha1
 kind: ChoCompute
 metadata:
-  name: api
+  name: payments-api
 spec:
   image: hashicorp/http-echo:1.0
   args: ["-listen=:8080", "-text=hello"]
@@ -159,32 +159,32 @@ spec:
   image: busybox:1.36
   runAsUser: 1000
   command: [sh, -c]
-  args: ["trap exit TERM; while true; do wget -q -O - -T 3 http://api.shop-pay.svc.cluster.local:8080 2> /dev/null || echo no answer; sleep 3; done"]
+  args: ["trap exit TERM; while true; do wget -q -O - -T 3 http://payments-api.shop-payments.svc.cluster.local:8080 2> /dev/null || echo no answer; sleep 3; done"]
 EOF
-chorister --kubeconfig dana.kubeconfig apply --app shop --domain pay --sandbox dana --file api.yaml
+chorister --kubeconfig dana.kubeconfig apply --app shop --domain payments --sandbox dana --file payments.yaml
 chorister --kubeconfig dana.kubeconfig apply --app shop --domain web --sandbox dana-web --file page.yaml
-chorister --kubeconfig dana.kubeconfig wait --for Ready --type compute --name api --namespace shop-pay-sandbox-dana
+chorister --kubeconfig dana.kubeconfig wait --for Ready --type compute --name payments-api --namespace shop-payments-sandbox-dana
 chorister --kubeconfig dana.kubeconfig wait --for Ready --type compute --name page --namespace shop-web-sandbox-dana-web
 ```
 
 For each of them you see `Applied 1 resources to sandbox ...` and, once it runs, `Condition "Ready" met on compute/...`
 
-`api.shop-pay.svc.cluster.local` is the address of the program `api` in the namespace `shop-pay`. In the sandbox `page` never gets an answer, because no sandbox reaches another domain.
+`payments-api.shop-payments.svc.cluster.local` is the address of the program `payments-api` in the namespace `shop-payments`. In the sandbox `page` never gets an answer, because no sandbox reaches another domain.
 
 Now Dana asks to bring both into production. That is a **promotion**:
 
 ```bash
-chorister --kubeconfig dana.kubeconfig promote --app shop --domain pay --sandbox dana
+chorister --kubeconfig dana.kubeconfig promote --app shop --domain payments --sandbox dana
 chorister --kubeconfig dana.kubeconfig promote --app shop --domain web --sandbox dana-web
 sleep 5    # until the requests wait for approvals
 ```
 
-chorister prints what would change in production. For `api`:
+chorister prints what would change in production. For `payments-api`:
 
 ```
-Promotion of sandbox "dana" to production, application "shop" domain "pay", requested by dana@example.com:
+Promotion of sandbox "dana" to production, application "shop" domain "payments", requested by dana@example.com:
   changed in the sandbox since the last promotion by: dana@example.com
-  adds ChoCompute/api
+  adds ChoCompute/payments-api
     args: ["-listen=:8080","-text=hello"]
     image: "hashicorp/http-echo:1.0@sha256:fcb75f691c8b0414d670ae570240cbf95502cc18a9ba57e982ecac589760a186"
     port: 8080
@@ -204,21 +204,21 @@ for request in $(kubectl get chopromotionrequests -n cho-system -o jsonpath='{.i
   chorister --kubeconfig olga.kubeconfig approve $request --confirm
   chorister --kubeconfig olga.kubeconfig wait --for Completed --type promotion --name $request --namespace cho-system
 done
-kubectl get pods -n shop-pay
+kubectl get pods -n shop-payments
 kubectl get pods -n shop-web
 ```
 
 The names of the requests differ each time. `approve` shows Olga the same list that Dana saw, and then says:
 
 ```
-Approval recorded on "shop-pay-5ndsp" by olga@example.com (role: org-admin)
+Approval recorded on "shop-payments-5ndsp" by olga@example.com (role: org-admin)
 ```
 
 At the end one pod runs in each of the two namespaces. If Dana tries to approve, chorister refuses.
 
 ## 7. The way is closed
 
-`page` runs in production now and asks `api` every three seconds. Look what it gets:
+`page` runs in production now and asks `payments-api` every three seconds. Look what it gets:
 
 ```bash
 sleep 15
@@ -231,18 +231,18 @@ no answer
 no answer
 ```
 
-Both programs are fine, and in a plain Kubernetes cluster `page` would get its `hello`. Here the wall around `pay` holds it back, because nobody said that `web` may come in.
+Both programs are fine, and in a plain Kubernetes cluster `page` would get its `hello`. Here the wall around `payments` holds it back, because nobody said that `web` may come in.
 
 ## 8. Declare the link
 
-To open a way, both sides have to say so. `pay` says "I offer `api` to others", and `web` says "I use `api` of `pay`". chorister's words for this are `supplies` for the one that offers, and `consumes` for the one that uses it. [How two domains agree on a link](domains.md#how-two-domains-agree-on-a-link) has a picture of it.
+To open a way, both sides have to say so. `payments` says "I offer `payments-api` to others", and `web` says "I use `payments-api` of `payments`". chorister's words for this are `supplies` for the one that offers, and `consumes` for the one that uses it. [How two domains agree on a link](domains.md#how-two-domains-agree-on-a-link) has a picture of it.
 
 You, the administrator, write both into the application:
 
 ```bash
 kubectl patch choapplication shop -n cho-system --type=merge -p '{"spec": {"domains": [
-  {"name": "pay", "sensitivity": "internal", "supplies": {"services": ["api"], "port": 8080}},
-  {"name": "web", "sensitivity": "internal", "consumes": [{"domain": "pay", "services": ["api"], "port": 8080}]}]}}'
+  {"name": "payments", "sensitivity": "internal", "supplies": {"services": ["payments-api"], "port": 8080}},
+  {"name": "web", "sensitivity": "internal", "consumes": [{"domain": "payments", "services": ["payments-api"], "port": 8080}]}]}}'
 kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved=False --timeout=1m
 kubectl logs -n shop-web deployment/page --tail 3 | grep "no answer"
 ```
@@ -250,8 +250,8 @@ kubectl logs -n shop-web deployment/page --tail 3 | grep "no answer"
 Kubernetes saves it, and chorister says that it isn't open yet:
 
 ```
-Warning: waits for approval: other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
-Warning: waits for approval: everything in shop/web may reach api in shop/pay on port 8080
+Warning: waits for approval: other domains of shop that declare it may reach payments-api in shop/payments, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
+Warning: waits for approval: everything in shop/web may reach payments-api in shop/payments on port 8080
 Warning: until somebody else approves, production stays as it was. See who can: chorister requests --app shop
 choapplication.chorister.dev/shop patched
 ```
@@ -271,8 +271,8 @@ kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved 
 
 ```
 Application "shop" wants to open in production:
-  other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
-  everything in shop/web may reach api in shop/pay on port 8080
+  other domains of shop that declare it may reach payments-api in shop/payments, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
+  everything in shop/web may reach payments-api in shop/payments on port 8080
 Changed since the last approval by: kubernetes-admin
 Approval recorded by olga@example.com (role: org-admin). It opens as soon as nothing more is missing: chorister requests --app shop
 ```
@@ -297,8 +297,8 @@ hello
 You don't have to believe that no other way is open. The last command compares every way in and out of the two domains with what is declared. The line for your link begins like this:
 
 ```
-VERDICT            FROM                 TO            PORTS     DECLARED BY
-declared-and-open  shop-web (all pods)  shop-pay/api  TCP 8080  consumes of all programs of domain web, supplies of domain pay
+VERDICT            FROM                 TO                          PORTS     DECLARED BY
+declared-and-open  shop-web (all pods)  shop-payments/payments-api  TCP 8080  consumes of all programs of domain web, supplies of domain payments
 ```
 
 Below the table is a sum, with `0 open but not declared, 0 unknown` in it. If it says `unknown`, Cilium started less than five minutes ago: try again. [Who can reach what](access.md) explains the other lines.
@@ -332,21 +332,26 @@ Then you see `Wrote shop.tar.gz` and a `Digest`, a checksum of the whole. You gi
 
 Unpack it with `tar -xzf shop.tar.gz` and open `SUMMARY.html` in the new directory with a browser. It begins with what is wrong, if anything is. Further down are Dana's requests, Olga's approvals, and the link, with who wrote it, who approved it and when.
 
-## 12. Take it away again
+## 12. Where to go now
+
+You have seen the whole way once. **Keep the shop**: the guides go on with it, with the same names and the same two people. [The shop in the guides](example-shop.md) says how they show who types what. Good next steps:
+
+- [Bring a change into production, and undo it](promote-and-undo.md)
+- [Connect two domains](connect-two-domains.md), with a third domain, `orders`
+- [Cut off a domain in an emergency](isolate-a-domain.md), and open it again
+- [All other guides](README.md#how-to)
+
+Before you plan an application of your own, read [What a domain is, and where to draw the line](domains.md). [How it works](how-it-works.md) has the other ideas and all words.
+
+When you don't need the shop any more, take the last step.
+
+## 13. Take it away again
 
 ```bash
 chorister admin app delete shop --confirm
 kubectl wait --for=delete choapplication/shop -n cho-system --timeout=2m
-kubectl wait --for=delete namespace/shop-pay namespace/shop-web namespace/shop-pay-sandbox-dana namespace/shop-web-sandbox-dana-web --timeout=2m
+kubectl wait --for=delete namespace/shop-payments namespace/shop-web namespace/shop-payments-sandbox-dana namespace/shop-web-sandbox-dana-web --timeout=2m
 chorister uninstall --confirm
 ```
 
 The first command deletes the shop with everything in it: domains, sandboxes, memberships and requests. `--dry-run` instead of `--confirm` only lists them. If there were a database in production, chorister would make a last backup of it first, or refuse without a place for backups. `uninstall` takes chorister out of the cluster, and keeps the audit log. If you made the cluster for this, delete all of it instead: `kind delete cluster --name chorister`.
-
-## Where to go now
-
-- [What a domain is, and where to draw the line](domains.md), before you plan your own application
-- [How it works](how-it-works.md), for the other ideas and all words
-- [Bring a change into production, and undo it](promote-and-undo.md), and [all other guides](README.md#how-to)
-- [Who approves a link](approve-a-link.md), also between two applications
-- [All pages](README.md)

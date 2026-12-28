@@ -18,6 +18,8 @@
 
 ## How to
 
+All guides go on with the shop from Getting started, and say who types what. [The shop in the guides](example-shop.md) explains how, and makes the shop in a few minutes if you don't have it.
+
 | Page | What it answers |
 |---|---|
 | [Bring a change into production, and undo it](promote-and-undo.md) | It works in my sandbox. How does it get out, and how do I get it back? |

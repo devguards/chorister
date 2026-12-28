@@ -10,7 +10,7 @@ chorister admin access --app shop
 
 Read the first word of each line. If all of them say `declared-and-open`, only what was declared is open.
 
-`chorister admin access --app myproduct` compares what an application declares with what the network policies in the cluster allow, whoever wrote them. It covers the paths into, out of and between its domains and sandboxes:
+`chorister admin access --app shop` compares what an application declares with what the network policies in the cluster allow, whoever wrote them. It covers the paths into, out of and between its domains and sandboxes:
 
 | Verdict | Meaning |
 |---|---|

@@ -121,7 +121,7 @@ chorister also sees no change in the storage behind the cluster, such as a disk 
 **A new password for a database** needs no break-glass. Whoever may change the ChoApplication asks for it by name:
 
 ```bash
-kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/new-password=pay/main
+kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/new-password=payments/main
 ```
 
 chorister makes the password itself, so nobody has to know it, and only after the audit log has who asked (`DatabasePasswordRequested`). It then starts the programs again that use the database. When a password changed stands on the Secret as a time (`chorister.dev/password-changed`, and `chorister.dev/password-works` once the database took it), never as a hash, which somebody could try passwords against. When the new password works, that is an event too (`DatabasePasswordWorks`), with who asked for it in `requestedBy`. If the database is archived or deleted before that, `DatabasePasswordRequestEnded` says so. The password of StackGres' superuser doesn't change with it. What the programs notice of it is in [STATUS.md](STATUS.md).
@@ -136,7 +136,7 @@ StackGres keeps the password of its own superuser in the Secret `<domain>-<name>
 **Nobody deletes production data in passing.** Before an application, a domain taken out of it, or an archived database goes, chorister makes a last backup of each database in production, and the audit log says where it is. While that isn't possible, the deletion waits, and `Ready` says for what (reason `NoLastBackup`). Without a bucket there can't be one: then the deletion is refused as long as a volume or an SGCluster of a database would go with it, until somebody gives up the data by name:
 
 ```bash
-kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=pay/main
+kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=payments/main
 ```
 
 This holds for that database only, until it is gone. Everybody who may change the ChoApplication may do it. The audit log has the name of whoever did, in the event of the deletion, and part 1 of the evidence shows it as "Production data was deleted without a last backup". A namespace that somebody deletes past chorister (see "Break-glass") can't be held up any more. Production in a second cluster isn't looked at.

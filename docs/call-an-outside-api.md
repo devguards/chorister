@@ -9,10 +9,11 @@ Two things have to be there. The *application* says which hosts are allowed at a
 - You know the full name and the port of the host. A wildcard such as `*.stripe.com` or an address such as `10.1.2.3` isn't possible.
 - It is TCP, as HTTPS and most others are. UDP isn't possible.
 - For step 1 you are an administrator, and somebody else can approve. For step 2 a sandbox is enough.
+- **The example** is the domain `payments` of the shop from [Getting started](getting-started.md), with Dana's sandbox `dana`. If you don't have it, [make it](example-shop.md#make-the-shop). That page also says [how to type something as Dana or as Olga](example-shop.md#who-types-what).
 
 ## Steps
 
-**1. Allow the host in the application**, with `kubectl edit choapplication shop -n cho-system`:
+**1. Allow the host in the application.** As the administrator, open it with `kubectl edit choapplication shop -n cho-system` and add:
 
 ```yaml
 policy:
@@ -36,7 +37,7 @@ spec:
     allowlist: [api.stripe.com]
 ```
 
-Put it into your sandbox:
+Write it to `outside.yaml`, and put it into the sandbox. As Dana:
 
 ```bash
 chorister apply --app shop --domain payments --sandbox dana --file outside.yaml
@@ -46,15 +47,17 @@ chorister apply --app shop --domain payments --sandbox dana --file outside.yaml
 
 ## How you see that it worked
 
+As Dana:
+
 ```bash
-chorister get network outside --namespace shop-payments
+kubectl wait chonetwork/outside -n shop-payments --for=condition=Ready --timeout=1m
 ```
 
-`Ready` is `True`. `chorister admin access --app shop` has a line for the way to the host.
+For the administrator, `chorister admin access --app shop` has a line for the way to the host.
 
 ## If it doesn't work
 
-`Ready` of the ChoNetwork has a reason:
+`kubectl describe chonetwork outside -n shop-payments` shows `Ready` with a reason:
 
 | Reason | What to do |
 |---|---|

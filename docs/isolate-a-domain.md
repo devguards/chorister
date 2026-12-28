@@ -6,9 +6,13 @@ This closes all ways in and out of one domain in production, also those that are
 
 ## Before you begin
 
-You are an administrator: you may change the ChoApplication. Know what it means for others: whoever uses the domain gets no answer. And **a database in the domain stops** within about 30 seconds, also for the domain's own programs. It keeps its data.
+You are an administrator: only they may change the ChoApplication. The example is the domain `payments` of the shop from [Getting started](getting-started.md). To try it out there, [make the shop](example-shop.md#make-the-shop) if you don't have it. The administrator types everything on this page.
+
+Know what it means for others: whoever uses the domain gets no answer. And **a database in the domain stops** within about 30 seconds, also for the domain's own programs. It keeps its data.
 
 ## Steps
+
+As the administrator:
 
 ```bash
 chorister admin isolate --app shop --domain payments
@@ -25,6 +29,8 @@ Still possible: traffic between its own pods, and from the node a pod runs on. I
 Connections that were open are cut as well. This works while the audit log is down, too.
 
 ## How you see that it worked
+
+As the administrator:
 
 ```bash
 chorister admin access --app shop
@@ -50,7 +56,7 @@ Logs are still there: `kubectl logs -n shop-payments deployment/payments-api`. A
 
 ## End it
 
-You can't promote a repaired version while the domain is isolated, because promotions are blocked. So prepare it in a sandbox. If the broken program mustn't get out again, first take its links and its hosts out of the ChoApplication: closing needs nobody, and opening them again later takes an approval.
+You can't promote a repaired version while the domain is isolated, because promotions are blocked. So prepare it in a sandbox. If the broken program mustn't get out again, first take its links and its hosts out of the ChoApplication: closing needs nobody, and opening them again later takes an approval. Then, as the administrator:
 
 ```bash
 chorister admin unisolate --app shop --domain payments

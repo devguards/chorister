@@ -24,21 +24,21 @@ You declare links in the ChoApplication. You don't have to ask for the approval:
 
 ## Step by step
 
-This is the application `shop` from the [getting started](getting-started.md), with the domains `pay` and `web`. Olga is `org-admin` in it.
+This is the application `shop` from the [getting started](getting-started.md), with the domains `payments` and `web`. Olga is `org-admin` in it. If you have just done that page, this link is open already: here is what happened, step by step, and what else can happen.
 
-**1. Declare the link.** An administrator lets `web` use the program `api` of `pay`:
+**1. Declare the link.** An administrator lets `web` use the program `payments-api` of `payments`:
 
 ```bash
 kubectl patch choapplication shop -n cho-system --type=merge -p '{"spec": {"domains": [
-  {"name": "pay", "sensitivity": "internal", "supplies": {"services": ["api"], "port": 8080}},
-  {"name": "web", "sensitivity": "internal", "consumes": [{"domain": "pay", "services": ["api"], "port": 8080}]}]}}'
+  {"name": "payments", "sensitivity": "internal", "supplies": {"services": ["payments-api"], "port": 8080}},
+  {"name": "web", "sensitivity": "internal", "consumes": [{"domain": "payments", "services": ["payments-api"], "port": 8080}]}]}}'
 ```
 
 Kubernetes saves it, and chorister says what doesn't open yet:
 
 ```
-Warning: waits for approval: other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
-Warning: waits for approval: everything in shop/web may reach api in shop/pay on port 8080
+Warning: waits for approval: other domains of shop that declare it may reach payments-api in shop/payments, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
+Warning: waits for approval: everything in shop/web may reach payments-api in shop/payments on port 8080
 Warning: until somebody else approves, production stays as it was. See who can: chorister requests --app shop
 ```
 
@@ -67,8 +67,8 @@ The condition `OpeningsApproved` of the ChoApplication gives no names either, be
 
 ```
 Application "shop" wants to open in production:
-  other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
-  everything in shop/web may reach api in shop/pay on port 8080
+  other domains of shop that declare it may reach payments-api in shop/payments, on port 8080 if it is a ChoCompute. Those that declare it now: shop/web. One that declares it later needs an approval for itself only
+  everything in shop/web may reach payments-api in shop/payments on port 8080
 Changed since the last approval by: kubernetes-admin
 Error: nothing is approved yet. If this is what should open, run it again with --confirm
 ```

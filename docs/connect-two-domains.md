@@ -6,15 +6,51 @@ For a database of another domain, see [Give another domain access to a database]
 
 ## Before you begin
 
-- You are an administrator: you may change the ChoApplication.
+- You are an administrator: only they may change the ChoApplication.
 - Somebody else can approve it, usually an `org-admin`. Their membership has to be there **before** you write the link. Whoever writes a link can't choose afterwards who approves it. [Add people](people.md) says how.
 - You know who calls whom. Whoever makes the call *consumes*, the other one *supplies*. [This picture](domains.md#how-two-domains-agree-on-a-link) shows it.
 
-The example is the shop from [What a domain is](domains.md): `orders-api` in the domain `orders` has to ask `payments-api` in the domain `payments`.
+**The example** goes on with the shop from [Getting started](getting-started.md). If you don't have it, [make it](example-shop.md#make-the-shop). That page also says [how to type something as Dana or as Olga](example-shop.md#who-types-what). In the shop, `web` may already ask `payments-api`. Now a new domain `orders` with the program `orders-api` has to ask it, too.
+
+## The new domain
+
+With an application of your own, you have both domains already: go to [Steps](#steps).
+
+As the administrator, add the domain, let Dana work in it, and make a sandbox:
+
+```bash
+kubectl patch choapplication shop -n cho-system --type=json -p '[{"op": "add", "path": "/spec/domains/-", "value": {"name": "orders", "sensitivity": "internal"}}]'
+kubectl wait --for=jsonpath='{.status.domainNamespaces.orders}' choapplication/shop -n cho-system --timeout=1m
+chorister admin member add --app shop --domain orders --identity dana@example.com --role developer
+chorister sandbox create --app shop --domain orders --name dana-orders --owner dana@example.com
+chorister wait --for Ready --type sandbox --name dana-orders
+# until Dana may work in it, usually a few seconds
+until kubectl auth can-i create chocomputes.chorister.dev -n shop-orders-sandbox-dana-orders --as dana@example.com > /dev/null 2>&1; do sleep 1; done
+```
+
+As Dana, write a program that asks `payments-api` every three seconds, and ask for its promotion:
+
+```bash
+cat > orders.yaml <<EOF
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata:
+  name: orders-api
+spec:
+  image: busybox:1.36
+  runAsUser: 1000
+  command: [sh, -c]
+  args: ["trap exit TERM; while true; do wget -q -O - -T 3 http://payments-api.shop-payments.svc.cluster.local:8080 2> /dev/null || echo no answer; sleep 3; done"]
+EOF
+chorister apply --app shop --domain orders --sandbox dana-orders --file orders.yaml
+chorister promote --app shop --domain orders --sandbox dana-orders
+```
+
+Olga [approves it](promote-and-undo.md#steps). In production, `kubectl logs -n shop-orders deployment/orders-api --tail 2` then shows `no answer`: the way is closed.
 
 ## Steps
 
-**1. Declare both sides.** Open the application:
+**1. Declare both sides.** As the administrator, open the application:
 
 ```bash
 kubectl edit choapplication shop -n cho-system
@@ -40,7 +76,7 @@ The other domains of the application stay in the list. A domain that you leave o
 
 Kubernetes saves it and prints lines that begin with `Warning: waits for approval:`. They say what would open.
 
-**2. Somebody else approves it.** They find the request, look at it, and approve:
+**2. Somebody else approves it.** As Olga, find the request, look at it, and approve:
 
 ```bash
 chorister requests --app shop
@@ -50,16 +86,20 @@ chorister approve shop-opens-68c6550855 --confirm
 
 The name of your request has another number. The first `approve` only shows what would open, and ends with `nothing is approved yet`. [Who approves a link](approve-a-link.md) has the details.
 
-**3. Call it.** In production, the address is the name of the program, then the namespace: `http://payments-api.shop-payments.svc.cluster.local:8080`. The namespace is called `<application>-<domain>`.
+**3. Call it.** In production, the address is the name of the program, then the namespace: `http://payments-api.shop-payments.svc.cluster.local:8080`. The namespace is called `<application>-<domain>`. `orders-api` does that already.
 
 ## How you see that it worked
 
+As the administrator:
+
 ```bash
 kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved --timeout=1m
+sleep 15    # until the way is open
+kubectl logs -n shop-orders deployment/orders-api --tail 2
 chorister admin access --app shop
 ```
 
-The second command has a line with `declared-and-open` from `shop-orders/orders-api` to `shop-payments/payments-api`.
+The program gets its answer, and the last command has a line with `declared-and-open` from `shop-orders/orders-api` to `shop-payments/payments-api`.
 
 ## If it doesn't work
 

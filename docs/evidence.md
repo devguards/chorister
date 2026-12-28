@@ -10,7 +10,7 @@ This opens a way to the audit log, collects everything about one application, an
 kubectl port-forward -n cho-monitoring svc/loki 3100:3100 > /dev/null &
 sleep 3    # until the way is open
 export CHORISTER_LOKI_URL=http://localhost:3100
-chorister admin evidence collect --app myproduct --since 90d --output myproduct.tar.gz
+chorister admin evidence collect --app shop --since 90d --output shop.tar.gz
 ```
 
 The bundle is for somebody who has no access to the cluster. `SUMMARY.html` says in words what is in it. It is one file without scripts that opens in any browser, also without a network, and can be printed; `SUMMARY.md` is the same as plain text. Its first line says whether anything was found wrong. Part 1 lists that, the worst first, one line for each cause with when it began and where to look; then what was wrong and is over; then what the rules allow and somebody should look at all the same; then what could not be checked, first what could hide an open path. What happened several times, such as a rule that somebody took away again and again, is one line too: how often, how long in all, the first and the last time, and what to look at. One more part then lists every single time with its events. Part 2 has the paths: first any that isn't as declared, each in its own line, then the ways between domains and to the world outside, then in one line for each reason what every program needs, such as looking up names. It explains the words in its tables. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
@@ -61,16 +61,16 @@ After `ApplicationGone` the namespaces of the application are still there, with 
 ```bash
 kubectl get namespace -o custom-columns='NAME:.metadata.name,OWNER:.metadata.annotations.chorister\.dev/owner' | grep 'ChoApplication/cho-system/shop$'
 kubectl apply -f shop.yaml
-kubectl wait --for=jsonpath='{.status.domainNamespaces.pay}' choapplication/shop -n cho-system --timeout=2m
+kubectl wait --for=jsonpath='{.status.domainNamespaces.payments}' choapplication/shop -n cho-system --timeout=2m
 chorister admin app delete shop --confirm
 ```
 
-The first command lists what is left: `shop-pay` is the domain `pay`. A domain that the new application doesn't have keeps its namespace; then do it again with that domain. Don't delete the namespaces by hand: this way chorister makes a last backup of a database first, if there is a bucket, and the audit log says who deleted what.
+The first command lists what is left: `shop-payments` is the domain `payments`. A domain that the new application doesn't have keeps its namespace; then do it again with that domain. Don't delete the namespaces by hand: this way chorister makes a last backup of a database first, if there is a bucket, and the audit log says who deleted what.
 
 ## Checking a bundle
 
 ```bash
-chorister admin evidence verify myproduct.tar.gz --digest sha256:5c4c...
+chorister admin evidence verify shop.tar.gz --digest sha256:5c4c...
 ```
 
 This asks no cluster and no network. It fails if a file was changed, added, removed or swapped, if the summary says something else than the other files, or if the audit log has a gap or a changed event. The last part of the summary tells the reader how to do this. It also fails if the bundle says that something is missing, unless you add `--allow-partial`.
@@ -89,8 +89,8 @@ To sign, make an Ed25519 key once, and give the public key to the auditor before
 ```bash
 openssl genpkey -algorithm ed25519 -out collector.key
 openssl pkey -in collector.key -pubout -out collector.pub
-chorister admin evidence collect --app myproduct --sign-key collector.key --output myproduct.tar.gz
-chorister admin evidence verify myproduct.tar.gz --public-key collector.pub
+chorister admin evidence collect --app shop --sign-key collector.key --output shop.tar.gz
+chorister admin evidence verify shop.tar.gz --public-key collector.pub
 ```
 
 An auditor who doesn't trust chorister either can unpack the bundle and use `openssl pkeyutl -verify -pubin -inkey collector.pub -rawin -in manifest.json -sigfile manifest.json.sig`, and `sha256sum` for the files in the manifest. A bundle can only be checked by a version of chorister that writes the same format; the error names the version that made it.
