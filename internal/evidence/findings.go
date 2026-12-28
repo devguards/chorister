@@ -2468,7 +2468,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 	var last *finding
 	var changed, domains, said, with []string
 	repaired, repeated := true, again{}
-	var took time.Duration // the longest from a change until it was right again
+	var took time.Duration // the longest from the last change until it was right again: Kubernetes keeps only the last time of each client
 	timed := true          // the log has that for all of them
 	flush := func() {
 		if last == nil {
@@ -2486,9 +2486,9 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		case !repaired:
 			what += ", but not all of it at once"
 		case timed && took <= atOnce:
-			what += " at once"
+			what += " at once after the last change"
 		case timed:
-			what += " within " + duration(took)
+			what += " within " + duration(took) + " of the last change"
 		}
 		if repeated.times > 0 {
 			what += ". " + repeated.String()

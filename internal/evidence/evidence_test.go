@@ -542,7 +542,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			"From 2026-01-01 01:00:00 to 03:00:00: **Open, but nobody declared it**: outside (all pods) to shop-web (all pods), any port. The reason: " + policy + ", which lets in namespace outside, any port (see 4 events from 1 to 4)"}},
 		"a rule that was made wider": {events: []audit.Event{event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back",
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-patch at 2026-01-01T00:59:55Z", "found.NetworkPolicy.link", everybody)}, ended: []string{
-			"From 2026-01-01 00:59:55 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once. " +
+			"From 2026-01-01 00:59:55 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once after the last change. " +
 				"As it was changed, NetworkPolicy shop-web/link lets in namespace outside, any port. Changed with kubectl-patch at 2026-01-01T00:59:55Z (see event 1)"}},
 		"a rule that many changed": {events: []audit.Event{
 			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back", "client", "tool-a at 2026-01-01T00:59:28Z; tool-b at 2026-01-01T00:59:29Z"),
@@ -552,22 +552,32 @@ func TestFindingsFromEvents(t *testing.T) {
 				"Changed with tool-a at 2026-01-01T00:59:28Z (and 1 more time), tool-b at 2026-01-01T00:59:29Z, tool-c at 2026-01-01T00:59:40Z and tool-d at 2026-01-01T00:59:41Z (see events 1 and 2)"}},
 		"a rule that stayed wider for a while": {events: []audit.Event{event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back",
 			"from", "2026-01-01T00:59:28Z", "client", "kubectl-patch at 2026-01-01T00:59:28Z")}, ended: []string{
-			"From 2026-01-01 00:59:28 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right within 32 seconds. " +
+			"From 2026-01-01 00:59:28 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right within 32 seconds of the last change. " +
 				"Changed with kubectl-patch at 2026-01-01T00:59:28Z (see event 1)"}},
+		"the slowest of two repairs": {events: []audit.Event{changedWith(time.Hour, "from", "2026-01-01T00:59:28Z"), changedWith(time.Hour+20*time.Second, "from", "2026-01-01T01:00:18Z")}, ended: []string{
+			"From 2026-01-01 00:59:28 to 01:00:20: **The network rules of chorister were changed**: NetworkPolicy shop-web/link and NetworkPolicy shop-web/link in domain web. chorister put this right within 32 seconds of the last change (see events 1 and 2)"}},
+		"a quick repair after a slow one": {events: []audit.Event{changedWith(time.Hour, "from", "2026-01-01T00:59:28Z"), changedWith(2*time.Hour, "from", "2026-01-01T01:59:58Z")}, ended: []string{
+			"From 2026-01-01 00:59:28 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right within 32 seconds of the last change (see event 1)",
+			"From 2026-01-01 01:59:58 to 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once after the last change (see event 2)"}},
+		"a quick repair after one without a time": {events: []audit.Event{changedWith(time.Hour), changedWith(2*time.Hour, "from", "2026-01-01T01:59:58Z")}, ended: []string{
+			"At 2026-01-01 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right (see event 1)",
+			"From 2026-01-01 01:59:58 to 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once after the last change (see event 2)"}},
+		"a repair that stands for others": {events: []audit.Event{changedWith(time.Hour, "from", "2026-01-01T00:59:58Z", "repeated", "5 times since 2026-01-01T00:50:00Z")}, ended: []string{
+			"From 2026-01-01 00:59:58 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right. It came again at least 5 times after 2026-01-01 00:50:00 (see event 1)"}},
 		"a weaker Pod Security level": {events: []audit.Event{event("MadeByChoristerChanged", "changed", "Namespace shop-web was changed. chorister puts it back",
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-label at 2026-01-01T00:59:55Z", "altered.Namespace.shop-web", "metadata.labels[pod-security.kubernetes.io/enforce-version]")}, ended: []string{
-			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: Namespace shop-web in domain web. chorister put this right at once. " +
+			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: Namespace shop-web in domain web. chorister put this right at once after the last change. " +
 				"Changed with kubectl-label at 2026-01-01T00:59:55Z (see event 1)"}},
 		"an owner on the end of the audit log": {events: []audit.Event{event("MadeByChoristerChanged", "changed",
 			"ConfigMap cho-system/chorister-audit-head was changed. Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there",
 			"client", "kubectl-edit at 2026-01-01T00:59:55Z", "from", "2026-01-01T00:59:55Z", "altered.ConfigMap.chorister-audit-head", "metadata.ownerReferences")}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: ConfigMap cho-system/chorister-audit-head (somebody wrote an owner there, " +
-				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
+				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right at once after the last change. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"the end of the audit log deleted for an owner of whom nobody knows who wrote it": {events: []audit.Event{event("MadeByChoristerChanged", "changed",
 			"ConfigMap cho-system/chorister-audit-head was deleted. chorister makes it again", "ownerDoubt", "More than one had written an owner there",
 			"client", "kubectl-edit at 2026-01-01T00:59:55Z", "from", "2026-01-01T00:59:55Z", "altered.ConfigMap.chorister-audit-head", "metadata.ownerReferences")}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: ConfigMap cho-system/chorister-audit-head (somebody wrote an owner there, " +
-				"and Kubernetes deletes it when all its owners are gone, and it isn't known for whose it did) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
+				"and Kubernetes deletes it when all its owners are gone, and it isn't known for whose it did) in domain web. chorister put this right at once after the last change. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"the end of the audit log taken away": {events: []audit.Event{{Action: audit.ActionLogEndPutBack, Actor: "system:chorister-controller", Resource: "ConfigMap/chorister-audit-head", Namespace: "cho-system",
 			Result: "success", Details: map[string]string{"changed": "ConfigMap cho-system/chorister-audit-head was replaced by one that ends at event 1, such as an old copy. chorister had the end in memory"}}}, ended: []string{
 			"At 2026-01-01 01:00:00: **Somebody took the end of the audit log away or changed it**: ConfigMap cho-system/chorister-audit-head. chorister put this right (see event 1)"}},
