@@ -621,6 +621,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	summary.Warnings = append(summary.Warnings, content.resizes(production)...)
+	summary.Warnings = append(summary.Warnings, content.secondInstances()...)
 	if cluster == "" { // chorister makes no quota elsewhere.
 		over, err := content.overQuota(app, production)
 		if err != nil {

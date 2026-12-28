@@ -326,6 +326,8 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		}
 		return db
 	}
+	twice := backedUp(metav1.ConditionTrue, time.Hour, false).(*choristerv1alpha1.ChoDatabase)
+	twice.Spec.HA = true
 	// noMore is an archived one of which StackGres can't make another backup.
 	noMore := func(status metav1.ConditionStatus, ago time.Duration) client.Object {
 		db := backedUp(status, ago, true).(*choristerv1alpha1.ChoDatabase)
@@ -477,6 +479,8 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"block storage", "volumes-encrypted", claimed("x", storage("block")), CheckPass, "myproduct-payments/x"},
 		{"object storage", "volumes-encrypted", claimed("x", storage("object")), CheckUnknown, "object storage myproduct-payments/x (chorister doesn't look at buckets)"},
 		{"backup of today", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, time.Hour, false)}, CheckPass, "ok: myproduct-payments/main (of 20"},
+		{"one instance", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, time.Hour, false)}, CheckPass, "No backup was restored for this. ok: "},
+		{"two instances", "databases-backed-up", []client.Object{ns, twice}, CheckPass, "for this. myproduct-payments/main has ha: a second instance on another node takes over by itself. This is best effort: "},
 		{"backup that failed", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionFalse, time.Hour, false)}, CheckFail, "myproduct-payments/main (chorister says how it is)"},
 		{"old backup of a controller that stopped", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, 49*time.Hour, false)}, CheckFail, "its last backup is of"},
 		{"changes in the bucket", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionTrue, time.Minute)}, CheckPass, "in s3://safe/x. changes up to noon)"},

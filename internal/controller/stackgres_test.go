@@ -3311,6 +3311,12 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(applied.Message).To(HaveSuffix("a few seconds. Only 1 of 2 instances runs: pod pay-main-1 has no node"))
 			says, _ = told(nil)
 			Expect(says).To(BeEmpty(), "it is new")
+			content := promotionContent{{kindDatabase, wanted}}
+			Expect(content.secondInstances()).To(BeEmpty())
+			second := wanted.DeepCopy()
+			second.Spec.HA = true
+			content = append(content, promotedResource{kindDatabase, second}, promotedResource{kindCache, &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{HA: true}}})
+			Expect(content.secondInstances()).To(Equal([]string{"ChoDatabase main has ha: a second instance on another node takes over by itself. This is best effort: what was written in the last moment before a crash can be lost"}))
 			class.AllowVolumeExpansion = nil
 			_, refused = told(promotionContent{{kindDatabase, there}})
 			Expect(refused).To(Equal("ChoDatabase/main can't get the size medium: its volume has 10Gi, the size medium has 50Gi, and the StorageClass fast doesn't let volumes grow"))

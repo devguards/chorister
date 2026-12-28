@@ -23,7 +23,7 @@ off; it notices, and the evidence says from when to when.
 - A link between applications can't ask for a login or a rate limit.
 - Production in a second cluster doesn't work together with the rules that protect it. There is no way to roll a promotion back.
 - The result of the CIS benchmark (kube-bench) isn't read. People who leave a group of your identity provider keep their access until it expires or somebody takes it away.
-- It was tried on Kind with Cilium 1.18 and IPv4. With IPv6 it never was, so try over IPv6 what should be closed before you rely on it. When a machine is lost, a database with two instances was away for just under a minute, and one with a single instance until the machine was back. When it was the machine of chorister's controller, it took up to 20 seconds until a path could be closed. That needs a second machine, where the other controller runs.
+- It was tried on Kind with Cilium 1.18 and IPv4. With IPv6 it never was, so try over IPv6 what should be closed before you rely on it. A second instance of a database (`ha`) is best effort: it takes over by itself, and what was written in the last moment before a crash can be lost. When a machine is lost, a database with two instances was away for just under a minute, and one with a single instance until the machine was back. When it was the machine of chorister's controller, it took up to 20 seconds until a path could be closed. That needs a second machine, where the other controller runs.
 
 [STATUS.md](STATUS.md) says exactly what works, and [CHECKLIST.md](CHECKLIST.md) what is missing before the first production cluster.
 

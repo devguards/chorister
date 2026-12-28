@@ -166,3 +166,13 @@ func (content promotionContent) resizes(production promotionContent) (says []str
 	}
 	return says
 }
+
+// secondInstances says what the second instance of each database that has one is good for.
+func (content promotionContent) secondInstances() (says []string) {
+	for _, one := range content {
+		if db, ok := one.object.(*choristerv1alpha1.ChoDatabase); ok && db.Spec.HA {
+			says = append(says, fmt.Sprintf("ChoDatabase %s has ha: %s", db.Name, validation.SecondInstance))
+		}
+	}
+	return says
+}

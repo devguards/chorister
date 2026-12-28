@@ -847,6 +847,7 @@ const backupTooOld = 48 * time.Hour
 // by the time of that too: a controller that stopped would leave a condition from better days.
 func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{ControlID: BackupsControl, Description: "Backups of each database in production work, with a complete one of the last two days, and later changes get into the bucket within minutes"}
+	var twice []string // those with a second instance
 	var f findings
 	for _, d := range app.Spec.Domains {
 		ns := domainNamespace(app, d.Name)
@@ -862,6 +863,9 @@ func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 		for i := range databases.Items {
 			db := &databases.Items[i]
 			name := ns + "/" + db.Name
+			if db.Spec.HA && db.Status.ArchivedAt == nil {
+				twice = append(twice, name)
+			}
 			last, said := db.Status.LastBackup, meta.FindStatusCondition(db.Status.Conditions, "BackedUp")
 			changes := meta.FindStatusCondition(db.Status.Conditions, "ChangesSaved")
 			getsNone := changes != nil && changes.Reason == "NoLastBackup" // because it is archived and StackGres can't make one any more
@@ -893,8 +897,12 @@ func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			}
 		}
 	}
-	f.apply(&check, "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete, and "+
-		"when it looked whether that and which files with changes are in the bucket. No backup was restored for this")
+	looked := "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete, and " +
+		"when it looked whether that and which files with changes are in the bucket. No backup was restored for this"
+	if len(twice) > 0 {
+		looked += fmt.Sprintf(". %s has ha: %s", strings.Join(twice, ", "), validation.SecondInstance)
+	}
+	f.apply(&check, looked)
 	return check
 }
 

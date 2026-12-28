@@ -665,7 +665,8 @@ means:
     not tried). Tried with both on the one node of the test cluster, which chorister itself never allows, and one write a second: when the
     primary's pod was deleted, the program could write again after 21 seconds, and when its processes were killed, after 29. No row was lost that
     the database had confirmed. That isn't promised: the second instance gets the changes a moment later (`async`), so when a node is lost with its
-    volume, the last moment can be missing. A new password, the isolation of the domain and the backup before a deletion work with two.
+    volume, the last moment can be missing. The README, each request for a promotion with such a database, and the check of the backups in the
+    evidence say so (`SecondInstance` in `internal/validation`). chorister sets no way of copying: `async` is what StackGres takes by itself. A new password, the isolation of the domain and the backup before a deletion work with two.
     Tried once each on 2026-12-26 with two machines and about eight writes a second, no confirmed row was missing on either instance: `ha` for one that runs already
     (the first instance didn't start again, the second had all rows; the first lacks only the rule that no two instances run on one machine until it starts again, and `Ready` doesn't mention that), a new size (writes were refused for six
     seconds when the other instance took over; nobody grew the volume for real, the test only said that it had grown), and a restore into one with `ha`. While the

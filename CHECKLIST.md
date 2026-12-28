@@ -19,8 +19,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## To build
 
-- [ ] **What a database with two instances promises** (decided: best effort, said clearly). It takes over by itself, and the last moment before a crash can be
-      lost. The field says so. The page for approvers, the README and the evidence have to say it too, where they name `ha`.
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
 - [ ] **People removed from a group of the identity provider keep their access** until their membership ends. Nothing asks the provider.
