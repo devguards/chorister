@@ -1067,8 +1067,8 @@ means:
   `config/default`, then the ChoCluster `default` if there is none. It needs a cluster administrator
   and checks that and the requirements before it changes anything. It ends when the API server reaches the webhooks, the new controller
   has taken over the work from the one before it and the audit log takes events. If the log doesn't within two minutes, for example because no node
-  can pull the image of Loki, it says that the log isn't there yet, though not why, and ends without an error. What was the quick start of the README then ran on 2026-12-26, but for the build of the image, on
-  an empty Kind cluster with a plain Cilium. Run again, it changes nothing; a newer one updates, and puts back rules that
+  can pull the image of Loki, it says that the log isn't there yet, though not why, and ends without an error. All commands of `docs/getting-started.md` from "Install it" on
+  ran on 2026-12-28 on an empty Kind cluster with one node and a plain Cilium. Run again, it changes nothing; a newer one updates, and puts back rules that
   are missing or changed. An existing ChoCluster stays as it is, and so do the image, replicas, arguments,
   environment and resources that people set on the controller's Deployment (`--force` puts
   back all but the image). Any other change to that Deployment stops it. `--dry-run` says what it would do.

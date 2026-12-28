@@ -11,8 +11,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Decided, being built
 
-- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet: `docs/getting-started.md` as it is since 2026-12-28
-      (`test/quick-start.sh`: a second program that shows the closed and the open way, and the evidence), its script for the cluster, the build of the image with the Dockerfile, and an update to a chorister whose seals have a new part, not only a second version.
+- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet: the script in
+      `docs/getting-started.md` that makes the cluster, the build of the image with the Dockerfile, and an update to a chorister whose seals have a new part, not only a second version.
 - [ ] **`test/e2e/network_test.go` can't pass.** Its tests start pods in production by hand and run commands in them, and chorister's admission
       policies refuse both. They have to do as `into_production` in `test/scenarios/lib/chorister.sh`. One of them also wants a ChoNetwork in a
       namespace before chorister has made it.
