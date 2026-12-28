@@ -52,8 +52,8 @@ spec:
             description: ChoApplicationSpec defines the desired state of ChoApplication.
             properties:
               domains:
-                description: domains defines the bounded contexts (DDD) within this
-                  application.
+                description: domains are the parts of this application, each with
+                  a wall around it. See docs/domains.md for where to draw the lines.
                 items:
                   description: DomainSpec defines a bounded context within an application.
                   properties:

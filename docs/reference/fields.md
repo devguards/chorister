@@ -30,7 +30,7 @@ An application: its domains, the links between them, and its rules. An administr
 
 | Field | Type | What it is |
 |---|---|---|
-| `spec.domains`\* | list of object | domains defines the bounded contexts (DDD) within this application. |
+| `spec.domains`\* | list of object | domains are the parts of this application, each with a wall around it. See docs/domains.md for where to draw the lines. |
 | `spec.domains[].consumes` | list of object | consumes declares dependencies on other domains. |
 | `spec.domains[].consumes[].computes` | list of string | computes are the names of the ChoComputes of this domain that need it. The way is closed for everything else in the domain. Without names, everything in the domain gets in. |
 | `spec.domains[].consumes[].domain`\* | string | domain is the domain of this application that is used. It has to offer it in its supplies. |

@@ -35,7 +35,7 @@ type ChoApplicationSpec struct {
 	// policy defines the application-level policy boundary.
 	Policy ApplicationPolicy `json:"policy"`
 
-	// domains defines the bounded contexts (DDD) within this application.
+	// domains are the parts of this application, each with a wall around it. See docs/domains.md for where to draw the lines.
 	// +kubebuilder:validation:MinItems=1
 	Domains []DomainSpec `json:"domains"`
 
