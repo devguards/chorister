@@ -530,6 +530,26 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(still).To(Equal(end))
 	})
 
+	It("goes on to say that something was taken away when somebody with a name changes something else", func() {
+		compute, deploy := heldCompute("away", nil)
+		as("bert", deploy, unconfined(deploy))
+		first, _ := finds(compute, kindDeployment)
+		Expect(first.Fields).To(ConsistOf(generationPath))
+		taken := And(HaveField("Field", generationPath), HaveField("Was", first.Values[0].Was), HaveField("Is", first.Values[0].Is))
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		second, _ := finds(compute, kindDeployment)
+		Expect(second.Fields).To(ContainElements(generationPath, ContainSubstring("image")))
+		Expect(second.Values).To(ContainElement(taken))
+		Expect(second.By).To(And(MatchRegexp(`"anna", at \S+ \([^)]*image\)`), ContainSubstring(somebodyUnknown+" ("+generationPath+")"), Not(ContainSubstring(changedAgain))))
+		same(compute)
+		as("carl", deploy, func() { deploy.Labels["example.com/of"] = "carl" })
+		as("carl", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage + "-2" })
+		third, _ := finds(compute, kindDeployment)
+		Expect(third.By).To(And(ContainSubstring(`"carl"`), Not(ContainSubstring(changedAgain))))
+		Expect(third.Values).To(ContainElement(taken))
+		same(compute)
+	})
+
 	It("says it again when somebody changes what was made in the place of chorister's", func() {
 		compute, deploy := heldCompute("twice", nil)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deploy), deploy)).To(Succeed())

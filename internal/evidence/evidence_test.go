@@ -632,7 +632,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"eve","earlier":[{"by":"mallory","fields":"spec.image","since":"2026-01-01T00:59:00Z",`+
 				`"values":[{"field":"spec.image","was":"\"good:1\"","is":"\"evil:1\""}]}],"fields":"spec.replicas"}}`),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in spec.replicas. Who did that: eve. " +
-			`Another change of it came before, and none of it was on record yet: it differed in spec.image. Who did that: mallory. spec.image was "good:1" and became "evil:1". Since 2026-01-01 01:00:00 (see event 1)`}},
+			`Another change of it came before: it differed in spec.image. Who did that: mallory. spec.image was "good:1" and became "evil:1". Since 2026-01-01 01:00:00 (see event 1)`}},
 		"a Deployment that was there before the component, and nobody knows from whom": {events: []audit.Event{
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"somebody, and Kubernetes doesn't know who","fields":"spec.image"}}`),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +

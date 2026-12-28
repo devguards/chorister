@@ -254,8 +254,16 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 		return false, err
 	}
 	version := versionOf(there)
-	changed := func(was string) { // It comes first, so that there is always room for it.
-		found.fields = append([]changedField{{path: versionFieldOf(there), was: was, is: version, onlyIfNoted: true}}, found.fields...)
+	changed := func(was, is string) { // It comes first, so that there is always room for it.
+		found.fields = append([]changedField{{path: versionFieldOf(there), was: was, is: is, onlyIfNoted: true}}, found.fields...)
+	}
+	saidBefore := func() (was, is string, said bool) {
+		if last == nil {
+			return "", "", false
+		}
+		at := slices.IndexFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool { return v.Field == versionFieldOf(there) })
+		said = at >= 0 && json.Unmarshal([]byte(last.Values[at].Was), &was) == nil && json.Unmarshal([]byte(last.Values[at].Is), &is) == nil
+		return was, is, said
 	}
 	// An entry about owners that are off again can still say which content was found before, see withFinding.
 	foundBefore := last != nil && (!last.PutBack || last.Content != "") && (!found.deleted || isAboutUID(*last, there.GetUID()))
@@ -266,15 +274,12 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 		return false, nil
 	case !foundBefore || last.Content == "":
 		if found.content && !found.deleted && !found.named {
-			changed(record.Version)
+			changed(record.Version, version)
 		}
 	case isSameContent(last.Content, content):
-		if at := slices.IndexFunc(last.Values, func(v choristerv1alpha1.AlteredValue) bool { return v.Field == versionFieldOf(there) }); at >= 0 && found.content {
-			was, is := "", ""
-			if json.Unmarshal([]byte(last.Values[at].Was), &was) == nil && json.Unmarshal([]byte(last.Values[at].Is), &is) == nil {
-				version = is
-				changed(was)
-			}
+		if was, is, said := saidBefore(); said && found.content {
+			version = is
+			changed(was, is)
 			if strings.Contains(last.By, changedAgain) {
 				found.after = changedAgain
 			}
@@ -284,8 +289,12 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 			return false, nil
 		}
 	case found.content && !namesAnother(*last, found, there):
-		changed(last.Version)
+		changed(last.Version, version)
 		found.after = changedAgain
+	case found.content: // Somebody else has a name now. What nobody is noted for before that, such as a field that was taken away, is still not put right.
+		if was, is, said := saidBefore(); said {
+			changed(was, is)
+		}
 	}
 	if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
 		return false, err

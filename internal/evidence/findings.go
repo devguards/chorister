@@ -1531,7 +1531,7 @@ func (e *episode) differed(from string) string {
 	}
 	texts := []string{" differed from " + from + " in " + e.start(seen.Spec.Fields, maxNamesShown) + ". Who did that: " + seen.Spec.By + e.became(seen.Spec.Values)}
 	for _, one := range seen.Spec.Earlier {
-		texts = append(texts, "Another change of it came before, and none of it was on record yet: it differed in "+e.start(one.Fields, maxNamesShown)+". Who did that: "+one.By+e.became(one.Values))
+		texts = append(texts, "Another change of it came before: it differed in "+e.start(one.Fields, maxNamesShown)+". Who did that: "+one.By+e.became(one.Values))
 	}
 	return strings.Join(texts, ". ")
 }
