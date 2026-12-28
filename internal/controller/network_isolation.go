@@ -581,6 +581,10 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 		return errors.IsNotFound(err) || err == nil && !ns.DeletionTimestamp.IsZero(), client.IgnoreNotFound(err)
 	}
 	all := append(slices.Clone(namespaces), keeper.left...)
+	if keeper.forgotten, err = forgottenOf(ctx, app, namespaces, keeper.goes); err != nil {
+		return err
+	}
+	known := slices.DeleteFunc(slices.Clone(all), func(namespace string) bool { return slices.Contains(keeper.forgotten, namespace) })
 	keeper.checks = []foreignCheck{
 		{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 			return keeper.foreignRights(ctx, all, func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string {
@@ -590,48 +594,44 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 				return ""
 			})
 		}},
+		{onlyWritten, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return findAltered(ctx, r.Client, known)
+		}},
+		{onlyCompared, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return findNotCompared(ctx, r.Client, known)
+		}},
+		{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return unpromoted(ctx, r.Client, app, known)
+		}},
+		{onlyComponents, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return r.strangers(ctx, app, known)
+		}},
+		{onlyLimits, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return keeper.foreignLimits(ctx, app.Name, known)
+		}},
+		{onlyOurDatabases, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return keeper.foreignDatabaseParts(ctx, known)
+		}},
 	}
 	keeper.complete = func(ctx context.Context) ([]audit.Event, []string, []string, error) { return r.checkComplete(ctx, app) }
-	forgotten, err := isForgotten(ctx, app, namespaces, keeper.goes)
-	if err != nil {
-		return err
-	}
-	if !forgotten {
-		keeper.checks = append(keeper.checks,
-			foreignCheck{onlyWritten, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return findAltered(ctx, r.Client, all)
-			}},
-			foreignCheck{onlyCompared, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return findNotCompared(ctx, r.Client, all)
-			}},
-			foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return unpromoted(ctx, r.Client, app, all)
-			}},
-			foreignCheck{onlyComponents, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return r.strangers(ctx, app, all)
-			}},
-			foreignCheck{onlyLimits, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return keeper.foreignLimits(ctx, app.Name, all)
-			}},
-			foreignCheck{onlyOurDatabases, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-				return keeper.foreignDatabaseParts(ctx, all)
-			}})
-	}
 	return keeper.inspect(ctx, rules, namespaces)
 }
 
-// isForgotten says that app is being deleted, and that letGo took one of its domains off the record already, but its namespace doesn't go yet. Everything
-// there would look as if nobody had promoted it.
-func isForgotten(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces []string, goes func(context.Context, string) (bool, error)) (bool, error) {
+// forgottenOf returns the namespaces of an application that is being deleted that aren't on its record, but don't go yet: letGo took them off it, or
+// they were too new to get on it. Everything there would look as if nobody had promoted it.
+func forgottenOf(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces []string, goes func(context.Context, string) (bool, error)) ([]string, error) {
+	var forgotten []string
 	for _, namespace := range namespaces {
 		if app.DeletionTimestamp.IsZero() || app.Status.NamespaceUIDs[strings.TrimPrefix(namespace, app.Name+"-")] != "" {
 			continue
 		}
-		if going, err := goes(ctx, namespace); err != nil || !going {
-			return err == nil, err
+		if going, err := goes(ctx, namespace); err != nil {
+			return nil, err
+		} else if !going {
+			forgotten = append(forgotten, namespace)
 		}
 	}
-	return false, nil
+	return forgotten, nil
 }
 
 // leftWithFindings returns the namespaces that something on record is in, that still belong to the application and that it

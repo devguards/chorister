@@ -1176,12 +1176,31 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(Equal([]string{"pay: UnpromotedComponentGone ChoCompute " + compute.Namespace + "/byhand"}))
 
 		By("accusing nobody when chorister took it off the record and couldn't delete the namespace yet")
+		compute.ResourceVersion = ""
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		waits()
+		Expect(said()).To(HaveLen(1))
 		noted := app.DeepCopy()
 		Expect(apps.letGo(ctx, app, "pay")).To(Succeed())
 		waits()
-		Expect(said()).To(BeEmpty())
+		Expect(said()).To(BeEmpty(), "what is on record is still there, too")
+		Expect(promoted()).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Message", ContainSubstring(app.Name+"-pay"))))
+		other := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-auth", Name: "byhand"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "evil:1"}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		waits()
+		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentFound ChoCompute " + other.Namespace + "/byhand"}), "the other domains are still looked at")
+		Expect(promoted().Status).To(Equal(metav1.ConditionFalse))
+		version = app.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		waits()
+		Expect(app.ResourceVersion).To(Equal(version))
 		app.Status.Promoted, app.Status.NamespaceUIDs, app.Status.NamespaceSeals = noted.Status.Promoted, noted.Status.NamespaceUIDs, noted.Status.NamespaceSeals
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, other)).To(Succeed())
+		waits()
+		Expect(said()).To(HaveLen(2))
 
 		By("and the deletion goes through, without a word against what goes with it")
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: compute.Namespace, Name: "again"}, Spec: compute.Spec})).To(Succeed())

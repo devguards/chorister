@@ -103,6 +103,8 @@ type ruleKeeper struct {
 	left []string
 	// unseen are namespaces into which chorister doesn't look, because they don't say any more whose they are. See taken_off.go.
 	unseen []string
+	// forgotten are namespaces in which only the checks of policies and rights look, see forgottenOf.
+	forgotten []string
 	// goes tells whether a namespace is being deleted, or is gone. nil if that makes no difference.
 	goes func(ctx context.Context, namespace string) (bool, error)
 	// unclear are the pods on record that can be among those that are left, see onRecord.
@@ -1071,6 +1073,9 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, what.elsewhere+redact.Join(elsewhere, ", ")
 	case len(k.unseen) > 0:
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, k.notSeen()
+	case len(k.forgotten) > 0 && what != onlyMemberships:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked,
+			"chorister is about to delete these namespaces, and doesn't check any more what is in them: "+redact.Join(k.forgotten, ", ")
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }
@@ -1155,7 +1160,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
 		if found[key] == nil {
 			what := foreignOf(key)
-			if k.isUnseen(key) || what.condition != "" && !slices.ContainsFunc(k.checks, func(c foreignCheck) bool { return c.what == what }) {
+			if k.isUnseen(key) || what.condition != "" && what != onlyMemberships && slices.Contains(k.forgotten, strings.Split(key, "/")[1]) {
 				now[key] = rules.Foreign[key] // Nobody looked.
 				continue
 			}
