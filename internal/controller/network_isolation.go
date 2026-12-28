@@ -867,7 +867,7 @@ func (r *ChoApplicationReconciler) applicationsOfRule(ctx context.Context, objec
 }
 
 // applicationsOfNamespace maps a namespace to every application with a domain that
-// has this name, and to those at the other end of their links. Both write policies
+// has this name, or had it and still waits to be deleted, and to those at the other end of their links. Both write policies
 // that depend on who owns it. For an object in a namespace it does the same. The namespace of
 // the monitoring stack concerns all applications: their components may let its collector in.
 func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, object client.Object) []reconcile.Request {
@@ -891,7 +891,14 @@ func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, 
 	return requests
 }
 
+// hasDomainIn also finds the namespace of a domain that was taken out until it is gone: chorister keeps
+// its rules as they were all that time.
 func hasDomainIn(app *choristerv1alpha1.ChoApplication, namespace string) bool {
+	for _, there := range app.Status.DomainNamespaces {
+		if there == namespace {
+			return true
+		}
+	}
 	return slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == namespace })
 }
 

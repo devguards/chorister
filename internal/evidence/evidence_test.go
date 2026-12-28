@@ -539,6 +539,10 @@ func TestFindingsFromEvents(t *testing.T) {
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-patch at 2026-01-01T00:59:55Z", "found.NetworkPolicy.link", everybody)}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once. " +
 				"As it was changed, NetworkPolicy shop-web/link lets in namespace outside, any port. Changed with kubectl-patch at 2026-01-01T00:59:55Z (see event 1)"}},
+		"a rule that stayed wider for a while": {events: []audit.Event{event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back",
+			"from", "2026-01-01T00:59:28Z", "client", "kubectl-patch at 2026-01-01T00:59:28Z")}, ended: []string{
+			"From 2026-01-01 00:59:28 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right within 32 seconds. " +
+				"Changed with kubectl-patch at 2026-01-01T00:59:28Z (see event 1)"}},
 		"a weaker Pod Security level": {events: []audit.Event{event("MadeByChoristerChanged", "changed", "Namespace shop-web was changed. chorister puts it back",
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-label at 2026-01-01T00:59:55Z", "altered.Namespace.shop-web", "metadata.labels[pod-security.kubernetes.io/enforce-version]")}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: Namespace shop-web in domain web. chorister put this right at once. " +
@@ -555,7 +559,7 @@ func TestFindingsFromEvents(t *testing.T) {
 				"and Kubernetes deletes it when all its owners are gone, and it isn't known for whose it did) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"the end of the audit log taken away": {events: []audit.Event{{Action: audit.ActionLogEndPutBack, Actor: "system:chorister-controller", Resource: "ConfigMap/chorister-audit-head", Namespace: "cho-system",
 			Result: "success", Details: map[string]string{"changed": "ConfigMap cho-system/chorister-audit-head was replaced by one that ends at event 1, such as an old copy. chorister had the end in memory"}}}, ended: []string{
-			"At 2026-01-01 01:00:00: **Somebody took the end of the audit log away or changed it**: ConfigMap cho-system/chorister-audit-head. chorister put this right at once (see event 1)"}},
+			"At 2026-01-01 01:00:00: **Somebody took the end of the audit log away or changed it**: ConfigMap cho-system/chorister-audit-head. chorister put this right (see event 1)"}},
 		"another key for the seals": {events: []audit.Event{event("MadeByChoristerChanged", "changed",
 			"Secret cho-system/chorister-seal-key was deleted. It had no owner. Another key is there. chorister starts again with that one")}, ended: []string{
 			"At 2026-01-01 01:00:00: **What chorister made was changed**: Secret cho-system/chorister-seal-key in domain web. chorister put this right, but not all of it at once (see event 1)"}},
@@ -563,16 +567,16 @@ func TestFindingsFromEvents(t *testing.T) {
 			"ChoApplication cho-system/shop was changed. Kubernetes deletes it when all its owners are gone, so chorister takes off the one that somebody wrote there",
 			"client", "kubectl-edit at 2026-01-01T00:59:55Z", "altered.ChoApplication.shop", "metadata.ownerReferences")}, ended: []string{
 			"At 2026-01-01 01:00:00: **Kubernetes would have deleted what people declared**: ChoApplication cho-system/shop (somebody wrote an owner there, " +
-				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
+				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"a right that somebody gave themselves": {events: []audit.Event{
 			event("MadeByChoristerChanged", "changed", "Role default/membership-al-promotions was changed. chorister puts it back"),
 			event("MadeByChoristerChanged", "changed", "RoleBinding shop-web/membership-al-prod is gone, and chorister has no record that it took it away. It isn't due any more")}, ended: []string{
-			"At 2026-01-01 01:00:00: **What chorister made was changed**: Role default/membership-al-promotions in domain web. chorister put this right at once (see event 1)",
-			"At 2026-01-01 02:00:00: **What chorister made was changed**: RoleBinding shop-web/membership-al-prod in domain web. chorister put this right at once (see event 2)"}},
+			"At 2026-01-01 01:00:00: **What chorister made was changed**: Role default/membership-al-promotions in domain web. chorister put this right (see event 1)",
+			"At 2026-01-01 02:00:00: **What chorister made was changed**: RoleBinding shop-web/membership-al-prod in domain web. chorister put this right (see event 2)"}},
 		"a quota that chorister took away, or left": {events: []audit.Event{
 			event("MadeByChoristerChanged", "changed", "ResourceQuota shop-web/domain-quota was there, and chorister has no record that it made it. It isn't declared, so chorister deletes it"),
 			event("MadeByChoristerChanged", "changed", "LimitRange shop-web/domain-limit-range was changed. It isn't declared any more, and doesn't say any more that it is from chorister, so chorister leaves it")}, ended: []string{
-			"At 2026-01-01 01:00:00: **What chorister made was changed**: ResourceQuota shop-web/domain-quota in domain web. chorister put this right at once (see event 1)",
+			"At 2026-01-01 01:00:00: **What chorister made was changed**: ResourceQuota shop-web/domain-quota in domain web. chorister put this right (see event 1)",
 			"At 2026-01-01 02:00:00: **What chorister made was changed**: LimitRange shop-web/domain-limit-range in domain web. chorister put this right, but not all of it at once (see event 2)"}},
 		"a path that took two policies, and is over": {events: []audit.Event{letsIn, letsOut, both("Found"), gone(letsOut), gone(letsIn), both("Gone")}, ended: []string{
 			"From 2026-01-01 01:59:50 to 04:00:00: **Open, but nobody declared it**: shop-pay (all pods) to shop-web (all pods), TCP 8080. The reason: " +
@@ -694,7 +698,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			"spec.replicas. Who did that: argocd. It came again at least 57 times after 2026-01-01 00:50:00, and it can have been over in between: " +
 			"nobody knows how long it lasted in all. In that time it was also written with flux at 2026-01-01T00:55:00Z. Since 2026-01-01 01:00:00 (see event 1)"},
 			ended: []string{"At 2026-01-01 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/default-deny in domain web. " +
-				"chorister put this right at once. It came again at least 90 times after 2026-01-01 00:50:00 (see event 2)"}},
+				"chorister put this right. It came again at least 90 times after 2026-01-01 00:50:00 (see event 2)"}},
 		"what is missing": {events: []audit.Event{
 			event("DomainNamespaceGone", "namespace", "shop-web", "deletionAskedAt", "2026-01-01T00:59:00Z", "noticedAt", "2026-01-01T01:00:00Z"),
 			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T02:00:00Z"),
@@ -951,7 +955,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			changed("auth", time.Hour+time.Second, "NetworkPolicy shop-auth/a was changed. chorister put it back"),
 			changed(web, 3*time.Hour, "NetworkPolicy shop-web/a was changed. chorister could not put it back at once: no"),
 		}, ended: []string{
-			"From 2026-01-01 01:00:00 to 01:00:01: **The network rules of chorister were changed**: NetworkPolicy shop-web/a and 2 others in the domains web and auth. chorister put this right at once (see events 1 and 2)",
+			"From 2026-01-01 01:00:00 to 01:00:01: **The network rules of chorister were changed**: NetworkPolicy shop-web/a and 2 others in the domains web and auth. chorister put this right (see events 1 and 2)",
 			"At 2026-01-01 03:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/a in domain web. chorister put this right, but not all of it at once (see event 3)"}},
 		"the same many times": {events: []audit.Event{changed(web, time.Hour, "a b was changed. x"), changed(web, 3*time.Hour, "a b was changed. x"),
 			changed(web, 5*time.Hour, "a b was changed. x"), changed(web, 7*time.Hour, "a b was changed. x")}, ended: []string{

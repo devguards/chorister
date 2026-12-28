@@ -2420,12 +2420,17 @@ func rankOfMade(kind string) rank {
 	return pathOpen // A network rule, or the Pod Security level of a namespace: a pod on the network of its node gets round every rule.
 }
 
+// atOnce is how long it can take to put something right at once.
+const atOnce = 5 * time.Second
+
 // findChanges finds changes of what chorister wrote, with this action. Those within a minute are
 // one: whoever changes the rules of the whole application leaves an event for each domain.
 func (s *summary) findChanges(f *findings, events []audit.Record, action, title string) {
 	var last *finding
 	var changed, domains, said, with []string
 	repaired, repeated := true, again{}
+	var took time.Duration // the longest from a change until it was right again
+	timed := true          // the log has that for all of them
 	flush := func() {
 		if last == nil {
 			return
@@ -2438,8 +2443,13 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		default:
 			what += " in the domains " + some(domains, 3)
 		}
-		if what += ". chorister put this right at once"; !repaired {
-			what = strings.TrimSuffix(what, " at once") + ", but not all of it at once"
+		switch what += ". chorister put this right"; {
+		case !repaired:
+			what += ", but not all of it at once"
+		case timed && took <= atOnce:
+			what += " at once"
+		case timed:
+			what += " within " + duration(took)
 		}
 		if repeated.times > 0 {
 			what += ". " + repeated.String()
@@ -2453,6 +2463,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		last.detail, last.about, last.again = what, changed, repeated
 		f.add(*last)
 		last, changed, domains, said, with, repaired, repeated = nil, nil, nil, nil, nil, true, again{}
+		took, timed = 0, true
 	}
 	for i := range events {
 		e := &events[i]
@@ -2467,6 +2478,12 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 			if from, _ := time.Parse(time.RFC3339, e.Details["from"]); !from.IsZero() && from.Before(last.from) {
 				last.from = from
 			}
+		}
+		// An event about many of the same is as late as the log takes one, and a deletion has no time.
+		if from, err := time.Parse(time.RFC3339, e.Details["from"]); err != nil || e.Details["repeated"] != "" {
+			timed = false
+		} else {
+			took = max(took, e.Timestamp.Sub(from))
 		}
 		if client := e.Details["client"]; client != "" {
 			with = append(with, strings.Split(client, "; ")...)

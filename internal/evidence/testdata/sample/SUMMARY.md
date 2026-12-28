@@ -42,7 +42,7 @@ Wrong now, the worst first:
 Wrong for a while in the period, and over, the worst first:
 
 - From 2026-12-24 13:52:52 to 13:53:04: **A network policy that is not from chorister**: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)
-- From 2026-12-24 13:52:55 to 13:52:58: **The network rules of chorister were changed**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once. As it was changed, NetworkPolicy store-auth/default-deny lets in everybody, any port (see events 24 and 25)
+- From 2026-12-24 13:52:55 to 13:52:58: **The network rules of chorister were changed**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right. As it was changed, NetworkPolicy store-auth/default-deny lets in everybody, any port (see events 24 and 25)
 - From 2026-12-24 13:52:46 to 13:53:09: **The rules that let only chorister change the network, access and production were not all in force**: chorister-network-policies and chorister-rights. An administrator could change things in that time without a record. Look at these in the namespaces of store: network policies, Ingresses and routes; Roles, RoleBindings, Secrets and pods with a service account. By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked (see events 21 and 28)
 
 Not checked, so a path may be open that nobody declared:
@@ -283,6 +283,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 35 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 36 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

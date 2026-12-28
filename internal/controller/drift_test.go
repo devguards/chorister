@@ -1452,6 +1452,9 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-same-namespace"), same)).To(Succeed())
 		same.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
 		Expect(k8sClient.Update(ctx, same, client.FieldOwner("mallory"))).To(Succeed())
+		waker, wakes := &ChoApplicationReconciler{Client: k8sClient}, ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(waker.applicationsOfRule(ctx, same)).To(wakes, "or it stays open until the next look that is due")
+		Expect(waker.applicationOfPod(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: namespace}})).To(wakes)
 		looks()
 		Expect(said()).To(Equal([]string{"auth: NetworkPolicy " + namespace + "/allow-same-namespace was changed. chorister put it back"}))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(same), same)).To(Succeed())
