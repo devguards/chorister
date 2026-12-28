@@ -19,7 +19,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## The owner decides
 
-- [ ] **Which public host names, and who issues their certificates?** Without that there is no HTTPS, see "Internet ingress" below.
 - [ ] **May chorister run a pod as root on each node once a week?** It would see the processes and settings of the node. Without it,
       the line about kube-bench below stays open.
 - [ ] **How do links carry traffic?** Today directly from one application to the other, and a link that asks for `auth` stays closed.
@@ -37,6 +36,8 @@ Here is only what somebody would notice, the most important first. Finished line
       ChoNetwork with one is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
       takes a listener of our own (CiliumEnvoyConfig), or another gateway. The rest is published on port 80 as
       `<application>-<domain>.chorister.internal`, a name that nobody can look up. HTTPS has to come before any path with a login.
+      The host names and certificates are those of whoever installs chorister, so they are settings: a base domain and a cert-manager issuer
+      in the ChoCluster, and a host in the ChoNetwork if it needs its own. Without them nothing is published over HTTPS, and `Ready` says so.
 - [ ] **A ChoNetwork that lets in the internet leads to the program with its own name, and says nothing if there is none** (seen). `Ready` then lists the path as
       published, while the gateway answers with the error 500. The HTTPRoute says why (`BackendNotFound`).
 - [ ] **A component of a sandbox that nobody saw can go without an event** (by reading): made while the webhooks are on, and deleted
