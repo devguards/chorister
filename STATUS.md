@@ -774,6 +774,7 @@ means:
     data, and begins with the one before once that note is deleted too, with all 8116 confirmed rows. When what was written five minutes
     ago isn't there, or a file is missing in between, or chorister can't look, the condition is `False` and says why, the audit log has
     `DatabaseChangesNotSaved` (`DatabaseChangesSavedAgain` when it's over), part 1 of the evidence has the time, and `databases-backed-up` fails.
+    It stays `False` when somebody takes the bucket out of the ChoCluster, or the database is archived: then chorister only doesn't look any more. With a bucket again, it is over after two looks that find all of them.
     A file that is missing in between usually never comes: when the primary's machine is lost while the bucket is away, the other instance goes on
     with all rows, but counts the files of before as sent (tried). A restore then ends before the first of them without saying so: in a trial, where one file was taken out of the bucket by hand,
     1207 confirmed rows of three minutes were missing. So if a file is still missing a minute after chorister found that, `ChangesSaved` is `False` with the reason

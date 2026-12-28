@@ -197,7 +197,12 @@ func timelineOf(name string) int64 {
 // saveChanges finds out which changes of db are in the bucket, and says so in its status. start is the
 // first file that the last backup needs.
 func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, start string) error {
+	wasBehind := meta.IsStatusConditionFalse(db.Status.Conditions, conditionChangesSaved)
 	say := func(status metav1.ConditionStatus, reason, message string) error {
+		if wasBehind && status == metav1.ConditionUnknown {
+			status = metav1.ConditionFalse // That chorister can't look, or doesn't any more, solves no problem.
+			message += ". When chorister looked last, not all changes were in the bucket"
+		}
 		if err := r.recordBucket(ctx, plan.app, db, conditionChangesSaved, actionChangesNotSaved, actionChangesSavedAgain, status, reason, message); err != nil {
 			return err
 		}
@@ -217,11 +222,7 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		return say(metav1.ConditionUnknown, lifecycleArchived, "It is archived, and chorister doesn't look any more. Before it is deleted, it gets a last backup")
 	case last == nil && plan.unsure:
 		db.Status.Changes = nil
-		status := metav1.ConditionUnknown
-		if was := meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved); was != nil && was.Status == metav1.ConditionFalse {
-			status = was.Status // That chorister can't look solves no problem.
-		}
-		return say(status, reasonNoBackups, "Changes are of use only with a backup, and chorister couldn't look whether the last one is still in the bucket")
+		return say(metav1.ConditionUnknown, reasonNoBackups, "Changes are of use only with a backup, and chorister couldn't look whether the last one is still in the bucket")
 	case last == nil && db.Status.LostBackup != nil:
 		db.Status.Changes = nil
 		return say(metav1.ConditionFalse, reasonBackupMissing, "Nobody can restore the database: changes are of use only with a backup, and the last one isn't in the bucket any more, or not all of it")
@@ -250,6 +251,7 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		is.Until = from
 	}
 
+	isFirst := is.AsOf == nil
 	now, problem, unread, err := r.lookForChanges(ctx, db, plan, is, folder+before(start), from)
 	if err != nil {
 		return err
@@ -263,8 +265,15 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 		plan.gap = !unread
 		return say(metav1.ConditionFalse, reasonFileMissing, fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem))
 	}
+	if wasBehind && isFirst && problem == "" { // One look doesn't show how much there has to be.
+		problem = "chorister looks in a minute which of the later ones are there"
+	}
 	if problem != "" && (isBehind || is.Waits != nil && now.Sub(is.Waits.Since.Time) > changesPatience) {
-		return say(metav1.ConditionFalse, "NotSaved", fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s. PostgreSQL keeps those on its volume until they are sent. A full one stops the database", until, problem))
+		message := fmt.Sprintf("Only the changes up to %s are in the bucket for certain. Whoever restores the database would lack the later ones. %s", until, problem)
+		if is.MissingSince == nil { // PostgreSQL counts one that is missing in between as sent.
+			message += ". PostgreSQL keeps those on its volume until they are sent. A full one stops the database"
+		}
+		return say(metav1.ConditionFalse, "NotSaved", message)
 	}
 	return say(metav1.ConditionTrue, "Saved", fmt.Sprintf("All changes up to %s are in the bucket", until))
 }

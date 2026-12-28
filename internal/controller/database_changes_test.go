@@ -321,6 +321,52 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(events()).To(Equal([]string{"DatabaseChangesNotSaved", "DatabaseChangesSavedAgain"}))
 	})
 
+	It("aren't called saved because chorister doesn't look any more, or looks for the first time again", func() {
+		some := []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4", "000000010000000000000005.lz4"}
+		names = some
+		glance(6, 600, 0)
+		Expect(look(6, 600, 0).Reason).To(Equal("FileMissing"))
+		notSaved := make([]string, 1, 5)
+		notSaved[0] = "DatabaseChangesNotSaved"
+
+		By("somebody taking the bucket out of the ChoCluster")
+		bucket := plan.bucket
+		plan.bucket = nil
+		for range 2 {
+			Expect(glance(6, 600, 0)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "NoBackups"),
+				HaveField("Message", And(HavePrefix("It has no backups: "), HaveSuffix("not all changes were in the bucket")))))
+		}
+		notSaved = append(notSaved, "DatabaseChangesNotSaved")
+		Expect(events()).To(Equal(notSaved))
+
+		By("the bucket being there again, still without that file")
+		plan.bucket = bucket
+		said := glance(6, 600, 0)
+		Expect(said).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("looks in a minute"))))
+		Expect(said.Message).NotTo(ContainSubstring("PostgreSQL keeps"), "it has sent the file that is missing")
+		notSaved = append(notSaved, "DatabaseChangesNotSaved")
+		Expect(events()).To(Equal(notSaved))
+		Expect(glance(6, 600, 0).Reason).To(Equal("FileMissing"))
+		notSaved = append(notSaved, "DatabaseChangesNotSaved")
+
+		By("somebody archiving the database")
+		archived := db.Status.Lifecycle
+		db.Status.Lifecycle = "Archived"
+		for range 2 {
+			Expect(glance(6, 600, 0)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "Archived"), HaveField("Message", HavePrefix("It is archived"))))
+		}
+		db.Status.Lifecycle = archived
+		notSaved = append(notSaved, "DatabaseChangesNotSaved")
+		Expect(events()).To(Equal(notSaved))
+
+		By("until all of them are there")
+		names = append(slices.Clone(some), "000000010000000000000003.lz4")
+		Expect(glance(6, 600, 0).Status).To(Equal(metav1.ConditionFalse))
+		Expect(glance(6, 600, 0).Status).To(Equal(metav1.ConditionTrue))
+		Expect(events()[len(events())-1]).To(Equal("DatabaseChangesSavedAgain"))
+		Expect(slices.Index(events(), "DatabaseChangesSavedAgain")).To(Equal(len(events()) - 1))
+	})
+
 	It("don't need a backup when the file comes a minute later", func() {
 		names = []string{"000000010000000000000002.lz4", "000000010000000000000004.lz4"}
 		glance(6, 600, 0)
