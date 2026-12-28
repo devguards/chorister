@@ -202,10 +202,11 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 	if err != nil {
 		return fmt.Errorf("look for what is left of the bucket: %w", err)
 	}
+	key := storage.GetKind() + "/" + storage.GetName()
 	if _, known := db.Status.StackGres[secretKey(db, secret)]; !hasStorage && !known && secret.ResourceVersion == "" {
-		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName())
-		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName()+leftKey)
-		if last := alteredEntry(db, storage.GetKind(), storage.GetName()); last != nil && last.PutBack { // Nothing else looks at it any more.
+		_, isMine := db.Status.StackGres[key+goesKey]
+		forgetMade(db, key)
+		if last := alteredEntry(db, storage.GetKind(), storage.GetName()); last != nil && (last.PutBack || isMine) { // Nothing else looks at it any more.
 			settleAltered(ctx, r.Client, db, storage.GetKind(), storage.GetName())
 		}
 		return nil
@@ -230,24 +231,24 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 	} else if !errors.IsNotFound(err) && !isNoMatchError(err) {
 		return fmt.Errorf("read the database: %w", err)
 	}
-	if hasStorage {
-		// What somebody else changed there is on record before it goes. And if chorister kept that it made this, the next look would say that
-		// somebody else deleted it.
-		key := storage.GetKind() + "/" + storage.GetName()
-		if _, known := db.Status.StackGres[key+leftKey]; known {
-			r.lookAtMade(ctx, db, sgObjectStorageGVK, storage)
-			settleAltered(ctx, r.Client, db, storage.GetKind(), storage.GetName())
-		}
-		delete(db.Status.StackGres, key)
-		delete(db.Status.StackGres, key+leftKey)
-		delete(db.Status.StackGresFields, key+leftKey)
-		delete(db.Status.StackGresFields, key+labelsKey)
+	if _, known := db.Status.StackGres[key+leftKey]; hasStorage && known { // What somebody else changed there is on record before it goes.
+		r.lookAtMade(ctx, db, sgObjectStorageGVK, storage)
+	}
+	if hasStorage && storage.GetDeletionTimestamp().IsZero() {
+		// chorister keeps its record until the object is gone: if the API server refuses this, perhaps because somebody was faster, the next look still
+		// has something to compare it with. The mark tells that look who deleted it, should chorister not get to save that.
+		setStackGres(db, key+goesKey, string(storage.GetUID()))
 		if err := r.Status().Update(ctx, db); err != nil {
 			return err
 		}
 		if err := r.Delete(ctx, storage, client.Preconditions{UID: ptr.To(storage.GetUID()), ResourceVersion: ptr.To(storage.GetResourceVersion())}); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete what is left of the bucket: %w", err)
 		}
+		hasStorage = len(storage.GetFinalizers()) > 0
+	}
+	if _, isMine := db.Status.StackGres[key+goesKey]; isMine && !hasStorage {
+		forgetMade(db, key)
+		settleAltered(ctx, r.Client, db, storage.GetKind(), storage.GetName())
 	}
 	if err := r.dropSecret(ctx, db, secret); err != nil {
 		return fmt.Errorf("delete what is left of the bucket: %w", err)

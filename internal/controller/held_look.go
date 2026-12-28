@@ -535,6 +535,17 @@ const filledInKey = " (what StackGres filled in)"
 // leftKey is the key of status.stackGres under which chorister keeps an object of StackGres that it made as it was after its last look, all of it.
 const leftKey = " (as chorister left it)"
 
+// goesKey is the key of status.stackGres that says that chorister is about to delete an object of StackGres that it made.
+const goesKey = " (chorister deletes it)"
+
+// forgetMade forgets an object that chorister doesn't want any more. Whoever deletes it now, or did, that is no change.
+func forgetMade(db *choristerv1alpha1.ChoDatabase, key string) {
+	for _, of := range []string{"", leftKey, goesKey, labelsKey} {
+		delete(db.Status.StackGres, key+of)
+		delete(db.Status.StackGresFields, key+of)
+	}
+}
+
 // setLeft notes that. The hashes of the single fields show which ones somebody changes later. An SGScript gets none: a hash of a text with a password
 // in it would be one of that password.
 func setLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) {
@@ -745,7 +756,12 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 				compared = false // StackGres itself is away.
 				continue
 			} else if errors.IsNotFound(err) {
-				if settleAltered(ctx, r.Client, db, kind.Kind, name+pausedKey); !known {
+				settleAltered(ctx, r.Client, db, kind.Kind, name+pausedKey)
+				if _, isMine := db.Status.StackGres[key+goesKey]; isMine {
+					forgetMade(db, key)
+					settleAltered(ctx, r.Client, db, kind.Kind, name)
+				}
+				if _, known = db.Status.StackGres[key+leftKey]; !known {
 					continue
 				}
 				if err := r.noteMadeGone(ctx, db, kind.Kind, name); err != nil {

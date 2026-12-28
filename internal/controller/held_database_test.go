@@ -88,6 +88,21 @@ func (w savesStatus) Update(ctx context.Context, o client.Object, opts ...client
 	return w.SubResourceWriter.Update(ctx, o, opts...)
 }
 
+// deletes answers the deletion of an SGObjectStorage with an error, after it did what then says.
+type deletes struct {
+	client.Client
+	then func(client.Object)
+	err  error
+}
+
+func (c deletes) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if obj.GetObjectKind().GroupVersionKind() == sgObjectStorageGVK {
+		c.then(obj)
+		return c.err
+	}
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
 // noBackups can't list the SGBackups.
 type noBackups struct{ client.Client }
 
@@ -327,6 +342,72 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			return answers{c, errors.New("connection reset by peer")}
 		}),
 		Entry("without an answer, and it was written", func(c client.Client) client.Client { return losesAnswer{c, true} }),
+	)
+
+	It("puts on record what somebody did to the storage while chorister deleted it", func() {
+		noBucket()
+		elsewhere := And(HaveField("Kind", "SGObjectStorage"), HaveField("Fields", ConsistOf("spec.type")), HaveField("By", ContainSubstring("anna")))
+		// The API server refuses it by the precondition. The fake one doesn't look at that.
+		Expect(through(deletes{c, func(client.Object) { edit("anna", sgObjectStorageGVK, set("type", "elsewhere")) },
+			apierrors.NewConflict(sgClusters, "pay-main", errors.New("the object has been modified"))})).NotTo(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		Expect(db.Status.Altered).To(ConsistOf(And(elsewhere, HaveField("PutBack", false))))
+		look()
+		_, err := read(sgObjectStorageGVK)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(db.Status.Altered).To(ConsistOf(And(elsewhere, HaveField("PutBack", true))))
+		for key := range db.Status.StackGres {
+			Expect(key).NotTo(HavePrefix("SGObjectStorage/"))
+		}
+		aPast()
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(And(elsewhere, HaveField("PutBack", true))))
+	})
+
+	It("compares the storage for as long as a finalizer keeps it", func() {
+		storage, err := read(sgObjectStorageGVK)
+		Expect(err).NotTo(HaveOccurred())
+		storage.SetFinalizers([]string{"example.com/mine"})
+		Expect(c.Update(ctx, storage)).To(Succeed())
+		noBucket()
+		look()
+		before := db.Status.DeepCopy()
+		aPast()
+		look()
+		Expect(&db.Status).To(Equal(before))
+		edit("anna", sgObjectStorageGVK, set("type", "elsewhere"))
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGObjectStorage"), HaveField("PutBack", false))))
+		storage, err = read(sgObjectStorageGVK)
+		Expect(err).NotTo(HaveOccurred())
+		storage.SetFinalizers(nil)
+		Expect(c.Update(ctx, storage)).To(Succeed())
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGObjectStorage"), HaveField("Fields", ConsistOf("spec.type")), HaveField("PutBack", true))))
+	})
+
+	DescribeTable("accuses nobody of the deletion of the storage when chorister doesn't hear that it did that", func(comesBack bool) {
+		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
+		edit("anna", sgObjectStorageGVK, set("type", "elsewhere"))
+		look()
+		noBucket()
+		// As if chorister were stopped then: what the caller would save is lost.
+		_, _, err := (&ChoDatabaseReconciler{Client: deletes{c, func(o client.Object) { Expect(c.Delete(ctx, o)).To(Succeed()) }, errors.New("connection reset by peer")},
+			Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}).backUpAsItIs(ctx, db)
+		Expect(err).To(HaveOccurred())
+		if comesBack {
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			cluster.Spec.DatabaseBackups = bucket
+			Expect(c.Update(ctx, cluster)).To(Succeed())
+		}
+		look()
+		Expect(alteredEntry(db, "SGObjectStorage", sgClusterName(db))).To(HaveValue(And(HaveField("Fields", ConsistOf("spec.type")), HaveField("PutBack", true))))
+		Expect(db.Status.StackGres).NotTo(HaveKey("SGObjectStorage/" + sgClusterName(db) + goesKey))
+	},
+		Entry("in the archive", false),
+		Entry("when the ChoCluster names a bucket again", true),
 	)
 
 	DescribeTable("says of what somebody took away whether it can have been chorister", func(err error, by string) {
