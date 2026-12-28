@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"slices"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -79,6 +80,35 @@ func entriesOf(raw []byte) int {
 	return count(object.Spec)
 }
 
+// identified returns an update with what the API server puts into its metadata if it came without that, as
+// "kubectl replace" sends it from a manifest. The API server does so after admission, and the webhooks seal for a UID, and
+// look at the times. An update with the UID of another object stays as it is: the API server refuses it as a conflict.
+func identified(before, after []byte) []byte {
+	var object, metadata map[string]json.RawMessage
+	var old struct{ Metadata map[string]json.RawMessage }
+	if json.Unmarshal(before, &old) != nil || json.Unmarshal(after, &object) != nil || json.Unmarshal(object["metadata"], &metadata) != nil || metadata == nil {
+		return after // The next one hears about it.
+	}
+	empty := func(value json.RawMessage) bool {
+		return slices.Contains([]string{"", "null", `""`, "0"}, string(value))
+	}
+	if uid := metadata["uid"]; !empty(uid) && string(uid) != string(old.Metadata["uid"]) {
+		return after
+	}
+	changed := false
+	for _, field := range []string{"uid", "creationTimestamp", "deletionTimestamp", "deletionGracePeriodSeconds", "generation"} {
+		if value, ok := old.Metadata[field]; ok && empty(metadata[field]) && !empty(value) {
+			metadata[field], changed = value, true
+		}
+	}
+	if !changed {
+		return after
+	}
+	object["metadata"], _ = json.Marshal(metadata) // it came from JSON
+	data, _ := json.Marshal(object)
+	return data
+}
+
 type requestChecker struct {
 	next   admission.Handler
 	scheme *runtime.Scheme
@@ -96,6 +126,9 @@ func (c *requestChecker) Handle(ctx context.Context, req admission.Request) admi
 	req.OldObject.Raw, before = quantities.Tame(req.OldObject.Raw, into)
 	req.Object.Raw, after = quantities.Tame(req.Object.Raw, into)
 	if req.Kind.Group == choristerv1alpha1.GroupVersion.Group {
+		if req.Operation == admissionv1.Update {
+			req.Object.Raw = identified(req.OldObject.Raw, req.Object.Raw)
+		}
 		for _, found := range after {
 			if !slices.Contains(before, found) {
 				return admission.Denied(found.Path + ": " + quantities.Error(found.Text).Error())

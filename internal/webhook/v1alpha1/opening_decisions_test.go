@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -150,6 +151,27 @@ var _ = Describe("Decisions about an opening request, past the command line", fu
 		rejected := req.DeepCopy()
 		rejected.Status = decided()
 		Expect(rejected.Status.Rejection).To(HaveField("RejectedBy", "dan@x"))
+		Expect(approval.OpeningRejectionSealed(rejected)).To(BeTrue())
+	})
+
+	It("puts its seal on a decision that comes without the UID of the request", func() {
+		now := &choristerv1alpha1.ChoOpeningRequest{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(req), now)).To(Succeed())
+		sent := bare(now)
+		sent.ResourceVersion = now.ResourceVersion
+		sent.Status.Approvals = append(sent.Status.Approvals, by(ben, admin))
+		Expect(as(ben).Status().Update(ctx, sent)).To(Succeed())
+		Expect(decided().Approvals).To(HaveLen(1))
+		Expect(approval.OpeningSealed(req, decided().Approvals[0])).To(BeTrue())
+
+		member("dan@x", admin, web)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(req), now)).To(Succeed())
+		sent = bare(now)
+		sent.ResourceVersion = now.ResourceVersion
+		sent.Status.Phase, sent.Status.Rejection = choristerv1alpha1.OpeningRejected, ptr.To(rejection("dan@x", admin))
+		Expect(as("dan@x").Status().Update(ctx, sent)).To(Succeed())
+		rejected := req.DeepCopy()
+		rejected.Status = decided()
 		Expect(approval.OpeningRejectionSealed(rejected)).To(BeTrue())
 	})
 

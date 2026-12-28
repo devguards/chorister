@@ -200,6 +200,23 @@ var _ = Describe("The approvers of a promotion", func() {
 		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionPending))
 	})
 
+	It("counts the approval of one whose tool sends no metadata.uid, and knows who wrote their membership without it", func() {
+		begins(1)
+		m := gives(admin, olga)
+		sent := bare(m)
+		sent.ResourceVersion, sent.Spec.ExpiresAt = m.ResourceVersion, &metav1.Time{Time: time.Now().Add(time.Hour)}
+		Expect(as(admin).Update(ctx, sent)).To(Succeed())
+		settle(members, m)
+		pr := asks(dana)
+		decision := bare(pr)
+		decision.ResourceVersion = pr.ResourceVersion
+		decision.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: olga, Role: "org-admin", ApprovedAt: metav1.Now()}}
+		Expect(as(olga).Status().Update(ctx, decision)).To(Succeed())
+		settle(promotions, pr)
+		Expect(pr.Status.Approvals).To(HaveLen(1))
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting))
+	})
+
 	It("doesn't count one that whoever asked has made afterwards", func() {
 		begins(2)
 		theirs := gives(admin, olga)

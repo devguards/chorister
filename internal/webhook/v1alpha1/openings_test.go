@@ -304,6 +304,36 @@ var _ = Describe("Approval of what an application opens", func() {
 		Expect(ends()).To(BeEmpty())
 	})
 
+	// "kubectl replace -f" of a manifest sends no UID. Without the author, nobody could approve, everything would close,
+	// and the domains would count as restricted, where a membership without an end gives nothing.
+	It("keeps everything open, and all access, after a replacement without metadata.uid", func() {
+		opened()
+		m := member("cy@x", "developer", shop)
+		Expect(chorister.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		Expect(meta.FindStatusCondition(m.Status.Conditions, "Ready")).To(HaveField("Status", metav1.ConditionTrue))
+		replace := func(change func(*choristerv1alpha1.ChoApplicationSpec)) {
+			Expect(chorister.Get(ctx, client.ObjectKeyFromObject(shop), shop)).To(Succeed())
+			sent := bare(shop)
+			sent.SetResourceVersion(shop.ResourceVersion)
+			change(&sent.Spec)
+			Expect(writes(ann).Update(ctx, sent)).To(Succeed())
+			settle()
+		}
+		replace(func(s *choristerv1alpha1.ChoApplicationSpec) { s.Owners = []string{"new@x"} })
+		Expect(ends()).To(ConsistOf("in", "out"))
+		reconcileOnce(members, m)
+		Expect(chorister.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		Expect(meta.FindStatusCondition(m.Status.Conditions, "Ready")).To(HaveField("Status", metav1.ConditionTrue))
+
+		By("opening one more thing like that: its author is known, and somebody else can approve it")
+		replace(func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links[0].Port = 8081 })
+		authors, known := opening.Authors(shop)
+		Expect(known).To(BeTrue())
+		Expect(authors).To(ConsistOf(ann))
+		Expect(approves(ann, shop)).To(MatchError(ContainSubstring("somebody else has to approve")))
+		Expect(approves(ben, shop)).To(Succeed())
+	})
+
 	It("counts no approval for what somebody changed afterwards", func() {
 		edit(ann, shop, link)
 		settle()

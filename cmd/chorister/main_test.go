@@ -3066,6 +3066,7 @@ spec:
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "api",
 			Namespace: "myapp-payments-sandbox-alice",
+			UID:       "u-1",
 			// The webhook refuses an update that takes away a finalizer of chorister.
 			Finalizers:  []string{"chorister.dev/test"},
 			Labels:      map[string]string{"team": "old", "other": "stays"},
@@ -3077,7 +3078,15 @@ spec:
 			Image:       "myregistry/api:v1",
 		},
 	}
-	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app, existing).Build()
+	// The API server refuses what names another object, or another version of it, than there is.
+	sent := interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object,
+		opts ...client.UpdateOption) error {
+		if obj.GetUID() != "u-1" || obj.GetResourceVersion() == "" {
+			t.Errorf("apply sends UID %q and resourceVersion %q", obj.GetUID(), obj.GetResourceVersion())
+		}
+		return c.Update(ctx, obj, opts...)
+	}}
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app, existing).WithInterceptorFuncs(sent).Build()
 
 	out, err := executeCmdWithClient(fc, "apply",
 		"--app", "myapp",

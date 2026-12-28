@@ -465,6 +465,9 @@ func applyResource(cmd *cobra.Command, c client.Client, obj client.Object, name,
 	}
 	// Resource exists — update it. What isn't in the file stays, above all the finalizers: the webhook
 	// refuses to remove those of chorister.
+	// The UID and the version say which object, and which state of it, this is about: if somebody else changed it
+	// since, the API server refuses the update, and theirs isn't lost unseen.
+	obj.SetUID(existing.GetUID())
 	obj.SetResourceVersion(existing.GetResourceVersion())
 	obj.SetFinalizers(existing.GetFinalizers())
 	obj.SetOwnerReferences(existing.GetOwnerReferences())
