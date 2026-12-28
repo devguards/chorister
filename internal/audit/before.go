@@ -109,6 +109,7 @@ func (r *ChainReport) checkBefore(x *Excerpt, t *trail, f *Follows, oldest strin
 		return // The first ones of the log are there, but changed, which has been said.
 	}
 	lack := eventRange(x.Head.StdoutOnly+1, first-1, "is not", "are not")
+	before := len(r.Problems)
 	switch line := x.Before.Line; {
 	case line != nil && f.Is(line.Text):
 		r.note("events before %d were not checked: they are from before the period, which begins at %s. The last of them, event %d, is in the log, so nothing is missing between it and the period",
@@ -131,6 +132,9 @@ func (r *ChainReport) checkBefore(x *Excerpt, t *trail, f *Follows, oldest strin
 	default:
 		r.problem("missing", "%s in the log. The log began at %s, and Loki keeps everything for a day. %s",
 			lack, stamp(x.Head.Began), oldest)
+	}
+	if len(r.Problems) > before {
+		r.Holes = append(r.Holes, time.Time{})
 	}
 }
 

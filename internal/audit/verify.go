@@ -297,6 +297,9 @@ type ChainReport struct {
 	// Head is the last event the cluster knows of, if it knows any.
 	HeadSeq  uint64 `json:"headSeq,omitempty"`
 	HeadHash string `json:"headHash,omitempty"`
+	// Holes are the places after which an event of the period is missing or was changed: when the one before it was. It is zero if
+	// there is none before it in the period.
+	Holes []time.Time `json:"-"`
 }
 
 // ChainProblem is one place where the log is wrong.
@@ -554,13 +557,14 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 				continue // checkStart looks at the first one after those.
 			}
 			// Nobody else knows what happened between these two.
-			r.missing(before+1, seq-1, changed, fmt.Sprintf(". The one before is from %s, the one after from %s%s",
+			r.missing(events[before][0].Timestamp, before+1, seq-1, changed, fmt.Sprintf(". The one before is from %s, the one after from %s%s",
 				stamp(events[before][0].Timestamp), stamp(events[seq][0].Timestamp), holeOf(events[before][0].filed, read)))
 			continue
 		}
 		for _, e := range events[seq] {
 			if !slices.ContainsFunc(events[before], func(l link) bool { return l.hash == e.Prev }) {
 				r.problem("order", "event %d does not follow the event %d that is in the log", seq, before)
+				r.Holes = append(r.Holes, events[before][0].Timestamp)
 			}
 		}
 	}
@@ -653,9 +657,10 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 	if end > first && x.Read.Sub(head.Began) > minRetention {
 		r.problem(KindExpired, "%s in the log. Loki's retention may have removed them, or somebody did: this check can't tell. %s",
 			eventRange(first, end-1, "is not", "are not"), oldest)
+		r.Holes = append(r.Holes, time.Time{})
 		first = end
 	}
-	r.missing(first, seqs[0]-1, changed, fmt.Sprintf(". The log began at %s, the one after is from %s", stamp(head.Began), stamp(at.Timestamp)))
+	r.missing(time.Time{}, first, seqs[0]-1, changed, fmt.Sprintf(". The log began at %s, the one after is from %s", stamp(head.Began), stamp(at.Timestamp)))
 }
 
 // checkEnd checks that the last event the cluster knows of is there.
@@ -670,11 +675,12 @@ func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool
 		// Also if the last event is older than the period: then those before it
 		// have no place in the period either.
 		last := seqs[len(seqs)-1]
-		r.missing(last+1, head.Seq, changed, fmt.Sprintf(". The one before is from %s, and the last of them from %s%s", stamp(events[last][0].Timestamp), stamp(head.Time), holeOf(events[last][0].filed, read)))
+		r.missing(events[last][0].Timestamp, last+1, head.Seq, changed, fmt.Sprintf(". The one before is from %s, and the last of them from %s%s", stamp(events[last][0].Timestamp), stamp(head.Time), holeOf(events[last][0].filed, read)))
 	case head.Time.Before(from):
 		r.note("nothing to check since %s: the last event the cluster wrote, event %d, is from %s", stamp(from), head.Seq, stamp(head.Time))
 	default:
 		r.problem("missing", "the cluster wrote event %d at %s, but the log has none of its events", head.Seq, stamp(head.Time))
+		r.Holes = append(r.Holes, time.Time{})
 	}
 }
 
@@ -688,8 +694,11 @@ func holeOf(filed, read time.Time) string {
 }
 
 // missing reports events first to last, unless a changed event stands in their place. when says from
-// what time they are.
-func (r *ChainReport) missing(first, last uint64, changed map[uint64]bool, when string) {
+// what time they are, and after when the one before them was.
+func (r *ChainReport) missing(after time.Time, first, last uint64, changed map[uint64]bool, when string) {
+	if first <= last {
+		r.Holes = append(r.Holes, after)
+	}
 	for _, seq := range sortedKeys(changed) {
 		if seq < first || seq > last {
 			continue

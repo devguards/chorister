@@ -277,7 +277,7 @@ means:
   chorister doesn't encrypt traffic, Cilium does. For every application it asks the nodes: `TrafficEncrypted` and
   `Ready` are True only while every node of the cluster where production is says that it encrypts, or that cluster has a single node. No promotion begins to go into production
   before that. It waits, says so to the approvers (`TrafficEncrypted` of the request), and goes on by itself. What is open or runs goes on in clear. The audit log
-  has when encryption ended and came back (`TrafficNotEncrypted`, `TrafficEncrypted`), and the evidence says it for its whole period. Compared with
+  has when encryption ended and came back (`TrafficNotEncrypted`, `TrafficEncrypted`), and the evidence says it for its whole period, with the promotions that began while it was off or unknown. Compared with
   what is on the wire between two nodes: on and off, with WireGuard only. The waiting was only tried in tests, where no node is real.
   Between pods on one node nothing is encrypted. See [docs/encryption.md](docs/encryption.md), also for Cilium's strict mode, which chorister doesn't check.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level
