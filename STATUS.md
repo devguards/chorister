@@ -724,8 +724,10 @@ means:
     Without a bucket there are no backups. When `databaseBackups` is taken out again, the database goes on without a restart, the key of the bucket goes from
     its namespace, and what is in the bucket stays there, for good. That holds for an archived database too. When the ChoCluster names a bucket again, chorister writes it back into the SGCluster
     also of a database that it otherwise leaves alone, because it is archived, is being deleted or lies on a volume that isn't encrypted and has to be, for as many days as before, so that it can get a last one before it is deleted. StackGres goes on with the folder of before, by its sources (tested with a stand-in for StackGres; not yet tried on a cluster). `BackedUp` is then `True` again
-    if the last backup from before is still there and the bucket was taken out only after the database was archived. While there is no bucket, `status.lostBackup` has that last one, so that chorister
-    sees if somebody deletes it meanwhile. If the bucket doesn't answer, `BackedUp` stays `False` and says that chorister couldn't look.
+    if the last backup from before is still there and the bucket was taken out only after the database was archived. While there is no bucket, `status.unseen` has that last one, so that chorister
+    sees if somebody deletes it meanwhile, and `status.lostBackup` keeps what was lost before. If the bucket is back and doesn't answer, `BackedUp` stays `False` and says that chorister couldn't look and why.
+    Until it could, no backup counts as the last one, however complete StackGres says it is, and a deletion in production waits (or an administrator gives the data up). The same
+    when one was lost and chorister can't look for the next one.
   - **What says so:** `BackedUp` and `Ready` have the last complete backup and where it lies, that one failed and why (the last error of wal-g that says something), that it is older than two days,
     or that there are none. While a database is left alone because its volume isn't encrypted, its backups go on (seen on 2026-12-26 for the last
     one before a deletion; the daily one only in a test). For an archived database, `BackedUp` says how a backup that was running ended, and that the next one comes when

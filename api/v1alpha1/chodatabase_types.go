@@ -67,6 +67,13 @@ type ChoDatabaseSpec struct {
 	RestoreTime *metav1.Time `json:"restoreTime,omitempty"`
 }
 
+// UnseenBackups is what chorister knew when it couldn't look for backups any more.
+type UnseenBackups struct {
+	// lastBackup is what status.lastBackup was then.
+	// +optional
+	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
+}
+
 // DatabaseBackup is a complete backup of a database.
 type DatabaseBackup struct {
 	// name is that of the SGBackup in the namespace of the database.
@@ -231,10 +238,14 @@ type ChoDatabaseStatus struct {
 	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
 
 	// lostBackup is a later one that StackGres made, and that isn't in the bucket any more, or not all of it, or whose SGBackup is gone. Then
-	// lastBackup is the one that a restored database would begin with, if there is one. A new backup ends that. While the ChoCluster names no bucket,
-	// it is the last one that there was before.
+	// lastBackup is the one that a restored database would begin with, if there is one. A new backup that chorister could see there ends that.
 	// +optional
 	LostBackup *DatabaseBackup `json:"lostBackup,omitempty"`
+
+	// unseen is there from when the ChoCluster names no bucket until there is one again and chorister could look into it. Until then nobody
+	// knows whether a backup is still there, so lastBackup is empty, and no deletion goes by one.
+	// +optional
+	Unseen *UnseenBackups `json:"unseen,omitempty"`
 
 	// changes says up to when the changes since the last backup are in the bucket too. What came later is
 	// lost with the volume. The condition ChangesSaved says whether that is as it should be.

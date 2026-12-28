@@ -215,6 +215,13 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 			return say(metav1.ConditionUnknown, reasonNoLastBackup, "It is archived, and chorister doesn't look any more. It gets no last backup before it is deleted: "+plan.never)
 		}
 		return say(metav1.ConditionUnknown, lifecycleArchived, "It is archived, and chorister doesn't look any more. Before it is deleted, it gets a last backup")
+	case last == nil && plan.unsure:
+		db.Status.Changes = nil
+		status := metav1.ConditionUnknown
+		if was := meta.FindStatusCondition(db.Status.Conditions, conditionChangesSaved); was != nil && was.Status == metav1.ConditionFalse {
+			status = was.Status // That chorister can't look solves no problem.
+		}
+		return say(status, reasonNoBackups, "Changes are of use only with a backup, and chorister couldn't look whether the last one is still in the bucket")
 	case last == nil && db.Status.LostBackup != nil:
 		db.Status.Changes = nil
 		return say(metav1.ConditionFalse, reasonBackupMissing, "Nobody can restore the database: changes are of use only with a backup, and the last one isn't in the bucket any more, or not all of it")

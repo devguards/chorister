@@ -746,8 +746,7 @@ spec:
               lostBackup:
                 description: |-
                   lostBackup is a later one that StackGres made, and that isn't in the bucket any more, or not all of it, or whose SGBackup is gone. Then
-                  lastBackup is the one that a restored database would begin with, if there is one. A new backup ends that. While the ChoCluster names no bucket,
-                  it is the last one that there was before.
+                  lastBackup is the one that a restored database would begin with, if there is one. A new backup that chorister could see there ends that.
                 properties:
                   finishedAt:
                     description: finishedAt is when all of it was in the bucket.
@@ -868,6 +867,44 @@ spec:
                   chorister can name what somebody changes or takes away. It is missing if the fields need too much room.
                   For each object that chorister made it also has a hash of each label that chorister wrote there. A field that chorister
                   was about to write, without knowing yet whether it did, has the hash of before and the one of after.
+                type: object
+              unseen:
+                description: |-
+                  unseen is there from when the ChoCluster names no bucket until there is one again and chorister could look into it. Until then nobody
+                  knows whether a backup is still there, so lastBackup is empty, and no deletion goes by one.
+                properties:
+                  lastBackup:
+                    description: lastBackup is what status.lastBackup was then.
+                    properties:
+                      finishedAt:
+                        description: finishedAt is when all of it was in the bucket.
+                        format: date-time
+                        maxItems: 0
+                        minItems: 1
+                        pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                        type: string
+                      name:
+                        description: name is that of the SGBackup in the namespace
+                          of the database.
+                        type: string
+                      path:
+                        description: path is where it lies, as s3://bucket/folder.
+                          It stays there when the database is deleted.
+                        type: string
+                      startedAt:
+                        description: startedAt is when it began. What was written
+                          before that is in it.
+                        format: date-time
+                        maxItems: 0
+                        minItems: 1
+                        pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
+                        type: string
+                    required:
+                    - finishedAt
+                    - name
+                    - path
+                    - startedAt
+                    type: object
                 type: object
             type: object
         type: object

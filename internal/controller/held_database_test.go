@@ -20,6 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -765,8 +769,172 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			look()
 			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("chorister couldn't look whether it is still there"))))
 			Expect(db.Status.LostBackup).To(BeNil())
-			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-1"))
+			Expect(db.Status.LastBackup).To(BeNil(), "a deletion would go by it")
+			Expect(db.Status.Unseen.LastBackup).To(HaveField("Name", "pay-main-1"))
 		}
+	})
+
+	Context("when the bucket went and doesn't answer once it is back", func() {
+		var log *switchLogger
+		// answers has the bucket be one that answers with what is in it, or nowhere if that is nil. Somebody deleted what isn't in it.
+		answers := func(there func() bool) {
+			GinkgoHelper()
+			url := "http://127.0.0.1:1"
+			if there != nil {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+					w.Header().Set("Content-Type", "application/xml")
+					files := ""
+					if base := q.URL.Query().Get("prefix"); there() && strings.Contains(base, "/basebackups_005/") {
+						files = "<Contents><Key>" + base + backupNote + "</Key><Size>10</Size><LastModified>2026-01-01T00:00:00Z</LastModified></Contents>"
+					}
+					_, _ = fmt.Fprint(w, "<ListBucketResult><IsTruncated>false</IsTruncated>"+files+"</ListBucketResult>")
+				}))
+				DeferCleanup(server.Close)
+				url = server.URL
+			}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			cluster.Spec.DatabaseBackups = &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: url, CredentialsSecret: "bucket"}
+			Expect(c.Update(ctx, cluster)).To(Succeed())
+		}
+		yes, no := func() bool { return true }, func() bool { return false }
+		// fresh is a chorister that has just started, and time for it to look into the bucket.
+		fresh := func() {
+			GinkgoHelper()
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			if db.Status.Changes != nil {
+				db.Status.Changes.CheckedAt = metav1.NewTime(time.Now().Add(-time.Hour))
+				Expect(c.Status().Update(ctx, db)).To(Succeed())
+			}
+			_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			if err := c.Get(ctx, client.ObjectKeyFromObject(db), db); !apierrors.IsNotFound(err) {
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		events := func(action string) (all []audit.Event) {
+			for _, e := range log.GetEvents() {
+				if e.Action == action {
+					all = append(all, e)
+				}
+			}
+			return all
+		}
+
+		BeforeEach(func() {
+			log = &switchLogger{}
+			db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		})
+
+		DescribeTable("has a backup that was lost stay lost", func(older bool) {
+			answers(no)
+			completes("pay-main-1", 2*time.Hour, "base_1")
+			fresh()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonBackupMissing)))
+			noBucket()
+			fresh()
+			Expect(db.Status.LostBackup).To(HaveField("Name", "pay-main-1"))
+			if older { // It had only one of the two notes, whether the backup was lost or not.
+				db.Status.Unseen = nil
+				Expect(c.Status().Update(ctx, db)).To(Succeed())
+			}
+			answers(nil)
+			for range 3 {
+				fresh()
+				Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionFalse))
+				Expect(condition(conditionChangesSaved).Status).NotTo(Equal(metav1.ConditionTrue))
+				Expect(db.Status.LastBackup).To(BeNil())
+				if older {
+					Expect(condition(conditionBackedUp).Message).To(And(ContainSubstring("couldn't look whether it is still there"), Not(ContainSubstring("Somebody"))))
+				} else {
+					Expect(condition(conditionBackedUp).Reason).To(Equal(reasonBackupMissing))
+				}
+			}
+			Expect(events(actionBackedUpAgain)).To(BeEmpty())
+
+			By("a later one, which nobody has seen either")
+			completes("pay-main-2", time.Minute, "base_2")
+			many := func() int {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(sgBackupGVK)
+				Expect(c.List(ctx, list)).To(Succeed())
+				return len(list.Items)
+			}
+			there := many()
+			fresh()
+			said := condition(conditionBackedUp)
+			Expect(said).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("couldn't look whether it is still there"))))
+			was := db.Status.DeepCopy()
+			time.Sleep(1100 * time.Millisecond)
+			fresh()
+			Expect(db.Status).To(Equal(*was))
+			Expect(many()).To(Equal(there), "one backup is enough until somebody can look")
+
+			By("the bucket answers")
+			answers(yes)
+			fresh()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "Recent")))
+			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-2"))
+			Expect(db.Status.Unseen).To(BeNil())
+			Expect(events(actionBackedUpAgain)).To(HaveLen(1))
+		},
+			Entry("as this version notes it", false),
+			Entry("or says that it couldn't look, if an older version noted it", true),
+		)
+
+		DescribeTable("deletes no database in production for a backup that nobody saw since", func(lost, away, older bool) {
+			answers(func() bool { return !lost })
+			fresh()
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			fresh()
+			time.Sleep(1100 * time.Millisecond)
+			if away && !lost { // It got complete when there was no bucket already.
+				noBucket()
+				fresh()
+			}
+			completes("pay-main-1", 0, "base_1")
+			fresh()
+			if lost {
+				Expect(db.Status.LostBackup).To(HaveField("Name", "pay-main-1"))
+			}
+			if away && lost {
+				noBucket()
+				fresh()
+			}
+			if older {
+				db.Status.Unseen = nil
+				Expect(c.Status().Update(ctx, db)).To(Succeed())
+			}
+			answers(nil)
+			if lost && !away {
+				time.Sleep(1100 * time.Millisecond)
+				completes("pay-main-2", 0, "base_2")
+			}
+			for range 4 {
+				fresh()
+				_, err := read(sgClusterGVK)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(db.DeletionTimestamp).NotTo(BeNil())
+			Expect(condition("Ready")).To(And(HaveField("Reason", reasonNoLastBackup), HaveField("Message", ContainSubstring("To give it up, an administrator says so on record"))))
+			Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionFalse))
+
+			By("the bucket answers, and it is there")
+			answers(yes)
+			fresh()
+			for range 2 {
+				if _, err := read(sgClusterGVK); err == nil {
+					fresh()
+				}
+			}
+			_, err := read(sgClusterGVK)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a deletion doesn't hang for good")
+		},
+			Entry("if it was lost before there was no bucket", true, true, false),
+			Entry("if it was lost before that, with the status of an older version", true, true, true),
+			Entry("if it got complete while there was none", false, true, false),
+			Entry("if one was lost, and the bucket doesn't answer about the next one", true, false, false),
+		)
 	})
 
 	It("tries again to give an archived database its bucket back while StackGres doesn't let it", func() {

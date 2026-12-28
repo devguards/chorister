@@ -318,7 +318,8 @@ func neverBegan(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoD
 
 // ranOnce says what chorister and StackGres noted of db that only one that ran can have, or nothing.
 func ranOnce(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, cluster *unstructured.Unstructured) (string, error) {
-	if db.Status.LastBackup != nil || db.Status.LostBackup != nil || db.Status.Changes != nil {
+	if db.Status.LastBackup != nil || db.Status.LostBackup != nil || db.Status.Changes != nil ||
+		db.Status.Unseen != nil && db.Status.Unseen.LastBackup != nil {
 		return "it has a backup of its own", nil
 	}
 	if slices.ContainsFunc(db.Status.Consumers, func(one choristerv1alpha1.DatabaseConsumer) bool { return one.Admitted }) {

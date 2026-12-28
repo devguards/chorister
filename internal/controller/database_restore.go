@@ -775,6 +775,9 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
 					return fmt.Sprintf("ChoDatabase/%s can begin again with its backup (%s), but Kubernetes would delete the data on that disk if the machine comes back. "+
 						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, redact.Join(loose, " ")), nil
+				} else if unseen := there.Status.Unseen; len(claims) > 0 && unseen != nil && unseen.LastBackup != nil {
+					return fmt.Sprintf("chorister can't bring back the data of ChoDatabase/%s (%s): there was no bucket for its backups for a while, and chorister hasn't seen since whether that of %s is still there. "+
+						"Ask again when BackedUp of the one in production says that", db.Name, what, unseen.LastBackup.StartedAt.UTC().Format(time.RFC3339)), nil
 				} else if len(claims) > 0 && there.Status.LastBackup == nil {
 					return fmt.Sprintf("chorister can't bring back the data of ChoDatabase/%s (%s), and it knows no backup of it", db.Name, what), nil
 				} else if len(claims) > 0 {
