@@ -172,6 +172,10 @@ func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha
 	if app != nil && !app.DeletionTimestamp.IsZero() {
 		return nil, []string{fmt.Sprintf("application %q is being deleted, so nothing of this ChoNetwork is open", app.Name)}
 	}
+	// Its namespace can stay for a while after it was taken out, and nobody knows any more how sensitive it is.
+	if app != nil && !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == network.Spec.Domain }) {
+		return nil, []string{fmt.Sprintf("domain %q isn't part of application %q, so nothing of this ChoNetwork is open", network.Spec.Domain, app.Name)}
+	}
 	ingress, egress := ValidateNetwork(network, app)
 	if network.Spec.Ingress != nil && len(ingress) == 0 && len(compiler.PublicPaths(network.Spec.Ingress)) > 0 {
 		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))

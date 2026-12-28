@@ -2343,6 +2343,42 @@ var _ = Describe("Changes by others", func() {
 		})
 	})
 
+	It("aren't needed to close what a ChoNetwork opens in a domain that was taken out, which chorister never opens either", func() {
+		app := newApp()
+		app.Spec.Domains[0].Sensitivity, app.Spec.Policy.Compliance = "restricted", "regulated"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		looks := func(network client.Object) []string {
+			for range 3 {
+				_ = reconcileOnce(app) // Its last backup is missing, and nobody encrypts the traffic in this test.
+				Expect(reconcileOnce(network)).To(Succeed())
+			}
+			names := []string{}
+			for _, gvk := range []schema.GroupVersionKind{httpRouteKind, {Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}} {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+				Expect(k8sClient.List(ctx, list, client.InNamespace(network.GetNamespace()))).To(Succeed())
+				for i := range list.Items {
+					if strings.HasPrefix(list.Items[i].GetName(), network.GetName()+"-") {
+						names = append(names, gvk.Kind+"/"+list.Items[i].GetName())
+					}
+				}
+			}
+			return names
+		}
+		for range 3 {
+			_ = reconcileOnce(app)
+		}
+		network := newNetwork(app.Name)
+		Expect(looks(network)).To(Equal([]string{"CiliumNetworkPolicy/out-egress"}), "nothing comes into a restricted domain")
+		waitingDatabase(app, "pay")
+		app.Spec.Domains = app.Spec.Domains[1:]
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		Expect(looks(network)).To(BeEmpty())
+		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready")).To(HaveField("Message", ContainSubstring(`domain "pay" isn't part of application`)))
+	})
+
 	It("get on record in a domain that was taken out and that isn't deleted yet though chorister let go of it", func() {
 		app := newApp()
 		settle(app)

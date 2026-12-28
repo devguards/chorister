@@ -441,12 +441,35 @@ func TestValidateEgressUnapprovedDestination(t *testing.T) {
 	}
 }
 
+// As long as the last backup of a database takes, its namespace is still there.
+func TestNetworkOfADomainThatWasTakenOut(t *testing.T) {
+	network := &choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.example"}},
+		Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example"}},
+			Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/api"}}}}}
+	app := &choristerv1alpha1.ChoApplication{Spec: choristerv1alpha1.ChoApplicationSpec{Policy: choristerv1alpha1.ApplicationPolicy{Network: &choristerv1alpha1.AppNetworkPolicy{
+		Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://i.example"}}},
+		Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example", Port: 443}}}}}}}
+	for _, c := range []struct {
+		domains       []choristerv1alpha1.DomainSpec
+		opens, wrongs int
+	}{
+		{[]choristerv1alpha1.DomainSpec{{Name: "web"}, {Name: "pay"}}, 3, 0},
+		{[]choristerv1alpha1.DomainSpec{{Name: "web"}, {Name: "pay", Sensitivity: "restricted"}}, 1, 1}, // only the way out
+		{[]choristerv1alpha1.DomainSpec{{Name: "web"}}, 0, 1},
+	} {
+		app.Spec.Domains = c.domains
+		if objects, problems := CompileNetwork(network, app, compiler.UsualDNS()); len(objects) != c.opens || len(problems) != c.wrongs {
+			t.Errorf("with the domains %v: got %v and %v", c.domains, objects, problems)
+		}
+	}
+}
+
 func TestValidateIngressAnonymous(t *testing.T) {
-	network := &choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Ingress: &choristerv1alpha1.NetworkIngressSpec{
+	network := &choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Domain: "pay", Ingress: &choristerv1alpha1.NetworkIngressSpec{
 		From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example"}},
 		Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api"}},
 	}}}
-	app := &choristerv1alpha1.ChoApplication{}
+	app := &choristerv1alpha1.ChoApplication{Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}}}}
 	providers := []choristerv1alpha1.IdPReference{{Issuer: "https://i.example"}}
 	// An application that says nothing doesn't allow it, and neither does a missing one.
 	for _, silent := range []*choristerv1alpha1.AppNetworkPolicy{nil, {}, {Ingress: &choristerv1alpha1.IngressPolicy{AllowedIdPs: providers}}} {

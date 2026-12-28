@@ -357,7 +357,7 @@ func TestDomainThatWasTakenOut(t *testing.T) {
 	}
 }
 
-// Chorister leaves the policies within the domain and for the lookups there, too, until the namespace has gone.
+// Chorister leaves the policies within the domain, for the lookups and for the metrics there, too, until the namespace has gone.
 func TestDomainWithoutADatabaseThatWasTakenOut(t *testing.T) {
 	in := shop(t, nil)
 	in.App.Spec.Domains, in.App.Spec.Links = in.App.Spec.Domains[:2], nil // without web
@@ -367,6 +367,14 @@ func TestDomainWithoutADatabaseThatWasTakenOut(t *testing.T) {
 	in.CiliumPolicies = slices.DeleteFunc(in.CiliumPolicies, func(p unstructured.Unstructured) bool { return p.GetNamespace() == "shop-web" })
 	in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny("shop-web", nil), *compiler.CompileAllowSameNamespace("shop-web", nil))
 	in.CiliumPolicies = append(in.CiliumPolicies, *compiler.CompileAllowDNS("shop-web", nil, in.DNS).(*unstructured.Unstructured))
+	in.Metrics = compiler.Metrics{Collector: "cho-monitoring", Computes: []choristerv1alpha1.ChoCompute{{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-web", Name: "api"},
+		Spec: choristerv1alpha1.ChoComputeSpec{Application: "shop", Domain: "web", Metrics: &choristerv1alpha1.MetricsSpec{Port: 8080, Path: "/m"}}}}}
+	in.Namespaces = append(in.Namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-monitoring"}})
+	in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "alloy", Namespace: "cho-monitoring", Labels: map[string]string{"app": compiler.CollectorApp}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+	for _, o := range compiler.CompileMetricsAccess(in.App, "web", in.Metrics) {
+		in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
+	}
 	if m := Compare(in); m.Count().NotDeclared+m.Count().Closed+m.Count().Unknown != 0 {
 		t.Errorf("differences: %v", m.Differences())
 	}

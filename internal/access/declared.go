@@ -231,17 +231,18 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 	links, problems := declaredLinks(in)
 	declared, notAgreed = append(declared, links...), append(notAgreed, problems...)
 
-	for _, domain := range app.Spec.Domains {
-		if !production(domain.Name) {
+	for _, namespace := range sortedKeys(mine) { // Also of domains that were taken out, as long as a compute runs there.
+		domain := mine[namespace]
+		if namespace != app.Name+"-"+domain {
 			continue
 		}
-		for _, compute := range in.Metrics.Of(app, domain.Name) {
+		for _, compute := range in.Metrics.Of(app, domain) {
 			metrics := compute.Spec.Metrics
 			declared = append(declared, declaration{
 				from: pods(in.Metrics.Collector, compiler.CollectorApp), to: pods(compute.Namespace, compute.Name),
 				ports:     []portRange{port("TCP", int(metrics.Port))},
 				only:      []string{anyRequest + " with " + describe("http", map[string]any{"method": "GET", "path": regexp.QuoteMeta(metrics.Path)})},
-				suspended: isolated(app, domain.Name),
+				suspended: isolated(app, domain),
 				by:        fmt.Sprintf("metrics of ChoCompute %s/%s", compute.Namespace, compute.Name),
 			})
 		}
