@@ -1827,6 +1827,17 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.detail = fmt.Sprintf("%s named %s. Somebody can have taken a name out, and those can't approve a promotion from there. Until one is completed, requests name \"unknown\" too, "+
 				"and each approval has a remark about it. The reason: %s", e.Resource, cmp.Or(e.Details["claimed"], "nobody"), e.Details["reason"])
 			found.about, found.advice = []string{e.Resource}, whoDidIt
+		case "NamespaceSeenAgain":
+			f.doubt(notComparedTitle, fmt.Sprintf("namespace %s: from %s to %s chorister looked at nothing in it, because it didn't say that it belonged to the application. "+
+				"So a change of anything in it in that time can be missing in the audit log and in this summary", e.Details["namespace"], cmp.Or(timeIn(e.Details["from"]), "a time that nobody knows"), at(e.Timestamp)), eventNumbers(found.events))
+			continue
+		case "NamespaceRefused":
+			if e.Details["left"] == "" {
+				continue // For as long as it is so, findNotCompared says it. NamespaceSeenAgain is about the time when it is over.
+			}
+			f.doubt(notComparedTitle, e.Details["reason"]+". Then its domain or the application went, and chorister left the namespace as it is. It didn't look at anything in it any more, "+
+				"so a change in it, and what became of it, is missing in the audit log and in this summary", eventNumbers(found.events))
+			continue
 		case "DomainNamespaceGone":
 			found.rank = notPromoted
 			found.title = "The namespace of a domain was deleted, and not by chorister"

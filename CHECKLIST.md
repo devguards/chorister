@@ -92,6 +92,8 @@ Here is only what somebody would notice, the most important first. Finished line
       - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
       - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
+- [ ] **The annotation chorister.dev/owner taken off the namespace of a sandbox stays off** (by reading). chorister puts it back only for domains. Ready of the sandbox says how to put it back; whether an event calls
+      something in there gone wasn't tested.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
@@ -128,6 +130,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The memory beside PostgreSQL over a whole day**, with backups. In 40 minutes no container came near its limit.
 - [ ] **The next backup after somebody deleted the last one, with StackGres.** `BackedUp` says `BackupMissing` within seconds. Does a new one begin within the hour, and does that end it?
 - [ ] **The end of an archive.** 30 days at least, so it was tried with imitations only: are the claims of the database gone with it, on record, and nobody accused?
+- [ ] **The annotation chorister.dev/owner taken off the namespace of a domain, with the rules off.** In production with a compute, a database and a member: is it back within seconds with one event, do the pods
+      go on, is the RoleBinding of the member back, and does no event call anything gone? Then let it name another application for ten minutes, collect the evidence, and put it back by hand.
 - [ ] **An owner that isn't there on parts of a database and on what chorister makes, with the bindings away.** On the SGCluster, an SGBackup, the StatefulSet, the login of a consumer, the address of a cache and
       a RoleBinding: does `AlteredObjectFound` or `MadeByChoristerChanged` name who wrote it, once? Then restore a database and let an old backup go: nobody may be accused.
 - [ ] **The owner of a volume, with the rules off.** Tried: a foreign owner on the claims of a queue, a cache and a storage, also twice within seconds, and an SGCluster that somebody deletes in the archive. Still open:

@@ -526,6 +526,13 @@ func (in *ChoApplicationStatus) DeepCopyInto(out *ChoApplicationStatus) {
 			(*out)[key] = val
 		}
 	}
+	if in.NamespaceSeals != nil {
+		in, out := &in.NamespaceSeals, &out.NamespaceSeals
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.CompleteAt != nil {
 		in, out := &in.CompleteAt, &out.CompleteAt
 		*out = (*in).DeepCopy()

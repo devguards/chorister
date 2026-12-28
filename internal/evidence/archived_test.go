@@ -27,6 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -143,6 +144,26 @@ func TestWhatNobodyComparedIsNamed(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 
+	// Somebody changed the annotation that says whose the namespace is. chorister goes by that alone.
+	taken := app.DeepCopy()
+	taken.Status.NamespaceUIDs = map[string]string{web: "uid-1", "other": "uid-2"}
+	taken.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{ownership.RefusedFact + web + "@2026-01-01T00:10:00Z"}}
+	without := func(uid types.UID, owner map[string]string) client.Client {
+		return fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(taken, compute.DeepCopy(),
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: mine.Namespace, UID: uid, Annotations: owner}}).Build()
+	}
+	const missing = " So a change of anything in it can be missing in the audit log and in this summary, and what is in it, also its ChoNetworks, is missing in this evidence"
+	if got := doubts(without("uid-1", nil)); len(got) != 1 || !strings.HasPrefix(got[0], "namespace shop-web can't be used: it belonged to ChoApplication/default/shop, and somebody took off its annotation") ||
+		!strings.HasSuffix(got[0], "Put it back: kubectl annotate namespace shop-web chorister.dev/owner=ChoApplication/default/shop. chorister found it so at 2026-01-01T00:10:00Z."+missing) {
+		t.Errorf("got %q", got)
+	}
+	if got := doubts(without("uid-1", map[string]string{ownership.Annotation: "ChoApplication/default/other"})); len(got) != 1 || !strings.Contains(got[0], "changed its annotation") {
+		t.Errorf("got %q", got)
+	}
+	if got := doubts(without("another", nil)); len(got) != 0 {
+		t.Errorf("a namespace that was never of the application: got %q", got)
+	}
+
 	cannotRead := interceptor.NewClient(cluster, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		if _, is := list.(*choristerv1alpha1.ChoDatabaseList); is {
 			return errors.New("no answer")
@@ -187,5 +208,22 @@ func TestTimesInWhichNothingWasComparedAreNamed(t *testing.T) {
 		if strings.Contains(one.detail, "shop-web/jobs") || strings.Contains(one.detail, "shop-web/news") {
 			t.Errorf("nobody did anything there: %+v", one)
 		}
+	}
+}
+
+// Nobody looked for a while, or never again. The namespace alone doesn't say that any more.
+func TestWhereNobodyLookedIsNamed(t *testing.T) {
+	log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop),
+		logged("chorister", "NamespaceRefused", appShop, "reason", "namespace shop-web can't be used: it lost its annotation"),
+		logged("chorister", "NamespaceSeenAgain", appShop, "namespace", "shop-web", "from", "2026-01-01T00:10:00Z"),
+		logged("chorister", "NamespaceRefused", appShop, "reason", "namespace shop-api can't be used: it lost its annotation", "left", "chorister leaves it as it is"))
+	var got []string
+	for _, one := range foundIn(log, &content{}).unknown {
+		if one.title == notComparedTitle {
+			got = append(got, one.detail)
+		}
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[0], "namespace shop-web: from 2026-01-01 00:10:00 to ") || !strings.Contains(got[1], "shop-api") || !strings.Contains(got[1], "chorister left the namespace as it is") {
+		t.Errorf("got %q", got)
 	}
 }

@@ -37,6 +37,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // Whoever may switch the rules off, or write into etcd, can delete a database in production
@@ -694,7 +695,7 @@ func settledBy(app *choristerv1alpha1.ChoApplication, key, how string) audit.Eve
 // notes the UIDs of the ones that are there.
 func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) ([]audit.Event, error) {
 	var events []audit.Event
-	known := maps.Clone(app.Status.NamespaceUIDs)
+	known, vouched := maps.Clone(app.Status.NamespaceUIDs), map[string]string{}
 	for _, domain := range slices.Sorted(maps.Keys(known)) {
 		name := app.Name + "-" + domain
 		ns := &corev1.Namespace{}
@@ -719,7 +720,7 @@ func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *cho
 	}
 	if app.DeletionTimestamp.IsZero() {
 		for _, domain := range app.Spec.Domains {
-			if known[domain.Name] != "" {
+			if known[domain.Name] != "" && (isVouched(app, domain.Name) || !vouch.HasKey()) {
 				continue
 			}
 			// Not from the cache: that can still have the one that chorister is deleting, if the domain was gone in between.
@@ -734,14 +735,20 @@ func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *cho
 				if known == nil {
 					known = map[string]string{}
 				}
-				known[domain.Name] = string(ns.UID)
+				known[domain.Name] = string(ns.UID) // It is the same if there was one: see above.
+				vouched[domain.Name] = known[domain.Name]
 			}
 		}
 	}
 	if len(known) == 0 {
 		known = nil
 	}
-	app.Status.NamespaceUIDs = known
+	for domain := range known {
+		if isVouched(app, domain) {
+			vouched[domain] = known[domain]
+		}
+	}
+	app.Status.NamespaceUIDs, app.Status.NamespaceSeals = known, sealNamespaces(app, vouched)
 	return events, nil
 }
 
@@ -830,5 +837,6 @@ func (r *ChoApplicationReconciler) letGo(ctx context.Context, app *choristerv1al
 	}
 	delete(app.Status.Promoted, domain)
 	delete(app.Status.NamespaceUIDs, domain)
+	delete(app.Status.NamespaceSeals, domain)
 	return saveLast(ctx, r.Client, app)
 }

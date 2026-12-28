@@ -19,6 +19,12 @@ means:
   at admission and by the controller with Ready=False, reason `NamespaceRefused`, and
   so are names starting with `kube-` and namespaces without that annotation: labels
   don't count, and chorister never takes over a namespace that is already there.
+  If somebody takes the annotation off the namespace of a domain (with the rules off, or past them), chorister puts it back within seconds, with
+  `MadeByChoristerChanged` in the audit log. It does so only for the very namespace, by its UID, that had it when chorister looked last. Its seal in
+  `status.namespaceSeals` shows that. If the annotation names somebody else, or there is no such seal, chorister leaves it: then it looks at nothing in there, and
+  changes and calls gone nothing either. Ready and the evidence say so, since when, and the command that puts it back. The conditions about production are
+  Unknown (`NotChecked`) meanwhile. `NamespaceSeenAgain` in the log says from when to when that was. A domain that left the application doesn't get the annotation
+  back, as chorister would delete the namespace next: it stays, with all that is in it, and `NamespaceRefused` says so (`left`).
   Promotions and memberships also act only in namespaces of their own application.
   A promotion for another one ends as Failed; a membership loses the access it had
   and shows Ready=False, reason `NamespaceRefused`. Each refusal is one audit event.

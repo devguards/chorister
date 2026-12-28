@@ -465,6 +465,11 @@ type ChoApplicationStatus struct {
 	// +optional
 	NamespaceUIDs map[string]string `json:"namespaceUIDs,omitempty"`
 
+	// namespaceSeals show that chorister itself noted these UIDs, at a look at which the namespace said whose it is. Only
+	// then chorister puts that back on it when somebody took it off.
+	// +optional
+	NamespaceSeals map[string]string `json:"namespaceSeals,omitempty"`
+
 	// completeAt is when chorister last looked whether all of that is still there. It saves
 	// the time about once an hour.
 	// +optional

@@ -203,6 +203,11 @@ func differences(declared, there client.Object) ([]changedField, error) {
 			fields = append(fields, changedLabel(label, nil, value))
 		}
 	}
+	if owner := declared.GetAnnotations()[ownership.Annotation]; owner != "" && owner != there.GetAnnotations()[ownership.Annotation] {
+		field := changedEntry("annotations", ownership.Annotation, owner, there.GetAnnotations())
+		field.shown = field.path
+		fields = append(fields, field)
+	}
 	if hasOtherOwners(declared, there) {
 		fields = append(fields, changedOwner(declared, there))
 	}
@@ -457,7 +462,7 @@ func lookFor(ctx context.Context, target client.Client, declared client.Object, 
 	if there, err = (&maker{Client: target}).live(ctx, kind, declared); err != nil {
 		return nil, look, err
 	}
-	if _, ok := declared.(*corev1.Namespace); ok && there != nil && there.GetAnnotations()[ownership.Annotation] != declared.GetAnnotations()[ownership.Annotation] {
+	if _, ok := declared.(*corev1.Namespace); ok && there != nil && !slices.Contains([]string{"", declared.GetAnnotations()[ownership.Annotation]}, there.GetAnnotations()[ownership.Annotation]) {
 		return nil, look, errors.NewConflict(corev1.Resource("namespaces"), declared.GetName(), goerrors.New("the cache has another one"))
 	}
 	look, err = lookAtObject(declared, there, r, known, hash)

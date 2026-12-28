@@ -106,6 +106,7 @@ var records = map[string]string{
 	"ChoApplication.status.databases":        "none: what chorister saw of the databases",
 	"ChoApplication.status.completeAt":       "none: a time",
 	"ChoApplication.status.namespaceUIDs":    "open: which namespaces there were. Whoever writes there hides that one was made again",
+	"ChoApplication.status.namespaceSeals":   "seal: taken_off.go in internal/controller. Which namespaces get their owner back when somebody takes it off",
 	"ChoApplication.status.domainNamespaces": "none: names, checked by the owner on the namespace",
 	"ChoApplication.status.rules":            "open: which network rules chorister wrote. Whoever writes there hides that somebody changed one",
 	"ChoApplication.status.access":           "none: what chorister saw",

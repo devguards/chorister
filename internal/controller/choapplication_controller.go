@@ -138,7 +138,11 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				return ctrl.Result{}, err
 			}
 			// Until the log has the deletion, the namespaces stay, and what others open in them is undone.
-			inspectErr := r.inspectRules(ctx, app, nil, owners)
+			unseen, err := r.findOwners(ctx, app, owners)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			inspectErr := r.inspectRules(ctx, app, nil, owners, unseen)
 			if errors.IsConflict(inspectErr) {
 				return ctrl.Result{}, inspectErr
 			}
@@ -214,6 +218,10 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	unseen, err := r.findOwners(ctx, app, owners)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Below, paths are opened and things are created. That is not done before it is
 	// on record. Closing doesn't wait: a path nobody declares any more would stay
@@ -221,7 +229,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// doesn't wait either.
 	inspectErr := r.closeRemoved(ctx, app, neighbours, owners)
 	if !errors.IsConflict(inspectErr) {
-		inspectErr = goerrors.Join(inspectErr, r.inspectRules(ctx, app, neighbours, owners))
+		inspectErr = goerrors.Join(inspectErr, r.inspectRules(ctx, app, neighbours, owners, unseen))
 	}
 	if errors.IsConflict(inspectErr) {
 		return ctrl.Result{}, inspectErr
@@ -639,6 +647,9 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 		}
 		return r.letGo(ctx, app, domainName)
 	})
+	if err == nil {
+		err = r.letAlone(ctx, app, domainName)
+	}
 	if err != nil {
 		return err
 	}

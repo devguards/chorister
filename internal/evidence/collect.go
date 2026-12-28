@@ -272,6 +272,7 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	if err := c.List(ctx, namespaces); err != nil {
 		return nil, fmt.Errorf("read which application each namespace is for: %w", err)
 	}
+	all := slices.Clone(namespaces.Items)
 	// By the namespace, as anybody can write another application into the spec. Then the ChoNetwork would be in
 	// the evidence of that one, and missing here.
 	namespaces.Items = slices.DeleteFunc(namespaces.Items, func(ns corev1.Namespace) bool {
@@ -298,7 +299,7 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	return &declared{
 		Application: *app,
 		Cluster:     collectCluster(ctx, c),
-		NotCompared: collectNotCompared(ctx, c, app.Name, namespaces.Items, places),
+		NotCompared: collectNotCompared(ctx, c, app.Name, namespaces.Items, places, withoutOwner(app, all)...),
 		Sandboxes: own(sandboxes.Items, app.Name, func(s *choristerv1alpha1.ChoSandbox) (client.Object, string) {
 			return s, s.Spec.Application
 		}),

@@ -616,21 +616,30 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 	return append(events, editedSince(obj, next, actor)...), nil
 }
 
-// refusedFact marks the domains in status.audited whose namespace was refused. The
-// other facts of an application are the names of isolated domains.
-const refusedFact = "refused="
-
 // auditRefusedDomains records, once, that a domain can't have its namespace because
 // it belongs to somebody else.
-func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logger, app *choristerv1alpha1.ChoApplication, refused map[string]error) error {
+func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logger, app *choristerv1alpha1.ChoApplication, refused map[string]error, mine map[string]string) error {
 	known := auditedFacts(app.Status.Audited)
 	facts := slices.DeleteFunc(slices.Clone(known), func(fact string) bool {
-		domain, ok := strings.CutPrefix(fact, refusedFact)
+		domain, _, ok := ownership.RefusedDomain(fact)
 		return ok && refused[domain] == nil
 	})
 	var events []audit.Event
+	for _, fact := range known {
+		if domain, since, ok := ownership.RefusedDomain(fact); ok && since != "" && mine[domain] != "" {
+			again := newAuditEvent(app, actionSeenAgain, auditActorController, auditResultSuccess,
+				map[string]string{"namespace": mine[domain], "from": since, "why": "chorister looked at nothing in this namespace since then, because it didn't say that it belonged to the application. " +
+					"Whoever changed something in it and changed it back in that time has no event"}, domain, since)
+			again.Domain = domain
+			events = append(events, again)
+		}
+	}
 	for _, domain := range slices.Sorted(maps.Keys(refused)) {
-		if fact := refusedFact + domain; !slices.Contains(known, fact) {
+		if !slices.ContainsFunc(known, func(fact string) bool { one, _, ok := ownership.RefusedDomain(fact); return ok && one == domain }) {
+			fact := ownership.RefusedFact + domain
+			if app.Status.NamespaceUIDs[domain] != "" {
+				fact += "@" + time.Now().UTC().Format(time.RFC3339)
+			}
 			event := newAuditEvent(app, reasonNamespaceRefused, auditActorController, auditResultFailure,
 				map[string]string{"reason": refused[domain].Error()}, domain)
 			event.Domain = domain
@@ -659,7 +668,7 @@ func isolatedDomains(app *choristerv1alpha1.ChoApplication) []string {
 // sorted, and the other facts on record.
 func recordedIsolations(app *choristerv1alpha1.ChoApplication) (domains, others []string) {
 	for _, fact := range auditedFacts(app.Status.Audited) {
-		if strings.HasPrefix(fact, refusedFact) {
+		if strings.HasPrefix(fact, ownership.RefusedFact) {
 			others = append(others, fact)
 		} else {
 			domains = append(domains, fact)

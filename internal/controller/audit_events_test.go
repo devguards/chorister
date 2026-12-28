@@ -637,9 +637,9 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"ApplicationEdited by dave", "ApplicationChanged by alice", "DomainNamespaceDeleted by dave"}))
 
 		By("another event in between, which is not about edits")
-		Expect(auditRefusedDomains(ctx, k8sClient, log, app, map[string]error{"api": errors.New("no")})).To(Succeed())
+		Expect(auditRefusedDomains(ctx, k8sClient, log, app, map[string]error{"api": errors.New("no")}, nil)).To(Succeed())
 		Expect(unrecordedEdits(app)).To(BeEmpty())
-		Expect(auditRefusedDomains(ctx, k8sClient, log, app, nil)).To(Succeed())
+		Expect(auditRefusedDomains(ctx, k8sClient, log, app, nil, nil)).To(Succeed())
 		log.Events = nil
 
 		By("an edit just before the deletion")
@@ -2022,7 +2022,8 @@ var _ = Describe("Audit events", func() {
 		retry := func(r reconcile.Reconciler, obj client.Object) {
 			for range 3 {
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
-				ExpectWithOffset(1, err).To(MatchError(ContainSubstring("already belongs to ChoApplication/team/other")))
+				ExpectWithOffset(1, err).To(MatchError(Or(ContainSubstring("already belongs to ChoApplication/team/other"),
+					ContainSubstring(`changed its annotation chorister.dev/owner to "ChoApplication/team/other"`)))) // It had been the application's.
 			}
 			ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 		}

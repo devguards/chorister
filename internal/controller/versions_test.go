@@ -45,6 +45,21 @@ func TestSealsFromBefore(t *testing.T) {
 		func(e *event) string { e.Seal = vouch.Seal(heldParts(app(e.UID), e.Line)); return e.Seal },
 		func(e *event) bool { return vouch.Good(e.Seal, heldParts(app(e.UID), e.Line)) })
 
+	type namespace struct {
+		App    metav1.ObjectMeta `json:"app"`
+		Domain string            `json:"domain"`
+		UID    string            `json:"uid"`
+		Seal   string            `json:"seal"`
+	}
+	vouchtest.Keeps(t, "domain-namespace", namespace{},
+		func(n *namespace) string {
+			n.Seal = vouch.Seal(namespaceParts(&choristerv1alpha1.ChoApplication{ObjectMeta: n.App}, n.Domain, n.UID))
+			return n.Seal
+		},
+		func(n *namespace) bool {
+			return vouch.Good(n.Seal, namespaceParts(&choristerv1alpha1.ChoApplication{ObjectMeta: n.App}, n.Domain, n.UID))
+		})
+
 	vouchtest.Keeps(t, "sandbox-editors", choristerv1alpha1.ChoSandbox{},
 		func(s *choristerv1alpha1.ChoSandbox) string { sealEditors(s); return s.Status.EditorsSeal }, editorsSealed)
 

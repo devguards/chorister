@@ -101,6 +101,8 @@ type ruleKeeper struct {
 	complete func(ctx context.Context) (events []audit.Event, missing, elsewhere []string, err error)
 	// left are namespaces in which nothing is wanted any more. Only what is on record already counts there, until it is gone.
 	left []string
+	// unseen are namespaces into which chorister doesn't look, because they don't say any more whose they are. See taken_off.go.
+	unseen []string
 	// goes tells whether a namespace is being deleted, or is gone. nil if that makes no difference.
 	goes func(ctx context.Context, namespace string) (bool, error)
 	// unclear are the pods on record that can be among those that are left, see onRecord.
@@ -372,7 +374,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	}
 	var found map[string]*unstructured.Unstructured
 	var where map[string][]string
-	if len(namespaces)+len(k.left) > 0 {
+	if len(namespaces)+len(k.left)+len(k.unseen) > 0 {
 		var posing []ruleChange
 		var foreignErr error
 		found, where, posing, foreignErr = k.foreign(ctx, wanted, namespaces)
@@ -517,6 +519,14 @@ func (k *ruleKeeper) addAltered(found map[string]*unstructured.Unstructured, whe
 	}
 }
 
+func (k *ruleKeeper) isUnseen(key string) bool {
+	return slices.Contains(k.unseen, strings.Split(key, "/")[1])
+}
+
+func (k *ruleKeeper) notSeen() string {
+	return "chorister doesn't look into these namespaces, as Ready says: " + redact.Join(k.unseen, ", ")
+}
+
 // forget drops the entries of rules that chorister was about to remove and that are gone,
 // or that don't carry its label any more: from now on they are somebody else's. inspect
 // saves that at once. While the audit log is down nobody else would, and what somebody
@@ -548,6 +558,9 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 	look := rand.Text()
 	written := k.rules().Written
 	for _, key := range slices.Sorted(maps.Keys(written)) {
+		if k.isUnseen(key) {
+			continue
+		}
 		found, err := k.readRule(ctx, key)
 		if err != nil {
 			errs, k.unread = append(errs, err), true
@@ -653,7 +666,7 @@ func (k *ruleKeeper) mark(wanted []*unstructured.Unstructured) {
 		}
 	}
 	for key := range written {
-		if !keep[key] {
+		if !keep[key] && !k.isUnseen(key) {
 			written[key] = ""
 		}
 	}
@@ -1024,6 +1037,8 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 		condition.Status, condition.Message = metav1.ConditionFalse, redact.Join(wrong, ". ")
 	case len(elsewhere) > 0:
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, what.elsewhere+redact.Join(elsewhere, ", ")
+	case len(k.unseen) > 0:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, k.notSeen()
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }
@@ -1103,7 +1118,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
 		if found[key] == nil {
 			what := foreignOf(key)
-			if what.condition != "" && !slices.ContainsFunc(k.checks, func(c foreignCheck) bool { return c.what == what }) {
+			if k.isUnseen(key) || what.condition != "" && !slices.ContainsFunc(k.checks, func(c foreignCheck) bool { return c.what == what }) {
 				now[key] = rules.Foreign[key] // Nobody looked.
 				continue
 			}
@@ -1136,6 +1151,8 @@ func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstruc
 		}
 		condition.Status, condition.Reason = metav1.ConditionFalse, "ForeignPolicies"
 		condition.Message = "chorister didn't write these policies like this, and they can open paths that nobody declared. Delete them or what changes them, or declare the path: " + joinMessages(names)
+	case len(k.unseen) > 0:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, k.notSeen()
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }

@@ -1,0 +1,55 @@
+{
+ "bare": {
+  "app": {},
+  "domain": "",
+  "uid": "",
+  "seal": "v1:395bd3df4fe3e395266aad545841a51cb257bde8463934db81ffe503983c0d57"
+ },
+ "filled": {
+  "app": {
+   "name": "App.Name",
+   "generateName": "App.GenerateName",
+   "namespace": "App.Namespace",
+   "selfLink": "App.SelfLink",
+   "uid": "App.UID",
+   "resourceVersion": "App.ResourceVersion",
+   "generation": 1,
+   "creationTimestamp": "2026-03-02T12:00:00Z",
+   "deletionTimestamp": "2026-03-02T12:00:00Z",
+   "deletionGracePeriodSeconds": 1,
+   "labels": {
+    "App.Labels.key": "App.Labels"
+   },
+   "annotations": {
+    "App.Annotations.key": "App.Annotations"
+   },
+   "ownerReferences": [
+    {
+     "apiVersion": "App.OwnerReferences.APIVersion",
+     "kind": "App.OwnerReferences.Kind",
+     "name": "App.OwnerReferences.Name",
+     "uid": "App.OwnerReferences.UID",
+     "controller": true,
+     "blockOwnerDeletion": true
+    }
+   ],
+   "finalizers": [
+    "App.Finalizers"
+   ],
+   "managedFields": [
+    {
+     "manager": "App.ManagedFields.Manager",
+     "operation": "App.ManagedFields.Operation",
+     "apiVersion": "App.ManagedFields.APIVersion",
+     "time": "2026-03-02T12:00:00Z",
+     "fieldsType": "App.ManagedFields.FieldsType",
+     "fieldsV1": {},
+     "subresource": "App.ManagedFields.Subresource"
+    }
+   ]
+  },
+  "domain": "Domain",
+  "uid": "UID",
+  "seal": "v1:4bf52e6a597f0d22af748e237a8fa058801ea6bc5d94daf52ca574279e4e55ab"
+ }
+}

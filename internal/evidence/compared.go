@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/redact"
@@ -47,11 +48,28 @@ type notCompared struct {
 	// Ready is what the component says about itself, so also why chorister leaves it alone.
 	Ready   string `json:"ready,omitempty"`
 	Problem string `json:"problem,omitempty"`
+	// Refused is why chorister looks at nothing in the namespace Name, which was that of a domain. What is in it isn't in the evidence.
+	Refused string `json:"refused,omitempty"`
 }
 
-// collectNotCompared looks into the namespaces of the domains of an application. places are of all namespaces.
-func collectNotCompared(ctx context.Context, c client.Client, application string, namespaces []corev1.Namespace, places map[string]ownership.Place) []notCompared {
-	all := []notCompared{}
+// withoutOwner returns the namespaces of the domains of app that don't say any more that they belong to it.
+func withoutOwner(app *choristerv1alpha1.ChoApplication, namespaces []corev1.Namespace) (all []notCompared) {
+	for domain := range app.Status.NamespaceUIDs {
+		claim := ownership.ForDomain(app, domain)
+		for i := range namespaces {
+			if ns := &namespaces[i]; ns.Name == claim.Namespace && ns.UID == claim.UID && ns.DeletionTimestamp.IsZero() {
+				if err := claim.Check(ns); err != nil {
+					all = append(all, notCompared{Name: ns.Name, Refused: ownership.SinceRefused(app, domain, err).Error()})
+				}
+			}
+		}
+	}
+	return all
+}
+
+// collectNotCompared looks into the namespaces of the domains of an application, and adds more. places are of all namespaces.
+func collectNotCompared(ctx context.Context, c client.Client, application string, namespaces []corev1.Namespace, places map[string]ownership.Place, more ...notCompared) []notCompared {
+	all := append([]notCompared{}, more...)
 	for i := range namespaces {
 		ns := &namespaces[i]
 		if places[ns.Name].Application != application || !strings.HasPrefix(ns.Annotations[ownership.Annotation], "ChoApplication/") {
@@ -164,6 +182,10 @@ func (s *summary) findNotCompared(f *findings) {
 		switch {
 		case one.Problem != "":
 			text = fmt.Sprintf("namespace %s: nobody could read here which components are in it and what chorister says about them: %s", name, one.Problem)
+		case one.Refused != "":
+			f.doubt(notComparedTitle, one.Refused+". So a change of anything in it can be missing in the audit log and in this summary, "+
+				"and what is in it, also its ChoNetworks, is missing in this evidence", applicationFile)
+			continue
 		case age >= 0 && age < soonCompared:
 			continue
 		case one.Since == nil:

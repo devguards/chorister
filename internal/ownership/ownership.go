@@ -32,6 +32,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -68,11 +69,43 @@ func IsRefused(err error) bool {
 	return errors.As(err, &refused)
 }
 
+// RefusedFact marks the domains in status.audited.facts whose namespace was refused, with "@" and when that got on record
+// if it was the application's until then. The other facts of an application are the names of isolated domains.
+const RefusedFact = "refused="
+
+// RefusedDomain returns the domain and the time of such a fact. An older version of chorister didn't save the time.
+func RefusedDomain(fact string) (domain, since string, ok bool) {
+	domain, ok = strings.CutPrefix(fact, RefusedFact)
+	domain, since, _ = strings.Cut(domain, "@")
+	return domain, since, ok
+}
+
+// SinceRefused is err, a refusal of the namespace of this domain, with when chorister first found it so.
+func SinceRefused(app *choristerv1alpha1.ChoApplication, domain string, err error) error {
+	refused := (*RefusedError)(nil)
+	if app.Status.Audited == nil || !errors.As(err, &refused) {
+		return err
+	}
+	for _, fact := range app.Status.Audited.Facts {
+		if one, since, ok := RefusedDomain(fact); ok && one == domain && since != "" {
+			said := *refused
+			said.Reason += ". chorister found it so at " + since
+			return &said
+		}
+	}
+	return err
+}
+
 // Claim is the wish of one object to use one namespace.
 type Claim struct {
 	Namespace string
 	Owner     string
 	Labels    map[string]string
+	// UID is that of the namespace that belonged to the owner when chorister looked last, if any. It decides nothing, and says only
+	// what to do when that one lost the annotation.
+	UID types.UID
+	// PutsBack is for who puts the annotation back on that namespace, and knows for sure that it is the one.
+	PutsBack bool
 }
 
 // ApplicationOwner is the annotation value for the domains of an application.
@@ -86,6 +119,7 @@ func ForDomain(app *choristerv1alpha1.ChoApplication, domain string) Claim {
 		Namespace: app.Name + "-" + domain,
 		Owner:     ApplicationOwner(app),
 		Labels:    map[string]string{LabelApplication: app.Name, LabelDomain: domain},
+		UID:       types.UID(app.Status.NamespaceUIDs[domain]),
 	}
 }
 
@@ -101,6 +135,7 @@ func ForSandbox(sandbox *choristerv1alpha1.ChoSandbox) Claim {
 		Namespace: SandboxNamespace(spec.Application, spec.Domain, spec.Name),
 		Owner:     "ChoSandbox/" + sandbox.Namespace + "/" + sandbox.Name,
 		Labels:    map[string]string{LabelApplication: spec.Application, LabelDomain: spec.Domain, LabelSandbox: spec.Name},
+		UID:       types.UID(sandbox.Status.NamespaceUID),
 	}
 }
 
@@ -116,15 +151,27 @@ func (c Claim) Check(ns *corev1.Namespace) error {
 	if ns == nil {
 		return nil
 	}
+	isKnown := c.UID != "" && ns.UID == c.UID && ns.DeletionTimestamp.IsZero()
 	switch owner := ns.Annotations[Annotation]; owner {
 	case c.Owner:
 		return nil
 	case "":
+		if isKnown && c.PutsBack {
+			return nil
+		}
+		if isKnown {
+			return refuse("it belonged to %s, and somebody took off its annotation %s. Until it is back, chorister looks at nothing in it "+
+				"and changes nothing. Put it back: kubectl annotate namespace %s %s=%s", c.Owner, Annotation, c.Namespace, Annotation, c.Owner)
+		}
 		return refuse("it exists already, without the annotation %s=%s that chorister writes when it creates a namespace: "+
 			"choose another name, or delete the namespace if nobody needs it", Annotation, c.Owner)
 	default:
 		if !ns.DeletionTimestamp.IsZero() {
 			return refuse("it belonged to %s, and is being deleted. That can take a few minutes: try again when it is gone", owner)
+		}
+		if isKnown {
+			return refuse("it belonged to %s, and somebody changed its annotation %s to %q. chorister looks at nothing in it and changes nothing. "+
+				"If that is wrong, put it back: kubectl annotate --overwrite namespace %s %s=%s", c.Owner, Annotation, owner, c.Namespace, Annotation, c.Owner)
 		}
 		return refuse("it already belongs to %s: choose another name", owner)
 	}

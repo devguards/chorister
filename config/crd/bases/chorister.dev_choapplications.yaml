@@ -1103,6 +1103,13 @@ spec:
                   missing says what is wrong with components in promoted that aren't in production as the
                   promotion left them, by "Kind/namespace/name". The audit log has an event about each.
                 type: object
+              namespaceSeals:
+                additionalProperties:
+                  type: string
+                description: |-
+                  namespaceSeals show that chorister itself noted these UIDs, at a look at which the namespace said whose it is. Only
+                  then chorister puts that back on it when somebody took it off.
+                type: object
               namespaceUIDs:
                 additionalProperties:
                   type: string

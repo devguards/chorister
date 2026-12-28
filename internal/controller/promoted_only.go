@@ -73,6 +73,10 @@ func wrongPlace(ctx context.Context, c client.Reader, obj client.Object) (string
 	if !ownership.IsRefused(err) {
 		return "", err
 	}
+	if _, unknown := ownership.PlaceOf(ctx, c, obj.GetNamespace()); unknown != nil {
+		return "chorister starts and changes nothing because of this: " + err.Error() +
+			". If somebody changed or took off that annotation, chorister puts it back, or says in Ready of the application what to do", nil
+	}
 	return "chorister starts and changes nothing because of this, as spec.application and spec.domain have to be those of its namespace: " + err.Error() +
 		". Nobody can change these two, so delete it, and create it where it belongs", nil
 }

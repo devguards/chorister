@@ -381,6 +381,10 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
+	unseen, err := r.findOwners(ctx, app, owners) // The cache may not know yet what the one before this wrote.
+	if err != nil {
+		return owners, err
+	}
 	dns, err := compiler.ClusterDNS(ctx, r.Client)
 	if err != nil {
 		return owners, err
@@ -399,7 +403,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	recorded, refused := maps.Clone(app.Status.DomainNamespaces), map[string]error{}
 	for _, domain := range app.Spec.Domains {
 		declared[domain.Name] = true
-		claim := ownership.ForDomain(app, domain.Name)
+		claim := claimOf(app, domain.Name)
 		if goes, err := r.namespaceGoes(ctx, app, domain.Name); err != nil {
 			errs = append(errs, err)
 			continue
@@ -409,17 +413,24 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 			continue
 		}
 		if err := claim.Verify(ctx, r.Client); err != nil {
-			errs = append(errs, err)
 			if ownership.IsRefused(err) {
-				delete(recorded, domain.Name)
+				if !slices.Contains(unseen, claim.Namespace) { // See letAlone.
+					delete(recorded, domain.Name)
+				}
 				refused[domain.Name] = err
+			} else {
+				errs = append(errs, err)
 			}
 			continue
 		}
 		mine[domain.Name] = claim.Namespace
 	}
-	if err := auditRefusedDomains(ctx, r.Client, r.AuditLogger, app, refused); err != nil {
-		return owners, goerrors.Join(append(errs, err)...)
+	auditErr := auditRefusedDomains(ctx, r.Client, r.AuditLogger, app, refused, mine)
+	for _, domain := range slices.Sorted(maps.Keys(refused)) {
+		errs = append(errs, ownership.SinceRefused(app, domain, refused[domain]))
+	}
+	if auditErr != nil {
+		return owners, goerrors.Join(append(errs, auditErr)...)
 	}
 	if err := r.recordNamespaces(ctx, app, recorded, mine); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
@@ -432,7 +443,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		if kind == kindNamespace {
 			namespace = name
 		}
-		return mine[strings.TrimPrefix(namespace, app.Name+"-")] != namespace
+		return !slices.Contains(unseen, namespace) && mine[strings.TrimPrefix(namespace, app.Name+"-")] != namespace
 	})
 	for domain := range app.Status.DomainNamespaces {
 		if !declared[domain] {
@@ -440,7 +451,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		}
 	}
 	for domain, namespace := range mine {
-		if err := ensureIsolatedNamespace(ctx, r.Client, r.Client, app, ownership.ForDomain(app, domain)); err != nil {
+		if err := ensureIsolatedNamespace(ctx, r.Client, r.Client, app, claimOf(app, domain)); err != nil {
 			errs = append(errs, err)
 			delete(mine, domain)
 			continue
@@ -448,6 +459,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		owners[namespace] = ownership.ApplicationOwner(app) // The cache may not know yet.
 	}
 	keeper := r.keeper(app)
+	keeper.unseen = unseen
 	rules, others := wantedRules(app, neighbours, owners, dns, databases, metrics)
 	if err := keeper.prepare(ctx, append(slices.Clone(rules), leftRules(app, owners, dns, databases)...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
@@ -492,7 +504,7 @@ func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*c
 
 // inspectRules puts back what others changed in the policies of the domains, and looks
 // for policies that chorister didn't write.
-func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
+func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, unseen []string) error {
 	dns, err := compiler.ClusterDNS(ctx, r.Client)
 	if err != nil {
 		return err
@@ -515,7 +527,7 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	rules, _ := wantedRules(declared, neighbours, owners, dns, databases, metrics)
 	rules = append(rules, leftRules(declared, owners, dns, databases)...)
 	keeper := r.keeper(app)
-	keeper.left = leftWithFindings(app, namespaces, owners)
+	keeper.left, keeper.unseen = leftWithFindings(app, namespaces, owners), unseen
 	keeper.goes = func(ctx context.Context, namespace string) (bool, error) {
 		ns := &corev1.Namespace{}
 		err := r.live().Get(ctx, types.NamespacedName{Name: namespace}, ns)
