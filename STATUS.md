@@ -1530,9 +1530,8 @@ ChoPromotionRequest only.
 
 1. **No DSL.** The implemented
    input is plain multi-document CRD YAML via `internal/loader` (6 component
-   kinds; `ChoApplication` is created via `admin app create`). **Open product
-   decision:** commit to raw CRD YAML, build the YAML/CUE front-end, or make
-   the web UI the authoring surface. Owner decision required.
+   kinds; `ChoApplication` is created via `admin app create`). The owner decided on 2026-12-28
+   that it stays so for now.
 2. **chorister installs no other operators**, on purpose. It says what is missing, see
    `requirements` above. The commands it prints for StackGres were run on a test
    cluster, without its web console and collector, and work. Those for Tetragon and the Gateway API come from
@@ -1657,6 +1656,5 @@ ChoPromotionRequest only.
 
 ## Open product decisions (not engineering tasks)
 
-- Input format: raw CRD YAML vs DSL (YAML/CUE) vs web-UI authoring (§1 above).
 - Monetization / first design partner: no document currently says who pays
   or who the first real user is.

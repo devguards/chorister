@@ -17,18 +17,16 @@ Here is only what somebody would notice, the most important first. Finished line
       policies refuse both. They have to do as `into_production` in `test/scenarios/lib/chorister.sh`. One of them also wants a ChoNetwork in a
       namespace before chorister has made it.
 
-## The owner decides
-
-- [ ] **May chorister run a pod as root on each node once a week?** It would see the processes and settings of the node. Without it,
-      the line about kube-bench below stays open.
-- [ ] **How do links carry traffic?** Today directly from one application to the other, and a link that asks for `auth` stays closed.
-      A gateway would allow a login and a rate limit per link.
-- [ ] **May a database with two instances lose the last moment before a crash?** Today it may, because StackGres copies changes `async`.
-      `sync` prevents that and makes each write slower.
-- [ ] **What do people write?** CRD YAML as today, a language of our own, or the web UI.
-
 ## To build
 
+- [ ] **Everything between nodes is encrypted, for every application** (decided by the owner). Today chorister checks Cilium's encryption (WireGuard or
+      IPsec) only for applications with a confidential or restricted domain, and traffic goes on without it. To build: check it for all, let no promotion
+      into production begin while a node doesn't encrypt, and say so in the evidence, along with what isn't encrypted (pods on the same node, and
+      what enters or leaves the cluster). What is open already stays open, so that one restarting node stops nobody. Look at Cilium's strict mode, which drops what
+      would leave a node in clear. No certificates and no mTLS between pods: who may talk to whom is up to the network rules, and logins are another matter.
+- [ ] **Links promise a login and a rate limit that nobody builds** (decided). Take `auth` and `rateLimit` out of `spec.links` until a user asks for them.
+- [ ] **What a database with two instances promises** (decided: best effort, said clearly). It takes over by itself, and the last moment before a crash can be
+      lost. The field says so. The page for approvers, the README and the evidence have to say it too, where they name `ha`.
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
 - [ ] **People removed from a group of the identity provider keep their access** until their membership ends. Nothing asks the provider.
@@ -63,9 +61,13 @@ Here is only what somebody would notice, the most important first. Finished line
       what somebody changes and takes back in between isn't on record.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
       means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
+- [ ] **A small service of its own for the one task that needs root** (decided by the owner), instead of today's Job. It runs on a schedule, does the check of
+      the nodes and nothing else, and the evidence shows that it is the only thing of chorister with root: what it may read, when it runs, by which image. An
+      admission rule lets exactly this pod in and nothing beside it, and refuses it if anything in it is changed. chorister itself keeps running without root.
+      The next line has what it needs.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither
       the processes nor the files of its node, so it calls 47 of 60 checks of the control plane failed and still ends with success.
-      If the owner agrees: a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only
+      It needs a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only
       if every node has a complete result of the last two weeks and nothing failed; Fail only for a check that saw something (`actual_value`).
       Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
 - [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
@@ -163,4 +165,6 @@ Here is only what somebody would notice, the most important first. Finished line
   the network of its pod.
 - Traces, the way of one request through several components: Tempo, a data source in Grafana, and a declared way out of each domain to it.
 - Rollback of a promotion.
+- A login or a rate limit for a link between two applications. That takes a gateway between them.
+- A shorter way to write an application than CRD YAML, or writing it in the web UI.
 - The NATS and Dragonfly operators instead of plain StatefulSets.
