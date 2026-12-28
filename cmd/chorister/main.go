@@ -29,6 +29,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -55,6 +57,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -2530,7 +2533,8 @@ and DNS. Connections that are already open are cut too. Promotions to the domain
 during an incident.
 
 It works by the annotation chorister.dev/isolate-<domain>=true on the ChoApplication. The controller
-closes the network at once, also while the audit log is down. This command waits until it has.
+closes the network at once, also while the audit log is down. This command waits until it has. If nothing is
+closed after 15 seconds, it says so and how to close it by hand, and goes on trying.
 
 What stays possible: traffic between the pods of the domain, and traffic from the node a pod runs on to
 the pod (Kubernetes checks the health of pods that way). Nothing is deleted.
@@ -2569,6 +2573,16 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 				choApp.Annotations = make(map[string]string)
 			}
 			choApp.Annotations[annotationKey] = "true"
+			late := sayLate(cmd.ErrOrStderr(), isolationPatience, func(patched bool) string {
+				state := "is NOT isolated yet: chorister hasn't let the change through"
+				if patched {
+					state = "is blocked for promotions, but ITS NETWORK MAY STILL BE OPEN: chorister hasn't closed it"
+				}
+				return fmt.Sprintf("After %s, domain %s %s. This command goes on trying. "+
+					"To close the network now, without chorister, see \"Break-glass\" in SECURITY_COMPLIANCE.md",
+					isolationPatience, domainName, state)
+			})
+			defer late.done()
 			// When the machine of one controller is lost, the API server goes on asking that one for
 			// up to a minute, and the other one in between. Who isolates a domain can't wait.
 			said := false
@@ -2578,7 +2592,7 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 					return "", err
 				}
 				if !said {
-					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "chorister doesn't answer. Trying again for", waitForWebhooks)
+					late.write(fmt.Sprintf("chorister doesn't answer. Trying again for %s", waitForWebhooks))
 					said = true
 				}
 				return err.Error(), nil
@@ -2592,6 +2606,7 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 			if err != nil {
 				return fmt.Errorf("patch ChoApplication %s: %w", app, err)
 			}
+			late.patched.Store(true)
 
 			timeout, _ := cmd.Flags().GetDuration("timeout")
 			if err := waitForIsolation(cmd.Context(), c, app+"-"+domainName, timeout); err != nil {
@@ -2599,10 +2614,14 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 					"The controller closes it as soon as it can; look at its log and at the status of ChoApplication %s",
 					domainName, err, app)
 			}
+			late.done()
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `Domain %s in application %s is isolated.
 Closed: all traffic between it and other domains, links, the internet and DNS. Promotions are blocked.
 Still possible: traffic between its own pods, and from the node a pod runs on. Its sandboxes are not affected.
 `, domainName, app)
+			if stops := databasesStop(cmd.Context(), c, app+"-"+domainName); stops != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), safeText(stops))
+			}
 			return nil
 		},
 	}
@@ -2610,6 +2629,70 @@ Still possible: traffic between its own pods, and from the node a pod runs on. I
 	cmd.Flags().String("domain", "", "Domain name to isolate")
 	cmd.Flags().Duration("timeout", 30*time.Second, "How long to wait until the network is closed")
 	return cmd
+}
+
+// isolationPatience is after how long isolate says that the network isn't closed yet. The API server
+// can ask a lost controller for up to a minute, and another one answers in between, so trying goes on.
+var isolationPatience = 15 * time.Second
+
+// lateNote is a line that appears if something takes long.
+type lateNote struct {
+	w       io.Writer
+	patched atomic.Bool
+	timer   *time.Timer
+	mu      sync.Mutex
+	over    bool
+}
+
+// sayLate writes what say returns after this time, unless done was called before.
+func sayLate(w io.Writer, after time.Duration, say func(patched bool) string) *lateNote {
+	note := &lateNote{w: w}
+	note.mu.Lock()
+	defer note.mu.Unlock()
+	note.timer = time.AfterFunc(after, func() {
+		note.mu.Lock()
+		defer note.mu.Unlock()
+		if !note.over {
+			_, _ = fmt.Fprintln(w, say(note.patched.Load()))
+		}
+	})
+	return note
+}
+
+// write writes a line of the command itself, but not into the one that comes late.
+func (n *lateNote) write(line string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, _ = fmt.Fprintln(n.w, line)
+}
+
+// done waits for a line that is being written, and lets none come after it.
+func (n *lateNote) done() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.over = true
+	n.timer.Stop()
+}
+
+// databasesStop says which databases of an isolated domain stop, or nothing if it has none.
+func databasesStop(ctx context.Context, c client.Client, namespace string) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	list := &choristerv1alpha1.ChoDatabaseList{}
+	if err := c.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return "If the domain has databases, they stop within about 30 seconds, " +
+			"and come back with their data after the isolation."
+	}
+	names := make([]string, 0, len(list.Items))
+	for i := range list.Items {
+		names = append(names, list.Items[i].Name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	return "These databases stop within about 30 seconds, and come back with their data after the isolation: " +
+		redact.Join(names, ", ") + "."
 }
 
 // waitForIsolation waits until the policy that cuts off an isolated domain is in place.

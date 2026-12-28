@@ -3407,6 +3407,66 @@ func TestCLI_AdminIsolateAsksAgain(t *testing.T) {
 	}
 }
 
+// Who isolates a domain has to know that its databases stop, and soon if nothing is closed yet.
+func TestCLI_AdminIsolateSaysWhatStops(t *testing.T) {
+	poll, limit, patience := setupPoll, waitForWebhooks, isolationPatience
+	defer func() { setupPoll, waitForWebhooks, isolationPatience = poll, limit, patience }()
+	setupPoll, waitForWebhooks, isolationPatience = 5*time.Millisecond, 200*time.Millisecond, 20*time.Millisecond
+	policy := &unstructured.Unstructured{}
+	policy.SetAPIVersion("cilium.io/v2")
+	policy.SetKind("CiliumNetworkPolicy")
+	policy.SetNamespace("shop-pay")
+	policy.SetName("isolated")
+	database := func(name, namespace string) client.Object {
+		return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	}
+	for _, tt := range []struct {
+		name          string
+		databases     []client.Object
+		unread, slow  bool
+		says, saysNot string
+	}{
+		{name: "none", databases: []client.Object{database("trial", "shop-pay-sandbox-dana")}, saysNot: "atabase"},
+		{name: "two", databases: []client.Object{database("ledger", "shop-pay"), database("cards", "shop-pay")},
+			says: "These databases stop within about 30 seconds, " +
+				"and come back with their data after the isolation: cards, ledger"},
+		{name: "not known", unread: true, says: "If the domain has databases, they stop within about 30 seconds"},
+		{name: "an answer that takes long", slow: true, says: "is NOT isolated yet", saysNot: "MAY STILL BE OPEN"},
+	} {
+		app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Active", "essential")
+		fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(append(tt.databases, app, policy)...).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList,
+					opts ...client.ListOption) error {
+					if _, ok := list.(*choristerv1alpha1.ChoDatabaseList); ok && tt.unread {
+						return errors.New("no rights")
+					}
+					return c.List(ctx, list, opts...)
+				},
+				Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch,
+					opts ...client.PatchOption) error {
+					if tt.slow { // The API server waits for a webhook that doesn't answer.
+						time.Sleep(100 * time.Millisecond)
+					}
+					return c.Patch(ctx, o, p, opts...)
+				},
+			}).Build()
+		out, err := executeCmdWithClient(fc, "admin", "isolate", "--app", "shop", "--domain", "pay")
+		if err != nil || !strings.Contains(out, tt.says) || !strings.Contains(out, "is isolated.") ||
+			tt.saysNot != "" && strings.Contains(out, tt.saysNot) {
+			t.Errorf("%s: %v, %s", tt.name, err, out)
+		}
+	}
+
+	// The change went through, and nobody closes the network.
+	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Active", "essential")
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
+	out, err := executeCmdWithClient(fc, "admin", "isolate", "--app", "shop", "--domain", "pay", "--timeout", "100ms")
+	if err == nil || !strings.Contains(out, "ITS NETWORK MAY STILL BE OPEN") || !strings.Contains(out, "Break-glass") {
+		t.Errorf("%v, %s", err, out)
+	}
+}
+
 func TestApply_RefusesPathsWithoutLogin(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "infra.yaml")
 	if err := os.WriteFile(file, []byte(`apiVersion: chorister.dev/v1alpha1

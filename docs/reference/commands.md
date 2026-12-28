@@ -684,7 +684,8 @@ and DNS. Connections that are already open are cut too. Promotions to the domain
 during an incident.
 
 It works by the annotation chorister.dev/isolate-\<domain>=true on the ChoApplication. The controller
-closes the network at once, also while the audit log is down. This command waits until it has.
+closes the network at once, also while the audit log is down. This command waits until it has. If nothing is
+closed after 15 seconds, it says so and how to close it by hand, and goes on trying.
 
 What stays possible: traffic between the pods of the domain, and traffic from the node a pod runs on to
 the pod (Kubernetes checks the health of pods that way). Nothing is deleted.
