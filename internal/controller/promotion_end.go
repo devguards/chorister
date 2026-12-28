@@ -57,10 +57,12 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 	} else if pr.Status.Phase == choristerv1alpha1.PromotionExecuting && pr.Status.Content != nil {
 		target, err := r.copiedInto(ctx, pr)
 		var goes promotionContent
-		if err == nil {
-			goes, _, _, err = goingOut(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, pr, &choristerv1alpha1.ChoApplication{})
+		if err == nil { // chorister can have stopped right after it removed something.
+			goes, err = r.noteRemoved(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, pr)
 		}
-		if err != nil {
+		if err != nil && pr.Status.TargetCluster == "" {
+			return err // Or somebody could be accused of what this removed. Another cluster can be away for good.
+		} else if err != nil {
 			details["message"] = fmt.Sprintf("Whether what it removes is still in production can't be said: %v", err)
 		} else if len(goes) > 0 {
 			details["message"] = "It was deleted before the new programs ran. Still in production, though it removes it: " + goes.text()

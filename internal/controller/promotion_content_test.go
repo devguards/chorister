@@ -792,19 +792,15 @@ var _ = Describe("What was approved is what runs", func() {
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(oldStays()).To(BeFalse())
-			Expect(recorded()).To(ContainElement("ChoCompute/web"), "that comes right after")
-			lost, err := findLost(ctx, k8sClient, app)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(lost.states()).NotTo(HaveKey(ContainSubstring("/web")), "a promotion took it away, and nobody else")
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"), "a promotion took it away, and nobody else")
 			settle()
-			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
 			Expect(pr.Status.Phase).To(Equal("Executing"))
 			Expect(rolledOut().Message).To(Equal("ChoNetwork/shop wasn't picked up yet"))
 			network := &choristerv1alpha1.ChoNetwork{}
 			say(network, "shop", &network.Status.Conditions, metav1.ConditionTrue)
 			settle()
 			Expect(pr.Status.Phase).To(Equal("Completed"))
-			lost, err = findLost(ctx, k8sClient, app)
+			lost, err := findLost(ctx, k8sClient, app)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(lost.losses).To(BeEmpty())
 		})
@@ -841,6 +837,110 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(pr.Status.Phase).To(Equal("Executing"))
 			Expect(oldStays()).To(BeFalse(), "or the new one could never start")
 			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+		})
+
+		// removing imitates an API server that asks before each deletion in production, and tells of it afterwards.
+		removing := func(before, after func(kind string) error) client.Client {
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			return interceptor.NewClient(base, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				kind := strings.TrimPrefix(fmt.Sprintf("%T", o), "*v1alpha1.")
+				if err := before(kind); err != nil {
+					return err
+				}
+				if err := c.Delete(ctx, o, options...); err != nil {
+					return err
+				}
+				return after(kind)
+			}})
+		}
+		nothing := func(string) error { return nil }
+		refuse := func(refused ...string) client.Client {
+			return removing(func(kind string) error {
+				if slices.Contains(refused, kind) {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: kind}, "web", errors.New("a policy of the cluster forbids it"))
+				}
+				return nil
+			}, nothing)
+		}
+		accused := func() map[string]string {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			lost, err := findLost(ctx, k8sClient, app)
+			Expect(err).NotTo(HaveOccurred())
+			return lost.states()
+		}
+		look := func() {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(client.IgnoreNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr))).To(Succeed())
+		}
+
+		It("tries again what the cluster refuses to delete, and keeps the program as long as its path is there", func() {
+			ask(app.Name + "-2")
+			program(metav1.ConditionTrue)
+			r.Client = refuse("ChoNetwork")
+			look()
+			Expect(oldStays()).To(BeTrue(), "or the path would lead to nothing")
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(rolledOut().Message).To(And(ContainSubstring("a policy of the cluster forbids it"), HaveSuffix("Still there: ChoCompute/web, ChoNetwork/web")))
+			before := rolledOut()
+			look()
+			Expect(rolledOut()).To(Equal(before), "nothing is new")
+
+			r.Client = refuse("ChoCompute")
+			look()
+			Expect(there(&choristerv1alpha1.ChoNetwork{}, "web")).To(BeFalse())
+			Expect(rolledOut().Message).To(HaveSuffix("Still there: ChoCompute/web"))
+			Expect(recorded()).To(ConsistOf("ChoCompute/web", "ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(accused()).To(BeEmpty())
+
+			r.Client = k8sClient
+			look()
+			Expect(oldStays()).To(BeFalse())
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(pr.Status.Phase).To(Equal("Executing"), "the new path needs a moment")
+		})
+
+		It("accuses nobody of what it removed before it gave up", func() {
+			ask(app.Name + "-2")
+			program(metav1.ConditionTrue)
+			r.Client, r.RolloutLimit = refuse("ChoCompute"), time.Nanosecond
+			settle()
+			Expect(failure()).To(And(ContainSubstring("a policy of the cluster forbids it"), HaveSuffix("Still in production, though this promotion removes it: ChoCompute/web")))
+			Expect(recorded()).To(ConsistOf("ChoCompute/web", "ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(accused()).To(BeEmpty())
+		})
+
+		It("accuses nobody of what it removed before the domain was isolated", func() {
+			ask(app.Name + "-2")
+			program(metav1.ConditionTrue)
+			r.Client = removing(nothing, func(string) error { // An administrator is that fast.
+				now := &choristerv1alpha1.ChoApplication{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(app), now); err != nil {
+					return err
+				}
+				now.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "api": "true"}
+				return k8sClient.Update(ctx, now)
+			})
+			look()
+			Expect(failure()).To(And(ContainSubstring("is isolated"), HaveSuffix("Still in production, though this promotion removes it: ChoCompute/web")))
+			Expect(there(&choristerv1alpha1.ChoCompute{}, "web")).To(BeTrue(), "in an isolated domain nothing changes")
+			Expect(recorded()).To(ConsistOf("ChoCompute/web", "ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(accused()).To(BeEmpty())
+		})
+
+		It("accuses nobody if chorister stops after the removal and the request is deleted", func() {
+			ask(app.Name + "-2")
+			for _, obj := range []client.Object{&choristerv1alpha1.ChoNetwork{}, &choristerv1alpha1.ChoCompute{}} { // It came that far.
+				Expect(there(obj, "web")).To(BeTrue())
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+			}
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			look()
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(accused()).To(BeEmpty())
 		})
 
 		It("says in the log what stays if somebody deletes the request meanwhile", func() {

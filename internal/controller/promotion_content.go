@@ -565,24 +565,42 @@ func whereNamed(compute *choristerv1alpha1.ChoCompute, address *regexp.Regexp, s
 	return ""
 }
 
-// removeOld deletes from production what goes, see goingOut.
+// removeOld deletes from production what goes, see goingOut. A path goes before its program, and a program stays if its
+// path does, so that nobody gets errors from a path without a program. If one can't be deleted, the others go anyway.
 func removeOld(ctx context.Context, target client.Client, goes promotionContent, pr *choristerv1alpha1.ChoPromotionRequest, goOn func() error) error {
-	for _, r := range goes {
-		if err := goOn(); err != nil {
-			return err
-		}
+	var failed []string
+	kept := map[string]bool{} // the names of the ChoNetworks that stay
+	remove := func(r promotedResource) error {
 		if r.kind == kindNetwork && r.object.GetDeletionTimestamp() == nil {
 			before := r.object.DeepCopyObject().(client.Object)
 			notePromotion(r.object, pr, true)
 			// The note is about this version of it. If there is a later one, copying starts over with that.
 			patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 			if err := target.Patch(ctx, r.object, patch); client.IgnoreNotFound(err) != nil {
-				return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
+				return err
 			}
 		}
-		if err := target.Delete(ctx, r.object); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
+		return client.IgnoreNotFound(target.Delete(ctx, r.object))
+	}
+	for _, networks := range []bool{true, false} {
+		for _, r := range goes {
+			name := r.object.GetName()
+			if (r.kind == kindNetwork) != networks || kept[name] {
+				continue
+			}
+			if err := goOn(); err != nil {
+				return err
+			}
+			if err := remove(r); apierrors.IsConflict(err) {
+				return fmt.Errorf("%s %s: %w", r.kind, name, err)
+			} else if err != nil {
+				failed = append(failed, redact.Sprintf("%s %s: %v", r.kind, name, err))
+				kept[name] = networks
+			}
 		}
+	}
+	if len(failed) > 0 {
+		return errors.New(redact.Join(failed, "; "))
 	}
 	return nil
 }
