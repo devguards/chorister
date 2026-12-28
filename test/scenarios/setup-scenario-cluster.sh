@@ -106,7 +106,7 @@ deploy_controller() {
   log "Loading controller image into Kind cluster ${CLUSTER_NAME}"
   run kind load docker-image "$IMG" --name "$CLUSTER_NAME"
 
-  # As README.md says. setup looks at the cluster first, and waits until the controller runs.
+  # As docs/getting-started.md says. setup looks at the cluster first, and waits until the controller runs.
   log "Installing chorister"
   local kubeconfig
   kubeconfig="$(mktemp)" # The CLI takes no context

@@ -1,5 +1,7 @@
 # CLI Implementation Checklist
 
+For people who work on chorister: how the command line was planned. To use it, begin with [the documentation](docs/README.md).
+
 AI agent implementation guide for chorister CLI subcommands.
 Each step is scoped for a single AI session, produces testable code, and builds on previous steps.
 

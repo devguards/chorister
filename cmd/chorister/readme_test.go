@@ -53,8 +53,10 @@ func commandsIn(text string) (all [][]string) {
 // documents returns the files that people read who use chorister.
 func documents(t *testing.T) []string {
 	t.Helper()
-	var files []string
-	for _, pattern := range []string{"../../README.md", "../../config/samples/README.md", "../../docs/*.md", "../../docs/*/*.md"} {
+	files := make([]string, 0, 32)
+	for _, pattern := range []string{
+		"../../README.md", "../../config/samples/README.md", "../../docs/*.md", "../../docs/*/*.md",
+	} {
 		found, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)

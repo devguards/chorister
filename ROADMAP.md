@@ -1,5 +1,7 @@
 # Roadmap
 
+For people who work on chorister: the steps in which it was planned. To use it, begin with [the documentation](docs/README.md).
+
 Implementation checklist for chorister. Each step is designed to be:
 
 1. **AI-implementable** — scoped enough for a Claude session to produce working code

@@ -20,7 +20,7 @@ You declare links in the ChoApplication. You don't have to ask for the approval:
 
 ## Step by step
 
-This is the application `shop` from the [quick start](../README.md#quick-start), with the domains `pay` and `web`. Olga is `org-admin` in it.
+This is the application `shop` from the [getting started](getting-started.md), with the domains `pay` and `web`. Olga is `org-admin` in it.
 
 **1. Declare the link.** An administrator lets `web` use the program `api` of `pay`:
 

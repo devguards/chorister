@@ -38,7 +38,7 @@ var _ = Describe("The examples in the documents", func() {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 		}
-		var files []string
+		files := make([]string, 0, 32)
 		for _, pattern := range []string{"../../../README.md", "../../../docs/*.md", "../../../docs/*/*.md"} {
 			found, err := filepath.Glob(pattern)
 			Expect(err).NotTo(HaveOccurred())
@@ -77,7 +77,7 @@ var _ = Describe("The examples in the documents", func() {
 				}
 				obj.SetName("readme") // Other tests have an application with the name of the example.
 				switch obj.GetKind() {
-				case "ChoApplication", "ChoCluster", "ChoDomainMembership", "ChoSandbox", "ChoPromotionRequest":
+				case applicationKind, "ChoCluster", "ChoDomainMembership", "ChoSandbox", "ChoPromotionRequest":
 				default: // `chorister apply` adds these.
 					obj.SetNamespace(homeOf("readme", "readers", "payments"))
 					Expect(unstructured.SetNestedField(obj.Object, "readers", "spec", "application")).To(Succeed())

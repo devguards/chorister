@@ -1,5 +1,7 @@
 # Architecture Decisions
 
+For people who work on chorister: why chorister is built like this, and what it is meant to become. Not all of it is built. To use it, begin with [the documentation](docs/README.md).
+
 Foundational design choices for chorister — an opinionated infrastructure platform that runs as a K8s operator, with sandbox-first workflow, deterministic promotion, and compliance built in.
 
 Unless marked as deferred or MVP-only, this document describes the target end-state architecture. It is the canonical source for command semantics and production safety guarantees.

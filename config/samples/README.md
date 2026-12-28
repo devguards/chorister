@@ -1,7 +1,7 @@
 # Examples
 
 A small bookshop, with one file for each kind that people write. The comments in the files say what the fields do. You need a cluster with chorister, as in
-[Quick start](../../README.md#quick-start), and [StackGres](https://stackgres.io) for the database: `chorister admin cluster requirements` says whether it is there, and
+[Getting started](../../docs/getting-started.md), and [StackGres](https://stackgres.io) for the database: `chorister admin cluster requirements` says whether it is there, and
 how to install it. The rest needs nothing more. Run this in the repository, as an administrator of the cluster.
 
 **1. The application**, who works on it, and a sandbox for Dana. The application comes first without its links, then Olga's membership, and then the links. In another
@@ -29,7 +29,7 @@ chorister wait --for Ready --type compute --name api --namespace bookshop-orders
 Without StackGres the program starts too, but nothing answers at the address in `DATABASE_URL`, and the ChoDatabase says so: `Ready` is `False`.
 
 **3. Into production.** First Olga approves what waits since step 1: `chorister requests --app bookshop` has its name, and `chorister approve NAME --confirm` approves it.
-The [Quick start](../../README.md#quick-start) shows how two people get their logins. Until then every promotion fails that brings the way out along.
+The [Getting started](../../docs/getting-started.md) shows how two people get their logins. Until then every promotion fails that brings the way out along.
 
 A promotion is asked for in one's own name, so this one has to come from Dana. As an administrator you can send it like this:
 

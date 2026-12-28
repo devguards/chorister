@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scenario 01: Platform Bootstrap — assert.sh
-# Requires: Cilium, and the controller running in the cluster (README.md, "Quick start")
+# Requires: Cilium, and the controller running in the cluster (docs/getting-started.md)
 #
 # A platform admin runs setup again, takes away what setup made and gets it back, and creates the
 # first application. Setup keeps the image that runs, unless SCENARIO_IMAGE names another one that

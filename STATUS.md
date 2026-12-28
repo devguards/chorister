@@ -1,5 +1,7 @@
 # Implementation Status
 
+For people who work on chorister: what works, down to the last field, and what was tried on a cluster. To use it, begin with [the documentation](docs/README.md).
+
 > Last updated: **2026-12-25**. This is the single living status document. It
 > replaces `GAP_ANALYSIS_REPORT.md` and `ACTION_PLAN.md`, both of which went
 > stale within days of being written. Rule for this file: **every claim below
@@ -665,7 +667,7 @@ means:
     not tried). Tried with both on the one node of the test cluster, which chorister itself never allows, and one write a second: when the
     primary's pod was deleted, the program could write again after 21 seconds, and when its processes were killed, after 29. No row was lost that
     the database had confirmed. That isn't promised: the second instance gets the changes a moment later (`async`), so when a node is lost with its
-    volume, the last moment can be missing. The README, each request for a promotion with such a database, and the check of the backups in the
+    volume, the last moment can be missing. docs/limits.md, each request for a promotion with such a database, and the check of the backups in the
     evidence say so (`SecondInstance` in `internal/validation`). chorister sets no way of copying: `async` is what StackGres takes by itself. A new password, the isolation of the domain and the backup before a deletion work with two.
     Tried once each on 2026-12-26 with two machines and about eight writes a second, no confirmed row was missing on either instance: `ha` for one that runs already
     (the first instance didn't start again, the second had all rows; the first lacks only the rule that no two instances run on one machine until it starts again, and `Ready` doesn't mention that), a new size (writes were refused for six
@@ -1065,7 +1067,7 @@ means:
   `config/default`, then the ChoCluster `default` if there is none. It needs a cluster administrator
   and checks that and the requirements before it changes anything. It ends when the API server reaches the webhooks, the new controller
   has taken over the work from the one before it and the audit log takes events. If the log doesn't within two minutes, for example because no node
-  can pull the image of Loki, it says that the log isn't there yet, though not why, and ends without an error. The whole quick start of the README but for the build of the image ran on 2026-12-26 on
+  can pull the image of Loki, it says that the log isn't there yet, though not why, and ends without an error. What was the quick start of the README then ran on 2026-12-26, but for the build of the image, on
   an empty Kind cluster with a plain Cilium. Run again, it changes nothing; a newer one updates, and puts back rules that
   are missing or changed. An existing ChoCluster stays as it is, and so do the image, replicas, arguments,
   environment and resources that people set on the controller's Deployment (`--force` puts
@@ -1346,7 +1348,7 @@ means:
   nobody knows what does it. Somebody who makes such a pod themselves, with the ReplicaSet as its owner and twice in a row, gets that too, with all that differs on record.
   **Not noticed:** what somebody does inside a pod, a pod that somebody changed and changed back between two looks, a changed `kube-bench`, and what happens while the stack is switched off.
   Tested with envtest only.
-- **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it). Whoever deletes the
+- **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, docs/audit-log.md says how to read it). Whoever deletes the
   Secret gets a new one within seconds, and the log has `GrafanaLoginDeleted`, without a name. If somebody had written an owner there that Kubernetes deleted it for, `client` says who wrote that
   (`went` says whether chorister saw it go). Another password there stays, because chorister keeps no copy, and Grafana starts again with it; the log has `MadeByChoristerChanged` with who wrote it and
   never the password. Everything else in the Secret is put right, unless somebody made it immutable, and is in the same event. After an update from a version without this, chorister claims the Secret,
