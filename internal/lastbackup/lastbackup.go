@@ -136,7 +136,7 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 		return nil, fmt.Errorf("read the backups of the databases in %s: %w", namespace, err)
 	}
 	for i := range list.Items {
-		if one := there[compiler.StackGresName(&list.Items[i])]; one != nil {
+		if one := there[compiler.StackGresName(&list.Items[i])]; one != nil && !MadeNothing(ns, &list.Items[i]) {
 			one.db = &list.Items[i]
 		}
 	}
@@ -148,6 +148,14 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 		}
 	}
 	return there, nil
+}
+
+// MadeNothing says that chorister made nothing for db, because it always named another domain than its namespace ns is for. What
+// has the names that this gives is another's: "c" of the domain "a-b" would get the SGCluster of "b-c" of the domain "a". The application isn't in
+// these names, so a wrong one says nothing about that.
+func MadeNothing(ns *corev1.Namespace, db *choristerv1alpha1.ChoDatabase) bool {
+	place, known := ownership.PlacesOf([]corev1.Namespace{*ns})[ns.Name]
+	return known && place.Domain != db.Spec.Domain && len(db.Status.StackGres) == 0
 }
 
 // CantBackUp says why StackGres can't make a backup of the database with this SGCluster, which is nil if there is none, or nothing if it can.
@@ -275,6 +283,9 @@ func OfDatabase(ctx context.Context, reader client.Reader, db *choristerv1alpha1
 	ns := &corev1.Namespace{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
 		return err
+	}
+	if MadeNothing(ns, db) {
+		return nil
 	}
 	unsaved, name := &Error{Kind: "chodatabase", Object: db}, Name(db.Spec.Domain, cluster)
 	if owner := strings.Split(ns.Annotations[ownership.Annotation], "/"); len(owner) == 3 && owner[0] == "ChoApplication" {

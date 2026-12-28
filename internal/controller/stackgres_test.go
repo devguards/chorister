@@ -63,6 +63,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -186,6 +187,86 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(config(cluster, "managedSql", "scripts")).To(Equal([]any{
 			map[string]any{"id": int64(0), "sgScript": "pay-main-default"}, map[string]any{"id": int64(1), "sgScript": "pay-main"}}))
 		Expect(writes).To(Equal(2)) // The SGCluster and its SGInstanceProfile.
+	})
+
+	// No webhook and no rule of the CRD is here: the names can be changed, as by somebody who took those away.
+	It("goes by what is on record for a database whose spec names another domain since, and leaves the database alone that has the name which that gives", func() {
+		production, _ := databaseAtWork()
+		sandbox := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay-sandbox-al", Labels: map[string]string{labelApplication: "bank", labelDomain: "pay", labelSandbox: "al"},
+			Annotations: map[string]string{ownership.Annotation: "ChoSandbox/default/al"}}}
+		writes := 0
+		c := withStackGres(&writes, production, sandbox, &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "al"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "bank", Domain: "pay", Name: "al"}})
+		for _, ns := range []*corev1.Namespace{production, sandbox} {
+			By("in " + ns.Name)
+			r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+			look := func(name string) (*choristerv1alpha1.ChoDatabase, error) {
+				GinkgoHelper()
+				key := client.ObjectKey{Namespace: ns.Name, Name: name}
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+				db := &choristerv1alpha1.ChoDatabase{}
+				return db, c.Get(ctx, key, db)
+			}
+			makes := func(name, domain string) *choristerv1alpha1.ChoDatabase {
+				GinkgoHelper()
+				db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, UID: types.UID(name + "-" + domain)},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "bank", Domain: domain, Engine: "postgres", Size: "small"}}
+				Expect(c.Create(ctx, db)).To(Succeed())
+				_, err := look(name)
+				Expect(err).NotTo(HaveOccurred())
+				db, err = look(name)
+				Expect(err).NotTo(HaveOccurred())
+				return db
+			}
+			parts := func(name string) (there []string) {
+				GinkgoHelper()
+				for _, kind := range madeForDatabases {
+					object := &unstructured.Unstructured{}
+					object.SetGroupVersionKind(kind)
+					if err := c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "pay-" + name}, object); err == nil {
+						there = append(there, kind.Kind)
+					} else {
+						Expect(client.IgnoreNotFound(err)).To(Succeed())
+					}
+				}
+				if err := c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "pay--database--" + name + "-credentials"}, &corev1.Secret{}); err == nil {
+					there = append(there, kindSecret)
+				}
+				return there
+			}
+			makes("late-main", "pay") // Its SGCluster is pay-late-main, which "main" of the domain "pay-late" would get too.
+			all := parts("late-main")
+			Expect(all).To(ContainElements(sgClusterGVK.Kind, kindSecret))
+
+			db := makes("main", "pay-late")
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready")).To(HaveField("Reason", ownership.ReasonWrongNamespace))
+			Expect(lastbackup.OfDatabase(ctx, c, db, sgClusterName(db))).To(Succeed(), "nothing was made for it")
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			_, err := look("main")
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			Expect(parts("late-main")).To(Equal(all))
+
+			db = makes("main", "pay")
+			Expect(parts("main")).To(Equal(all))
+			db.Spec.Domain = "pay-late"
+			Expect(c.Update(ctx, db)).To(Succeed())
+			db, err = look("main")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready")).To(HaveField("Reason", ownership.ReasonWrongNamespace))
+			Expect(sgClusterName(db)).To(Equal("pay-main"))
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			db, err = look("main")
+			Expect(parts("late-main")).To(Equal(all))
+			if ns == sandbox {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+				Expect(parts("main")).To(BeEmpty())
+				continue
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready")).To(And(HaveField("Reason", reasonNoLastBackup), HaveField("Message", ContainSubstring("pay/main"))))
+			Expect(parts("main")).To(Equal(all))
+		}
 	})
 
 	It("says when somebody else changed what it runs from, and puts right what chorister made", func() {

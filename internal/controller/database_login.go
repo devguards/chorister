@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/validation"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -60,7 +61,7 @@ func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1
 			return nil, fmt.Errorf("generating password: %w", err)
 		}
 	}
-	secret, err := r.secretOf(db, db.Namespace, name, db.Spec.Application, db.Spec.Domain)
+	secret, err := r.secretOf(db, db.Namespace, name, db.Spec.Application, compiler.DomainOf(db))
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +86,7 @@ func setLogin(secret *corev1.Secret, name, namespace, user, password string) {
 
 // loginSecret is the name of the Secret with the login of the owner.
 func loginSecret(db *choristerv1alpha1.ChoDatabase) string {
-	return fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
+	return fmt.Sprintf("%s--database--%s-credentials", compiler.DomainOf(db), db.Name)
 }
 
 // usablePassword is what every client sends the same way: visible ASCII.

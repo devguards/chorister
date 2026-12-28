@@ -464,6 +464,14 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, client.IgnoreNotFound(r.Status().Update(ctx, db))
 	}
 
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	if lastbackup.MadeNothing(ns, db) { // What has its names is another's.
+		return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
+	}
+
 	// Check if in sandbox namespace — immediate deletion
 	if r.isInSandbox(ctx, db.Namespace) {
 		log.Info("Deleting sandbox ChoDatabase immediately", "name", db.Name)
@@ -825,7 +833,7 @@ func ofStackGres(db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind
 	object.SetName(sgClusterName(db))
 	object.SetLabels(map[string]string{
 		labelApplication: db.Spec.Application,
-		labelDomain:      db.Spec.Domain,
+		labelDomain:      compiler.DomainOf(db),
 		labelManagedBy:   databaseManager,
 	})
 	return object

@@ -23,6 +23,7 @@ import (
 
 // ChoDatabaseSpec defines the desired state of ChoDatabase.
 // +kubebuilder:validation:XValidation:rule="!has(self.restoreTime) || has(self.restoreFrom)",message="restoreTime needs restoreFrom, which says where the backups are"
+// +kubebuilder:validation:XValidation:rule="self.application == oldSelf.application && self.domain == oldSelf.domain",message="application and domain can't be changed, because what runs is named after them: delete it, and create it where it belongs"
 type ChoDatabaseSpec struct {
 	// application is the parent application name.
 	Application string `json:"application"`

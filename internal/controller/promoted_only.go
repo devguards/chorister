@@ -73,7 +73,8 @@ func wrongPlace(ctx context.Context, c client.Reader, obj client.Object) (string
 	if !ownership.IsRefused(err) {
 		return "", err
 	}
-	return "chorister starts and changes nothing because of this, as spec.application and spec.domain have to be those of its namespace: " + err.Error(), nil
+	return "chorister starts and changes nothing because of this, as spec.application and spec.domain have to be those of its namespace: " + err.Error() +
+		". Nobody can change these two, so delete it, and create it where it belongs", nil
 }
 
 // holdUnpromoted says in the status of obj, a component with a workload, that nothing is

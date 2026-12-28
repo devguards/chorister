@@ -155,6 +155,10 @@ spec:
             - application
             - domain
             type: object
+            x-kubernetes-validations:
+            - message: 'application and domain can''t be changed, because what runs
+                is named after them: delete it, and create it where it belongs'
+              rule: self.application == oldSelf.application && self.domain == oldSelf.domain
           status:
             description: ChoCacheStatus defines the observed state of ChoCache.
             properties:

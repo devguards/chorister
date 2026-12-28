@@ -56,7 +56,19 @@ var DatabasePods = []string{"StackGresCluster", "StackGresBackup"}
 // StackGresName is the name of the SGCluster of db, of its SGInstanceProfile and of the
 // Service in front of it.
 func StackGresName(db *choristerv1alpha1.ChoDatabase) string {
-	return db.Spec.Domain + "-" + db.Name
+	return DomainOf(db) + "-" + db.Name
+}
+
+// DomainOf is the domain that what chorister made for db is named after. Nobody can change spec.domain, but whoever may write the CRD can take
+// that rule away. So the record of the SGCluster counts, if there is one. Else what was made would run on when db is deleted, and nobody would look after it.
+func DomainOf(db *choristerv1alpha1.ChoDatabase) string {
+	for key := range db.Status.StackGres { // The other keys of an SGCluster end with a word about it.
+		name, isCluster := strings.CutPrefix(key, "SGCluster/")
+		if domain, ok := strings.CutSuffix(name, "-"+db.Name); isCluster && ok && domain != "" {
+			return domain
+		}
+	}
+	return db.Spec.Domain
 }
 
 // Databases are the databases that there are, and what a policy for them needs to know.
@@ -93,7 +105,7 @@ func DatabaseBucket(ctx context.Context, c client.Reader) (*choristerv1alpha1.Da
 
 // BackupSecretName is the name of the Secret with the key of the bucket, next to db.
 func BackupSecretName(db *choristerv1alpha1.ChoDatabase) string {
-	return db.Spec.Domain + "--database--" + db.Name + "-backups"
+	return DomainOf(db) + "--database--" + db.Name + "-backups"
 }
 
 // PostgresVersion is the major version of the databases that chorister makes.

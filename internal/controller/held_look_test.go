@@ -52,12 +52,56 @@ func (c refusesDeployments) Update(ctx context.Context, obj client.Object, opts 
 	return c.Client.Update(ctx, obj, opts...)
 }
 
+// elsewhere is an API server where the components name another domain since they were made. The CRDs don't let anybody change that. So this is as if
+// somebody had taken that rule out of them.
+type elsewhere struct{ client.Client }
+
+func (c elsewhere) moved(obj client.Object, err error) error {
+	const another = "books"
+	switch one := obj.(type) {
+	case *choristerv1alpha1.ChoCompute:
+		one.Spec.Domain = another
+	case *choristerv1alpha1.ChoQueue:
+		one.Spec.Domain = another
+	case *choristerv1alpha1.ChoCache:
+		one.Spec.Domain = another
+	case *choristerv1alpha1.ChoStorage:
+		one.Spec.Domain = another
+	}
+	return err
+}
+
+func (c elsewhere) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.moved(obj, c.Client.Get(ctx, key, obj, opts...))
+}
+
+func (c elsewhere) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	return c.moved(obj, c.Client.Patch(ctx, obj, patch, opts...))
+}
+
+func (c elsewhere) Status() client.SubResourceWriter { return statusElsewhere{c.Client.Status(), c} }
+
+type statusElsewhere struct {
+	client.SubResourceWriter
+	in elsewhere
+}
+
+func (s statusElsewhere) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	return s.in.moved(obj, s.SubResourceWriter.Update(ctx, obj, opts...))
+}
+
+func (s statusElsewhere) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	return s.in.moved(obj, s.SubResourceWriter.Patch(ctx, obj, patch, opts...))
+}
+
 // These run in the namespace of a sandbox with a component that names another domain, a wrong size or a refused disk: the look ends early for the same
 // reason as in production. promotion_content_test.go has a component of production that isn't as promoted.
 var _ = Describe("What chorister made for a component of which it changes nothing now", func() {
-	const ownDomain, otherDomain, otherImage = "pay", "books", "other/program:1"
+	const ownDomain, otherImage = "pay", "other/program:1"
 	size := resource.MustParse("1Gi")
 	var application, namespace string
+	var c client.Client
+	moves := func() { c = elsewhere{k8sClient} } // From now on, each names another domain.
 	named := func(name string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Name: name, Namespace: namespace}
 	}
@@ -66,19 +110,20 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		count++ // Each has its own, as a disk that is refused once stays so.
 		application = fmt.Sprintf("held-shop-%d", count)
 		namespace = homeOf(application, ownDomain)
+		c = k8sClient
 	})
 	look := func(obj client.Object) (altered []choristerv1alpha1.AlteredObject, asWritten, ready *metav1.Condition) {
 		GinkgoHelper()
 		var r reconcile.Reconciler
 		switch obj.(type) {
 		case *choristerv1alpha1.ChoCompute:
-			r = &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			r = &ChoComputeReconciler{Client: c, Scheme: k8sClient.Scheme()}
 		case *choristerv1alpha1.ChoQueue:
-			r = &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			r = &ChoQueueReconciler{Client: c, Scheme: k8sClient.Scheme()}
 		case *choristerv1alpha1.ChoCache:
-			r = &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			r = &ChoCacheReconciler{Client: c, Scheme: k8sClient.Scheme()}
 		case *choristerv1alpha1.ChoStorage:
-			r = &ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			r = &ChoStorageReconciler{Client: c, Scheme: k8sClient.Scheme()}
 		}
 		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
 		if queue, ok := obj.(*choristerv1alpha1.ChoQueue); ok && queue.Spec.Type == "streaming" && !lifecycleOf(queue).archived() {
@@ -205,15 +250,18 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 				taken.Labels = map[string]string{labelApplication: application, labelDomain: "another"}
 				Expect(k8sClient.Create(ctx, taken)).To(Succeed())
 			}),
-			spec(compute, "it names another domain", func() { compute.Spec.Domain, compute.Spec.Env = otherDomain, nil }))
+			spec(compute, "it names another domain", func() {
+				moves()
+				compute.Spec.Env = nil
+			}))
 	})
 
 	It("is compared with what chorister wrote last, for a queue", func() {
 		set := &appsv1.StatefulSet{ObjectMeta: named("jobs")}
 		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: named("jobs"), Spec: choristerv1alpha1.ChoQueueSpec{Application: application, Domain: ownDomain, Type: "nats"}}
 		tries(queue, set, &set.Spec.Template.Spec, refusesDisk,
-			spec(queue, "it names another domain", func() { queue.Spec.Domain = otherDomain }),
-			spec(queue, "it became streaming", func() { queue.Spec.Domain, queue.Spec.Type = ownDomain, "streaming" }), archive(queue), deletable(queue))
+			hold{"it names another domain", moves},
+			spec(queue, "it became streaming", func() { c, queue.Spec.Type = k8sClient, "streaming" }), archive(queue), deletable(queue))
 	})
 
 	It("is compared with what chorister wrote last, for a cache", func() {
@@ -221,7 +269,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: named("hot"), Spec: choristerv1alpha1.ChoCacheSpec{Application: application, Domain: ownDomain,
 			Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "1Gi"}}}
 		tries(cache, set, &set.Spec.Template.Spec, refusesDisk,
-			spec(cache, "it names another domain", func() { cache.Spec.Domain = otherDomain }), archive(cache), deletable(cache))
+			hold{"it names another domain", moves}, archive(cache), deletable(cache))
 	})
 
 	It("is compared also while the component is being deleted and something keeps it", func() {
@@ -265,8 +313,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 			Expect(compute.Status.Altered).To(both)
 			Expect(meta.FindStatusCondition(compute.Status.Conditions, conditionAsWritten)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", HavePrefix(failedAlteredMessage))))
 		}
-		compute.Spec.Domain = otherDomain
-		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		moves()
 		altered, _, _ := look(compute)
 		Expect(altered).To(And(both, HaveEach(HaveField("PutBack", false))))
 		same(compute)
@@ -279,8 +326,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, storage))).To(Succeed()) })
 		_, _, ready := look(storage)
 		Expect(ready.Reason).To(Equal("Reconciled"), ready.Message)
-		storage.Spec.Domain = otherDomain
-		Expect(k8sClient.Update(ctx, storage)).To(Succeed())
+		moves()
 		_, asWritten, _ := look(storage)
 		Expect(asWritten).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", heldMessage)))
 		storage.Status.Written = nil
@@ -332,9 +378,9 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		}
 		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, compute))).To(Succeed()) })
+		c = k8sClient
 		look(compute)
-		compute.Spec.Domain = otherDomain
-		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		moves()
 		altered, _, _ := look(compute)
 		Expect(altered).To(BeEmpty())
 		return compute, &appsv1.Deployment{ObjectMeta: named(name)}
@@ -521,8 +567,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, queue))).To(Succeed()) })
 		look(queue)
-		queue.Spec.Domain = otherDomain
-		Expect(k8sClient.Update(ctx, queue)).To(Succeed())
+		moves()
 		look(queue)
 		secret := &corev1.Secret{ObjectMeta: named("pay--queue--jobs-credentials")}
 		as("anna", secret, func() { secret.Data["host"] = []byte("another") })
@@ -563,6 +608,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		Expect(one.By).To(And(ContainSubstring(`"anna"`), ContainSubstring(somebodyUnknown+" ("+generationPath+")"), ContainSubstring(changedAgain)))
 		same(compute)
 
+		c = k8sClient
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: named("hot"), Spec: choristerv1alpha1.ChoCacheSpec{Application: application, Domain: ownDomain,
 			Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "1Gi"}}}
 		Expect(k8sClient.Create(ctx, cache)).To(Succeed())

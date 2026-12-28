@@ -80,7 +80,7 @@ func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv
 		if err != nil {
 			return nil, err
 		}
-		open = compiler.LoginsOf(opening.InForce(app), others, owners, databases, db.Spec.Domain, db.Name)
+		open = compiler.LoginsOf(opening.InForce(app), others, owners, databases, compiler.DomainOf(db), db.Name)
 	}
 	before := db.DeepCopy()
 	have := map[string]bool{}

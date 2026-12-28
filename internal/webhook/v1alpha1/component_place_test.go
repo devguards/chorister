@@ -93,9 +93,11 @@ var _ = Describe("The application and domain that a component names", func() {
 			right := component(claim.Namespace, "belongs", "pay")
 			unstructured.RemoveNestedField(right.Object, "spec", "restoreFrom")
 			Expect(k8sClient.Create(ctx, right)).To(Succeed(), kind)
-			Expect(unstructured.SetNestedField(right.Object, "hr", "spec", "application")).To(Succeed())
-			Expect(k8sClient.Update(ctx, right)).To(MatchError(ContainSubstring(`not "pay" of "hr"`)), kind)
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(right), right)).To(Succeed())
+			for _, field := range []string{"application", "domain"} { // The CRD says that, so it is so without the webhooks too.
+				Expect(unstructured.SetNestedField(right.Object, "hr", "spec", field)).To(Succeed())
+				Expect(k8sClient.Update(ctx, right)).To(MatchError(ContainSubstring("application and domain can't be changed")), kind)
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(right), right)).To(Succeed())
+			}
 			right.SetFinalizers([]string{"example.com/wait"})
 			Expect(k8sClient.Update(ctx, right)).To(Succeed(), kind)
 			right.SetFinalizers(nil)

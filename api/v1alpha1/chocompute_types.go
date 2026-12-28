@@ -23,6 +23,7 @@ import (
 )
 
 // ChoComputeSpec defines the desired state of ChoCompute.
+// +kubebuilder:validation:XValidation:rule="self.application == oldSelf.application && self.domain == oldSelf.domain",message="application and domain can't be changed, because what runs is named after them: delete it, and create it where it belongs"
 type ChoComputeSpec struct {
 	// application is the parent application name.
 	Application string `json:"application"`

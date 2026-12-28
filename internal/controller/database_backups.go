@@ -162,7 +162,7 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 		}
 		return plan, nil
 	}
-	secret, err := r.secretOf(db, db.Namespace, compiler.BackupSecretName(db), db.Spec.Application, db.Spec.Domain)
+	secret, err := r.secretOf(db, db.Namespace, compiler.BackupSecretName(db), db.Spec.Application, compiler.DomainOf(db))
 	if err != nil {
 		return nil, err
 	}

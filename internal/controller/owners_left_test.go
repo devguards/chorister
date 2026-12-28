@@ -548,6 +548,7 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 		namespace := homeOf("addresses", "pay")
 		called := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: namespace} }
 		for name, r := range map[string]reconcile.Reconciler{"queue": &ChoQueueReconciler{Client: k8sClient, Scheme: scheme.Scheme}, "cache": &ChoCacheReconciler{Client: k8sClient, Scheme: scheme.Scheme}} {
+			usual := r
 			declare := func() client.Object {
 				if name == "queue" {
 					return &choristerv1alpha1.ChoQueue{ObjectMeta: called("one"), Spec: choristerv1alpha1.ChoQueueSpec{Application: "addresses", Domain: "pay", Type: "nats"}}
@@ -569,15 +570,13 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				GinkgoHelper()
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(address), address)).To(expected)
 			}
-			elsewhere := func(o client.Object) { // as somebody can write it while the webhooks are off
+			moves := func(o client.Object) {
 				GinkgoHelper()
-				switch one := read(o).(type) {
-				case *choristerv1alpha1.ChoQueue:
-					one.Spec.Domain = "books"
-				case *choristerv1alpha1.ChoCache:
-					one.Spec.Domain = "books"
+				if name == "queue" {
+					r = &ChoQueueReconciler{Client: elsewhere{k8sClient}, Scheme: scheme.Scheme}
+				} else {
+					r = &ChoCacheReconciler{Client: elsewhere{k8sClient}, Scheme: scheme.Scheme}
 				}
-				Expect(k8sClient.Update(ctx, o)).To(Succeed())
 				look(o)
 				again(Succeed())
 				Expect(meta.FindStatusCondition(*conditionsIn(read(o)), "Ready").Reason).To(Equal(ownership.ReasonWrongNamespace))
@@ -589,9 +588,9 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 					address.OwnerReferences = []metav1.OwnerReference{keeper}
 					Expect(k8sClient.Update(ctx, address)).To(Succeed())
 				},
-				"with another domain in the spec now": func(o client.Object) { elsewhere(o) },
+				"with another domain in the spec now": func(o client.Object) { moves(o) },
 				"with another domain in the spec, and the owner of somebody": func(o client.Object) {
-					elsewhere(o)
+					moves(o)
 					address.OwnerReferences = []metav1.OwnerReference{keeper}
 					Expect(k8sClient.Update(ctx, address)).To(Succeed())
 				},
@@ -603,6 +602,7 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				},
 			} {
 				By(name + ": " + what)
+				r = usual
 				o := declare()
 				Expect(k8sClient.Create(ctx, o)).To(Succeed())
 				look(o)
@@ -620,6 +620,7 @@ var _ = Describe("What is left when a foreign owner is off", func() {
 				Expect(k8sClient.Delete(ctx, address)).To(Succeed())
 			}
 
+			r = usual
 			By(name + ": somebody took chorister's finalizer off, so the address stayed, and the next one with this name has it")
 			before, next := declare(), declare()
 			Expect(k8sClient.Create(ctx, before)).To(Succeed())
