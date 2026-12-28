@@ -1088,12 +1088,27 @@ func sameLoss(earlier, later *audit.Record) *audit.Record {
 		both.Actor = earlier.Actor
 		take(actorUnknown, askedAt)
 	}
-	for _, name := range []string{"client", choristerDeleted, askedAt} {
+	if wroteAfterDeletion(later) && !wroteAfterDeletion(earlier) && earlier.Details["client"] != "" {
+		both.Details[writtenAfter] = later.Details["client"] // Older versions named whoever wrote an owner last.
+		take("client")
+	}
+	for _, name := range []string{"client", choristerDeleted, askedAt, writtenAfter} {
 		if both.Details[name] == "" {
 			take(name)
 		}
 	}
 	return &both
+}
+
+// wroteAfterDeletion says whether the owner that an event names a writer for was written after somebody had asked to delete the object.
+func wroteAfterDeletion(r *audit.Record) bool {
+	client := r.Details["client"]
+	asked, err := time.Parse(time.RFC3339, r.Details[askedAt])
+	if err != nil {
+		return false
+	}
+	wrote, err := time.Parse(time.RFC3339, client[strings.LastIndex(client, " ")+1:])
+	return err == nil && wrote.After(asked)
 }
 
 // Beginnings are the events that say that something is wrong until another says that it
@@ -1557,8 +1572,13 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 	} else if state := e.detail("state"); state != "" && (e.detail(choristerDeleted) == "" || state != "was deleted") {
 		text += ". It " + state
 	}
-	if client := e.detail("client"); client != "" {
+	if client := e.detail("client"); strings.Contains(client, "; ") {
+		text += ". More than one had written an owner on it that isn't there, with " + client + ". Kubernetes deletes what only has such owners, and it isn't known for which of them it did"
+	} else if client != "" {
 		text += ". Somebody had written an owner on it that isn't there, with " + client + ", and Kubernetes deletes what only has such owners"
+	}
+	if later := e.detail(writtenAfter); later != "" {
+		text += ". An owner was also written on it with " + later + ", but only when it was being deleted already, so that isn't why it went"
 	}
 	text += stillOn(e.detail)
 	what := "The volume of a component"
@@ -1606,6 +1626,9 @@ const choristerDeleted = "choristerDeletedAt"
 
 // askedAt is the detail that says when somebody asked to delete something.
 const askedAt = "deletionAskedAt"
+
+// writtenAfter is the detail that says who wrote an owner on something when it was being deleted already.
+const writtenAfter = "ownerWrittenAfter"
 
 // lost says which promotion brought what is missing, who deleted it if that is known, and when it can have gone.
 func lost(who string, detail func(string) string) string {

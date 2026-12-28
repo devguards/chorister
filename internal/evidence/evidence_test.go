@@ -707,6 +707,30 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main, with the data of ChoDatabase shop-web/main. It was deleted. " +
 				"Somebody had written an owner on it that isn't there, with kubectl-patch at 2026-01-01T00:59:55Z, and Kubernetes deletes what only has such owners. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a volume that somebody wrote an owner on when it was being deleted already": {events: []audit.Event{
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-memo-0", "component", "ChoCache shop-web/memo", "uid", "one", "state", "was deleted", "keptBy", "kubernetes.io/pvc-protection",
+				"client", "first-tool at 2026-01-01T00:59:56Z", "deletionAskedAt", "2026-01-01T00:59:56Z", "noticedAt", "2026-01-01T00:59:57Z"),
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-memo-0", "component", "ChoCache shop-web/memo", "uid", "one", "state", "was deleted, and another one has its name",
+				"client", "second-tool at 2026-01-01T00:59:59Z", "deletionAskedAt", "2026-01-01T00:59:56Z", "noticedAt", "2026-01-01T02:00:00Z"), // as older versions said it
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-jobs-0", "component", "ChoQueue shop-web/jobs", "uid", "two", "state", "was deleted",
+				"ownerWrittenAfter", "second-tool at 2026-01-01T00:59:59Z", "deletionAskedAt", "2026-01-01T00:59:56Z", "noticedAt", "2026-01-01T03:00:00Z"),
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-other-0", "component", "ChoQueue shop-web/other", "uid", "three", "state", "was deleted",
+				"client", "first-tool at 2026-01-01T00:59:56Z; second-tool at 2026-01-01T00:59:56Z", "goneBefore", "2026-01-01T00:59:57Z"),
+		}, holds: []string{
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-memo-0, with the data of ChoCache shop-web/memo. " +
+				"Somebody asked to delete it at 2026-01-01 00:59:56, and chorister noticed at 2026-01-01 00:59:57. It was deleted, and another one has its name. " +
+				"Somebody had written an owner on it that isn't there, with first-tool at 2026-01-01T00:59:56Z, and Kubernetes deletes what only has such owners. " +
+				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z, but only when it was being deleted already, so that isn't why it went. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see events 1 and 2)",
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
+				"Somebody asked to delete it at 2026-01-01 00:59:56, and chorister noticed at 2026-01-01 03:00:00. It was deleted. " +
+				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z, but only when it was being deleted already, so that isn't why it went. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 03:00:00 (see event 3)",
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-other-0, with the data of ChoQueue shop-web/other. " +
+				"It went before 2026-01-01 00:59:57. It was deleted. " +
+				"More than one had written an owner on it that isn't there, with first-tool at 2026-01-01T00:59:56Z; second-tool at 2026-01-01T00:59:56Z. " +
+				"Kubernetes deletes what only has such owners, and it isn't known for which of them it did. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 04:00:00 (see event 4)"}},
 		"several SGClusters of a database that went one after the other": {events: []audit.Event{
 			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "one", "state", "was deleted",
 				"client", "kubectl-patch at 2026-01-01T00:59:55Z", "goneAfter", "2026-01-01T00:59:00Z", "goneBefore", "2026-01-01T01:00:00Z"),

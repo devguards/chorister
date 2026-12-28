@@ -130,22 +130,30 @@ func shownOwners(owners []metav1.OwnerReference) any {
 // ownerWriter returns the note of the API server about who wrote one of these owners, the last one if there are more,
 // or nil. Who wrote something else on the object later has nothing to do with it.
 func ownerWriter(there client.Object, owners []metav1.OwnerReference) *metav1.ManagedFieldsEntry {
-	var last *metav1.ManagedFieldsEntry
+	all := ownerWriters(there, owners)
+	if len(all) == 0 {
+		return nil
+	}
+	return &all[len(all)-1]
+}
+
+// ownerWriters returns all those notes, the last one at the end.
+func ownerWriters(there client.Object, owners []metav1.OwnerReference) (all []metav1.ManagedFieldsEntry) {
 	for _, entry := range there.GetManagedFields() {
 		var fields map[string]any
 		if entry.Time == nil || entry.FieldsV1 == nil || json.Unmarshal(entry.FieldsV1.Raw, &fields) != nil {
 			continue
 		}
 		written, _, _ := unstructured.NestedMap(fields, "f:metadata", "f:ownerReferences")
-		if last != nil && entry.Time.Before(last.Time) || !slices.ContainsFunc(owners, func(o metav1.OwnerReference) bool {
+		if slices.ContainsFunc(owners, func(o metav1.OwnerReference) bool {
 			_, ok := written[fmt.Sprintf("k:{%q:%q}", "uid", o.UID)]
 			return ok
 		}) {
-			continue
+			all = append(all, *entry.DeepCopy())
 		}
-		last = entry.DeepCopy()
 	}
-	return last
+	slices.SortStableFunc(all, func(a, b metav1.ManagedFieldsEntry) int { return a.Time.Compare(b.Time.Time) })
+	return all
 }
 
 // whoWroteOwners names that one, and says when it was, if that can be true. since is for doubtful.

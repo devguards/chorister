@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -508,39 +509,61 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 		return
 	}
 	object := strings.SplitN(key, "/", 3)
-	var last *lastState
+	var last, first *lastState
 	if kept {
-		last = stateOf(one.there)
+		last, first = stateOf(one.there), deleted.firstLook(one.there)
 	} else {
-		last = deleted.of(ctx, object[0], object[1], object[2], details["uid"])
+		last, first = deleted.of(ctx, object[0], object[1], object[2], details["uid"]), deleted.atFirstLook(details["uid"])
 	}
 	may := ownersOfLost(object[0], one)
 	how, foreign := last.goneText(may)
-	if len(foreign) == 0 {
-		if before, off := deleted.freedLate(details["uid"], one.goingSince(last, details), may); before != nil {
-			last, foreign = before, off
-			how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, but Kubernetes deletes an object when all its owners are gone, "+
-				"and can have begun with that before", before.at.UTC().Format(time.RFC3339))
+	var by, later []string
+	if last != nil {
+		by, later = last.writers(foreign, true), last.writers(foreignOwners(last.meta, may), false)
+	}
+	if first != nil {
+		if then, owners := first.goneText(may); len(owners) > 0 { // Somebody can have written there since.
+			how, foreign, by = then, owners, first.writers(owners, true)
 		}
+	}
+	if len(by) > 1 {
+		how += ". More than one had written an owner there, and it isn't known for whose it was deleted"
+	}
+	going := one.goingSince(last, details)
+	if before, off := deleted.freedLate(details["uid"], going, may); before != nil && len(foreign) == 0 {
+		foreign, by = off, before.writers(off, true)
+		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, but Kubernetes deletes an object when all its owners are gone, "+
+			"and can have begun with that before", before.at.UTC().Format(time.RFC3339))
+	} else if before != nil && !cmp.Or(first, last).writtenBefore(foreign, going) {
+		foreign, by = append(off, foreign...), append(before.writers(off, true), by...)
+		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, and then it had another one. Kubernetes deletes an object when all its owners are gone, "+
+			"and it isn't known for which of them it did", before.at.UTC().Format(time.RFC3339))
 	}
 	if kept {
 		how = redact.Sprintf("It is being deleted, and it is still there because of the finalizer %s. %s", redact.Join(one.there.GetFinalizers(), ", "), how)
 	}
-	if event.Actor == auditActorUnknown || len(foreign) > 0 {
+	if event.Actor == auditActorUnknown || len(foreign) > 0 || len(later) > 0 {
 		details["went"] = how
+	}
+	if len(later) > 0 {
+		details["ownerWrittenAfter"] = redact.Join(later, "; ")
 	}
 	if len(foreign) == 0 {
 		return
 	}
 	shown, _ := json.Marshal(shownOwners(foreign)) // plain values can't fail
 	details["owners"] = string(shown)
-	if by := ownerWriter(last.meta, foreign); by != nil {
-		details["client"] = clientOf(*by, doubtful(last.meta, by.Time, nil))
+	if len(by) > 0 {
+		details["client"] = redact.Join(by, "; ")
 	}
 }
 
-// goingSince returns when somebody asked to delete what is lost, or else when it was gone.
+// goingSince returns when somebody asked to delete what is lost, or else when it was gone. The API server's own time is best: it also notes the
+// writers with that clock.
 func (one *loss) goingSince(last *lastState, details map[string]string) time.Time {
+	if last != nil && !last.meta.DeletionTimestamp.IsZero() {
+		return last.meta.DeletionTimestamp.Time
+	}
 	if asked, err := time.Parse(time.RFC3339, details[askedDetail]); err == nil {
 		return asked
 	}

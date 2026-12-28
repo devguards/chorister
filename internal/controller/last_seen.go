@@ -55,6 +55,8 @@ type lastStates struct {
 	all map[types.UID]lastState
 	// freed are the states before chorister took an owner off, see takesOff.
 	freed map[types.UID]lastState
+	// going are the states at the first look of chorister when Kubernetes had begun to delete it. Whoever writes there later takes the name of who wrote before.
+	going map[types.UID]lastState
 }
 
 const (
@@ -140,7 +142,7 @@ func (s *lastStates) freedLate(uid string, going time.Time, may belongs) (*lastS
 func stateOf(o client.Object) *lastState {
 	one := lastState{told: &sync.Map{}, meta: &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kindNameOf(o)},
 		ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(), OwnerReferences: o.GetOwnerReferences(),
-			CreationTimestamp: o.GetCreationTimestamp()}}}
+			CreationTimestamp: o.GetCreationTimestamp(), DeletionTimestamp: o.GetDeletionTimestamp()}}}
 	for _, entry := range o.GetManagedFields() {
 		var fields struct {
 			Metadata struct {
@@ -209,7 +211,66 @@ func trapped(kind string, declared client.Object, uid string) (last *lastState, 
 	if last = deleted.find(kind, declared.GetNamespace(), declared.GetName(), uid); last == nil {
 		return nil, nil
 	}
-	return last, undeclaredOwners(declared, last.meta)
+	foreign, _ = last.inTime(undeclaredOwners(declared, last.meta))
+	return last, foreign
+}
+
+// inTime returns which of these owners were there when Kubernetes began to delete the object, as far as the API server notes, and which somebody
+// wrote only after that, while a finalizer kept it. It isn't deleted for those.
+func (s *lastState) inTime(owners []metav1.OwnerReference) (inTime, later []metav1.OwnerReference) {
+	for _, owner := range owners {
+		all := ownerWriters(s.meta, []metav1.OwnerReference{owner})
+		if len(all) > 0 && !slices.ContainsFunc(all, s.wroteInTime) {
+			later = append(later, owner)
+		} else {
+			inTime = append(inTime, owner)
+		}
+	}
+	return inTime, later
+}
+
+func (s *lastState) wroteInTime(note metav1.ManagedFieldsEntry) bool {
+	began := s.meta.DeletionTimestamp
+	return began == nil || !note.Time.After(began.Time) || doubtful(s.meta, note.Time, nil) != ""
+}
+
+// writtenBefore says whether somebody wrote one of these owners in an earlier second than this one. The API server notes no more than seconds.
+func (s *lastState) writtenBefore(owners []metav1.OwnerReference, going time.Time) bool {
+	return slices.ContainsFunc(ownerWriters(s.meta, owners), func(note metav1.ManagedFieldsEntry) bool { return note.Time.Time.Before(going.Truncate(time.Second)) })
+}
+
+// writers says who wrote these owners, those in time or those who came later, the last one at the end.
+func (s *lastState) writers(owners []metav1.OwnerReference, inTime bool) (texts []string) {
+	for _, note := range ownerWriters(s.meta, owners) {
+		if s.wroteInTime(note) == inTime {
+			texts = append(texts, clientOf(note, doubtful(s.meta, note.Time, nil)))
+		}
+	}
+	return texts[max(0, len(texts)-maxWriters):]
+}
+
+// firstLook returns what an object that is being deleted said when chorister looked first, and keeps it.
+func (s *lastStates) firstLook(there client.Object) *lastState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if one, ok := s.going[there.GetUID()]; ok {
+		return &one
+	}
+	one := *stateOf(there)
+	kept := one
+	kept.at = time.Now() // so that it is thrown away one day
+	s.going = withState(s.going, kept)
+	return &one
+}
+
+// atFirstLook returns that for an object that is gone now, or nil.
+func (s *lastStates) atFirstLook(uid string) *lastState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if one, ok := s.going[types.UID(uid)]; ok {
+		return &one
+	}
+	return nil
 }
 
 // wentWithOwner lets through that something is gone that had an owner.
@@ -233,8 +294,11 @@ func (s *lastState) goneText(may belongs) (text string, foreign []metav1.OwnerRe
 	if s == nil {
 		return "chorister didn't see it go, so nobody knows whether it had an owner that Kubernetes deleted it for", nil
 	}
-	foreign = foreignOwners(s.meta, may)
+	foreign, later := s.inTime(foreignOwners(s.meta, may))
 	switch {
+	case len(foreign) == 0 && len(later) > 0:
+		return "Somebody wrote an owner there, but only when it was being deleted already, so it wasn't deleted for that one. " +
+			"chorister doesn't know whether it had another one before", nil
 	case len(foreign) > 0:
 		return "It had an owner that somebody wrote there, and Kubernetes deletes an object when all its owners are gone", foreign
 	case s.guessed:
