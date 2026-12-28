@@ -1427,8 +1427,11 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		namespace := app.Name + "-auth"
 		waitingDatabase(app, "auth")
-		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: namespace}, Spec: choristerv1alpha1.ChoComputeSpec{
-			Application: app.Name, Domain: "auth", Image: "a:1", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}})).To(Succeed())
+		metered := func() *choristerv1alpha1.ChoCompute {
+			return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: namespace}, Spec: choristerv1alpha1.ChoComputeSpec{
+				Application: app.Name, Domain: "auth", Image: "a:1", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}}
+		}
+		Expect(k8sClient.Create(ctx, metered())).To(Succeed())
 		settle(app)
 		app.Spec.Domains = app.Spec.Domains[:1] // without auth
 		app.Spec.Domains[0].Consumes = nil
@@ -1472,16 +1475,44 @@ var _ = Describe("Changes by others", func() {
 		looks()
 		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyGone CiliumNetworkPolicy " + namespace + "/own"}))
 
-		By("and nobody is accused when its namespace goes at last")
+		By("and that somebody deletes a policy that isn't wanted any more")
+		noLonger := func() {
+			GinkgoHelper()
+			Expect(k8sClient.DeleteAllOf(ctx, &choristerv1alpha1.ChoCompute{}, client.InNamespace(namespace))).To(Succeed())
+			Expect(k8sClient.Delete(ctx, cilium("CiliumNetworkPolicy", namespace, "api-metrics"))).To(Succeed())
+		}
+		noLonger()
+		looks()
+		Expect(said()).To(ContainElement("auth: CiliumNetworkPolicy " + namespace + "/api-metrics was deleted. It wasn't declared like this any more"))
+		Expect(k8sClient.Create(ctx, metered())).To(Succeed())
+		looks()
+		said()
+
+		By("and nobody is accused when its namespace goes at last, with all in it")
 		volume := &corev1.PersistentVolumeClaim{}
 		Expect(k8sClient.Get(ctx, keyOf(namespace, "auth-main-data-auth-main-0"), volume)).To(Succeed())
 		volume.Finalizers = nil
 		Expect(k8sClient.Update(ctx, volume)).To(Succeed())
 		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, volume))).To(Succeed())
+		Expect(reconcileOnce(app)).To(Succeed())
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).NotTo(BeNil())
+		noLonger() // envtest has nobody who empties a namespace.
+		Expect(k8sClient.DeleteAllOf(ctx, &choristerv1alpha1.ChoDatabase{}, client.InNamespace(namespace))).To(Succeed())
+		for _, gvk := range pathKinds {
+			list := &unstructured.UnstructuredList{}
+			list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+			Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+			for i := range list.Items {
+				Expect(k8sClient.Delete(ctx, &list.Items[i])).To(Succeed())
+			}
+		}
 		for range 3 {
 			Expect(reconcileOnce(app)).To(Succeed())
 		}
-		Expect(said()).To(BeEmpty())
+		Expect(said()).To(Equal([]string{ // Nobody had promoted these two.
+			"auth: UnpromotedComponentGone ChoCompute " + namespace + "/api", "auth: UnpromotedComponentGone ChoDatabase " + namespace + "/main"}))
 	})
 
 	It("show when a pod in production comes from no component", func() {

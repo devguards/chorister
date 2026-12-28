@@ -622,6 +622,17 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 				continue
 			}
 		}
+		if found == nil {
+			ns, err := liveNamespace(ctx, k.target, strings.Split(key, "/")[1])
+			if err != nil {
+				errs, k.unread = append(errs, err), true
+				continue
+			}
+			if ns.UID == "" || !ns.DeletionTimestamp.IsZero() {
+				written[key] = "" // It went with its namespace, and the end of that is on record.
+				continue
+			}
+		}
 		change := newRuleChange(key, "was deleted", "It wasn't declared like this any more", found)
 		if found != nil {
 			change.What = "was changed"
