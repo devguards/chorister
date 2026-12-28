@@ -229,6 +229,51 @@ func TestInForceThatIsGoneIsBroken(t *testing.T) {
 	}
 }
 
+// chorister once kept a link with auth closed, and somebody approved it like that. Without the field it reads like one that
+// is open, so that approval doesn't count for it. One with a rate limit was open all the time, and stays open.
+func TestApprovalOfALinkWithAuthDoesntOpenIt(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	for name, test := range map[string]struct {
+		field string
+		open  bool
+	}{
+		"auth":            {`"auth":{"type":"jwt"}`, false},
+		"auth of no type": {`"auth":{}`, false},
+		"no auth":         {`"auth":null`, true},
+		"a rate limit":    {`"rateLimit":{"requestsPerMinute":5},"circuitBreaker":{"consecutiveErrors":5}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := shop()
+			approve(t, app)
+			in := app.Status.InForce
+			was := strings.Replace(in.Spec, `"port":443,`, `"port":443,`+test.field+",", 1)
+			if was == in.Spec {
+				t.Fatalf("no link in %s", in.Spec)
+			}
+			in.Spec = was
+			if err := Seal(app, in); err != nil {
+				t.Fatal(err)
+			}
+			if Broken(app) {
+				t.Error("what an older version sealed counts as changed by hand")
+			}
+			for who, links := range map[string]int{"controller": len(InForce(app).Spec.Links), "command line": len(InForceUnverified(app).Spec.Links)} {
+				if (links == 1) != test.open {
+					t.Errorf("for the %s %d links are open", who, links)
+				}
+			}
+			if missing := Missing(app); (len(missing) == 0) != test.open || !test.open && !strings.Contains(missing[0].Text, "may reach bank/api on port 443") {
+				t.Errorf("waits for approval: %v", missing)
+			}
+			// So it is in the note that the webhook made with the next change.
+			var note trail
+			if err := json.Unmarshal([]byte(`{"kept":`+was+`}`), &note); err != nil || (len(note.Kept.Links) == 1) != test.open {
+				t.Errorf("the note keeps %v open: %v", note.Kept.Links, err)
+			}
+		})
+	}
+}
+
 // An approval is for exactly what it says. What is only like it waits, and keeps the old way open.
 func TestApprovalOfSomethingAlikeDoesntCount(t *testing.T) {
 	vouch.Use([]byte("the key of the tests"))
@@ -237,10 +282,6 @@ func TestApprovalOfSomethingAlikeDoesntCount(t *testing.T) {
 		says             string
 		closed           func(v1.ChoApplicationSpec) bool
 	}{
-		"link without the login it had": {
-			func(s *v1.ChoApplicationSpec) { s.Links[0].Auth = &v1.LinkAuth{} },
-			func(s *v1.ChoApplicationSpec) { s.Links[0].Auth = nil }, "api in shop/web may reach bank/api on port 443",
-			func(s v1.ChoApplicationSpec) bool { return len(s.Links) == 0 }},
 		"consumes from another domain": {
 			func(*v1.ChoApplicationSpec) {},
 			func(s *v1.ChoApplicationSpec) { s.Domains[0].Consumes[0].Domain = "vault" }, "api in shop/web may reach main in shop/vault on port 5432",

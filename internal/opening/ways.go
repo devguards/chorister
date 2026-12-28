@@ -7,11 +7,10 @@ import (
 	"strings"
 )
 
-// target is where a way leads, within the application or in another one. login is true for links that ask for one.
+// target is where a way leads, within the application or in another one.
 type target struct {
 	application, domain string
 	port                int
-	login               bool
 }
 
 // approvedWays are the approved ways to each target.

@@ -37,5 +37,6 @@ func TestSealsFromBefore(t *testing.T) {
 	}
 	vouchtest.Keeps(t, "since-approval", noted{},
 		func(n *noted) string { n.Note.Seal = vouch.Seal(n.Note.parts(&n.App)); return n.Note.Seal },
-		func(n *noted) bool { return vouch.Good(n.Note.Seal, n.Note.parts(&n.App)) })
+		func(n *noted) bool { return vouch.Good(n.Note.Seal, n.Note.parts(&n.App)) },
+		3) // Links had auth, rateLimit and circuitBreaker.
 }

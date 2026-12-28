@@ -58,7 +58,11 @@ type sample[T any] struct {
 // nobody changes what a seal is for without a new version.
 //
 // seal puts the seal into the object and returns it.
-func Keeps[T any](t *testing.T, name string, bare T, seal func(*T) string, good func(*T) bool) {
+//
+// takenOut is for a kind that was sealed with fields that chorister doesn't have any more: the last version that had
+// them. Nobody can read them now, so nobody can tell what the seal of the filled object was for, and it must not be
+// good. The one without them has to stay good like any other.
+func Keeps[T any](t *testing.T, name string, bare T, seal func(*T) string, good func(*T) bool, takenOut ...int) {
 	t.Helper()
 	vouch.Use([]byte("the key of the tests"))
 	now := sample[T]{&bare, new(T)}
@@ -79,6 +83,12 @@ func Keeps[T any](t *testing.T, name string, bare T, seal func(*T) string, good 
 		var then sample[T]
 		if err := json.Unmarshal(data, &then); err != nil {
 			t.Fatal(err)
+		}
+		if len(takenOut) > 0 && v <= takenOut[0] {
+			if good(then.Filled) {
+				t.Errorf("%s: a seal of version %d is good, although it was for fields that nobody can read any more", name, v)
+			}
+			then.Filled = then.Bare
 		}
 		if !good(then.Bare) || !good(then.Filled) {
 			t.Errorf("%s: what version %d of the rule sealed isn't good any more.\n%s", name, v, howTo)

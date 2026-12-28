@@ -1103,8 +1103,6 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 			case waiting[path]:
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
 				closed = append(closed, fmt.Sprintf("%s is closed: waiting for application %q to open its side, see its status", path, link.Target))
-			case link.RateLimit != nil || link.CircuitBreaker != nil:
-				open = append(open, path+" is open, but its rateLimit and circuitBreaker are not enforced")
 			default:
 				open = append(open, path+" is open")
 			}

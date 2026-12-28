@@ -68,7 +68,8 @@ func (t *trail) parts(app *choristerv1alpha1.ChoApplication) vouch.Parts {
 		others = string(data)
 	}
 	return vouch.Parts{{"since approval", uid, app.Namespace, name, strconv.FormatInt(t.Generation, 10),
-		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}, {others}, {t.Made}}
+		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}, {others}, {t.Made},
+		{}} // Since the fourth version, links have no auth, rateLimit and circuitBreaker.
 }
 
 // trailOf returns what the annotation of app says. It isn't good if it is about another version of

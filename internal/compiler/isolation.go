@@ -286,9 +286,6 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	if len(link.Computes) > 0 && len(link.Consumers) != 1 {
 		return "it names computes, but not one consumer that they are in: make a link for each consumer"
 	}
-	if link.Auth != nil {
-		return "it declares auth, which chorister can't enforce yet: remove auth to open the link without it"
-	}
 	if target == nil {
 		return fmt.Sprintf("there is no application %q in namespace %q", link.Target, app.Namespace)
 	}

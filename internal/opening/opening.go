@@ -24,6 +24,7 @@ package opening
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -143,6 +144,28 @@ func (c Content) Text() string {
 func Parse(text string) (c Content, err error) {
 	err = json.Unmarshal([]byte(text), &c)
 	return c, err
+}
+
+// UnmarshalJSON leaves out each link that was approved with auth. An older version of chorister knew that field and kept
+// such a link closed. Read without it, the link would look like an open one that somebody approved.
+func (c *Content) UnmarshalJSON(data []byte) error {
+	type plain Content // without this method
+	var with struct {
+		Links []struct {
+			Auth *json.RawMessage `json:"auth"`
+		} `json:"links"`
+	}
+	if err := errors.Join(json.Unmarshal(data, (*plain)(c)), json.Unmarshal(data, &with)); err != nil {
+		return err
+	}
+	links := c.Links
+	c.Links = nil
+	for i, link := range links {
+		if with.Links[i].Auth == nil {
+			c.Links = append(c.Links, link)
+		}
+	}
+	return nil
 }
 
 // Wanted returns what the spec of app asks for.

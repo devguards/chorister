@@ -215,24 +215,6 @@ spec:
                     LinkSpec asks for access to the services another application supplies. The
                     target is looked up in the namespace of this application.
                   properties:
-                    auth:
-                      description: auth is not enforced yet. A link that declares
-                        it stays closed.
-                      properties:
-                        type:
-                          type: string
-                      required:
-                      - type
-                      type: object
-                    circuitBreaker:
-                      description: circuitBreaker is not enforced yet. The condition
-                        LinksReady says so.
-                      properties:
-                        consecutiveErrors:
-                          type: integer
-                      required:
-                      - consecutiveErrors
-                      type: object
                     computes:
                       description: |-
                         computes are the names of the ChoComputes of the consumer that need the link. It is closed for
@@ -255,15 +237,6 @@ spec:
                       type: string
                     port:
                       type: integer
-                    rateLimit:
-                      description: rateLimit is not enforced yet. The condition LinksReady
-                        says so.
-                      properties:
-                        requestsPerMinute:
-                          type: integer
-                      required:
-                      - requestsPerMinute
-                      type: object
                     target:
                       pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                       type: string

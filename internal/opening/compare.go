@@ -470,16 +470,12 @@ func (c *comparison) links(wanted, approved []choristerv1alpha1.LinkSpec) []chor
 	var counts []choristerv1alpha1.LinkSpec
 	ways := approvedWays{}
 	for _, a := range approved {
-		at := target{application: a.Target, domain: a.TargetDomain, port: a.Port, login: true}
-		ways.add(at, a.Consumers, a.Computes)
-		if at.login = false; a.Auth == nil { // One that asks for a login stays closed today.
-			ways.add(at, a.Consumers, a.Computes)
-		}
+		ways.add(target{application: a.Target, domain: a.TargetDomain, port: a.Port}, a.Consumers, a.Computes)
 	}
 	for _, link := range wanted {
 		c.next()
 		first := len(counts)
-		users := c.usersOf(link.Computes, ways[target{application: link.Target, domain: link.TargetDomain, port: link.Port, login: link.Auth != nil}])
+		users := c.usersOf(link.Computes, ways[target{application: link.Target, domain: link.TargetDomain, port: link.Port}])
 		for _, consumer := range link.Consumers {
 			of := users.of(consumer)
 			if c.stops() {

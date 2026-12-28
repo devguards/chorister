@@ -19,7 +19,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## To build
 
-- [ ] **Links promise a login and a rate limit that nobody builds** (decided). Take `auth` and `rateLimit` out of `spec.links` until a user asks for them.
 - [ ] **What a database with two instances promises** (decided: best effort, said clearly). It takes over by itself, and the last moment before a crash can be
       lost. The field says so. The page for approvers, the README and the evidence have to say it too, where they name `ha`.
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.

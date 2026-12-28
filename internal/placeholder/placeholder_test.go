@@ -55,14 +55,12 @@ func TestNotEnforced(t *testing.T) {
 			}
 			s.Policy.Sandbox = &v1alpha1.SandboxPolicy{BudgetAlertThreshold: ptr.To(80), MaxIdleDays: ptr.To(3)}
 			s.Domains = []v1alpha1.DomainSpec{{Name: "pay", Sandbox: &v1alpha1.DomainSandboxPolicy{Budget: ptr.To(int64(1)), MaxIdleDays: ptr.To(1)}}}
-			s.Links = []v1alpha1.LinkSpec{{Name: "l", Auth: &v1alpha1.LinkAuth{}, RateLimit: &v1alpha1.LinkRateLimit{}, CircuitBreaker: &v1alpha1.LinkCircuitBreaker{}}}
 		}), []string{
 			"spec.policy.ha", "spec.policy.promotion.requireTicketRef",
 			"spec.policy.network.ingress.allowedIdPs",
 			"spec.policy.network.egress.allowlist[a.com:443].criticality", "spec.policy.network.egress.allowlist[a.com:443].expectedLatency",
 			"spec.policy.network.egress.allowlist[a.com:443].alertOnErrorRate", "spec.policy.sandbox.budgetAlertThreshold",
 			"spec.domains[pay].sandbox.budget", "spec.domains[pay].sandbox.maxIdleDays",
-			"spec.links[l].auth", "spec.links[l].rateLimit", "spec.links[l].circuitBreaker",
 		}},
 		"cluster": {&v1alpha1.ChoCluster{Spec: v1alpha1.ChoClusterSpec{
 			ExternalSecretBackend: &v1alpha1.ExternalSecretBackendSpec{},

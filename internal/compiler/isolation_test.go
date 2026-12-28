@@ -147,15 +147,11 @@ func TestLinkProblem(t *testing.T) {
 		want   string // "" when the link is open
 	}{
 		{"both agree", func(_, _ *application, _ *link, _ ownership.Owners) {}, ""},
-		{"limits don't close it", func(_, _ *application, l *link, _ ownership.Owners) { l.RateLimit = &choristerv1alpha1.LinkRateLimit{} }, ""},
 		{"no consent", func(_, target *application, _ *link, _ ownership.Owners) { pricing(target).Consumers = nil }, "add {application: shop, domain: web}"},
 		{"consent for another domain", func(_, target *application, _ *link, _ ownership.Owners) { pricing(target).Consumers[0].Domain = "pay" }, "somebody has to approve it: chorister requests --app "},
 		{"consent for another application", func(_, target *application, _ *link, _ ownership.Owners) {
 			pricing(target).Consumers[0].Application = "shop2"
 		}, "has not agreed"},
-		{"auth", func(_, _ *application, l *link, _ ownership.Owners) {
-			l.Auth = &choristerv1alpha1.LinkAuth{Type: "jwt"}
-		}, "can't enforce"},
 		{"computes of one consumer", func(_, _ *application, l *link, _ ownership.Owners) { l.Computes = []string{"cart"} }, ""},
 		{"computes of nobody", func(_, _ *application, l *link, _ ownership.Owners) { l.Computes = []string{"typo"} }, `names ChoCompute "typo"`},
 		{"computes of two consumers", func(_, _ *application, l *link, _ ownership.Owners) {

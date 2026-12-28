@@ -362,30 +362,6 @@ type LinkSpec struct {
 	// +listType=set
 	// +optional
 	Computes []string `json:"computes,omitempty"`
-	// auth is not enforced yet. A link that declares it stays closed.
-	// +optional
-	Auth *LinkAuth `json:"auth,omitempty"`
-	// rateLimit is not enforced yet. The condition LinksReady says so.
-	// +optional
-	RateLimit *LinkRateLimit `json:"rateLimit,omitempty"`
-	// circuitBreaker is not enforced yet. The condition LinksReady says so.
-	// +optional
-	CircuitBreaker *LinkCircuitBreaker `json:"circuitBreaker,omitempty"`
-}
-
-// LinkAuth defines authentication for cross-application links.
-type LinkAuth struct {
-	Type string `json:"type"`
-}
-
-// LinkRateLimit defines rate limiting for a link.
-type LinkRateLimit struct {
-	RequestsPerMinute int `json:"requestsPerMinute"`
-}
-
-// LinkCircuitBreaker defines circuit breaker for a link.
-type LinkCircuitBreaker struct {
-	ConsecutiveErrors int `json:"consecutiveErrors"`
 }
 
 // ChoApplicationStatus defines the observed state of ChoApplication.

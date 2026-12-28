@@ -136,10 +136,4 @@ func ofApplication(app *choristerv1alpha1.ChoApplication, add func(set bool, fie
 		add(domain.Sandbox.Budget != nil, field+".budget", "the budget of the application applies")
 		add(domain.Sandbox.MaxIdleDays != nil, field+".maxIdleDays", "the limit of the application applies")
 	}
-	for _, link := range app.Spec.Links {
-		field := fmt.Sprintf("spec.links[%s]", link.Name)
-		add(link.Auth != nil, field+".auth", "the link stays closed")
-		add(link.RateLimit != nil, field+".rateLimit", "there is no limit")
-		add(link.CircuitBreaker != nil, field+".circuitBreaker", "nothing breaks the circuit")
-	}
 }

@@ -244,7 +244,7 @@ Application compliance profile sets the org baseline. Domain `sensitivity` can o
 - the consumer has a `links` entry with the target, its domain and port, and
 - the target lists the application and domain in `supplies.consumers` of that domain.
 
-Both applications live in the same namespace. If either side removes its half, the link closes. The condition `LinksReady` on the consumer says for each link whether it is open and, if not, what to change. A link counts as open only when the target has written its policy too. A link that declares `auth` stays closed, because nothing enforces it yet. `rateLimit` and `circuitBreaker` don't close a link, but `LinksReady` says that they are not enforced.
+Both applications live in the same namespace. If either side removes its half, the link closes. The condition `LinksReady` on the consumer says for each link whether it is open and, if not, what to change. A link counts as open only when the target has written its policy too. A link has no login, no rate limit and no circuit breaker, and no fields for them: nothing would enforce them without a gateway in between.
 
 **Open question.** The rest of this section is the original design, with the internal gateway in between. No gateway is deployed today, and whether links should go through one is not decided (see `CHECKLIST.md`).
 
@@ -321,9 +321,6 @@ spec:
       targetDomain: pricing
       port: 8080
       consumers: ["payments"]
-      auth: { type: jwt }         # keeps the link closed until chorister can enforce it
-      rateLimit: { requestsPerMinute: 1000 }
-      circuitBreaker: { consecutiveErrors: 5 }
 ```
 
 ---
