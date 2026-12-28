@@ -207,8 +207,10 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		return result, err
 	}
-	if wait, err := holdUnpromoted(ctx, r.Client, db); err != nil || !wait.IsZero() {
-		return wait, err
+	if wait, err := holdUnpromoted(ctx, r.Client, db); err != nil {
+		return ctrl.Result{}, err
+	} else if !wait.IsZero() {
+		return r.backUpUnpromoted(ctx, db, wait)
 	}
 
 	// ---- Normal Active reconciliation ----
@@ -571,6 +573,30 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
+}
+
+// backUpUnpromoted sees to the backups of a database in production that holdUnpromoted left alone, and returns when to look again. Its data is still
+// worth backups, and the deletion of its domain waits for the last one, which no promotion can bring about any more. What nobody approved gets nowhere
+// by that: only the part of the SGCluster about backups is written, and nothing of that comes from db, see backupPlan.timeout.
+func (r *ChoDatabaseReconciler) backUpUnpromoted(ctx context.Context, db *choristerv1alpha1.ChoDatabase, wait ctrl.Result) (ctrl.Result, error) {
+	if elsewhere, err := wrongPlace(ctx, r.Client, db); err != nil || elsewhere != "" || !lastbackup.IsOnRecord(db) { // It isn't sure whose that is, or there is nothing.
+		return wait, err
+	}
+	was := db.Status.DeepCopy()
+	leaves, again, err := r.backUpAsItIs(ctx, db)
+	if err != nil { // Ready says why it is held, and the next look comes soon enough.
+		logf.FromContext(ctx).Error(err, "Failed to see to the backups", "name", db.Name)
+	}
+	if leaves {
+		again = lastBackupCheck
+	}
+	if again > 0 && again < wait.RequeueAfter {
+		wait.RequeueAfter = again
+	}
+	if equality.Semantic.DeepEqual(was, &db.Status) {
+		return wait, nil
+	}
+	return wait, r.Status().Update(ctx, db)
 }
 
 // holdMisplaced sees to a ChoDatabase for which chorister made nothing, see lastbackup.MadeNothing. What has the names that it would get can be

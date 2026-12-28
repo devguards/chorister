@@ -385,6 +385,9 @@ means:
   **Production runs what a promotion put there.** Each controller compares a component with `status.promoted` of the application right before
   it writes a workload. If somebody changed it by hand, or its kind, it is held: chorister starts and changes nothing because of it, what ran before goes on
   running, and `Ready` is `False` with `NotPromoted`. The next promotion ends that.
+  A database that is held like that gets its backups all the same: one a day, a last one when its domain is taken out of the application, and its bucket back after there was none.
+  chorister writes only `spec.configurations.backups` of the SGCluster for that, and nothing that comes from the changed ChoDatabase. Once the domain is taken out no promotion can put the component right,
+  and `Ready` says so: it is deleted with its domain. Tested with a fake StackGres, not tried on a cluster.
   What chorister made before is still compared with what chorister wrote last (`held_look.go`), here and in every other look after which chorister changes nothing: in the archive, with a refused disk or Secret, an invalid
   size, in another domain's namespace, and for a queue that became `streaming`. A change goes into `status.altered` and the audit log like any other, with who wrote which fields, but
   without what they said before: chorister has only hashes. If somebody changes the same object again, that is another event, also if they only take something away, which the API server notes for nobody: then `metadata.generation`

@@ -30,19 +30,25 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -50,6 +56,17 @@ import (
 type losesAnswer struct {
 	client.Client
 	does bool
+}
+
+// nonePromoted takes back what everythingPromoted says.
+type nonePromoted struct{ client.Client }
+
+func (c nonePromoted) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := c.Client.List(ctx, list, opts...)
+	if requests, ok := list.(*choristerv1alpha1.ChoPromotionRequestList); ok {
+		requests.Items = nil // See everythingPromoted.
+	}
+	return err
 }
 
 // refusesUpdate answers each Update of an SGCluster with an error, and does nothing.
@@ -935,6 +952,146 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			Entry("if it got complete while there was none", false, true, false),
 			Entry("if one was lost, and the bucket doesn't answer about the next one", true, false, false),
 		)
+
+		Context("and no promotion put the database there like this", func() {
+			var before map[string]any
+			var size string
+			withoutBackups := func() map[string]any {
+				GinkgoHelper()
+				sg, err := read(sgClusterGVK)
+				Expect(err).NotTo(HaveOccurred())
+				unstructured.RemoveNestedField(sg.Object, "spec", "configurations", "backups")
+				return sg.Object["spec"].(map[string]any)
+			}
+			// The fake StackGres runs nothing, so what it and Patroni write about a database that takes logins is written here.
+			BeforeEach(func() {
+				works := metav1.ObjectMeta{Namespace: db.Namespace, Name: sgClusterName(db)}
+				Expect(c.Create(ctx, &appsv1.StatefulSet{ObjectMeta: works, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1}})).To(Succeed())
+				Expect(c.Create(ctx, &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: works.Namespace, Name: works.Name, Annotations: map[string]string{ //nolint:staticcheck // Patroni writes to this kind.
+					"leader": works.Name + "-0", "ttl": "45", "renewTime": time.Now().Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05.000000+00:00")}}})).To(Succeed())
+				sg, err := read(sgClusterGVK)
+				Expect(err).NotTo(HaveOccurred())
+				ran := func(id int64) any {
+					scripts := []any{map[string]any{"id": int64(0), "version": int64(0)}, map[string]any{"id": int64(1), "version": int64(0)}}
+					return map[string]any{"id": id, "completedAt": "2026-12-25T01:39:55Z", "scripts": scripts}
+				}
+				Expect(unstructured.SetNestedSlice(sg.Object, []any{ran(0), ran(1)}, "status", "managedSql", "scripts")).To(Succeed())
+				Expect(c.Update(ctx, sg)).To(Succeed())
+				answers(yes)
+				completes("pay-main-1", 2*time.Hour, "base_1")
+				fresh()
+				Expect(condition("Ready").Status).To(Equal(metav1.ConditionTrue), condition("Ready").Message)
+				Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue), condition(conditionBackedUp).Message)
+				before, size = withoutBackups(), db.Spec.Size
+				db.Spec.Size, db.Spec.HA = "large", true // Nobody approved that.
+				Expect(c.Update(ctx, db)).To(Succeed())
+				c = nonePromoted{c}
+			})
+			settled := func() {
+				GinkgoHelper()
+				time.Sleep(1100 * time.Millisecond)
+				was := db.DeepCopy()
+				fresh()
+				was.Status.Changes, db.Status.Changes = nil, nil // Its time is of the last look into the bucket.
+				Expect(db.Status).To(Equal(was.Status))
+			}
+
+			DescribeTable("backs it up all the same, and writes nothing else of it", func(away, removed bool) {
+				if away {
+					noBucket()
+					fresh()
+					Expect(backupsIn()).To(BeEmpty())
+					Expect(condition(conditionBackedUp).Reason).To(Equal(reasonNoBackups))
+					answers(yes)
+				}
+				app := &choristerv1alpha1.ChoApplication{}
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "bank"}, app)).To(Succeed())
+				if removed {
+					app.Spec.Domains = nil
+					Expect(c.Update(ctx, app)).To(Succeed())
+				} else if !away {
+					old := ofStackGres(db, sgBackupGVK, nil)
+					old.SetName("pay-main-1")
+					Expect(c.Delete(ctx, old)).To(Succeed())
+					completes("pay-main-1", 25*time.Hour, "base_1") // so the one of today is due
+				}
+				for range 3 {
+					fresh()
+				}
+				Expect(condition("Ready")).To(HaveField("Reason", onlyPromoted.reason))
+				Expect(backupsIn()).To(HaveLen(1))
+				Expect(withoutBackups()).To(Equal(before))
+				if away && !removed {
+					Expect(backUps()).To(Equal(1), "the next one is due tomorrow")
+					Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+					settled()
+					return
+				}
+				Expect(backUps()).To(Equal(2))
+				asked := &unstructured.Unstructured{}
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(sgBackupGVK)
+				Expect(c.List(ctx, list)).To(Succeed())
+				for i := range list.Items {
+					if list.Items[i].GetName() != "pay-main-1" {
+						asked = &list.Items[i]
+					}
+				}
+				timeout, _, _ := unstructured.NestedInt64(asked.Object, "spec", "timeout")
+				Expect(time.Duration(timeout)*time.Second).To(Equal(backupTimeout(resource.MustParse(validation.DatabaseVolume(size)))), "it goes by the volume that there is")
+				settled()
+				if !removed {
+					return
+				}
+				Expect(condition("Ready").Message).To(And(ContainSubstring("no promotion puts that right"), Not(ContainSubstring("The next promotion"))))
+				Expect(condition(conditionBackedUp).Message).To(ContainSubstring("StackGres was asked for a last one"))
+				_, err := lastbackup.Of(ctx, c, app, "pay")
+				Expect(err).To(HaveOccurred(), "the removal of the domain waits for it")
+
+				Expect(c.Delete(ctx, asked)).To(Succeed())
+				completes(asked.GetName(), 0, "base_2")
+				fresh()
+				there, err := lastbackup.Of(ctx, c, app, "pay")
+				Expect(err).NotTo(HaveOccurred(), "the removal goes on")
+				Expect(there).To(ConsistOf(HaveField("Saved", true)))
+				Expect(withoutBackups()).To(Equal(before))
+			},
+				Entry("while it runs on", false, false),
+				Entry("once there is a bucket again", true, false),
+				Entry("when its domain was taken out of the application", false, true),
+				Entry("when its domain was taken out, and there was no bucket for a while", true, true),
+			)
+
+			It("says what is wrong when StackGres doesn't let chorister write the bucket, and doesn't write that again and again", func() {
+				noBucket()
+				fresh()
+				answers(yes)
+				lets := c
+				c = refusesUpdate{c, apierrors.NewForbidden(schema.GroupResource{Group: "stackgres.io", Resource: "sgclusters"}, "pay-main", errors.New("not now"))}
+				for range 3 {
+					fresh()
+				}
+				Expect(condition("Ready").Reason).To(Equal(onlyPromoted.reason))
+				Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("not now"))))
+				settled()
+				c = lets
+				fresh()
+				Expect(backupsIn()).To(HaveLen(1))
+				Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+			})
+
+			It("writes nothing for it when it names another domain than its namespace", func() {
+				noBucket()
+				fresh()
+				answers(yes)
+				db.Spec.Domain = "loans"
+				Expect(c.Update(ctx, db)).To(Succeed())
+				fresh()
+				Expect(condition("Ready").Reason).To(Equal(ownership.ReasonWrongNamespace))
+				db.Spec.Domain = "pay"
+				Expect(backupsIn()).To(BeEmpty())
+			})
+		})
 	})
 
 	It("tries again to give an archived database its bucket back while StackGres doesn't let it", func() {

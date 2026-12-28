@@ -34,37 +34,38 @@ import (
 // editing it, but an administrator can switch those off, and a default in a kind changes every
 // component without an edit. So each controller compares, right before it writes a workload.
 
-// notPromotedMessage goes into the condition Ready of a component that is held.
-const notPromotedMessage = "This isn't what a promotion put into production, so chorister starts and changes nothing because of it. " +
-	"What ran before goes on running. Somebody changed it or its kind by hand. The next promotion of this domain puts that right"
-
-// isPromoted tells whether obj is as a promotion put it there, or as one that runs now does. It
-// says yes to everything outside of production, and while the application goes away: the
-// requests go first then.
-func isPromoted(ctx context.Context, c client.Client, obj client.Object) (bool, error) {
+// notPromoted returns why obj is held if it isn't as a promotion put it there, or as one that runs now does, for its condition Ready. It returns
+// nothing for everything outside of production, and while the application goes away: the requests go first then.
+func notPromoted(ctx context.Context, c client.Client, obj client.Object) (string, error) {
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
-		return false, err
+		return "", err
 	}
 	app, domain, err := promotedInto(ctx, c, ns)
 	if err != nil || app == nil || app.DeletionTimestamp != nil {
-		return err == nil, err
+		return "", err
 	}
 	now, err := promotionContent{{reflect.TypeOf(obj).Elem().Name(), obj}}.summary()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	// The cache can have a component and not yet its promotion.
 	for _, reader := range []client.Reader{c, liveReader{c}} {
 		promoted, err := readPromoted(ctx, reader, app)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if slices.Contains(promoted[domain], now.Resources[0]) {
-			return true, nil
+			return "", nil
 		}
 	}
-	return false, nil
+	says := "This isn't what a promotion put into production, so chorister starts and changes nothing because of it. " +
+		"What ran before goes on running. Somebody changed it or its kind by hand. "
+	if !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain }) {
+		return says + "Its domain isn't in the application any more, so no promotion puts that right. It is deleted with its domain, once each database of that has its last backup. " +
+			"If somebody still needs it, put the domain back into the application, and promote it", nil
+	}
+	return says + "The next promotion of this domain puts that right", nil
 }
 
 // wrongPlace returns why obj, a component, can't be in its namespace, or nothing.
@@ -98,11 +99,10 @@ func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ct
 		return ctrl.Result{}, err
 	}
 	if message == "" {
-		promoted, err := isPromoted(ctx, c, obj)
-		if err != nil || promoted {
+		if message, err = notPromoted(ctx, c, obj); err != nil || message == "" {
 			return ctrl.Result{}, err
 		}
-		reason, message = onlyPromoted.reason, notPromotedMessage
+		reason = onlyPromoted.reason
 	}
 	var ready *bool
 	var conditions *[]metav1.Condition

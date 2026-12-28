@@ -167,15 +167,15 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
-	promoted, err := isPromoted(ctx, r.Client, network)
+	unpromoted, err := notPromoted(ctx, r.Client, network)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	changed, reason := "", choristerv1alpha1.ReasonChangedWithoutEdit
 	if len(unedited(network)) > 0 {
 		changed = uneditedMessage(network)
-	} else if !promoted {
-		changed, reason = notPromotedMessage, onlyPromoted.reason
+	} else if unpromoted != "" {
+		changed, reason = unpromoted, onlyPromoted.reason
 	}
 	if changed != "" {
 		// What it asks for now was declared by nobody, except for the rules that are the same as before.

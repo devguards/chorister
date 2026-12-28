@@ -85,9 +85,16 @@ const (
 // up by itself only when nothing listens where the bucket was (after 16 tries, about ten minutes), and says
 // nothing about how far it is. So this goes by the size of the volume: a full one has to get out with about
 // 17 MB/s before it is compressed.
-func backupTimeout(db *choristerv1alpha1.ChoDatabase) time.Duration {
-	volume := resource.MustParse(validation.DatabaseVolume(db.Spec.Size))
-	return 15*time.Minute + time.Duration(volume.Value()>>30)*time.Minute
+func backupTimeout(volume resource.Quantity) time.Duration {
+	return min(15*time.Minute+time.Duration(min(volume.Value()>>30, int64(longestBackup/time.Minute)))*time.Minute, longestBackup)
+}
+
+// timeout is backupTimeout for the volume that db has, also if somebody wrote another size into db since, which nobody approved.
+func (p *backupPlan) timeout(db *choristerv1alpha1.ChoDatabase) time.Duration {
+	if p.volume != nil {
+		return backupTimeout(*p.volume)
+	}
+	return backupTimeout(resource.MustParse(validation.DatabaseVolume(db.Spec.Size)))
 }
 
 // backupPlan is what chorister does about the backups of a database.
@@ -114,6 +121,8 @@ type backupPlan struct {
 	unsure bool
 	// bucketless says that its SGCluster still names no bucket, although there is one, so that a backup would go nowhere.
 	bucketless bool
+	// volume is how large the volume of a database is of which chorister changes nothing else, or nil.
+	volume *resource.Quantity
 }
 
 // planOf returns a plan that says so far whether db is in production.
@@ -602,9 +611,9 @@ func (b *backups) due(since time.Time, retry time.Duration) bool {
 }
 
 // startBackup asks StackGres for a backup, and forgets the failed ones but the last.
-func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, have *backups) error {
+func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, have *backups, atLeast time.Duration) error {
 	// StackGres 1.19.8 reads the time from the SGCluster. In the SGBackup it is a note for chorister.
-	timeout := int64(have.timeout(backupTimeout(db)) / time.Second)
+	timeout := int64(have.timeout(atLeast) / time.Second)
 	if err := r.writeSettings(ctx, db, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{
 		"backups": []any{map[string]any{"timeout": timeout}}}}), keepBackupSettings); isLocked(err) {
 		return nil // The next round tries again.
@@ -746,6 +755,12 @@ func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv
 	if err != nil {
 		return false, 0, err
 	}
+	if cluster != nil {
+		says, _, _ := unstructured.NestedString(cluster.Object, "spec", "pods", "persistentVolume", "size")
+		if volume, err := resource.ParseQuantity(says); err == nil {
+			plan.volume = &volume
+		}
+	}
 	never := lastbackup.CantBackUp(cluster)
 	if never == lastbackup.NoBucket && plan.storage != "" {
 		// forgetBucket took it out, and now there is one again. Without it, the database would get no backup, not even a last one. StackGres has kept in
@@ -832,7 +847,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	if err := r.saveChanges(ctx, db, plan, have.lastStart); err != nil {
 		return "", err
 	}
-	timeout := backupTimeout(db)
+	timeout := plan.timeout(db)
 	if one := have.unfinished; one != nil && time.Since(one.CreationTimestamp.Time) >= one.given(timeout)+backupPatience {
 		if err := r.giveUp(ctx, have, one.given(timeout)+backupPatience); err != nil {
 			return "", err
@@ -854,7 +869,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	}
 	tooSoon := have.lost != nil && time.Since(have.lost.StartedAt.Time) < pause
 	if runs && !tooSoon && !plan.restarts && !plan.bucketless && plan.storage != "" && have.due(since, retry) {
-		if err := r.startBackup(ctx, db, have); err != nil {
+		if err := r.startBackup(ctx, db, have, timeout); err != nil {
 			return "", err
 		}
 	}
