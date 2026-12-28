@@ -150,12 +150,23 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 	return there, nil
 }
 
-// MadeNothing says that chorister made nothing for db, because it always named another domain than its namespace ns is for. What
-// has the names that this gives is another's: "c" of the domain "a-b" would get the SGCluster of "b-c" of the domain "a". The application isn't in
-// these names, so a wrong one says nothing about that.
+// MadeNothing says that chorister made nothing for db, because it always named another domain than its namespace ns is for, or nobody can tell what that
+// is for. What has the names that this gives is another's: "c" of the domain "a-b" would get the SGCluster of "b-c" of the domain "a". The application
+// isn't in these names, so a wrong one says nothing about that.
 func MadeNothing(ns *corev1.Namespace, db *choristerv1alpha1.ChoDatabase) bool {
 	place, known := ownership.PlacesOf([]corev1.Namespace{*ns})[ns.Name]
-	return known && place.Domain != db.Spec.Domain && len(db.Status.StackGres) == 0
+	return (!known || place.Domain != db.Spec.Domain) && !IsOnRecord(db)
+}
+
+// IsOnRecord says whether the status of db says that chorister made what StackGres runs it from. Only these two count: the SGInstanceProfile is always the
+// first that it makes, and it writes no other object under these names in the status. An earlier version could note the others of another database there.
+func IsOnRecord(db *choristerv1alpha1.ChoDatabase) bool {
+	for key := range db.Status.StackGres {
+		if strings.HasPrefix(key, "SGInstanceProfile/") || strings.HasPrefix(key, "SGCluster/") {
+			return true
+		}
+	}
+	return false
 }
 
 // NoBucket is what CantBackUp says of an SGCluster that names no bucket.

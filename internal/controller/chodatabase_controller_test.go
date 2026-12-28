@@ -609,6 +609,10 @@ var _ = Describe("ChoDatabase Controller", func() {
 			Expect(k8sClient.Get(ctx, req.NamespacedName, db)).To(Succeed())
 			Expect(db.Finalizers).To(ContainElement("chorister.dev/database-archive"))
 
+			// chorister didn't make this namespace, so without a record nothing under these names would count as its own.
+			db.Status.StackGres = map[string]string{"SGInstanceProfile/dev-sandbox-snap-db": "1234"}
+			Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+
 			// Delete
 			Expect(k8sClient.Delete(ctx, db)).To(Succeed())
 

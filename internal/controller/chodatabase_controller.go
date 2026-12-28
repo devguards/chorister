@@ -54,6 +54,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -127,6 +128,14 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			log.Info("Skipping reconciliation: revision mismatch", "namespace", db.Namespace, "controllerRevision", r.ControllerRevision)
 			return ctrl.Result{}, nil
 		}
+	}
+
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	if lastbackup.MadeNothing(ns, db) { // Before all that goes by the names of what StackGres runs it from.
+		return r.holdMisplaced(ctx, db)
 	}
 
 	defer func() {
@@ -474,7 +483,12 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	if lastbackup.MadeNothing(ns, db) { // What has its names is another's.
+	if isAnothers, err := r.isAnothers(ctx, db); err != nil {
+		return ctrl.Result{}, err
+	} else if isAnothers || lastbackup.MadeNothing(ns, db) {
+		if err := r.deleteSecrets(ctx, db); err != nil { // The names of these say which database they are for. An earlier version could make one.
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 	}
 
@@ -550,6 +564,51 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
+}
+
+// holdMisplaced sees to a ChoDatabase for which chorister made nothing, see lastbackup.MadeNothing. What has the names that it would get can be
+// another database's, so nothing is read, written, noted or deleted by them.
+func (r *ChoDatabaseReconciler) holdMisplaced(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (ctrl.Result, error) {
+	if !db.DeletionTimestamp.IsZero() {
+		return r.handleDeletion(ctx, db)
+	}
+	if err := noteContent(ctx, r.Client, db); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
+	}
+	message, err := wrongPlace(ctx, r.Client, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if message == "" { // Its namespace says something else since.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	before := db.DeepCopy()
+	// An earlier version of chorister noted here what it found under these names.
+	maps.DeleteFunc(db.Status.StackGres, func(key, _ string) bool { return !strings.HasPrefix(key, kindSecret+"/") })
+	db.Status.StackGresFields = nil
+	db.Status.Conditions = slices.DeleteFunc(db.Status.Conditions, func(c metav1.Condition) bool { return c.Type != "Ready" && c.Type != lifecycleDeletable })
+	lifecycleOf(db).endArchive(db)
+	db.Status.Ready = false
+	setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: ownership.ReasonWrongNamespace, Message: message, ObservedGeneration: db.Generation})
+	if !equality.Semantic.DeepEqual(before.Status, db.Status) {
+		err = r.Status().Update(ctx, db)
+	}
+	return ctrl.Result{RequeueAfter: uneditedInterval}, err
+}
+
+// isAnothers says whether another ChoDatabase has a record of what StackGres runs db from. An earlier version of chorister could write it for both.
+// Then it goes with the last one.
+func (r *ChoDatabaseReconciler) isAnothers(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (bool, error) {
+	list := &choristerv1alpha1.ChoDatabaseList{}
+	if err := r.List(ctx, list, client.InNamespace(db.Namespace)); err != nil {
+		return false, fmt.Errorf("list the databases beside %s: %w", db.Name, err)
+	}
+	return slices.ContainsFunc(list.Items, func(other choristerv1alpha1.ChoDatabase) bool {
+		return other.Name != db.Name && sgClusterName(&other) == sgClusterName(db) && lastbackup.IsOnRecord(&other)
+	}), nil
 }
 
 // sgClusterName is the name of the SGCluster of db, of its SGInstanceProfile and SGScript, and

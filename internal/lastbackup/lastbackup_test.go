@@ -234,7 +234,8 @@ func TestABackupByHandIsNamed(t *testing.T) {
 			if tt.last != 0 {
 				db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{StartedAt: metav1.NewTime(made.Add(tt.last)), Path: "s3://safe/folder"}
 			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(hand, db, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay"}},
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(hand, db, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay",
+				Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/shop"}}},
 				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: "claim", Labels: map[string]string{clusterLabel: "pay-main"}}}).Build()
 			err := OfDatabase(context.Background(), c, db, "pay-main")
 			if err == nil || !strings.Contains(err.Error(), tt.says) || tt.not != "" && strings.Contains(err.Error(), tt.not) {

@@ -373,7 +373,7 @@ means:
   the labels that chorister writes in the same step. The rule `namespaces` of the API server keeps others from all of these.
   Nobody can change `spec.application` and `spec.domain` of a component later: the CRDs refuse that, also without the webhooks, because what runs is named after them. So one that is held is deleted
   and created where it belongs. When a ChoDatabase is deleted, chorister goes by the names on record in its status, should somebody have taken that rule out of the CRD. One that was held from the beginning takes nothing
-  along: "c" of the domain "a-b" has the same SGCluster as "b-c" of the domain "a".
+  along: "c" of the domain "a-b" has the same SGCluster as "b-c" of the domain "a". So chorister looks at nothing under these names for it and notes nothing, also if nobody can tell what its namespace is for.
   Tried on a cluster with one of each of the six kinds in a sandbox of one application, with the names of another. With the webhooks on, all were refused. Without them, they got no workload, no volume, no
   SGCluster and no gateway, the other application stayed reachable as before, and only the evidence of the application where they were named them.
   **Production runs what a promotion put there.** Each controller compares a component with `status.promoted` of the application right before

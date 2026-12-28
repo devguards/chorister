@@ -3379,3 +3379,140 @@ var _ = Describe("A database with StackGres", func() {
 		)
 	})
 })
+
+// "main" of the domain "pay-late" would get the SGCluster of "late-main" of the domain "pay". StackGres is a fake client here. The objects that the real
+// one makes for each SGCluster (<name>-default) are made by hand, with nothing in them that matters, and so is the volume claim.
+var _ = Describe("A database that names another domain than its namespace is for", func() {
+	type where struct {
+		sandbox, archived, unlabelled, noted, both bool
+	}
+	DescribeTable("takes, notes and changes nothing of the database that has the names it would get", func(where where) {
+		production, _ := databaseAtWork()
+		sandbox := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay-sandbox-al", Labels: map[string]string{labelApplication: "bank", labelDomain: "pay", labelSandbox: "al"},
+			Annotations: map[string]string{ownership.Annotation: "ChoSandbox/default/al"}}}
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://s3.example.com", CredentialsSecret: "bucket"}}}
+		writes := 0
+		c := withStackGres(&writes, production, sandbox, cluster, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
+			Data: map[string][]byte{"accessKeyId": []byte("id"), "secretAccessKey": []byte("made-up")}},
+			&choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "al"}, Spec: choristerv1alpha1.ChoSandboxSpec{Application: "bank", Domain: "pay", Name: "al"}})
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "bank"}, app)).To(Succeed())
+		app.Status.DomainNamespaces = map[string]string{"pay": "bank-pay"}
+		Expect(c.Update(ctx, app)).To(Succeed())
+		ns := production
+		if where.sandbox {
+			ns = sandbox
+		}
+		r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+		looks := func(db *choristerv1alpha1.ChoDatabase, n int) error {
+			GinkgoHelper()
+			for range n {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			return c.Get(ctx, client.ObjectKeyFromObject(db), db)
+		}
+		makes := func(name, domain string) *choristerv1alpha1.ChoDatabase {
+			GinkgoHelper()
+			db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, UID: types.UID(name + "-uid")},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "bank", Domain: domain, Engine: "postgres", Size: "small"}}
+			Expect(c.Create(ctx, db)).To(Succeed())
+			return db
+		}
+		right := makes("late-main", "pay")
+		Expect(looks(right, 3)).To(Succeed())
+		others := map[string]string{}
+		for name, kind := range map[string]schema.GroupVersionKind{"pay-late-main-default": sgPoolingConfigGVK, defaultPostgresConfig("pay-late-main"): sgPostgresConfigGVK} {
+			object := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"size": "small"}}}
+			object.SetGroupVersionKind(kind)
+			object.SetNamespace(ns.Name)
+			object.SetName(name)
+			Expect(c.Create(ctx, object)).To(Succeed())
+			others[kind.Kind+"/"+name] = "1234 1.18.0"
+		}
+		Expect(c.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "pay-late-main-data-pay-late-main-0",
+			Labels: map[string]string{"stackgres.io/cluster-name": "pay-late-main"}}})).To(Succeed())
+		// there is all that the right one has, with its versions.
+		there := func() map[string]string {
+			GinkgoHelper()
+			all := map[string]string{}
+			for _, kind := range append(slices.Clone(madeForDatabases), sgPoolingConfigGVK, sgPostgresConfigGVK, corev1.SchemeGroupVersion.WithKind(kindSecret), corev1.SchemeGroupVersion.WithKind(kindClaim)) {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(kind)
+				Expect(c.List(ctx, list, client.InNamespace(ns.Name))).To(Succeed())
+				for i := range list.Items {
+					all[kind.Kind+"/"+list.Items[i].GetName()] = list.Items[i].GetResourceVersion()
+				}
+			}
+			return all
+		}
+		before := there()
+		Expect(before).To(And(HaveKey("SGCluster/pay-late-main"), HaveKey("SGScript/pay-late-main")))
+		if where.unlabelled {
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(ns), ns)).To(Succeed())
+			delete(ns.Labels, labelDomain)
+			Expect(c.Update(ctx, ns)).To(Succeed())
+		}
+
+		wrong := makes("main", "pay-late")
+		if where.noted { // An earlier version of chorister did.
+			wrong.Finalizers = []string{dbFinalizerName}
+			Expect(c.Update(ctx, wrong)).To(Succeed())
+			others["SGObjectStorage/pay-late-main"], others["SGObjectStorage/pay-late-main"+leftKey] = "1234", "1234"
+			wrong.Status.StackGres = others
+			setCondition(&wrong.Status.Conditions, metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: reasonAsLeft, Message: heldMessage})
+			setCondition(&wrong.Status.Conditions, metav1.Condition{Type: conditionBackedUp, Status: metav1.ConditionFalse, Reason: "NoBackup", Message: "It has none"})
+		}
+		if where.both { // An earlier version of chorister made it for both.
+			wrong.Finalizers = []string{dbFinalizerName}
+			Expect(c.Update(ctx, wrong)).To(Succeed())
+			wrong.Status.StackGres = map[string]string{"SGInstanceProfile/pay-late-main": "1234", "SGCluster/pay-late-main": "1234"}
+		}
+		if where.archived {
+			wrong.Status.Lifecycle, wrong.Status.ArchivedAt, wrong.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now().Add(-time.Hour)}, &metav1.Time{Time: time.Now().Add(-time.Minute)}
+		}
+		Expect(c.Status().Update(ctx, wrong)).To(Succeed())
+		if !where.both {
+			Expect(looks(wrong, 2)).To(Succeed())
+			Expect(wrong.Status.Conditions).To(ContainElement(And(HaveField("Type", "Ready"), HaveField("Reason", ownership.ReasonWrongNamespace), HaveField("Message", ContainSubstring("delete it")))))
+			Expect(wrong.Status.Conditions).NotTo(ContainElement(HaveField("Type", BeElementOf(conditionAsWritten, conditionBackedUp, conditionChangesSaved))))
+			Expect(wrong.Status.StackGres).To(BeEmpty())
+			Expect(wrong.Status.StackGresFields).To(BeEmpty())
+			Expect(wrong.Status.Altered).To(BeEmpty())
+			Expect(wrong.Status.Audited).NotTo(BeNil(), "who edits it is still on record")
+			if where.archived {
+				Expect(wrong.Status.Lifecycle).To(Equal(lifecycleDeletable))
+			}
+			version := wrong.ResourceVersion
+			time.Sleep(1100 * time.Millisecond)
+			Expect(looks(wrong, 1)).To(Succeed())
+			Expect(wrong.ResourceVersion).To(Equal(version), "each look would wake the next one")
+			Expect(there()).To(Equal(before))
+			Expect(lastbackup.OfDatabase(ctx, c, wrong, sgClusterName(wrong))).To(Succeed(), "nothing was made for it")
+		}
+		if looks(wrong, 0) == nil && len(wrong.Finalizers) == 0 {
+			wrong.Finalizers = []string{dbFinalizerName} // Else the fake client takes it away without a look.
+			Expect(c.Update(ctx, wrong)).To(Succeed())
+		}
+		Expect(c.Delete(ctx, wrong)).To(Succeed())
+		Expect(apierrors.IsNotFound(looks(wrong, 1))).To(BeTrue(), "it waits for nothing")
+		Expect(there()).To(Equal(before))
+
+		if where.sandbox && !where.unlabelled {
+			Expect(c.Delete(ctx, right)).To(Succeed())
+			Expect(apierrors.IsNotFound(looks(right, 1))).To(BeTrue())
+			Expect(there()).NotTo(HaveKey("SGCluster/pay-late-main"), "its own database goes with it as before")
+		}
+	},
+		Entry("in a sandbox", where{sandbox: true}),
+		Entry("in production", where{}),
+		Entry("in production, archived", where{archived: true}),
+		Entry("in a sandbox of which nobody can tell any more what it is for", where{sandbox: true, unlabelled: true}),
+		Entry("in a sandbox, noted by an earlier version", where{sandbox: true, noted: true}),
+		Entry("in production, noted by an earlier version", where{noted: true}),
+		Entry("in production, archived and noted by an earlier version", where{noted: true, archived: true}),
+		Entry("in a sandbox, and an earlier version wrote for both", where{sandbox: true, both: true}),
+		Entry("in production, and an earlier version wrote for both", where{both: true}),
+	)
+})

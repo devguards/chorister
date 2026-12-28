@@ -178,15 +178,7 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 	if after := *l.deletableAfter; after != nil {
 		left = time.Until(after.Time)
 	}
-	if left <= 0 {
-		*l.state = lifecycleDeletable
-		setCondition(l.conditions, metav1.Condition{
-			Type:               lifecycleDeletable,
-			Status:             metav1.ConditionTrue,
-			Reason:             "RetentionExpired",
-			Message:            "Archive retention period expired; resource eligible for explicit deletion",
-			ObservedGeneration: obj.GetGeneration(),
-		})
+	if l.endArchive(obj) {
 		if err := c.Status().Update(ctx, obj); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -197,6 +189,22 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 		left = min(left, again)
 	}
 	return ctrl.Result{RequeueAfter: left}, c.Status().Update(ctx, obj)
+}
+
+// endArchive makes obj Deletable if it is archived and its time is over.
+func (l *lifecycle) endArchive(obj client.Object) bool {
+	if *l.state != lifecycleArchived || !over(*l.deletableAfter) {
+		return false
+	}
+	*l.state = lifecycleDeletable
+	setCondition(l.conditions, metav1.Condition{
+		Type:               lifecycleDeletable,
+		Status:             metav1.ConditionTrue,
+		Reason:             "RetentionExpired",
+		Message:            "Archive retention period expired; resource eligible for explicit deletion",
+		ObservedGeneration: obj.GetGeneration(),
+	})
+	return true
 }
 
 // deletionCheckInterval is how often a component that is being deleted looks whether the audit log has
