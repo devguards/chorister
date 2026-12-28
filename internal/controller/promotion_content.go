@@ -107,6 +107,19 @@ func (content promotionContent) checkPlace(place ownership.Place) error {
 	return nil
 }
 
+// cantReplace says which component in production content would have to give another application or domain, or nothing. The API server takes
+// no change of these two, so copying would stop there, with what came before it in production already.
+func (content promotionContent) cantReplace(production promotionContent) string {
+	for _, r := range production {
+		one, named := content.get(r.kind, r.object.GetName()), ownership.Named(r.object)
+		if one != nil && ownership.Named(one) != named {
+			return fmt.Sprintf("%s %s in production names domain %q of application %q, and nobody can change that. Give yours another name in the sandbox, "+
+				"or take it out there, and make a new request. That promotion deletes or archives the one in production", r.kind, r.object.GetName(), named.Domain, named.Application)
+		}
+	}
+	return ""
+}
+
 // summary is what approvers and the audit log get to see. The hash covers
 // everything copyTo writes.
 func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, error) {
@@ -632,6 +645,9 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 	production, err := readPromotionContent(ctx, target, namespace)
 	if err != nil {
 		return err
+	}
+	if problem := content.cantReplace(production); problem != "" { // since the approvals
+		return errors.New(problem)
 	}
 	gives, err := content.givesUp(ctx, target, namespace, production)
 	if err != nil {

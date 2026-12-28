@@ -189,6 +189,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.askAgain(ctx, pr, "ProductionChanged",
 				fmt.Sprintf("Production changed after the request (%s), so this promotion would change more than the approvers see", redact.Join(unseen, ", ")))
 		}
+		if problem := content.cantReplace(there); problem != "" {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantReplace", "Promotion blocked: "+problem)
+		}
 		others, err := r.consumers(ctx, pr, production)
 		if err != nil {
 			return ctrl.Result{}, err

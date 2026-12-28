@@ -700,6 +700,61 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(names()).To(ConsistOf("ChoQueue jobs"))
 	})
 
+	It("is refused before anything is copied when production has a component that names another domain", func() {
+		queue := func(namespace, name, domain string) *choristerv1alpha1.ChoQueue {
+			return &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: domain, Type: "nats"}}
+		}
+		production := app.Name + "-api"
+		web := &choristerv1alpha1.ChoCompute{}
+		isThere := func() error {
+			return k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "web"}, web)
+		}
+		misplaced := queue(production, "jobs", "web") // while the webhooks were off
+		mine := queue(compute.Namespace, "jobs", "api")
+		Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+		settle()
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionPending))
+
+		By("after the request, so that the approvers see nothing of it")
+		Expect(k8sClient.Create(ctx, misplaced)).To(Succeed())
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed))
+		Expect(apierrors.IsNotFound(isThere())).To(BeTrue(), "nothing of it is in production")
+
+		By("before it, and nobody has to approve anything")
+		again := func(name string) {
+			GinkgoHelper()
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: pr.Namespace, Annotations: pr.Annotations}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+		}
+		again(pr.Name + "-2")
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed))
+		Expect(pr.Status.Conditions).To(ContainElement(And(HaveField("Reason", "CantReplace"),
+			HaveField("Message", And(ContainSubstring(`ChoQueue jobs in production names domain "web"`), ContainSubstring("another name in the sandbox"))))))
+
+		By("after the last look before copying")
+		content, err := readPromotionContent(ctx, k8sClient, compute.Namespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(content.copyTo(ctx, k8sClient, production, pr, func() error { return nil })).To(MatchError(ContainSubstring("ChoQueue jobs in production names domain")))
+		Expect(apierrors.IsNotFound(isThere())).To(BeTrue())
+
+		By("with another name, as the message says")
+		Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
+		Expect(k8sClient.Create(ctx, queue(compute.Namespace, "tasks", "api"))).To(Succeed())
+		again(pr.Name + "-3")
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionCompleted), "%v", pr.Status.Conditions)
+		Expect(isThere()).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(misplaced), misplaced)).To(Succeed())
+		Expect(misplaced.Status.Lifecycle).To(Equal(lifecycleArchived))
+	})
+
 	It("still knows what it put into production after the requests are deleted", func() {
 		promote := func() *choristerv1alpha1.ChoPromotionRequest {
 			GinkgoHelper()

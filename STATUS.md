@@ -388,6 +388,8 @@ means:
   A database that is held like that gets its backups all the same: one a day, a last one when its domain is taken out of the application, and its bucket back after there was none.
   chorister writes only `spec.configurations.backups` of the SGCluster for that, and nothing that comes from the changed ChoDatabase. Once the domain is taken out no promotion can put the component right,
   and `Ready` says so: it is deleted with its domain. Tested with a fake StackGres, not tried on a cluster.
+  If production has a component with another domain in its spec, from while the webhooks were off, a promotion can't put one with its name in its place. The request fails for that with `CantReplace` before
+  anybody approves it, and before anything is copied if it came later. With another name in the sandbox, or without it, the promotion deletes or archives the one in production.
   What chorister made before is still compared with what chorister wrote last (`held_look.go`), here and in every other look after which chorister changes nothing: in the archive, with a refused disk or Secret, an invalid
   size, in another domain's namespace, and for a queue that became `streaming`. A change goes into `status.altered` and the audit log like any other, with who wrote which fields, but
   without what they said before: chorister has only hashes. If somebody changes the same object again, that is another event, also if they only take something away, which the API server notes for nobody: then `metadata.generation`
