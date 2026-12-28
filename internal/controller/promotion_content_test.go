@@ -1029,6 +1029,20 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(rolledOut().Message).To(Equal("The quota of the domain has no room for the old and the new programs, so this goes now: ChoCompute/web, ChoNetwork/web"))
 		})
 
+		It("tells the approvers if the old one goes although the new one doesn't run", func() {
+			r.RolloutLimit = time.Nanosecond
+			ask(app.Name + "-2")
+			Expect(pr.Status.Phase).To(Equal("Failed"))
+			const says = "ChoCompute/shop gets the public paths of ChoNetwork/web, didn't run when this was asked for, and this promotion doesn't change it. So ChoNetwork/web goes at once, and nobody answers there until ChoCompute/shop runs"
+			Expect(pr.Status.Content.Warnings).NotTo(ContainElement(says), "the promotion brings it")
+
+			r.RolloutLimit = 0
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: compute.Namespace}, Spec: compute.Spec})).To(Succeed())
+			ask(app.Name + "-3") // It changes something else only.
+			Expect(pr.Status.Content.Warnings).To(ContainElement(says))
+			Expect(oldStays()).To(BeFalse())
+		})
+
 		It("says in the log what stays if somebody deletes the request meanwhile", func() {
 			ask(app.Name + "-2")
 			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())

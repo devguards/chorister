@@ -230,6 +230,26 @@ func takenOver(old *choristerv1alpha1.ChoNetwork, comes []choristerv1alpha1.ChoN
 	return by
 }
 
+// goesTooEarly says which public paths would go to a program that doesn't run, and that this promotion doesn't change, so
+// that nothing waits for it. That can be on purpose: maybe it can only start once the old one is gone.
+func (content promotionContent) goesTooEarly(ctx context.Context, target client.Client, namespace string, production promotionContent, changes []choristerv1alpha1.ComponentChange) (warnings []string, err error) {
+	for _, old := range content.leftovers(production).networks() {
+		for _, name := range takenOver(&old, content.networks()) {
+			if production.get("ChoCompute", name) == nil || slices.ContainsFunc(changes, func(c choristerv1alpha1.ComponentChange) bool { return c.Kind == "ChoCompute" && c.Name == name }) {
+				continue
+			}
+			waiting, _, _, _, err := rolloutState(ctx, target, namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: name}})
+			if err != nil {
+				return nil, err
+			} else if len(waiting) > 0 {
+				warnings = append(warnings, redact.Sprintf("ChoCompute/%[1]s gets the public paths of ChoNetwork/%[2]s, didn't run when this was asked for, and this promotion doesn't change it. "+
+					"So ChoNetwork/%[2]s goes at once, and nobody answers there until ChoCompute/%[1]s runs", name, old.Name))
+			}
+		}
+	}
+	return warnings, nil
+}
+
 // yetToGo returns all that is in production and isn't being deleted, and what of that pr removes.
 func yetToGo(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) (goes, there promotionContent, err error) {
 	if len(pr.Status.Content.Removes) == 0 {
