@@ -74,6 +74,10 @@ const (
 	backupPatience = 5 * time.Minute
 	// longestBackup is the most time that a backup gets.
 	longestBackup = 24 * time.Hour
+	// bucketRetry is how long after a backup the next one starts if StackGres hadn't given the pod its bucket yet. That
+	// counts for bucketPatience after chorister wrote the bucket into the SGCluster. After that it is a failure like others.
+	// The name of a backup has its minute, so this can't be less than one.
+	bucketRetry, bucketPatience = time.Minute, 5 * time.Minute
 	// lastBackupCheck is how often a database that a deletion waits for is looked at.
 	lastBackupCheck = 10 * time.Second
 
@@ -123,6 +127,8 @@ type backupPlan struct {
 	unsure bool
 	// bucketless says that its SGCluster still names no bucket, although there is one, so that a backup would go nowhere.
 	bucketless bool
+	// early says that the last backup began before StackGres had given the database its bucket. See tooEarly.
+	early bool
 	// volume is how large the volume of a database is of which chorister changes nothing else, or nil.
 	volume *resource.Quantity
 }
@@ -661,6 +667,22 @@ func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1
 	return nil
 }
 
+// tooEarly says whether a backup failed only because StackGres hadn't told the pod of the bucket yet, which chorister had
+// written into the SGCluster shortly before. StackGres takes the change at once, and doesn't say when the pod has it.
+func (r *ChoDatabaseReconciler) tooEarly(ctx context.Context, db *choristerv1alpha1.ChoDatabase, failed *sgBackup) (bool, error) {
+	if failed == nil || !strings.Contains(strings.ToLower(failed.Status.Process.Failure), "failed to find any configured storage") {
+		return false, nil
+	}
+	cluster, err := r.clusterOf(ctx, db)
+	if err != nil || cluster == nil {
+		return false, err
+	}
+	return slices.ContainsFunc(cluster.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool {
+		return e.Manager == ourName() && e.Time != nil && hasWritten(e, "spec/configurations", "backups") &&
+			failed.CreationTimestamp.Sub(e.Time.Time) < bucketPatience
+	}), nil
+}
+
 // isLocked says whether StackGres refused a change of an SGCluster because it works on it: while a
 // backup runs, and for up to a minute after that.
 func isLocked(err error) bool {
@@ -815,7 +837,7 @@ func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv
 	}
 	waits, err := r.restoredAsItIs(ctx, db, plan)
 	switch {
-	case plan.running:
+	case plan.running, plan.early:
 		again = lastBackupCheck
 	case waits && (again == 0 || restoredCheck < again):
 		again = restoredCheck
@@ -873,6 +895,13 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		}
 	}
 	plan.running = have.unfinished != nil
+	if plan.early, err = r.tooEarly(ctx, db, have.failed); err != nil {
+		return "", err
+	}
+	wait := plan.early && time.Since(have.failed.CreationTimestamp.Time) < bucketRetry
+	if plan.early {
+		have.outdated, have.failed = append(have.outdated, *have.failed), nil
+	}
 	since, retry, pause := time.Now().Add(-backupEvery), backupRetry, backupRetry
 	if have.failed != nil && have.failed.ranOut() {
 		retry += have.failed.given(timeout) // It counts from when the time was over.
@@ -888,7 +917,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	}
 	tooSoon := have.lost != nil && time.Since(have.lost.StartedAt.Time) < pause
 	refused := ""
-	if runs && !tooSoon && !plan.restarts && !plan.bucketless && plan.storage != "" && have.due(since, retry) {
+	if runs && !tooSoon && !wait && !plan.restarts && !plan.bucketless && plan.storage != "" && have.due(since, retry) {
 		if err := r.startBackup(ctx, db, have, timeout); isRefused(err) && !errors.IsConflict(err) { // BackedUp has to say so, or it goes on saying that all is well.
 			logf.FromContext(ctx).Error(err, "Failed to ask for a backup", "name", db.Name)
 			refused = redact.Item(ofBackup.ReplaceAllString(err.Error(), "")) // The name of the backup is another one each minute.
@@ -932,11 +961,14 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 				have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339), db.Namespace, have.unfinished.Name)
 		}
 	}
+	rests := lifecycleOf(db).archived() && asked.IsZero()
+	if plan.early && have.unfinished == nil && !rests {
+		last += ". StackGres hadn't given the database its bucket yet when the next one began, so chorister asks for it again after a minute"
+	}
 	next := ". It is archived, so chorister makes the next one when somebody deletes it"
 	if plan.never != "" {
 		next = ". It is archived, and chorister can't make another one: " + plan.never
 	}
-	rests := lifecycleOf(db).archived() && asked.IsZero()
 	if rests && have.failed == nil {
 		if have.unfinished != nil {
 			last += ". StackGres has been making one since " + have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339)

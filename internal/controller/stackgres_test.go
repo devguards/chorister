@@ -147,6 +147,24 @@ func numbered(u *unstructured.Unstructured, first []any, field ...string) {
 	Expect(unstructured.SetNestedSlice(u.Object, list, field...)).To(Succeed())
 }
 
+// notedAt has the API server say that all that anybody wrote into the SGCluster is of then.
+type notedAt struct {
+	client.Client
+	at time.Time
+}
+
+func (c notedAt) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, object, options...)
+	if err == nil && object.GetObjectKind().GroupVersionKind() == sgClusterGVK {
+		notes := object.GetManagedFields()
+		for i := range notes {
+			notes[i].Time = &metav1.Time{Time: c.at}
+		}
+		object.SetManagedFields(notes)
+	}
+	return err
+}
+
 func databaseAtWork() (*corev1.Namespace, *choristerv1alpha1.ChoDatabase) {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-pay", Labels: map[string]string{labelApplication: "bank"}, Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/bank"}}},
 		&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "main"},
@@ -1742,6 +1760,48 @@ var _ = Describe("A database with StackGres", func() {
 			have := &backups{failed: &sgBackup{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))}}}
 			Expect(have.due(time.Now().Add(-time.Minute), lastBackupRetry)).To(BeTrue())
 			Expect(have.due(time.Now().Add(-3*time.Minute), lastBackupRetry)).To(BeFalse())
+		})
+
+		// On a cluster, StackGres takes a while to tell the pod of the bucket, and a backup before that fails with this. Here the SGBackup and the times are made up.
+		It("asks again after a minute for one that began before StackGres had given the database its bucket", func() {
+			const noStorage = "INFO: Backup starts\nERROR: 2026/12/28 10:00:00.000000 Failed to find any configured storage\ncommand terminated with exit code 1"
+			const waits = "StackGres hadn't given the database its bucket yet"
+			after := func(written, tried time.Duration, failure string, leaves bool) (int, *metav1.Condition) {
+				GinkgoHelper()
+				w := start(same, bucket, key)
+				round(w)
+				for _, b := range list(w, sgBackupGVK) {
+					Expect(w.client.Delete(ctx, &b)).To(Succeed())
+				}
+				Expect(w.client.Create(ctx, backup("tried", tried, map[string]any{"status": "Failed", "failure": failure}))).To(Succeed())
+				if leaves {
+					w.db.DeletionTimestamp = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+				}
+				w.client = notedAt{w.client, time.Now().Add(-written)}
+				_, condition := round(w)
+				before := condition.DeepCopy()
+				_, condition = round(w)
+				Expect(condition.Reason).To(Equal(before.Reason))
+				return len(slices.DeleteFunc(list(w, sgBackupGVK), func(b unstructured.Unstructured) bool { return b.GetName() == "tried" })), condition
+			}
+			for _, leaves := range []bool{false, true} {
+				started, condition := after(20*time.Second, 10*time.Second, noStorage, leaves)
+				Expect(started).To(BeZero(), "it would fail as well")
+				Expect(condition).To(And(HaveField("Reason", "FirstBackup"), HaveField("Message", ContainSubstring(waits))))
+
+				started, condition = after(80*time.Second, 70*time.Second, noStorage, leaves)
+				Expect(started).To(Equal(1))
+				Expect(condition).To(And(HaveField("Reason", "FirstBackup"), HaveField("Message", Not(ContainSubstring(waits)))))
+
+				for _, other := range []func() (int, *metav1.Condition){
+					func() (int, *metav1.Condition) { return after(80*time.Second, 70*time.Second, "ERROR: no way", leaves) },
+					func() (int, *metav1.Condition) { return after(10*time.Minute, 70*time.Second, noStorage, leaves) },
+				} {
+					started, condition = other()
+					Expect(started).To(BeZero())
+					Expect(condition.Reason).To(Equal("BackupFailed"))
+				}
+			}
 		})
 
 		It("forgets failed ones but the last", func() {
