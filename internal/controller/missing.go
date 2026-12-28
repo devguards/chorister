@@ -529,7 +529,7 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 	if len(by) > 1 {
 		how += ". More than one had written an owner there, and it isn't known for whose it was deleted"
 	}
-	going := one.goingSince(last, details)
+	going := goingSince(last, details)
 	if before, off := deleted.freedLate(details["uid"], going, may); before != nil && len(foreign) == 0 {
 		foreign, by = off, before.writers(off, true)
 		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, but Kubernetes deletes an object when all its owners are gone, "+
@@ -560,20 +560,17 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 
 // goingSince returns when somebody asked to delete what is lost, or else when it was gone. The API server's own time is best: it also notes the
 // writers with that clock.
-func (one *loss) goingSince(last *lastState, details map[string]string) time.Time {
+func goingSince(last *lastState, details map[string]string) time.Time {
 	if last != nil && !last.meta.DeletionTimestamp.IsZero() {
 		return last.meta.DeletionTimestamp.Time
 	}
 	if asked, err := time.Parse(time.RFC3339, details[askedDetail]); err == nil {
 		return asked
 	}
-	switch {
-	case last == nil:
-		return time.Now()
-	case last.gone():
+	if last != nil && last.gone() {
 		return last.at
 	}
-	return one.there.GetDeletionTimestamp().Time
+	return time.Now()
 }
 
 // ownersOfLost says who may own what a component has lost. An SGCluster and the volume of a queue or a cache have no owner.
