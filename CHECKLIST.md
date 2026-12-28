@@ -21,6 +21,9 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
+- [ ] **Nobody is told that a Secret is missing in production** (seen). A program that names a Secret of its own is promoted, and only then waits for
+      it and fails after ten minutes. `promote` and `approve` could say so. Who made or changed such a Secret isn't on record either.
+- [ ] **No page explains the conditions** that `kubectl describe` shows, with their reasons and what to do. It needs a list that a test keeps complete.
 - [ ] **People removed from a group of the identity provider keep their access** until their membership ends. Nothing asks the provider.
 - [ ] **Internet ingress has no login and no encryption.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
       ChoNetwork with one is never Ready, though its promotion completes. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
@@ -133,6 +136,7 @@ Here is only what somebody would notice, the most important first. Finished line
       The claim of a storage that a pod uses, in a sensitive domain whose StorageClass says nothing about encryption.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
+- [ ] **The guides about databases** as they are since 2026-12-28: `share-a-database`, `back-up-databases` and the five steps of `restore-a-database`.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **A kind of chorister that loses a field while chorister runs, and one that lacks a field and can't be put right.** Both only against the API server of the tests. The update

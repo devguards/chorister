@@ -44,6 +44,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
+// payments is the domain of the shop in the documents that offers something.
+const payments = "payments"
+
 // The page shows what people see when somebody opens a link. Here the same link is declared, looked
 // at and approved, and every line that the command prints has to stand on the page.
 func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
@@ -62,7 +65,7 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 
 	vouch.Use([]byte("the key of this test, 32 bytes long"))
 	t.Cleanup(func() { vouch.Use(nil) }) // The command line has none.
-	before := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "web"}}, "", "essential")
+	before := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: payments}, {Name: "web"}}, "", "essential")
 	before.Namespace, before.Generation = controlPlaneNamespace, 1
 	before.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{
 		RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}
@@ -72,15 +75,16 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	}
 	// As in the quick start: the same administrator makes Olga an approver, and then declares the link.
 	olga := testApproverMembership("olga@example.com", "org-admin")
-	olga.Spec.Application, olga.Spec.Domain = "shop", "pay"
+	olga.Spec.Application, olga.Spec.Domain = before.Name, payments
 	olga.Generation, olga.CreationTimestamp = 1, metav1.Now()
 	olga.Status.Audited.Generation = 1
 	olga.Annotations = map[string]string{approval.WrittenAnnotation: approval.WrittenNote(nil, olga, "kubernetes-admin")}
 
 	app := before.DeepCopy()
 	app.Generation = 2
-	app.Spec.Domains[0].Supplies = &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}
-	app.Spec.Domains[1].Consumes = []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"api"}, Port: 8080}}
+	app.Spec.Domains[0].Supplies = &choristerv1alpha1.SupplySpec{Services: []string{"payments-api"}, Port: 8080}
+	app.Spec.Domains[1].Consumes = []choristerv1alpha1.ConsumeRef{
+		{Domain: payments, Services: []string{"payments-api"}, Port: 8080}}
 	app.Annotations = map[string]string{opening.Annotation: opening.Note(before, app, "kubernetes-admin")}
 
 	req := &choristerv1alpha1.ChoOpeningRequest{
@@ -135,7 +139,7 @@ func TestApproveALinkPutsTheApplicationBackAsItWas(t *testing.T) {
 	if save == nil || patch == nil {
 		t.Fatal("the page doesn't say how to save the application and put it back")
 	}
-	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay", Sensitivity: "internal"}}, "", "essential")
+	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: payments, Sensitivity: "internal"}}, "", "essential")
 	app.Namespace = controlPlaneNamespace
 	spec, err := json.Marshal(app.Spec)
 	if err != nil {
@@ -173,15 +177,16 @@ func TestRequestsSaysWhoCantApproveOnlyToWhoMayReadTheMemberships(t *testing.T) 
 	vouch.Use([]byte("the key of this test, 32 bytes long"))
 	t.Cleanup(func() { vouch.Use(nil) })
 	app := testApp("shop", []choristerv1alpha1.DomainSpec{
-		{Name: "pay", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
-		{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"api"}, Port: 8080}}},
+		{Name: payments, Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"payments-api"}, Port: 8080}},
+		{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{
+			{Domain: payments, Services: []string{"payments-api"}, Port: 8080}}},
 	}, "", "essential")
 	app.Namespace, app.Generation, app.CreationTimestamp = controlPlaneNamespace, 1, metav1.Now()
 	app.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{
 		RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}
 	app.Annotations = map[string]string{opening.Annotation: opening.Note(nil, app, "ann@example.com")}
 	olga := testApproverMembership("olga@example.com", "org-admin")
-	olga.Name, olga.Spec.Application, olga.Spec.Domain = "olga", "shop", "pay"
+	olga.Name, olga.Spec.Application, olga.Spec.Domain = "olga", app.Name, payments
 	olga.Generation, olga.CreationTimestamp, olga.Status.Audited.Generation = 1, metav1.Now(), 1
 	olga.Annotations = map[string]string{approval.WrittenAnnotation: approval.WrittenNote(nil, olga, "ann@example.com")}
 	req := &choristerv1alpha1.ChoOpeningRequest{

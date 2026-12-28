@@ -26,6 +26,8 @@ Closed: all traffic between it and other domains, links, the internet and DNS. P
 Still possible: traffic between its own pods, and from the node a pod runs on. Its sandboxes are not affected.
 ```
 
+If the domain has databases, a line below names those that stop.
+
 Connections that were open are cut as well. This works while the audit log is down, too.
 
 ## How you see that it worked
@@ -41,7 +43,7 @@ The ways of the domain are `declared-but-closed`, and the reason is that it is i
 ## If it doesn't work
 
 - **`ITS NETWORK MAY STILL BE OPEN`:** chorister couldn't close it in time and goes on trying. Look whether it runs: `kubectl get pods -n cho-system`.
-- **`is NOT isolated, because chorister didn't answer`**, or no answer for a minute: go on [without chorister](#if-chorister-doesnt-answer). You don't have to wait for the minute.
+- **`is NOT isolated, because chorister didn't answer`**, or after 15 seconds `is NOT isolated yet`: go on [without chorister](#if-chorister-doesnt-answer). You don't have to wait until `isolate` gives up, which takes a minute.
 
 ## If chorister doesn't answer
 

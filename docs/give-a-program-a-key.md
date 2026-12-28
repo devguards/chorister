@@ -100,7 +100,7 @@ The pod is `Running`, and the second command shows which Secret it uses.
 
 ## Change the key
 
-Make a new Secret, `stripe-2`, in the sandbox and in production. Name it in `payments.yaml` and promote that. When the promotion is `Completed`, delete `stripe-1` in both. That starts the program again with the new key, and who asked and who approved is on record.
+Make a new Secret, `stripe-2`, in the sandbox and in production. Name it in `payments.yaml` and promote that. The promotion starts the program again with the new key, and who asked and who approved is on record. When it is `Completed`, delete `stripe-1` in both.
 
 You could also change what is in `stripe-1`. Then nobody has to approve, but the program goes on with the old key until its pods start again. `kubectl rollout restart` is refused in production. An administrator can delete the pods, and Kubernetes starts new ones.
 
