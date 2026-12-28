@@ -248,7 +248,7 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 				now.NotLogged = append(now.NotLogged, one)
 			} else {
 				now.Waiting = append(now.Waiting, waitingEvent{Action: e.Action, At: e.Timestamp.UTC(), Until: e.Details["until"], UntilUnknown: e.Details[untilUnknown], Repeated: e.Details["repeated"],
-					From: e.Details["from"], NotBefore: e.Details["notBefore"], Reason: e.Details["reason"], Client: e.Details["client"],
+					Still: e.Details["problems"], From: e.Details["from"], NotBefore: e.Details["notBefore"], Reason: e.Details["reason"], Client: e.Details["client"],
 					Problems: strings.Join(slices.DeleteFunc([]string{e.Details["problems"], e.Details["previous.problems"], e.Details[repeatedProblems]}, func(text string) bool { return text == "" }), "; ")})
 			}
 		}

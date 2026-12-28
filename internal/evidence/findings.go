@@ -686,6 +686,8 @@ type episode struct {
 	waits    *audit.Record
 	events   []uint64
 	problems []string
+	// still are those of problems that the newest event says, if there is one that tells.
+	still string
 	// again says how often it came without an event of its own each time, and clients who wrote it then, if the event for all of them doesn't say it.
 	again   again
 	clients []string
@@ -1034,6 +1036,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 				now.events = append(now.events, e.Seq)
 				continue
 			}
+			now.still = e.Details["problems"]
 			now.addProblems(e.Details["problems"])
 			now.addProblems(e.Details["previous.problems"])
 			now.addProblems(e.Details[repeatedProblems])
@@ -1057,6 +1060,26 @@ func (e *episode) addProblems(problems string) {
 			e.problems = append(e.problems, problem)
 		}
 	}
+}
+
+// problemsNow tells what is still wrong from what was wrong only for a part of the time. Of something that is over, nothing is told apart.
+func (e *episode) problemsNow() (now, back []string) {
+	if e.ended() || e.still == "" {
+		return e.problems, nil
+	}
+	still := strings.Split(e.still, "; ")
+	for _, problem := range e.problems {
+		// An event also names what was wrong only for a moment between two looks.
+		if slices.Contains(still, problem) && !strings.HasSuffix(problem, " made again") && !strings.HasSuffix(problem, " as it should be again") {
+			now = append(now, problem)
+		} else {
+			back = append(back, problem)
+		}
+	}
+	if len(now) == 0 { // What there is about its end says it.
+		return e.problems, nil
+	}
+	return now, back
 }
 
 func (e *episode) addClients(clients string) {
@@ -1438,7 +1461,7 @@ func (s *summary) withWaiting(all []*episode, events []audit.Record, found, gone
 	records := make([]audit.Record, len(waiting))
 	for i, w := range waiting {
 		records[i].Action, records[i].Timestamp, records[i].Resource = w.Action, w.At, "ChoCluster/"
-		records[i].Details = map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown, "repeated": w.Repeated, "problems": w.Problems, "previous.problems": w.Problems,
+		records[i].Details = map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown, "repeated": w.Repeated, "problems": cmp.Or(w.Still, w.Problems), "previous.problems": w.Problems,
 			"from": w.From, "notBefore": w.NotBefore, "reason": w.Reason, "client": w.Client}
 	}
 	for _, e := range episodes(records, found, gone, "") {
@@ -1453,6 +1476,9 @@ func (e *episode) goesOn(waiting []waitingEvent, gone string, isOver bool) []wai
 	for i, w := range waiting {
 		e.again = e.again.and(w.Repeated)
 		e.addProblems(w.Problems)
+		if w.Action != gone && w.Problems != "" {
+			e.still = w.Still
+		}
 		// If it is still there and nothing says that it began anew, only the cluster knows better.
 		if w.Action == gone && (isOver || slices.ContainsFunc(waiting[i:], func(later waitingEvent) bool { return later.Action != gone })) {
 			e.over, e.waits = w.At, &audit.Record{}
@@ -2250,19 +2276,30 @@ func (s *summary) findRulesOff(f *findings, e *episode, what string) {
 		return
 	}
 	names := []string{}
-	for _, problem := range e.problems {
-		// "ValidatingAdmissionPolicyBinding chorister-rights is missing"
-		if words := strings.Fields(problem); strings.Contains(problem, "ENABLE_WEBHOOKS") {
-			names = append(names, "all of them, because chorister was started without them")
-		} else if len(words) > 1 && !slices.Contains(names, words[1]) {
-			names = append(names, words[1])
+	name := func(problems []string) (new []string) {
+		before := len(names)
+		for _, problem := range problems {
+			// "ValidatingAdmissionPolicyBinding chorister-rights is missing"
+			if words := strings.Fields(problem); strings.Contains(problem, "ENABLE_WEBHOOKS") {
+				names = append(names, "all of them, because chorister was started without them")
+			} else if len(words) > 1 && !slices.Contains(names, words[1]) {
+				names = append(names, words[1])
+			}
 		}
+		return names[before:]
 	}
+	now, back := e.problemsNow()
+	off := name(now)
+	again := name(back)
 	title := rules + still
 	if e.ended() || s.m.Deleted != nil {
 		title = rules + before
 	}
-	found := e.finding(rulesOff, title, some(names, len(names)))
+	text := some(off, len(off))
+	if len(again) > 0 {
+		text += ". These were off too, and are right again: " + some(again, len(again))
+	}
+	found := e.finding(rulesOff, title, text)
 	if client := e.detail("client"); what == ofSchemas && client != "" {
 		found.detail += ". Changed with " + client
 	}
@@ -2312,7 +2349,12 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 		how, advice = changeFailed, "The API server trusts only the certificate of chorister. So changes of applications, memberships and requests were refused if another server was asked, "+
 			"unless that had the key in the Secret chorister-webhook-cert. Who deleted a volume claim then isn't on record"
 	}
-	one := e.finding(how, title, strings.Join(e.problems, "; "))
+	now, back := e.problemsNow()
+	text := strings.Join(now, "; ")
+	if len(back) > 0 {
+		text += ". This was wrong too, and is right again: " + strings.Join(back, "; ")
+	}
+	one := e.finding(how, title, text)
 	var with []string
 	for _, state := range append(slices.Clone(e.states), e.end) {
 		if state == nil {
@@ -2512,7 +2554,7 @@ func (e *episode) became(values []alteredValue) string {
 	for _, v := range values[:min(len(values), maxShown)] {
 		text := v.Field + " was " + e.start(v.Was, maxValueShown) + " and became " + e.start(v.Is, maxValueShown)
 		if v.Was == "" { // chorister doesn't know
-			text = v.Field + " is now " + e.start(v.Is, maxValueShown)
+			text = v.Field + " became " + e.start(v.Is, maxValueShown) // It can be another one by now.
 		}
 		texts = append(texts, text)
 	}

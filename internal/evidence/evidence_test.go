@@ -660,7 +660,7 @@ func TestFindingsFromEvents(t *testing.T) {
 				`","values":[{"field":"spec.image","was":"\"good:1\"","is":"\"evil:1\""}`+strings.Repeat(`,{"field":"spec.x","is":"1"}`, 11)+`]}}`),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
 			("spec.image, " + strings.Repeat("spec.labels, ", 300))[:maxNamesShown] + `... (1912 characters more in event 1). Who did that: kubectl. spec.image was "good:1" and became "evil:1"` +
-			strings.Repeat("; spec.x is now 1", 9) + "; and 2 more values in the audit log (event 1). Since 2026-01-01 01:00:00 (see event 1)"}},
+			strings.Repeat("; spec.x became 1", 9) + "; and 2 more values in the audit log (event 1). Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a pod that uses the disk of its node": {events: []audit.Event{
 			event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found", `{"spec":{"account":"default","image":"busybox:1","runs":[{"hostNetwork":true}],"since":"2026-01-01T00:59:00Z","why":"Pod miner has no owner"}}`),
 		}, holds: []string{"**Something runs in production that no component explains**: Pod shop-web/miner in domain web runs busybox:1 as account default since 2026-01-01 00:59:00: " +
@@ -872,8 +872,12 @@ func TestFindingsFromEvents(t *testing.T) {
 		"settings of Cilium without a seal": {events: []audit.Event{{Action: "CiliumSettingsRefused", Resource: "ChoCluster/cluster", Details: map[string]string{"claimed": "policy-audit-mode: false (agents: 1)", "reason": "no seal fits"}}}, ended: []string{
 			"At 2026-01-01 01:00:00: **A note about the settings of Cilium that chorister did not go by**: in ChoCluster/cluster, policy-audit-mode: false (agents: 1). The reason: no seal fits (see event 1)"}},
 		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
-			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. " +
+			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-promotions. These were off too, and are right again: chorister-rights. " +
 				"Until they are all back, an administrator can change things without a record. Look at " + rights + "; components, such as ChoCompute and ChoDatabase" + itself + ". Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
+		"rules that are off, and one that was for a moment": {events: []audit.Event{
+			cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-rights was changed twice, and is as it should be again; ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
+			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-promotions. These were off too, and are right again: chorister-rights. " +
+				"Until they are all back, an administrator can change things without a record. Look at " + rights + "; components, such as ChoCompute and ChoDatabase" + itself + ". Since 2026-01-01 01:00:00 (see event 1)"}},
 		"rules that were off": {events: []audit.Event{cluster("ClusterCreated", ""), event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
 			"From 2026-01-01 03:00:00 to 04:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights" + meanwhile + rights + itself + " (see events 3 and 4)"}},
 		"rules that weren't there yet": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", ""), event("ApplicationCreated")},
@@ -887,6 +891,9 @@ func TestFindingsFromEvents(t *testing.T) {
 		"rights that chorister lacks": {events: []audit.Event{event("ApplicationCreated"), cluster("OwnRightsMissing", closes, "from", "2026-01-01T01:59:58Z", "notBefore", "2026-01-01T01:59:28Z")}, holds: []string{
 			"**chorister doesn't have all the rights that it needs for its work**: " + closes + ". chorister saw it when it looked, and still had all of them at 2026-01-01 01:59:28. Nothing opens because of that, but for that time nobody can rely on chorister for what is named here: " +
 				"it may have closed something late, or missed something. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:59:58 (see event 2)"}},
+		"rights that chorister lacks, and others that it has again": {events: []audit.Event{event("ApplicationCreated"), cluster("OwnRightsMissing", "chorister can't read pods"), cluster("OwnRightsMissing", closes)}, holds: []string{
+			"**chorister doesn't have all the rights that it needs for its work**: " + closes + ". This was wrong too, and is right again: chorister can't read pods. Nothing opens because of that, but for that time nobody can rely on chorister for what is named here: " +
+				"it may have closed something late, or missed something. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see events 2 and 3)"}},
 		"rights that chorister lacked when it started": {events: []audit.Event{event("ApplicationCreated"), cluster("OwnRightsMissing", closes, "reason", "it was like this"),
 			cluster("OwnRightsRestored", "", "until", "2026-01-01T02:30:00Z")}, ended: []string{
 			"From 2026-01-01 02:00:00 to 02:30:00: **chorister didn't have all the rights that it needs for its work**: " + closes + ". It was like this already when chorister started, so it can have begun earlier. " +

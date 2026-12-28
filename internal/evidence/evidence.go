@@ -222,6 +222,8 @@ type waitingEvent struct {
 	Repeated     string `json:"repeated,omitempty"`
 	// Problems is all that the event says was wrong.
 	Problems string `json:"problems,omitempty"`
+	// Still is what it says is wrong now, without what was before. Bundles of older versions don't have it.
+	Still string `json:"still,omitempty"`
 	// From, NotBefore, Reason and Client are details of the event too. Bundles of older versions don't have them.
 	From      string `json:"from,omitempty"`
 	NotBefore string `json:"notBefore,omitempty"`

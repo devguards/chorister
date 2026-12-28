@@ -191,6 +191,9 @@ func TestHowLongTheRulesWereAwayWhileEventsWereHeldBack(t *testing.T) {
 			want: []string{"chorister-volumes, chorister-parts and chorister-components. It came again at least 8 times", "Deployments, jobs and pods; "}},
 		"another one is away in an event that waits": {events: back[:1], waiting: []waitingEvent{{Action: rules + "Missing", At: back[1].Timestamp, Repeated: "3 times since 2026-01-01T19:01:00Z",
 			Problems: "ValidatingAdmissionPolicyBinding chorister-parts is missing"}}, want: []string{"chorister-volumes and chorister-parts. It came again at least 3 times"}},
+		"only another one is away, by an event that waits": {events: back[:1], waiting: []waitingEvent{{Action: rules + "Missing", At: back[1].Timestamp,
+			Still: "ValidatingAdmissionPolicyBinding chorister-parts is missing", Problems: "ValidatingAdmissionPolicyBinding chorister-parts is missing; ValidatingAdmissionPolicyBinding chorister-volumes is missing"}},
+			want: []string{"chorister-parts. These were off too, and are right again: chorister-volumes. "}},
 		"away now, with an event that waits": {events: back[:1], waiting: []waitingEvent{
 			{Action: rules + "Missing", At: back[1].Timestamp, Repeated: "3 times since 2026-01-01T19:01:00Z"}, {Action: "WebhooksMissing", At: back[1].Timestamp, Repeated: "9 times since 2026-01-01T19:01:00Z"}},
 			want: []string{"It came again at least 3 times after 2026-01-01 19:01:00, and it can have been over in between", "Since 2026-01-01 19:01:00"}, webhooks: true},
