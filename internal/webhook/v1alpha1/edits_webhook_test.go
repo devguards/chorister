@@ -486,8 +486,10 @@ var _ = Describe("The notes about who changed an object", func() {
 		}
 		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: ns.Name},
 			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "way", Namespace: ns.Name},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
 		var want []choristerv1alpha1.ProductionDeletion
-		for _, obj := range []client.Object{queue, claim(ns.Name), claim(app.Name + "-other")} {
+		for _, obj := range []client.Object{queue, network, claim(ns.Name), claim(app.Name + "-other")} {
 			obj.SetFinalizers([]string{"chorister.dev/test"})
 			Expect(controller.Create(ctx, obj)).To(Succeed())
 			Expect(alice.Delete(ctx, obj, client.DryRunAll)).To(Succeed())

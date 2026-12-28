@@ -927,6 +927,26 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(pr.Status.Phase).To(Equal("Executing"), "the new path needs a moment")
 		})
 
+		It("notes what it removes before it does, and forgets a refusal when that is gone", func() {
+			ask(app.Name + "-2")
+			program(metav1.ConditionTrue)
+			r.Client = refuse("ChoNetwork")
+			look()
+			Expect(pr.Status.Removals.RefusedAt).NotTo(BeNil())
+			seen := 0
+			r.Client = removing(func(kind string) error {
+				saved := &choristerv1alpha1.ChoPromotionRequest{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), saved)).To(Succeed())
+				Expect(saved.Status.Removals.Of(kind, "web")).NotTo(BeNil(), kind)
+				seen++
+				return nil
+			}, nothing)
+			look()
+			Expect(seen).To(Equal(2))
+			Expect(oldStays()).To(BeFalse())
+			Expect(pr.Status.Removals.RefusedAt).To(BeNil())
+		})
+
 		It("accuses nobody of what it removed before it gave up", func() {
 			ask(app.Name + "-2")
 			program(metav1.ConditionTrue)

@@ -71,7 +71,9 @@ const (
 // out of it.
 func (r *activityRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
 	own := byController(r.controllerUser, req.UserInfo)
-	deletes := req.Operation == admissionv1.Delete && isComponent(req.Kind.Kind)
+	// A promotion brings ChoNetworks too, and has its own note about those it removes. In a sandbox another webhook notes
+	// who deletes them.
+	deletes := req.Operation == admissionv1.Delete && (isComponent(req.Kind.Kind) || req.Kind.Kind == "ChoNetwork" && !own)
 	if req.DryRun != nil && *req.DryRun || own && !deletes {
 		return admission.Allowed("")
 	}
@@ -90,7 +92,7 @@ func (r *activityRecorder) Handle(ctx context.Context, req admission.Request) ad
 		ends := !sandbox.DeletionTimestamp.IsZero()
 		// Kubernetes deletes what is in the namespace of a sandbox that ends.
 		withSandbox := ends && strings.HasPrefix(req.UserInfo.Username, "system:serviceaccount:kube-system:")
-		if deletes && !withSandbox {
+		if deletes && isComponent(req.Kind.Kind) && !withSandbox {
 			if err := r.noteDeletion(ctx, sandbox, req, own); err != nil {
 				editslog.Error(err, "Could not note who deletes a component", "sandbox", sandbox.Name, "namespace", sandbox.Namespace)
 				return admission.Errored(http.StatusInternalServerError, fmt.Errorf("note for the audit log who deletes this: %w", err))
