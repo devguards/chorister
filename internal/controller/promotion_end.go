@@ -65,7 +65,7 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 		} else if err != nil {
 			details["message"] = fmt.Sprintf("Whether what it removes is still in production can't be said: %v", err)
 		} else if len(goes) > 0 {
-			details["message"] = "It was deleted before the new programs ran. Still in production, though it removes it: " + goes.text()
+			details["message"] = "It was deleted before it was done. Still in production, though it removes it: " + goes.text()
 		}
 	}
 	actor, err := endedBy(ctx, r.Client, pr, details)

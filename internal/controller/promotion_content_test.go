@@ -808,7 +808,7 @@ var _ = Describe("What was approved is what runs", func() {
 		It("says that the old one is still there if the new one doesn't run, and takes it away with the next one", func() {
 			r.RolloutLimit = time.Nanosecond
 			ask(app.Name + "-2")
-			Expect(failure()).To(ContainSubstring("Still in production, because not every new or changed program runs: ChoCompute/web, ChoNetwork/web. The next promotion"))
+			Expect(failure()).To(ContainSubstring("Still in production, because what gets its public paths doesn't run: ChoCompute/web, ChoNetwork/web. The next promotion"))
 			Expect(oldStays()).To(BeTrue())
 			Expect(recorded()).To(ContainElements("ChoCompute/web", "ChoNetwork/web", "ChoCompute/shop"))
 
@@ -941,6 +941,50 @@ var _ = Describe("What was approved is what runs", func() {
 			look()
 			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
 			Expect(accused()).To(BeEmpty())
+		})
+
+		withoutWay := func() { // "shop" gets no public path.
+			GinkgoHelper()
+			gone := way("shop")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gone), gone)).To(Succeed())
+			Expect(patchFinalizer(ctx, k8sClient, gone, choristerv1alpha1.NetworkFinalizer, controllerutil.RemoveFinalizer)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, gone)).To(Succeed())
+		}
+
+		It("closes a path at once if nothing gets it, whatever else doesn't run", func() {
+			withoutWay()
+			old := &choristerv1alpha1.ChoCompute{}
+			Expect(there(old, "web")).To(BeTrue())
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: compute.Namespace}, Spec: compute.Spec})).To(Succeed())
+			ask(app.Name + "-2")
+			Expect(pr.Status.Phase).To(Equal("Executing"), "shop doesn't run")
+			Expect(there(&choristerv1alpha1.ChoNetwork{}, "web")).To(BeFalse(), "its approvers closed it")
+			Expect(there(&choristerv1alpha1.ChoCompute{}, "web")).To(BeTrue())
+			Expect(recorded()).NotTo(ContainElement("ChoNetwork/web"))
+		})
+
+		It("takes a program away at once if nothing takes over its paths, and tries again what is refused", func() {
+			withoutWay()
+			r.Client = refuse("ChoCompute")
+			ask(app.Name + "-2")
+			Expect(there(&choristerv1alpha1.ChoNetwork{}, "web")).To(BeFalse())
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(rolledOut().Reason).To(Equal("NotRemoved"))
+			r.Client = k8sClient
+			look()
+			Expect(there(&choristerv1alpha1.ChoCompute{}, "web")).To(BeFalse(), "though shop doesn't run")
+			Expect(accused()).To(BeEmpty())
+			look()
+			Expect(rolledOut().Message).To(Equal("ChoCompute/shop wasn't picked up yet"))
+		})
+
+		It("doesn't wait for a program that takes over nothing", func() {
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: compute.Namespace}, Spec: compute.Spec})).To(Succeed())
+			ask(app.Name + "-2")
+			Expect(oldStays()).To(BeTrue())
+			program(metav1.ConditionTrue)
+			look()
+			Expect(oldStays()).To(BeFalse())
 		})
 
 		It("says in the log what stays if somebody deletes the request meanwhile", func() {

@@ -399,15 +399,15 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, end(err, reasonExecutionFailed, "copy resources")
 		}
 
-		// What goes stays until what comes runs, see waitForRollout.
-		goes, waitsFor, _, err := goingOut(ctx, production, prodNs, pr, app)
+		// Some of it can stay until what comes runs. waitForRollout removes that, and tries again what fails here.
+		goes, _, _, err := goingOut(ctx, production, prodNs, pr, app)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if len(waitsFor) == 0 {
-			if err := removeOld(ctx, production, goes, pr, goOn); err != nil {
-				return ctrl.Result{}, end(err, reasonExecutionFailed, "remove what the sandbox doesn't have")
-			}
+		if err := removeOld(ctx, production, goes, pr, goOn); errors.IsConflict(err) || goerrors.Is(err, errDomainIsolated) {
+			return ctrl.Result{}, end(err, reasonExecutionFailed, "remove what the sandbox doesn't have")
+		} else if err != nil {
+			log.Error(err, "Failed to remove everything that the promotion takes away, trying again", "name", pr.Name)
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox

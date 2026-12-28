@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
@@ -70,18 +71,18 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionReplaced, "OvertakenByLater", message)
 	}
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
-	goes, waitsFor, there, err := goingOut(ctx, production, namespace, pr, app)
+	goes, stay, there, err := goingOut(ctx, production, namespace, pr, app)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if len(goes) > 0 && len(waitsFor) == 0 {
+	if len(goes) > 0 {
 		return r.takeOver(ctx, pr, app, production, namespace, goes)
 	}
 	if err := recordRemoved(ctx, r.Client, app, pr, there); err != nil {
 		return ctrl.Result{}, err
 	}
 	fail := func(reason, message string) error {
-		return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message+whatStays(goes))
+		return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message+whatStays(stay))
 	}
 	replaced, stays, err := replacedBy(ctx, production, namespace, pr)
 	if err != nil {
@@ -124,8 +125,8 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	} else if paused {
 		cond.Status, cond.Reason = metav1.ConditionUnknown, reasonBackupRuns
 	}
-	if len(goes) > 0 {
-		cond.Message += ". Until the new programs run, this stays: " + goes.text()
+	if len(stay) > 0 {
+		cond.Message += ". Until the new programs run, this stays: " + stay.text()
 	}
 	setCondition(&pr.Status.Conditions, cond)
 	if cond.Status == metav1.ConditionUnknown { // A backup can take hours, and a bucket can be away as long. The time counts from when that is over.
@@ -145,11 +146,11 @@ func (r *ChoPromotionRequestReconciler) timeIsUp(pr *choristerv1alpha1.ChoPromot
 	return limit, time.Since(meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut).LastTransitionTime.Time) > limit
 }
 
-// goingOut returns what the approvers saw that the promotion removes and that is still in production, for which
-// programs that has to wait, and all that is there. A program that gets a new name goes when the new one runs, and its
-// public paths with it, or nobody would answer in between. So all that goes waits for all programs that the promotion
-// adds or changes. If it changes none, or the quota has no room for both, nothing waits.
-func goingOut(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication) (goes promotionContent, waitsFor []string, there promotionContent, err error) {
+// goingOut returns what the approvers saw that the promotion removes and that is still in production: what goes now, and
+// what stays for a while. Closing never waits. Only if all that a ChoNetwork opens goes over to others do it and its
+// program stay until the programs of those run, or nobody would answer at its public paths in between. If the promotion
+// changes none of these programs, or the quota has no room for both, nothing stays. there is all that is in production.
+func goingOut(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication) (goes, stay, there promotionContent, err error) {
 	goes, there, err = yetToGo(ctx, production, namespace, pr)
 	if err != nil || len(goes) == 0 {
 		return nil, nil, there, err
@@ -161,16 +162,63 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 			return goes, nil, there, nil
 		}
 	}
-	var programs []choristerv1alpha1.PromotedResource
-	for _, res := range pr.Status.Content.Resources {
-		if res.Kind == "ChoCompute" && slices.ContainsFunc(pr.Status.Content.Changes, func(c choristerv1alpha1.ComponentChange) bool {
-			return c.Kind == res.Kind && c.Name == res.Name
-		}) {
-			programs = append(programs, res)
+	content := pr.Status.Content
+	comes := slices.DeleteFunc(there.networks(), func(n choristerv1alpha1.ChoNetwork) bool {
+		return !slices.ContainsFunc(content.Resources, func(r choristerv1alpha1.PromotedResource) bool { return r.Kind == kindNetwork && r.Name == n.Name })
+	})
+	waits := map[string]bool{}
+	for _, old := range goes.networks() {
+		by := takenOver(&old, comes)
+		var programs []choristerv1alpha1.PromotedResource
+		for _, res := range content.Resources {
+			if res.Kind == "ChoCompute" && slices.Contains(by, res.Name) && slices.ContainsFunc(content.Changes, func(c choristerv1alpha1.ComponentChange) bool {
+				return c.Kind == res.Kind && c.Name == res.Name
+			}) {
+				programs = append(programs, res)
+			}
+		}
+		waitsFor, _, _, _, err := rolloutState(ctx, production, namespace, programs)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		waits[old.Name] = len(waitsFor) > 0
+	}
+	for _, r := range goes {
+		if waits[r.object.GetName()] {
+			stay = append(stay, r)
 		}
 	}
-	waitsFor, _, _, _, err = rolloutState(ctx, production, namespace, programs)
-	return goes, waitsFor, there, err
+	goes = slices.DeleteFunc(goes, func(r promotedResource) bool { return waits[r.object.GetName()] })
+	return goes, stay, there, nil
+}
+
+// takenOver returns which of the ChoNetworks that come take over the public paths of old, or nothing if old has none or
+// if any path or outside host of it closes. A path that asks for a login from now on closes too.
+func takenOver(old *choristerv1alpha1.ChoNetwork, comes []choristerv1alpha1.ChoNetwork) (by []string) {
+	if old.Spec.Ingress == nil {
+		return nil
+	}
+	for _, path := range compiler.PublicPaths(old.Spec.Ingress) {
+		i := slices.IndexFunc(comes, func(n choristerv1alpha1.ChoNetwork) bool {
+			return n.Spec.Ingress != nil && slices.Contains(compiler.PublicPaths(n.Spec.Ingress), path)
+		})
+		if i < 0 {
+			return nil
+		}
+		if !slices.Contains(by, comes[i].Name) {
+			by = append(by, comes[i].Name)
+		}
+	}
+	if old.Spec.Egress != nil {
+		for _, host := range old.Spec.Egress.Allowlist {
+			if !slices.ContainsFunc(comes, func(n choristerv1alpha1.ChoNetwork) bool {
+				return n.Spec.Egress != nil && slices.Contains(n.Spec.Egress.Allowlist, host)
+			}) {
+				return nil
+			}
+		}
+	}
+	return by
 }
 
 // yetToGo returns all that is in production and isn't being deleted, and what of that pr removes.
@@ -200,12 +248,12 @@ func (content promotionContent) text() string {
 }
 
 // whatStays says what a promotion that ends leaves in production, though its approvers read that it goes.
-func whatStays(goes promotionContent) string {
-	if len(goes) == 0 {
+func whatStays(stay promotionContent) string {
+	if len(stay) == 0 {
 		return ""
 	}
-	return ". Still in production, because not every new or changed program runs: " + goes.text() +
-		". The next promotion without it takes it away: once the programs that it adds or changes run, or right away if it changes none"
+	return ". Still in production, because what gets its public paths doesn't run: " + stay.text() +
+		". The next promotion without it takes it away: once that runs, or right away if the promotion doesn't change it"
 }
 
 // takeOver removes what the promotion replaces, now that the new programs run. The time for what still has to
