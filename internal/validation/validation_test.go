@@ -557,6 +557,8 @@ func TestValidateAuditRetention(t *testing.T) {
 		app.Spec.Policy.AuditRetention = value
 		if errs := ValidateAuditRetention(app); (len(errs) == 0) != valid {
 			t.Errorf("ValidateAuditRetention(%q) = %v, want valid: %v", value, errs, valid)
+		} else if !valid && strings.Contains(errs[0], "90d") {
+			t.Errorf("%q names a period as an example that is shorter than the least of two years", errs[0])
 		}
 	}
 }

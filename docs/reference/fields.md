@@ -61,7 +61,7 @@ An application: its domains, the links between them, and its rules. An administr
 | `spec.owners`\* | list of string | owners is a list of email addresses for application owners. **Partly.** Shown, gives nobody access. |
 | `spec.policy`\* | object | policy defines the application-level policy boundary. |
 | `spec.policy.archiveRetention` | string | archiveRetention is the minimum archive retention period for stateful resources. Must be >= 30d. Defaults to 30d. |
-| `spec.policy.auditRetention` | string | auditRetention says how long to keep the audit log (e.g. "3y"). There is one log for all applications: the longest period counts, and it is never less than two years. |
+| `spec.policy.auditRetention` | string | auditRetention says how long to keep the audit log (e.g. "3y"). There is one log for all applications: the longest period counts, and it is never less than two years, also if this is shorter. |
 | `spec.policy.compliance`\* | string | compliance is the compliance profile for this application. Default: `"essential"`. One of `essential`, `standard`, `regulated`. **Partly.** What each level changes is in [Security and compliance](../../SECURITY_COMPLIANCE.md). The rest is the same in all. |
 | `spec.policy.ha` | object | ha defines the high-availability strategy. Not enforced yet: everything runs in one cluster, without failover. **Not built.** Everything runs in one cluster, without failover. |
 | `spec.policy.ha.clusters` | object | clusters defines the primary and failover clusters (for multi-cluster). |
@@ -187,7 +187,7 @@ A program or a job. Developers write it.
 |---|---|---|
 | `spec.application`\* | string | application is the parent application name. |
 | `spec.args` | list of string | args overrides the container arguments. |
-| `spec.autoscaling` | object | autoscaling lets Kubernetes choose how many pods run (HPA). chorister then leaves their number alone. **Partly.** Makes an autoscaler. That one needs the metrics server and `resources`, which nobody checks. It wasn't tried on a real cluster. |
+| `spec.autoscaling` | object | autoscaling lets Kubernetes choose how many pods run (HPA). replicas then only says how many it starts with. **Partly.** Makes an autoscaler. That one needs the metrics server and `resources`, which nobody checks. It wasn't tried on a real cluster. |
 | `spec.autoscaling.maxReplicas`\* | integer | maxReplicas is the upper bound for autoscaling. |
 | `spec.autoscaling.minReplicas`\* | integer | minReplicas is the lower bound for autoscaling. At least 1. |
 | `spec.autoscaling.targetCPUPercent` | integer | targetCPUPercent is the target CPU utilization percentage. |

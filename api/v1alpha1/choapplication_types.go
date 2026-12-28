@@ -56,7 +56,7 @@ type ApplicationPolicy struct {
 	Compliance string `json:"compliance"`
 
 	// auditRetention says how long to keep the audit log (e.g. "3y"). There is one log for all applications:
-	// the longest period counts, and it is never less than two years.
+	// the longest period counts, and it is never less than two years, also if this is shorter.
 	// +optional
 	AuditRetention string `json:"auditRetention,omitempty"`
 

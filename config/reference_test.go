@@ -354,3 +354,21 @@ func TestPlaceholdersAreInTheReference(t *testing.T) {
 		t.Errorf("found only %d fields in internal/placeholder: does this test still see them?", found)
 	}
 }
+
+// A description that says "Not enforced yet" outlives the day the field begins to work: chorister's own list doesn't.
+func TestWhatIsEnforcedDoesNotSayOtherwise(t *testing.T) {
+	source, err := os.ReadFile("../internal/placeholder/placeholder.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _, _ := renderFields(t)
+	found := regexp.MustCompile("(?m)^\\| `spec[^`]*\\.([A-Za-z]+)`.*Not enforced yet").FindAllStringSubmatch(page, -1)
+	if len(found) == 0 {
+		t.Fatal("no field says that it isn't enforced")
+	}
+	for _, field := range found {
+		if !strings.Contains(string(source), "."+field[1]+`"`) {
+			t.Errorf("the description of %s says \"Not enforced yet\", and internal/placeholder doesn't name it", field[1])
+		}
+	}
+}

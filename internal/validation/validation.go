@@ -414,7 +414,7 @@ func ValidateAuditRetention(app *choristerv1alpha1.ChoApplication) []string {
 	}
 	duration, err := ParseRetentionDuration(value)
 	if err != nil {
-		return []string{fmt.Sprintf("invalid auditRetention format %q, use for example \"90d\" or \"7y\": %v", value, err)}
+		return []string{fmt.Sprintf("invalid auditRetention format %q, use for example \"3y\" or \"7y\": %v", value, err)}
 	}
 	if duration <= 0 || duration > 100*365*24*time.Hour {
 		return []string{fmt.Sprintf("auditRetention %q must be more than zero and at most 100y", value)}

@@ -65,7 +65,7 @@ spec:
                 type: array
               autoscaling:
                 description: autoscaling lets Kubernetes choose how many pods run
-                  (HPA). chorister then leaves their number alone.
+                  (HPA). replicas then only says how many it starts with.
                 properties:
                   maxReplicas:
                     description: maxReplicas is the upper bound for autoscaling.

@@ -69,7 +69,7 @@ type ChoComputeSpec struct {
 	// +optional
 	Size string `json:"size,omitempty"`
 
-	// autoscaling lets Kubernetes choose how many pods run (HPA). chorister then leaves their number alone.
+	// autoscaling lets Kubernetes choose how many pods run (HPA). replicas then only says how many it starts with.
 	// +optional
 	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
 
