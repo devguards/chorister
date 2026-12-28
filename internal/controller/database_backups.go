@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -610,6 +611,9 @@ func (b *backups) due(since time.Time, retry time.Duration) bool {
 	return b.failed == nil || b.failed.CreationTimestamp.Time.Before(since) || time.Since(b.failed.CreationTimestamp.Time) >= retry
 }
 
+// ofBackup is what startBackup puts behind the name of the SGCluster for that of an SGBackup.
+var ofBackup = regexp.MustCompile(`-\d{10}\b`)
+
 // startBackup asks StackGres for a backup, and forgets the failed ones but the last.
 func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, have *backups, atLeast time.Duration) error {
 	// StackGres 1.19.8 reads the time from the SGCluster. In the SGBackup it is a note for chorister.
@@ -868,8 +872,12 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		since, retry, pause = asked, lastBackupRetry, lastBackupRetry
 	}
 	tooSoon := have.lost != nil && time.Since(have.lost.StartedAt.Time) < pause
+	refused := ""
 	if runs && !tooSoon && !plan.restarts && !plan.bucketless && plan.storage != "" && have.due(since, retry) {
-		if err := r.startBackup(ctx, db, have, timeout); err != nil {
+		if err := r.startBackup(ctx, db, have, timeout); isRefused(err) && !errors.IsConflict(err) { // BackedUp has to say so, or it goes on saying that all is well.
+			logf.FromContext(ctx).Error(err, "Failed to ask for a backup", "name", db.Name)
+			refused = redact.Item(ofBackup.ReplaceAllString(err.Error(), "")) // The name of the backup is another one each minute.
+		} else if err != nil {
 			return "", err
 		}
 	}
@@ -946,6 +954,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
 	case plan.never != "" && plan.bucketless:
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.never)
+	case refused != "":
+		return say(metav1.ConditionFalse, "NotAsked", last+". The next one is due, and chorister couldn't ask StackGres for it: "+refused+". It tries again")
 	case have.failed != nil:
 		why := redact.Item(strings.TrimSpace(have.failed.Status.Process.Failure))
 		if have.failed.ranOut() {

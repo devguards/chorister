@@ -69,6 +69,16 @@ func (c nonePromoted) List(ctx context.Context, list client.ObjectList, opts ...
 	return err
 }
 
+// refusesBackups answers each request for an SGBackup with an error that has its name.
+type refusesBackups struct{ client.Client }
+
+func (c refusesBackups) Create(ctx context.Context, o client.Object, opts ...client.CreateOption) error {
+	if u, ok := o.(*unstructured.Unstructured); ok && u.GetKind() == sgBackupGVK.Kind {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "stackgres.io", Resource: "sgbackups"}, u.GetName(), errors.New("exceeded quota"))
+	}
+	return c.Client.Create(ctx, o, opts...)
+}
+
 // refusesUpdate answers each Update of an SGCluster with an error, and does nothing.
 type refusesUpdate struct {
 	client.Client
@@ -1079,6 +1089,32 @@ var _ = Describe("What chorister itself writes for a database of which it change
 				Expect(backupsIn()).To(HaveLen(1))
 				Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
 			})
+
+			DescribeTable("says that a backup is due that nobody lets chorister ask for", func(promoted bool) {
+				if promoted {
+					c = c.(nonePromoted).Client
+				}
+				old := ofStackGres(db, sgBackupGVK, nil)
+				old.SetName("pay-main-1")
+				Expect(c.Delete(ctx, old)).To(Succeed())
+				completes("pay-main-1", 25*time.Hour, "base_1")
+				lets := c
+				c = refusesBackups{c}
+				for range 3 {
+					fresh()
+				}
+				Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "NotAsked"),
+					HaveField("Message", And(ContainSubstring("Its last backup is of "), ContainSubstring(`"pay-main" is forbidden: exceeded quota`)))))
+				settled()
+				Expect(events(actionNotBackedUp)).To(HaveLen(1))
+				c = lets
+				fresh()
+				Expect(backUps()).To(Equal(2))
+				Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+			},
+				Entry("while it is as a promotion put it there", true),
+				Entry("while it isn't", false),
+			)
 
 			It("writes nothing for it when it names another domain than its namespace", func() {
 				noBucket()

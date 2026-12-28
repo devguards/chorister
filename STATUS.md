@@ -739,6 +739,7 @@ means:
     sees if somebody deletes it meanwhile, and `status.lostBackup` keeps what was lost before. If the bucket is back and doesn't answer, `BackedUp` stays `False` and says that chorister couldn't look and why.
     Until it could, no backup counts as the last one, however complete StackGres says it is, and a deletion in production waits (or an administrator gives the data up). The same
     when one was lost and chorister can't look for the next one.
+  - If the API server or StackGres refuses the request for a backup that is due, for example because of a quota, `BackedUp` is `False` with `NotAsked` and what was answered. Before, it stayed as it was. Tested with a fake StackGres.
   - **What says so:** `BackedUp` and `Ready` have the last complete backup and where it lies, that one failed and why (the last error of wal-g that says something), that it is older than two days,
     or that there are none. While a database is left alone because its volume isn't encrypted, its backups go on (seen on 2026-12-26 for the last
     one before a deletion; the daily one only in a test). For an archived database, `BackedUp` says how a backup that was running ended, and that the next one comes when
