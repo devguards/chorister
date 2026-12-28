@@ -355,6 +355,11 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 			found.after = saidAfter(last.By, rightPerhaps)
 		}
 	}
+	// The record still has the hash of what chorister made, with the key that is lost. So whoever wrote this may just as well have put it right.
+	if foundBefore && found.content && !found.deleted && hasOtherKey(record.Content) &&
+		(strings.Contains(last.By, perhapsRight) || !isSameContent(last.Content, content)) {
+		found.after += perhapsRight
+	}
 	if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
 		return false, err
 	}

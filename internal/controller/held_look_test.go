@@ -795,6 +795,27 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		same(compute)
 	})
 
+	It("says that it can't tell whether what was found is right again since chorister has another key", func() {
+		compute, deploy := heldCompute("rekeyed-right", withSecret)
+		as("anna", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		first, _ := finds(compute, kindDeployment)
+		Expect(first.By).NotTo(ContainSubstring(perhapsRight))
+		anotherKey()
+		finds(compute, kindDeployment)
+
+		By("carl putting right what anna did")
+		as("carl", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = "good:1" })
+		one, _ := finds(compute, kindDeployment)
+		Expect(one).To(And(HaveField("PutBack", false), HaveField("By", And(ContainSubstring(`"carl"`), HaveSuffix(perhapsRight)))))
+		same(compute)
+
+		By("somebody changing it after that")
+		as("dora", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Image = otherImage })
+		one, _ = finds(compute, kindDeployment)
+		Expect(one.By).To(And(ContainSubstring(`"dora"`), HaveSuffix(perhapsRight)))
+		same(compute)
+	})
+
 	It("doesn't count as right again because chorister has another key", func() {
 		compute, deploy := heldCompute("rekeyed", func(spec *choristerv1alpha1.ChoComputeSpec) {
 			spec.Env = []corev1.EnvVar{{Name: "PASSWORD", Value: "made-up"}}
