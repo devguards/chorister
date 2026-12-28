@@ -82,6 +82,8 @@ const (
 	// notAllNamed is what the log says about fields that are found without what they said before.
 	// changedAgain is what it says when it finds other content than at the last look, and nobody who is noted for that.
 	changedAgain = ". Somebody changed it again after the last finding about it, and chorister doesn't know which fields"
+	// rightPerhaps is what it says of such a change when somebody with a name changed something after that: chorister has only hashes.
+	rightPerhaps = ". What nobody is noted for may have been put right again since. chorister can't tell"
 	notAllNamed  = ". chorister doesn't know what these fields said before, and names none that was taken away"
 )
 
@@ -284,20 +286,23 @@ func (m *maker) noteHeldFinding(ctx context.Context, kind schema.GroupVersionKin
 		if was, is, said := saidBefore(); said && found.content {
 			version = is
 			changed(was, is)
-			if strings.Contains(last.By, changedAgain) {
-				found.after = changedAgain
-			}
+			found.after = saidAfter(last.By)
 		}
 		if saysAll(*last, found, authorsOf(there, found.fields)) {
 			m.found = append(m.found, *last)
 			return false, nil
 		}
 	case found.content && !namesAnother(*last, found, there):
-		changed(last.Version, version)
-		found.after = changedAgain
+		was, _, said := saidBefore() // There can be one before that, which nobody is noted for either.
+		if !said {
+			was = last.Version
+		}
+		changed(was, version)
+		found.after = saidAfter(last.By, changedAgain)
 	case found.content: // Somebody else has a name now. What nobody is noted for before that, such as a field that was taken away, is still not put right.
 		if was, is, said := saidBefore(); said {
 			changed(was, is)
+			found.after = saidAfter(last.By, rightPerhaps)
 		}
 	}
 	if err := m.noteFound(ctx, kind, record.Name, found, there, *cmpTime(record.At, there)); err != nil {
@@ -345,6 +350,16 @@ func isAboutUID(one choristerv1alpha1.AlteredObject, uid types.UID) bool {
 
 // isRetention says whether a field is no part of what heldContent goes by.
 func isRetention(field changedField) bool { return strings.HasPrefix(field.path, retentionPath) }
+
+// saidAfter is what by says at its end about changes that nobody is noted for, and more.
+func saidAfter(by string, more ...string) (after string) {
+	for _, text := range []string{changedAgain, rightPerhaps} {
+		if strings.Contains(by, text) || slices.Contains(more, text) {
+			after += text
+		}
+	}
+	return after
+}
 
 // callsItself is how a finding names whoever is noted with this name.
 func callsItself(manager string) string { return redact.Sprintf("who calls itself %q,", manager) }
@@ -872,8 +887,11 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 				continue
 			} else if errors.IsNotFound(err) {
 				settleAltered(ctx, r.Client, db, kind.Kind, name+pausedKey)
-				if _, isMine := db.Status.StackGres[key+goesKey]; isMine {
+				_, isMine := db.Status.StackGres[key+goesKey]
+				if isMine {
 					forgetMade(db, key)
+				}
+				if last := alteredEntry(db, kind.Kind, name); isMine || last != nil && last.PutBack { // Nobody comes back to one that was right again.
 					settleAltered(ctx, r.Client, db, kind.Kind, name)
 				}
 				told := false

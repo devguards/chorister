@@ -675,6 +675,45 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			Expect(db.Status).To(Equal(was))
 		})
 
+		It("doesn't go on about a change that was right again before", func() {
+			instances := func(who string, generation int64, n int64) {
+				version(who, generation, func(sg *unstructured.Unstructured) { sg.Object["spec"].(map[string]any)["instances"] = n })
+			}
+			instances("bert", 2, 7)
+			look()
+			instances("bert", 3, 1)
+			look()
+			Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", true, "spec.instances")))
+			goes(5)
+			isGone()
+			look()
+			Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", true, "spec.instances")), "the audit log may not have it yet")
+			putAlteredOnRecord(c, db)
+			db.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-3 * uneditedInterval))
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(look()).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", reasonGone)), "%v", db.Status.Altered)
+			Expect(db.Status.Altered).To(BeEmpty())
+			was := *db.Status.DeepCopy()
+			aPast()
+			look()
+			Expect(db.Status).To(Equal(was))
+		})
+
+		It("is named also when something else is gone that has a finding", func() {
+			profile, err := read(sgInstanceProfileGVK)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Delete(ctx, profile)).To(Succeed())
+			goes(3)
+			isGone()
+			asWritten := look()
+			Expect(asWritten).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(ContainSubstring(sgInstanceProfileGVK.Kind+" "+profile.GetName()),
+				HaveSuffix(". Of what chorister made for this, these are gone too: SGCluster "+sgClusterName(db))))))
+			was := *db.Status.DeepCopy()
+			aPast()
+			look()
+			Expect(db.Status).To(Equal(was))
+		})
+
 		It("tells nobody to put right what is gone, and takes the deletion for no change", func() {
 			version("bert", 2, func(sg *unstructured.Unstructured) { sg.Object["spec"].(map[string]any)["instances"] = int64(7) })
 			look()

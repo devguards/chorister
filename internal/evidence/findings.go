@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -685,8 +686,9 @@ type episode struct {
 	waits    *audit.Record
 	events   []uint64
 	problems []string
-	// again says how often it came without an event of its own each time.
-	again again
+	// again says how often it came without an event of its own each time, and clients who wrote it then, if the event for all of them doesn't say it.
+	again   again
+	clients []string
 	// says are the events that say that it is over, and that somebody can have written who took a line out.
 	says []*audit.Record
 	// alike says that the log has the name in another way than the cluster, so that another one can look the same there.
@@ -728,6 +730,9 @@ func alikeIn(name string, now []string) string {
 // repeatedProblems is the detail of an event that stands for several, with what was wrong by the others.
 const repeatedProblems = "repeated.problems"
 
+// repeatedClients is the detail with who wrote it by those others.
+const repeatedClients = "repeated.clients"
+
 // again is how often something came once more without an event of its own. chorister holds those back after the first ones, and says
 // only how many they were, and since when.
 type again struct {
@@ -766,6 +771,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 	}
 	if f.again = e.again; e.again.times > 0 {
 		f.detail += ". " + e.again.String() + ", and it can have been over in between: nobody knows how long it lasted in all"
+	}
+	if len(e.clients) > 0 {
+		f.detail += ". In that time it was also written with " + some(e.clients, 5)
 	}
 	switch {
 	case e.end != nil:
@@ -1029,12 +1037,14 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			now.addProblems(e.Details["problems"])
 			now.addProblems(e.Details["previous.problems"])
 			now.addProblems(e.Details[repeatedProblems])
+			now.addClients(e.Details[repeatedClients])
 			now.events, now.states = append(now.events, e.Seq), append(now.states, e)
 		case e.Action == gone:
 			now.end, now.events = e, append(now.events, e.Seq)
 			// With events that were held back, what was wrong at the end is in no other one.
 			now.addProblems(e.Details["previous.problems"])
 			now.addProblems(e.Details[repeatedProblems])
+			now.addClients(e.Details[repeatedClients])
 			delete(open, key)
 		}
 	}
@@ -1045,6 +1055,14 @@ func (e *episode) addProblems(problems string) {
 	for problem := range strings.SplitSeq(problems, "; ") {
 		if problem != "" && !slices.Contains(e.problems, problem) {
 			e.problems = append(e.problems, problem)
+		}
+	}
+}
+
+func (e *episode) addClients(clients string) {
+	for client := range strings.SplitSeq(clients, "; ") {
+		if client != "" && !slices.Contains(e.clients, client) {
+			e.clients = append(e.clients, client)
 		}
 	}
 }
@@ -1589,7 +1607,49 @@ func (e *episode) differed(from string) string {
 	for _, one := range seen.Spec.Earlier {
 		texts = append(texts, "Another change of it came before: it differed in "+e.start(one.Fields, maxNamesShown)+". Who did that: "+one.By+e.became(one.Values))
 	}
+	if others := e.otherWriters(strings.Join(texts, " ")); len(others) > 0 {
+		texts = append(texts, "Earlier events about it name others too: "+some(others, 5))
+	}
 	return strings.Join(texts, ". ")
+}
+
+var (
+	// calledItself is somebody in what an event says of who changed something. The name can be any text, so it is in quotation marks.
+	calledItself = regexp.MustCompile(`who calls itself "(?:[^"\\]|\\.)*"`)
+	whenWritten  = regexp.MustCompile(`,? at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
+)
+
+// otherWriters are all that the earlier events of the episode name for a change and that shown doesn't. A program that writes in a loop would
+// push out everybody else otherwise.
+func (e *episode) otherWriters(shown string) (others []string) {
+	seen := calledItself.FindAllString(shown, -1)
+	for _, state := range e.states {
+		if state == e.last {
+			continue
+		}
+		var says struct {
+			Spec struct {
+				By      string
+				Earlier []struct{ By string }
+			}
+		}
+		if err := json.Unmarshal([]byte(state.Details["found"]), &says); err != nil && state.Details["found"] != "" {
+			others = append(others, fmt.Sprintf("whoever event %d names, which isn't whole here", state.Seq))
+			continue
+		}
+		for _, by := range append([]struct{ By string }{{says.Spec.By}}, says.Spec.Earlier...) {
+			names := calledItself.FindAllString(by.By, -1)
+			if len(names) == 0 {
+				names = []string{whenWritten.ReplaceAllString(by.By, "")}
+			}
+			for _, name := range names {
+				if name != "" && !slices.Contains(seen, name) && !strings.Contains(shown, name) {
+					seen, others = append(seen, name), append(others, fmt.Sprintf("%s (event %d)", name, state.Seq))
+				}
+			}
+		}
+	}
+	return others
 }
 
 // addPolicy adds a network policy that isn't from chorister. findPaths and findDifferences go on with it.
@@ -2253,8 +2313,19 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 			"unless that had the key in the Secret chorister-webhook-cert. Who deleted a volume claim then isn't on record"
 	}
 	one := e.finding(how, title, strings.Join(e.problems, "; "))
-	if client := e.detail("client"); client != "" {
-		one.detail += ". Changed with " + client
+	var with []string
+	for _, state := range append(slices.Clone(e.states), e.end) {
+		if state == nil {
+			continue
+		}
+		for client := range strings.SplitSeq(state.Details["client"], "; ") {
+			if client != "" && !slices.Contains(with, client) {
+				with = append(with, client)
+			}
+		}
+	}
+	if len(with) > 0 {
+		one.detail += ". Changed with " + some(with, 5)
 	}
 	one.advice = advice + ". " + whoDidIt // Without what it is about, together says what the first was.
 	e.asTold(&one)
@@ -2348,6 +2419,9 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 		}
 		if client := e.Details["client"]; client != "" {
 			with = append(with, strings.Split(client, "; ")...)
+		}
+		if clients := e.Details[repeatedClients]; clients != "" {
+			with = append(with, strings.Split(clients, "; ")...)
 		}
 		last.until = e.Timestamp
 		last.events = append(last.events, e.Seq)

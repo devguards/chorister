@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,35 @@ func TestWhatIsRememberedHasALimit(t *testing.T) {
 	}
 	if got := size(); got > maxRemembered*11/10 || waits == 0 || waits == long || inLog != long*(maxRepeats+1)-waits {
 		t.Errorf("%d bytes, %d wait, %d are in the log", got, waits, inLog)
+	}
+}
+
+// While somebody makes the same policy again and again, somebody else does it too. What waits stands for all of them, so it names both.
+func TestNobodyIsLostInWhatIsHeldBack(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", UID: "the-app"}}
+	var repeated map[string]choristerv1alpha1.RepeatedChange
+	thing := foreignPolicies.found + "/x"
+	again := func(client string) string {
+		found := map[string]string{foreignPolicies.detail: "x", "found": "{}", "client": client + " at 2026-01-01T00:00:0" + strconv.Itoa(len(client)%10) + "Z"}
+		for _, e := range []audit.Event{{Action: foreignPolicies.found, Details: found}, {Action: foreignPolicies.gone, Details: map[string]string{foreignPolicies.detail: "x"}}} {
+			calm(app, &repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{e})
+		}
+		return eventIn(repeated[thing].Held).Details[repeatedClients]
+	}
+	for range maxRepeats + 1 {
+		again("kubectl")
+	}
+	again("curl")
+	if got, want := again("kubectl"), "curl at 2026-01-01T00:00:04Z; kubectl at 2026-01-01T00:00:07Z"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	var got string
+	for i := range 3 * maxClients {
+		got = again("made-up-" + strconv.Itoa(i))
+	}
+	if all := strings.Split(got, "; "); len(all) != maxClients+1 || !strings.HasPrefix(all[0], "curl ") || all[maxClients] != moreClients {
+		t.Errorf("anybody can make up names, so there has to be an end, and it has to say so: %q", got)
 	}
 }
 

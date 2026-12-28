@@ -570,7 +570,7 @@ means:
   one longer takes nothing away from the others, and the event says how much is missing and what the policy opens (`opens`). A RoleBinding comes with the rules of its Role, and comes again when somebody changes, deletes or makes that Role, with who wrote last. The rules of a ClusterRole chorister can't read. In between it stays there as altered: a rule for a declared path that is made too wide is open that wide.
   When others do the same to the same thing again and again (they change a network rule that chorister puts back, or something of theirs comes
   and goes), the audit log has the first ones as they come, about five, and then one every ten minutes with how often it was
-  (`repeated`). If the last of them doesn't name all the rules that were away, `repeated.problems` has the others. What says something new never waits. While something comes and goes, the log says that it is there.
+  (`repeated`). If the last of them doesn't name all the rules that were away, `repeated.problems` has the others. In the same way `repeated.clients` has who else did it, at most ten of them. What says something new never waits. While something comes and goes, the log says that it is there.
   Nobody knows then how long it was there each time. So part 1 of the evidence says how often it came at least, and from when to when, and doesn't count that time as time in which it was there.
   What chorister remembers for that has 256 KiB for each object, so that nobody can fill the object by writing something new each second. What was quiet for longest is forgotten first, and goes to
   the log before that if it waits. The log can have more lines than it needs then, but nothing is missing.

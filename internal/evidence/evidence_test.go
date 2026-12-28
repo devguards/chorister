@@ -642,6 +642,15 @@ func TestFindingsFromEvents(t *testing.T) {
 				`"values":[{"field":"spec.image","was":"\"good:1\"","is":"\"evil:1\""}]}],"fields":"spec.replicas"}}`),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in spec.replicas. Who did that: eve. " +
 			`Another change of it came before: it differed in spec.image. Who did that: mallory. spec.image was "good:1" and became "evil:1". Since 2026-01-01 01:00:00 (see event 1)`}},
+		"a Deployment that others changed in the same way before a program that does it in a loop": {events: []audit.Event{
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"anna\", at 2026-01-01T00:58:00Z","fields":"spec.image"}}`),
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"ben\", at 2026-01-01T00:59:00Z","earlier":[{"by":"who calls itself \"anna\", at 2026-01-01T00:58:00Z","fields":"spec.image"}],"fields":"spec.image"}}`),
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"somebody, and Kubernetes doesn't know who","fields":"spec.image"}}`),
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"loop\", at 2026-01-01T00:59:30Z","fields":"spec.image"}}`),
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"loop\", at 2026-01-01T00:59:50Z","fields":"spec.image"}}`),
+		}, holds: []string{`**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in spec.image. ` +
+			`Who did that: who calls itself "loop", at 2026-01-01T00:59:50Z. Earlier events about it name others too: who calls itself "anna" (event 1), who calls itself "ben" (event 2) ` +
+			`and somebody, and Kubernetes doesn't know who (event 3). Since 2026-01-01 01:00:00 (see 5 events from 1 to 5)`}},
 		"a Deployment that was there before the component, and nobody knows from whom": {events: []audit.Event{
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"somebody, and Kubernetes doesn't know who","fields":"spec.image"}}`),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
@@ -669,11 +678,11 @@ func TestFindingsFromEvents(t *testing.T) {
 		}, holds: []string{"**A network policy of chorister that something changed on its way into the cluster**: " + policy +
 			` lets in everybody. Changed: spec.ingress. spec.ingress was \[\] and became \[{}\]. Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)`}},
 		"what a program does again and again": {events: []audit.Event{
-			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"argocd","fields":"spec.replicas"}}`, "repeated", "57 times since 2026-01-01T00:50:00Z"),
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"argocd","fields":"spec.replicas"}}`, "repeated", "57 times since 2026-01-01T00:50:00Z", "repeated.clients", "flux at 2026-01-01T00:55:00Z"),
 			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/default-deny was changed. chorister put it back", "repeated", "90 times since 2026-01-01T00:50:00Z"),
 		}, holds: []string{"**What a component in production is made of was not as promoted**: Deployment shop-web/api in domain web differed from what was promoted in " +
 			"spec.replicas. Who did that: argocd. It came again at least 57 times after 2026-01-01 00:50:00, and it can have been over in between: " +
-			"nobody knows how long it lasted in all. Since 2026-01-01 01:00:00 (see event 1)"},
+			"nobody knows how long it lasted in all. In that time it was also written with flux at 2026-01-01T00:55:00Z. Since 2026-01-01 01:00:00 (see event 1)"},
 			ended: []string{"At 2026-01-01 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/default-deny in domain web. " +
 				"chorister put this right at once. It came again at least 90 times after 2026-01-01 00:50:00 (see event 2)"}},
 		"what is missing": {events: []audit.Event{

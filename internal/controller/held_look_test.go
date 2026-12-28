@@ -518,7 +518,7 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		as("carl", deploy, func() { deploy.Spec.Template.Spec.Containers[0].Env = nil })
 		fourth, end := finds(compute, kindDeployment)
 		Expect(fourth.By).To(And(HavePrefix(somebodyUnknown), ContainSubstring(changedAgain)))
-		Expect(fourth.Values).To(ContainElement(And(HaveField("Field", generationPath), HaveField("Was", `"4"`), HaveField("Is", `"5"`))))
+		Expect(fourth.Values).To(ContainElement(And(HaveField("Field", generationPath), HaveField("Was", `"3"`), HaveField("Is", `"5"`))), "neither is right again as far as anybody knows")
 		Expect(end).NotTo(Equal(last))
 
 		By("new pods and a note change nothing that counts")
@@ -529,6 +529,32 @@ var _ = Describe("What chorister made for a component of which it changes nothin
 		fifth, still := finds(compute, kindDeployment)
 		Expect(fifth).To(Equal(fourth))
 		Expect(still).To(Equal(end))
+	})
+
+	It("keeps every change that nobody is noted for when somebody with a name comes after them", func() {
+		compute, deploy := heldCompute("twice", func(s *choristerv1alpha1.ChoComputeSpec) {
+			s.Env = []corev1.EnvVar{{Name: "MODE", Value: "fast"}, {Name: "KIND", Value: "x"}}
+		})
+		step := func(who string, change func(c *corev1.Container)) choristerv1alpha1.AlteredObject {
+			GinkgoHelper()
+			aPast()
+			as(who, deploy, func() { change(&deploy.Spec.Template.Spec.Containers[0]) })
+			one, _ := finds(compute, kindDeployment)
+			same(compute)
+			return one
+		}
+		first := step("x", func(c *corev1.Container) { c.Env = c.Env[1:] })
+		second := step("y", func(c *corev1.Container) { c.Env = nil })
+		Expect(second.By).NotTo(ContainSubstring(rightPerhaps))
+		third := step("anna", func(c *corev1.Container) { c.Image = otherImage })
+		Expect(third.Values).To(ContainElement(And(HaveField("Field", generationPath), HaveField("Was", first.Values[0].Was), HaveField("Is", second.Values[0].Is))))
+		Expect(third.By).To(And(ContainSubstring(`"anna"`), HaveSuffix(changedAgain+rightPerhaps)))
+
+		By("somebody puts what was taken away back, and the hashes don't show that")
+		fourth := step("bert", func(c *corev1.Container) {
+			c.Env = []corev1.EnvVar{{Name: "MODE", Value: "fast"}, {Name: "KIND", Value: "x"}}
+		})
+		Expect(fourth.By).To(And(ContainSubstring(`"anna"`), HaveSuffix(changedAgain+rightPerhaps)))
 	})
 
 	It("goes on to say that something was taken away when somebody with a name changes something else", func() {

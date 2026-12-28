@@ -61,6 +61,11 @@ const (
 	repeatedDetail = "repeated"
 	// repeatedProblems is what was wrong in the events that waited, if the last one, which stands for all of them, doesn't say it.
 	repeatedProblems = "repeated.problems"
+	// repeatedClients is who wrote that by the events that waited, if the last one doesn't say it.
+	repeatedClients = "repeated.clients"
+	// maxClients is how many of those an event has. They are what somebody calls themselves, so there can be a new one each time.
+	maxClients  = 10
+	moreClients = "and others"
 )
 
 // foreignKinds are all that foreignOf can return.
@@ -200,6 +205,7 @@ func hold(obj client.Object, r *choristerv1alpha1.RepeatedChange, e audit.Event,
 		e.Details[repeatedDetail] = fmt.Sprintf("%d times since %s", r.HeldTimes, r.Last.UTC().Format(time.RFC3339))
 		if r.Held != "" && vouch.Good(r.Seal, heldParts(obj, r.Held)) {
 			keepProblems(e.Details, eventIn(r.Held).Details)
+			keepClients(e.Details, eventIn(r.Held).Details)
 		}
 	}
 	r.Held = audit.Pack(asSaved(e))
@@ -224,6 +230,28 @@ func keepProblems(details, before map[string]string) {
 	}
 	if len(all) > 0 {
 		details[repeatedProblems] = redact.Join(all, "; ")
+	}
+}
+
+// keepClients does it for whoever wrote it. The same done by somebody else is nothing new and waits, but nobody may go unnamed for that.
+func keepClients(details, before map[string]string) {
+	name := func(text string) string { return timesOrTime.ReplaceAllString(text, "") }
+	var says, all []string
+	for one := range strings.SplitSeq(details["client"], "; ") {
+		says = append(says, name(one))
+	}
+	for _, text := range []string{before[repeatedClients], before["client"]} {
+		for one := range strings.SplitSeq(text, "; ") {
+			if one != "" && one != moreClients && !slices.Contains(says, name(one)) {
+				says, all = append(says, name(one)), append(all, one)
+			}
+		}
+	}
+	if len(all) > maxClients || strings.HasSuffix(before[repeatedClients], "; "+moreClients) {
+		all = append(all[:min(len(all), maxClients)], moreClients)
+	}
+	if len(all) > 0 {
+		details[repeatedClients] = redact.Join(all, "; ")
 	}
 }
 

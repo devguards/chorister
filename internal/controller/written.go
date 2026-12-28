@@ -1043,6 +1043,9 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 		if message == heldAlteredMessage && len(goneSince) > 0 {
 			condition.Message += ". Gone since, so nobody can put that right there any more: " + joinMessages(goneSince)
 		}
+		if others := slices.DeleteFunc(slices.Clone(m.gone), func(name string) bool { return slices.Contains(goneSince, name) }); len(others) > 0 {
+			condition.Message += ". Of what chorister made for this, these are gone too: " + joinMessages(others)
+		}
 		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
 			res.RequeueAfter = uneditedInterval
 		}
