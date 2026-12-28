@@ -17,6 +17,17 @@ The controller writes structured audit events to [Loki](https://grafana.com/oss/
 | `--audit-sink` | `auto` | `auto` (the Loki the ChoCluster runs), `loki` (the one at `--loki-url`), or `none` (discard, for trying chorister out; `noop` means the same). Anything else is refused at startup |
 | `--loki-url` | `$LOKI_URL` | Loki base URL. Required for `loki`; with `auto` it replaces the detected address |
 
+## The same change again and again
+
+When somebody changes what chorister made, or puts something of their own beside it, each change is in the log at once. If the same change comes more than five times, the next ones wait: from then on there is one event every ten minutes. So if you look a minute after the sixth, you don't see it yet. What chorister puts right, it still puts right each time.
+
+The event that comes then stands for all that waited:
+
+- `repeated` says how often, for example `7 times since 2026-01-01T10:00:00Z`.
+- `client` names the program that did it last, and `repeated.clients` the others, each with its time. There is room for ten of them. If there were more, it ends with `and others`.
+
+Another change is in the log at once. After ten minutes without the same change it starts again from the beginning.
+
 ## While Loki isn't there yet
 
 chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 256 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.

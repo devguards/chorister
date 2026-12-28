@@ -137,7 +137,10 @@ Here is only what somebody would notice, the most important first. Finished line
       The claim of a storage that a pod uses, in a sensitive domain whose StorageClass says nothing about encryption.
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
-- [ ] **The guides about databases** as they are since 2026-12-28: `share-a-database`, `back-up-databases` and the five steps of `restore-a-database`.
+- [ ] **The five steps of `restore-a-database`** once more. They worked on 2026-12-28, but steps 1, 2 and 5 say something else since then. New in step 2: with no room for two databases, delete the
+      sandbox while the promotion waits. Does it get complete? Of `back-up-databases` only the check at the end was tried since then, not the steps.
+- [ ] **The first backup after a bucket is back, with StackGres.** Take a domain with a database out while the ChoCluster names no bucket, and name it again. The first backup may fail,
+      because the pod doesn't have the bucket yet. Is the next one, a minute later, complete, and does `BackedUp` never say `BackupFailed`?
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **A kind of chorister that loses a field while chorister runs, and one that lacks a field and can't be put right.** Both only against the API server of the tests. The update

@@ -10,6 +10,7 @@ Think twice first. If both domains need the same tables all the time, [they may 
 - The database is in production. In a sandbox no other domain gets in.
 - The domain that has the database isn't `sensitivity: restricted`. Into such a domain others can only send HTTP, so its databases, queues and caches stay closed for them.
 - You are an administrator, and somebody else can approve: their membership has to be there before you write the link.
+- There is room for the database twice while its sandbox is there: the one in the sandbox and the one in production run at the same time. A `small` one asks for about 1 CPU, see [Sizes](reference/sizes.md).
 
 **The example** goes on with the shop from [Getting started](getting-started.md). It needs two more domains: `orders` with the ChoDatabase `orders`, and `reports` with the program `monthly`, which reads it. [Connect two domains](connect-two-domains.md#the-new-domain) shows how to add a domain with a sandbox. [How to type something as Dana or as Olga](example-shop.md#who-types-what) is on the page about the shop.
 

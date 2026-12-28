@@ -18,12 +18,14 @@ For the ChoDatabase `main` in the domain `payments` of the application `shop`, w
 **1. Find the path of the last backup.** Perhaps somebody wrote it down. If not, the audit log has it, with [a way to the log](prepare-for-an-audit.md#4-collect-the-evidence). As the administrator:
 
 ```bash
-chorister admin audit --action DomainNamespaceDeleted --since 30d --output json | grep lastBackup
+chorister admin audit --domain payments --action DomainNamespaceDeleted --since 30d --output json | grep lastBackup | grep /shop-payments/
 ```
 
-It begins with `s3://`. If it isn't there either, look [in the bucket](#what-comes-back).
+It begins with `s3://`, and has `/shop-payments/payments-main/` in it: application, domain and database. If there are several, the newest is at the top. If it isn't there either, look [in the bucket](#what-comes-back).
 
-**2. Have a sandbox with the database**, under the same names as before. If the application or the domain is gone too, make them again first. The other programs of the domain have to be in the sandbox as well, or the promotion takes them out of production.
+**2. Have a sandbox with the database**, under the same names as before. If the application or the domain is gone too, make them again first. If only the domain was gone, your sandbox may still be there: `chorister get sandbox dana`. Then use that one, because `chorister sandbox create` refuses the same name. The other programs of the domain have to be in the sandbox as well, or the promotion takes them out of production.
+
+The database in the sandbox and the one in production run at the same time, and a `small` one asks for about 1 CPU. If the cluster has no room for both, the one in production can't start, and its `Ready` says `Insufficient cpu`. Once it says that, an administrator can delete the sandbox with `chorister sandbox destroy`: the promotion goes on without it. After ten minutes without room the promotion fails.
 
 **3. Name the path, and ask.** As Dana, with your path:
 
@@ -39,9 +41,10 @@ chorister requests --app shop
 chorister approve shop-payments-5ndsp --confirm
 ```
 
-**5. See that it runs, and look at the data.** As the administrator:
+**5. See that it runs, and look at the data.** The database is only there once the promotion has put it there, so wait for that first. As the administrator, with the name of your request:
 
 ```bash
+chorister wait --for Completed --type promotion --name shop-payments-5ndsp --timeout 15m
 kubectl wait chodatabase/main -n shop-payments --for=condition=Ready --timeout=15m
 kubectl get chodatabase main -n shop-payments -o jsonpath='{.status.restored}'
 ```
