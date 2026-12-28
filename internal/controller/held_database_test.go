@@ -501,7 +501,35 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		names(nil)
 		db.Status.ArchivedAt = &metav1.Time{Time: time.Now().Add(time.Second)}
 		Expect(c.Status().Update(ctx, db)).To(Succeed())
-		Expect(names(bucket)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("Its last backup is of "))))
+		Expect(names(bucket)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNoLastBackup), HaveField("Message", ContainSubstring("Its last backup is of "))))
+	})
+
+	// The state in the last event is what the evidence says of a problem that lasts.
+	It("puts on record why an archived database still has a problem when it isn't the bucket any more", func() {
+		log := r.AuditLogger.(*switchLogger)
+		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
+		noBucket()
+		look()
+		sg, err := read(sgClusterGVK)
+		Expect(err).NotTo(HaveOccurred())
+		sg.SetFinalizers(nil)
+		Expect(c.Update(ctx, sg)).To(Succeed())
+		Expect(c.Delete(ctx, sg)).To(Succeed())
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		for range 3 {
+			aPast()
+			look()
+		}
+		Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNoLastBackup), HaveField("Message", ContainSubstring("it has no SGCluster"))))
+		var states []string
+		for _, e := range log.GetEvents() {
+			if e.Action == actionNotBackedUp {
+				states = append(states, e.Details["state"])
+			}
+			Expect(e.Action).NotTo(Equal(actionBackedUpAgain))
+		}
+		Expect(states).To(HaveExactElements(ContainSubstring("doesn't say where to"), ContainSubstring("it has no SGCluster")))
 	})
 
 	It("tries again to give an archived database its bucket back while StackGres doesn't let it", func() {

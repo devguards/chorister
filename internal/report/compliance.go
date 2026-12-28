@@ -878,6 +878,8 @@ func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			changes := meta.FindStatusCondition(db.Status.Conditions, "ChangesSaved")
 			getsNone := changes != nil && changes.Reason == "NoLastBackup" // because it is archived and StackGres can't make one any more
 			switch {
+			case db.Status.ArchivedAt != nil && said != nil && said.Status == metav1.ConditionFalse:
+				f.failed = append(f.failed, name+" ("+said.Message+")")
 			case db.Status.ArchivedAt != nil && getsNone && last == nil:
 				f.failed = append(f.failed, name+" (it has no backup. "+changes.Message+")")
 			case db.Status.ArchivedAt != nil && getsNone:

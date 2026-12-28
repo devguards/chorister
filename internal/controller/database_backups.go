@@ -812,13 +812,19 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		if have.unfinished != nil {
 			last += ". StackGres has been making one since " + have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339)
 		}
-		was := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp)
+		was := metav1.Condition{}
+		if there := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp); there != nil {
+			was = *there
+		}
+		if was.Reason == reasonNoBackups {
+			was.Reason = reasonNoLastBackup // There is a bucket again, so what is wrong now is something else, and that has to be on record.
+		}
 		switch {
 		case have.lost != nil:
 			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
-		case was != nil && was.Reason == reasonNoBackups && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && was.LastTransitionTime.After(db.Status.ArchivedAt.Time):
+		case was.Reason == reasonNoLastBackup && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && was.LastTransitionTime.After(db.Status.ArchivedAt.Time):
 			// There was no bucket for a while, and what is in it now is what was there when the database was archived.
-		case was != nil && was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
+		case was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
 			return say(was.Status, was.Reason, last+next) // Being archived solves no problem.
 		case have.last == nil && plan.never != "" && have.unfinished == nil:
 			return say(metav1.ConditionFalse, reasonNoLastBackup, last+next)
