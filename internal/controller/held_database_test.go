@@ -1207,11 +1207,12 @@ var _ = Describe("What chorister itself writes for a database of which it change
 				noBucket()
 				fresh()
 				answers(yes)
+				was := db.Spec.Domain
 				db.Spec.Domain = "loans"
 				Expect(c.Update(ctx, db)).To(Succeed())
 				fresh()
 				Expect(condition("Ready").Reason).To(Equal(ownership.ReasonWrongNamespace))
-				db.Spec.Domain = "pay"
+				db.Spec.Domain = was
 				Expect(backupsIn()).To(BeEmpty())
 			})
 		})
