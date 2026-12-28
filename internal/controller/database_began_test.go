@@ -933,6 +933,7 @@ var _ = Describe("A database that never began with its backup", func() {
 		restored := func() []audit.Event {
 			return slices.DeleteFunc(log.GetEvents(), func(e audit.Event) bool { return e.Action != "DatabaseRestored" })
 		}
+		Expect(unstructured.SetNestedField(w.cluster.Object, "pay-main", "spec", "configurations", "sgPostgresConfig")).To(Succeed()) // as StackGres fills it in
 		c := starts()
 		Expect(look(c)).To(Equal(restoredCheck), "nothing wakes chorister once it runs")
 		Expect(w.db.Status.Restored).To(BeNil())

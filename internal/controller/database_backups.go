@@ -188,6 +188,12 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 	return plan, nil
 }
 
+// backups is what an SGCluster says about its bucket: one a day, for as many days as an archived database is kept. Their time comes from startBackup.
+func (p *backupPlan) backups() []any {
+	keep := int64((archiveRetention(p.app) + backupEvery - 1) / backupEvery)
+	return []any{map[string]any{"sgObjectStorage": p.storage, "retention": keep}}
+}
+
 // forgetBucket takes away what planBackups made, when the ChoCluster names no bucket any more: the key opens
 // the backups of all databases. What is in the bucket stays, and so do the SGBackups that say where.
 func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
@@ -640,7 +646,21 @@ func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv
 			return false, 0, err
 		}
 		there, _ := cluster.(*unstructured.Unstructured)
-		plan.never = lastbackup.CantBackUp(there)
+		if plan.never = lastbackup.CantBackUp(there); plan.never == lastbackup.NoBucket && plan.storage != "" {
+			// forgetBucket took it out, and now there is one again. Without it, the database would get no last backup. StackGres has kept in
+			// status.backupPaths which folder it used, and goes on with that.
+			err := r.writeSettings(ctx, db, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{"backups": plan.backups()}}), keepBackupSettings)
+			switch {
+			case err == nil:
+				plan.never = ""
+			case isLocked(err):
+				again = lastBackupCheck
+			case isRefused(err) && !errors.IsConflict(err): // Whoever reads BackedUp has to know, and the rest of this look has nothing to do with it.
+				plan.never, again = plan.never+", and StackGres doesn't let chorister write it there again: "+redact.Item(err.Error()), lastBackupRetry
+			default:
+				return false, 0, fmt.Errorf("name the bucket to the database again: %w", err)
+			}
+		}
 		sayArchived(db, cluster != nil)
 	}
 	leaves = !plan.leaves(db).IsZero()
@@ -659,7 +679,7 @@ func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv
 	switch {
 	case plan.running:
 		again = lastBackupCheck
-	case waits:
+	case waits && (again == 0 || restoredCheck < again):
 		again = restoredCheck
 	}
 	return leaves, again, err
@@ -762,6 +782,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		switch {
 		case have.lost != nil:
 			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
+		case was != nil && was.Reason == reasonNoBackups && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && was.LastTransitionTime.After(db.Status.ArchivedAt.Time):
+			// There was no bucket for a while, and what is in it now is what was there when the database was archived.
 		case was != nil && was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
 			return say(was.Status, was.Reason, last+next) // Being archived solves no problem.
 		case have.last == nil && plan.never != "" && have.unfinished == nil:

@@ -158,6 +158,9 @@ func MadeNothing(ns *corev1.Namespace, db *choristerv1alpha1.ChoDatabase) bool {
 	return known && place.Domain != db.Spec.Domain && len(db.Status.StackGres) == 0
 }
 
+// NoBucket is what CantBackUp says of an SGCluster that names no bucket.
+const NoBucket = "its SGCluster names no bucket"
+
 // CantBackUp says why StackGres can't make a backup of the database with this SGCluster, which is nil if there is none, or nothing if it can.
 func CantBackUp(cluster *unstructured.Unstructured) string {
 	if cluster == nil {
@@ -167,7 +170,7 @@ func CantBackUp(cluster *unstructured.Unstructured) string {
 		return "its SGCluster is being deleted"
 	}
 	if buckets, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups"); len(buckets) == 0 {
-		return "its SGCluster names no bucket"
+		return NoBucket
 	}
 	return ""
 }

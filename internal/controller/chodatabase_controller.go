@@ -715,10 +715,7 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 		}
 	}
 	if plan.storage != "" {
-		// One a day, for as many days as an archived database is kept. Their time comes from startBackup.
-		keep := int64((archiveRetention(plan.app) + backupEvery - 1) / backupEvery)
-		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep}},
-			"spec", "configurations", "backups"); err != nil {
+		if err := unstructured.SetNestedSlice(own.Object, plan.backups(), "spec", "configurations", "backups"); err != nil {
 			return err
 		}
 	}
