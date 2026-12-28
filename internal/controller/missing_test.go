@@ -199,6 +199,49 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 	})
 
+	It("has an event from when to when chorister couldn't tell whether somebody changed what it made for that", func() {
+		promote()
+		reconcileApp()
+		said()
+		noted := func() (all []string) {
+			for _, e := range log.GetEvents() {
+				if of := e.Details[onlyCompared.detail]; of != "" {
+					Expect(e.Domain).To(Equal("api"))
+					all = append(all, e.Action+" "+of+" "+e.Details["from"])
+				}
+			}
+			log.Events = nil
+			return all
+		}
+		says := func(status metav1.ConditionStatus, reason string, since time.Duration) string {
+			GinkgoHelper()
+			q := inProduction("jobs")
+			at := metav1.NewTime(time.Now().Add(-since).Truncate(time.Second))
+			q.Status.Conditions = []metav1.Condition{{Type: conditionAsWritten, Status: status, Reason: reason, Message: "x", LastTransitionTime: at}}
+			Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
+			reconcileApp()
+			return at.UTC().Format(time.RFC3339)
+		}
+		says(metav1.ConditionUnknown, reasonNotCompared, time.Minute)
+		Expect(noted()).To(BeEmpty(), "chorister may need a moment for what it has just made")
+		name := " Not compared ChoQueue " + production + "/jobs "
+		since := says(metav1.ConditionUnknown, reasonNotCompared, 10*time.Minute)
+		Expect(noted()).To(Equal([]string{"ComponentNotCompared" + name + since}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue), "nobody did anything")
+		settled()
+		Expect(noted()).To(BeEmpty())
+		says(metav1.ConditionTrue, reasonAsLeft, time.Minute)
+		Expect(noted()).To(Equal([]string{"ComponentNotComparedOver" + name}))
+		settled()
+
+		By("one that goes meanwhile")
+		says(metav1.ConditionUnknown, reasonNotCompared, 10*time.Minute)
+		noted()
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		reconcileApp()
+		Expect(noted()).To(Equal([]string{"ComponentNotComparedOver" + name}))
+	})
+
 	It("is reported when somebody else takes it away, until a promotion has settled it", func() {
 		first := promote()
 		reconcileApp()

@@ -64,7 +64,7 @@ const (
 )
 
 // foreignKinds are all that foreignOf can return.
-var foreignKinds = []foreignKind{onlyWritten, foreignPolicies, onlyPromoted, onlyMemberships, onlyComponents, onlyLimits, onlyOurDatabases, monitoringGuests}
+var foreignKinds = []foreignKind{onlyWritten, onlyCompared, foreignPolicies, onlyPromoted, onlyMemberships, onlyComponents, onlyLimits, onlyOurDatabases, monitoringGuests}
 
 // timesOrTime is what differs in two events about the same change of a rule.
 var timesOrTime = regexp.MustCompile(`\b(once|\d+ times|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\b`)

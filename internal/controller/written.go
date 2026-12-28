@@ -1050,8 +1050,12 @@ func (m *maker) finish(ctx context.Context, component client.Object, conditions 
 	if m.held && !component.GetDeletionTimestamp().IsZero() {
 		condition.Message = strings.Replace(condition.Message, readySaysWhy, ", because it is being deleted", 1)
 	}
-	if condition.Reason == reasonNotCompared && meta.FindStatusCondition(*conditions, conditionAsWritten) == nil {
+	was := meta.FindStatusCondition(*conditions, conditionAsWritten)
+	if condition.Reason == reasonNotCompared && was == nil && (!m.held || time.Since(component.GetCreationTimestamp().Time) < soonCompared) {
 		return res // It never said anything, and most likely chorister made nothing yet.
+	}
+	if was != nil && isNotCompared(*was) != isNotCompared(condition) {
+		was.LastTransitionTime = metav1.Now() // It counts since when nothing is compared, and something that is gone is Unknown too.
 	}
 	setCondition(conditions, condition)
 	return res

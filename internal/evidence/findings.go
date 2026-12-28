@@ -847,6 +847,8 @@ const (
 	ofPods = "pods"
 	// ofAltered is the detail that names what chorister made in production and somebody changed.
 	ofAltered = "altered"
+	// ofNotCompared is the detail that names a component in production of which chorister couldn't tell whether what it made for it is still right.
+	ofNotCompared = "notCompared"
 	// ofLimit is the detail that names a quota, an autoscaler or the like that isn't from chorister.
 	ofLimit = "limit"
 	// ofStackGres is the detail that names an object of StackGres that is neither from chorister nor StackGres.
@@ -879,6 +881,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
 	{"AlteredObjectFound", "AlteredObjectGone", ofAltered},
+	{"ComponentNotCompared", "ComponentNotComparedOver", ofNotCompared},
 	{"ForeignLimitFound", "ForeignLimitGone", ofLimit},
 	{"ForeignDatabaseObjectFound", "ForeignDatabaseObjectGone", ofStackGres},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
@@ -1289,6 +1292,8 @@ func (s *summary) foreignNow() map[string][]string {
 				detail = ofStackGres
 			} else if strings.HasPrefix(kind, "Altered ") {
 				detail = ofAltered
+			} else if strings.HasPrefix(kind, "Not compared ") {
+				detail = ofNotCompared
 			} else if strings.HasPrefix(kind, "Pod") {
 				detail = ofPods
 			}
@@ -1450,6 +1455,10 @@ func (s *summary) findForeign(f *findings) {
 	for _, kind := range remarkable {
 		if kind.detail == ofAway {
 			s.findAway(f, events, s.episodesOf(events, kind.found, kind.gone, kind.detail, now))
+			continue
+		}
+		if kind.detail == ofNotCompared {
+			s.findComparedAgain(f, s.episodesOf(events, kind.found, kind.gone, kind.detail, now))
 			continue
 		}
 		for _, e := range s.episodesOf(events, kind.found, kind.gone, kind.detail, now) {

@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -106,7 +107,43 @@ func collectNotCompared(ctx context.Context, c client.Client, application string
 // look after the one that made something that it is right.
 const soonCompared = 5 * time.Minute
 
-const cannotCompare = "It has no complete record of what it made for it, or can't read what is there"
+const (
+	cannotCompare     = "It has no complete record of what it made for it, or can't read what is there"
+	cannotCompareThen = "It had no complete record of what it made for it, or couldn't read what was there"
+)
+
+const notComparedTitle = "Whether somebody changed what chorister made for a component in production"
+
+// findComparedAgain is for what the log says of times that are over. findNotCompared has the rest, from the components themselves.
+func (s *summary) findComparedAgain(f *findings, all []*episode) {
+	byName := map[string][]*episode{}
+	for _, e := range all {
+		if e.ended() {
+			byName[e.name] = append(byName[e.name], e)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		times, seen := make([]string, 0, len(byName[name])), make([]uint64, 0, 2*len(byName[name]))
+		for _, e := range byName[name] {
+			one := e.finding(notPromoted, "", "")
+			when := "until " + at(one.until) + ", and no event says since when"
+			if !one.noStart {
+				when = "from " + at(one.from) + " to " + after(one.from, one.until)
+			}
+			times, seen = append(times, when+one.detail), append(seen, one.events...)
+		}
+		const most = 5
+		text := strings.TrimPrefix(name, "Not compared ") + ": chorister couldn't compare it " + strings.Join(times[:min(len(times), most)], "; ")
+		if more := len(times) - most; more > 0 {
+			text += fmt.Sprintf("; and %d times more", more)
+		}
+		var look []string
+		if len(seen) > 0 {
+			look = append(look, eventNumbers(seen))
+		}
+		f.doubt(notComparedTitle, text+". "+cannotCompareThen+". So a change of it in that time can be missing in the audit log and in this summary", look...)
+	}
+}
 
 // findNotCompared names what chorister can't judge, or whoever reads the bundle takes it that nobody changed anything there.
 func (s *summary) findNotCompared(f *findings) {
@@ -114,7 +151,6 @@ func (s *summary) findNotCompared(f *findings) {
 		return
 	}
 	for _, one := range s.c.declared.NotCompared {
-		const title = "Whether somebody changed what chorister made for a component in production"
 		name := one.Name
 		if one.Archived != nil {
 			name += ", archived since " + at(one.Archived.Time)
@@ -141,6 +177,6 @@ func (s *summary) findNotCompared(f *findings) {
 		if ready := strings.TrimSuffix(one.Ready, "."); ready != "" {
 			text += ". What the component says about itself: " + ready
 		}
-		f.doubt(title, text, applicationFile)
+		f.doubt(notComparedTitle, text, applicationFile)
 	}
 }

@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -153,5 +154,38 @@ func TestWhatNobodyComparedIsNamed(t *testing.T) {
 	}
 	if f := foundIn(log, &content{declared: &declared{}}); slices.ContainsFunc(f.unknown, func(one finding) bool { return strings.Contains(one.title, "what chorister made for") }) {
 		t.Errorf("a bundle of an older version can't say it: %+v", f.unknown)
+	}
+}
+
+// The status of a component says only what is so now. Whoever changed something while chorister couldn't compare it must not be able to wait until
+// that is over: the log says from when to when.
+func TestTimesInWhichNothingWasComparedAreNamed(t *testing.T) {
+	const began, over = "ComponentNotCompared", "ComponentNotComparedOver"
+	const then = ". It had no complete record of what it made for it, or couldn't read what was there. So a change of it in that time can be missing in the audit log and in this summary"
+	of := func(action, name string, details ...string) audit.Event {
+		return logged("unknown", action, appShop, append(details, "notCompared", "Not compared ChoQueue shop-web/"+name)...)
+	}
+	log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop), of(began, "jobs", "from", "2025-03-02T11:00:00Z"), of(over, "jobs"), of(over, "mail"), of(began, "news"), of(began, "jobs"), of(over, "jobs"))
+	when := func(event int) string { return at(log.Records()[event-1].Timestamp) }
+	with := foreign()
+	with.declared.Application.Status.Rules = &choristerv1alpha1.NetworkRules{Foreign: map[string]string{"Not compared ChoQueue/shop-web/news": "x"}}
+	f := foundIn(log, with)
+	var got []string
+	for _, one := range f.unknown {
+		if one.title == notComparedTitle {
+			got = append(got, one.detail+" "+strings.Join(one.look, ", "))
+		}
+	}
+	want := []string{
+		"ChoQueue shop-web/jobs: chorister couldn't compare it from 2025-03-02 11:00:00 to " + when(3) + "; from " + when(6) + " to " + when(7) + then + " 4 events from 2 to 7",
+		"ChoQueue shop-web/mail: chorister couldn't compare it until " + when(4) + ", and no event says since when" + then + " event 4",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	for _, one := range slices.Concat(f.holds, f.ended) {
+		if strings.Contains(one.detail, "shop-web/jobs") || strings.Contains(one.detail, "shop-web/news") {
+			t.Errorf("nobody did anything there: %+v", one)
+		}
 	}
 }

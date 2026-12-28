@@ -390,6 +390,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 			switch check.what {
 			case onlyWritten: // before onlyPromoted
 				altered, alteredErr = objects, checkErr
+			case onlyCompared: // AsWritten of the component says it.
 			case onlyPromoted:
 				k.setForeignCondition(check.what, objects, altered, missing, elsewhere, goerrors.Join(checkErr, completeErr, alteredErr))
 			case onlyComponents, onlyLimits, onlyOurDatabases:
@@ -968,6 +969,8 @@ func foreignOf(key string) foreignKind {
 	switch {
 	case strings.HasPrefix(kind, kindAltered):
 		return onlyWritten
+	case strings.HasPrefix(kind, kindNotCompared):
+		return onlyCompared
 	case isLimit(kind):
 		return onlyLimits
 	case strings.HasPrefix(kind, "SG"):

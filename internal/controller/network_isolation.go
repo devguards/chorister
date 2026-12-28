@@ -540,6 +540,9 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			foreignCheck{onlyWritten, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 				return findAltered(ctx, r.Client, all)
 			}},
+			foreignCheck{onlyCompared, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+				return findNotCompared(ctx, r.Client, all)
+			}},
 			foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 				return unpromoted(ctx, r.Client, app, all)
 			}},
