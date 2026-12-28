@@ -106,6 +106,9 @@ func identified(before, after []byte) []byte {
 	}
 	if name := old.Metadata["generateName"]; !empty(name) && string(name) != string(metadata["generateName"]) {
 		metadata["generateName"], changed = name, true
+	} else if empty(name) && !empty(metadata["generateName"]) {
+		delete(metadata, "generateName")
+		changed = true
 	}
 	if !changed {
 		return after
@@ -117,14 +120,19 @@ func identified(before, after []byte) []byte {
 
 // keepGenerateName adds to the answer to an update that generateName stays as it was. It means nothing after the
 // creation, and a manifest for "kubectl replace" often lacks it, but the API server would take that from the update.
-// The seals of all notes on the object are for this generateName, so nobody would know its authors any more.
+// The seals of all notes on the object are for this generateName, so nobody would know its authors any more: also not
+// if somebody gives one to an object that was made without it.
 func keepGenerateName(sent, checked []byte, answer admission.Response) admission.Response {
 	name := func(raw []byte) string {
 		var object struct{ Metadata struct{ GenerateName string } }
 		_ = json.Unmarshal(raw, &object) // The webhook read it already.
 		return object.Metadata.GenerateName
 	}
-	if kept := name(checked); answer.Allowed && kept != name(sent) {
+	switch kept := name(checked); {
+	case !answer.Allowed || kept == name(sent):
+	case kept == "":
+		answer.Patches = append(answer.Patches, jsonpatch.NewOperation("remove", "/metadata/generateName", nil))
+	default:
 		answer.Patches = append(answer.Patches, jsonpatch.NewOperation("add", "/metadata/generateName", kept))
 	}
 	return answer

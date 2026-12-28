@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -189,5 +190,34 @@ var _ = Describe("An update without metadata.uid", func() {
 			Expect(edits.Of(member)).To(And(ContainElement(HaveField("User", "alice")), ContainElement(HaveField("User", "bob"))))
 			Expect(member.GenerateName).To(Equal("made-"))
 		}
+	})
+
+	// Otherwise whoever changed an object could take their own name, and all others, off it.
+	It("lets nobody make the notes unreadable by giving the object a generateName", func() {
+		addName := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"generateName":"x-"}}`))
+		homeOf("default", "named-app", "d")
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "named-app"}, app)).To(Succeed())
+		app.Spec.Owners = []string{"new@example.com"}
+		Expect(as("alice").Update(ctx, app)).To(Succeed())
+		request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "named-request", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "named-app", Domain: "d", Sandbox: "s", RequestedBy: "alice"}}
+		Expect(as("alice").Create(ctx, request)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(request), request)).To(Succeed())
+			request.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, request)).To(Succeed())
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, request))).To(Succeed())
+		})
+
+		Expect(as("mallory").Patch(ctx, app, addName)).To(Succeed())
+		Expect(app.GenerateName).To(BeEmpty())
+		refused, _ := edits.Refused(app)
+		Expect(refused).To(BeEmpty())
+		Expect(edits.Of(app)).To(ContainElement(HaveField("User", "alice")))
+
+		Expect(as("mallory").Patch(ctx, request, addName)).To(Succeed())
+		Expect(request.GenerateName).To(BeEmpty())
+		Expect(approval.CheckRequester(request)).To(Succeed())
 	})
 })
