@@ -44,7 +44,8 @@ import (
 const (
 	partDomains, partLinks   = "domains", "links" // of a spec, in the details of an event
 	actionApplicationChanged = "ApplicationChanged"
-	actionApplicationEdited  = "ApplicationEdited" // One of several changes that the next event has the result of.
+	actionApplicationEdited  = "ApplicationEdited"          // One of several changes that the next event has the result of.
+	actionApplicationReread  = "ApplicationReadDifferently" // The same, as another version of chorister reads it.
 	actionIsolated           = "DomainIsolated"
 	actionRestored           = "DomainRestored"
 	actionInForce            = "OpeningInForce" // Enough people approved what the application says.
@@ -58,7 +59,7 @@ const (
 )
 
 // declaring are the events that say what an application declares, what of that is approved, and whether its domains are isolated.
-var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionInForce, actionInForceRefused, actionInForceAgain, actionOtherReplaced, actionIsolated, actionRestored}
+var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionApplicationReread, actionInForce, actionInForceRefused, actionInForceAgain, actionOtherReplaced, actionIsolated, actionRestored}
 
 // place is a domain in production.
 type place struct{ app, domain string }
@@ -210,7 +211,7 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 		return d, true
 	}
 	switch e.Action {
-	case actionApplicationCreated, actionApplicationChanged:
+	case actionApplicationCreated, actionApplicationChanged, actionApplicationReread:
 		known := d != nil || e.Action == actionApplicationCreated
 		if d == nil {
 			d = &declaration{ChoApplication: &choristerv1alpha1.ChoApplication{}}
@@ -280,7 +281,7 @@ func playLinks(events []audit.Record, application string) *links {
 }
 
 func (l *links) play(e *audit.Record) {
-	declares := e.Action == actionApplicationCreated || e.Action == actionApplicationChanged
+	declares := e.Action == actionApplicationCreated || e.Action == actionApplicationChanged || e.Action == actionApplicationReread
 	if (declares || e.Action == actionApplicationEdited) && !e.Unsure {
 		l.closings[e.Application] = append(l.closings[e.Application], closingsIn(e)...)
 	}
@@ -288,7 +289,7 @@ func (l *links) play(e *audit.Record) {
 		return
 	}
 	app := l.apps[e.Application]
-	known := app != nil || e.Action != actionApplicationChanged
+	known := app != nil || e.Action != actionApplicationChanged && e.Action != actionApplicationReread
 	app, lost := app.play(e)
 	broken := notWhole(e)
 	if broken != "" {
@@ -560,10 +561,12 @@ func (a applications) links(application string) (asks []ask, ways []way) {
 // readSpec puts what an event says about an application into spec. If a line of it is missing in the log, or nobody
 // can read what stands there, what is left of the changed parts has to do. lost says that this happened: something
 // else may have changed too, so nothing may pass for right because it isn't here.
+// A link with auth is left out: the versions of chorister that knew auth kept it closed. A later one says how it reads the link.
 func readSpec(e *audit.Record, spec *choristerv1alpha1.ChoApplicationSpec) (lost bool) {
 	var whole choristerv1alpha1.ChoApplicationSpec
 	if json.Unmarshal([]byte(e.Details["spec"]), &whole) == nil {
 		*spec = whole
+		dropAskedForLogin([]byte(e.Details["spec"]), spec)
 		return e.Details[audit.DetailLinesMissing] != "" // It can lack the middle and still be JSON.
 	}
 	for key, value := range e.Details {
@@ -593,10 +596,17 @@ func readPart(value, field string, spec *choristerv1alpha1.ChoApplicationSpec) e
 		if value == "removed" {
 			return nil
 		}
-		return json.Unmarshal([]byte(value), &spec.Links)
+		err := json.Unmarshal([]byte(value), &spec.Links)
+		dropAskedForLogin([]byte(`{"links":`+value+`}`), spec)
+		return err
 	}
 	spec.Domains = nil
 	return json.Unmarshal([]byte(value), &spec.Domains)
+}
+
+func dropAskedForLogin(data []byte, spec *choristerv1alpha1.ChoApplicationSpec) {
+	asked, _ := opening.AskedForLogin(data)
+	spec.Links = slices.DeleteFunc(spec.Links, func(l choristerv1alpha1.LinkSpec) bool { return asked[l.Name] })
 }
 
 // declarations returns the events in log.Earlier that say what an application, and those
@@ -622,7 +632,7 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 			var lost bool
 			app, lost = app.play(e)
 			switch e.Action {
-			case actionApplicationCreated, actionApplicationChanged:
+			case actionApplicationCreated, actionApplicationChanged, actionApplicationReread:
 				if !lost { // It has everything.
 					if _, waits := app.inForce(); len(waits) == 0 {
 						specs = specs[:approved] // This one says the same as those since then.

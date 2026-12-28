@@ -737,6 +737,9 @@ func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *cho
 				}
 				known[domain.Name] = string(ns.UID) // It is the same if there was one: see above.
 				vouched[domain.Name] = known[domain.Name]
+				if app.Status.DeletedNamespaces[domain.Name] == known[domain.Name] {
+					delete(app.Status.DeletedNamespaces, domain.Name) // Its deletion failed in the end, and it is declared again.
+				}
 			}
 		}
 	}

@@ -24,7 +24,6 @@ package opening
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -150,22 +149,33 @@ func Parse(text string) (c Content, err error) {
 // such a link closed. Read without it, the link would look like an open one that somebody approved.
 func (c *Content) UnmarshalJSON(data []byte) error {
 	type plain Content // without this method
+	if err := json.Unmarshal(data, (*plain)(c)); err != nil {
+		return err
+	}
+	asked, err := AskedForLogin(data)
+	c.Links = slices.DeleteFunc(c.Links, func(link choristerv1alpha1.LinkSpec) bool { return asked[link.Name] })
+	if len(c.Links) == 0 {
+		c.Links = nil
+	}
+	return err
+}
+
+// AskedForLogin returns the names of the links with auth in the JSON of a spec, or of a Content.
+func AskedForLogin(data []byte) (map[string]bool, error) {
 	var with struct {
 		Links []struct {
+			Name string           `json:"name"`
 			Auth *json.RawMessage `json:"auth"`
 		} `json:"links"`
 	}
-	if err := errors.Join(json.Unmarshal(data, (*plain)(c)), json.Unmarshal(data, &with)); err != nil {
-		return err
-	}
-	links := c.Links
-	c.Links = nil
-	for i, link := range links {
-		if with.Links[i].Auth == nil {
-			c.Links = append(c.Links, link)
+	err := json.Unmarshal(data, &with)
+	names := map[string]bool{}
+	for _, link := range with.Links {
+		if link.Auth != nil {
+			names[link.Name] = true
 		}
 	}
-	return nil
+	return names, err
 }
 
 // Wanted returns what the spec of app asks for.

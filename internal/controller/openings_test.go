@@ -1003,3 +1003,62 @@ func TestMadeUpLaterVersion(t *testing.T) {
 		})
 	}
 }
+
+// Older versions of chorister knew links with auth and kept them closed. Who wrote one can't approve it alone now that it would open.
+func TestLinkApprovedWithALoginOpensByASecondPerson(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.wantOpen(true)
+	app := o.app()
+	app.Status.InForce.Spec = strings.Replace(app.Status.InForce.Spec, `"port":8080,`, `"port":8080,"auth":{"type":"jwt"},`, 1)
+	o.must(opening.Seal(app, app.Status.InForce))
+	o.must(o.Status().Update(o.Context(), app))
+	o.settle()
+	nobodyYet := func(when string) {
+		t.Helper()
+		o.wantOpen(false)
+		for _, who := range []string{"ann", "ben"} {
+			if approval.NotAuthor(o.app(), who) == nil {
+				t.Errorf("%s: %s may approve the link, and nothing says any more who wrote it", when, who)
+			}
+		}
+		if waits := o.waiting().Status.WaitsFor; !strings.Contains(waits, "declare it again") {
+			t.Errorf("%s: the request doesn't say what to do: %q", when, waits)
+		}
+	}
+	nobodyYet("after the update")
+	links := o.app().Spec.Links
+	o.edit("pol", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Owners = []string{"zoe"} })
+	o.settle()
+	nobodyYet("after somebody changed something else")
+
+	o.edit("pol", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = nil })
+	o.settle()
+	o.edit("pol", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = links })
+	o.settle()
+	if approval.NotAuthor(o.app(), "pol") == nil {
+		t.Error("pol wrote it, and may approve it")
+	}
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.wantOpen(true)
+}
+
+// The hashes of another version of chorister can differ without an edit, and whoever edits something else then isn't named for them.
+func TestEditRightAfterAnUpdateNamesNoParts(t *testing.T) {
+	o := newOpeningsTest(t)
+	app := o.app()
+	app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: 1, SpecKind: "older", SpecParts: specHashes(app)}
+	app.Status.Audited.SpecParts["links[pay]"] = "of the older version"
+	o.must(o.Status().Update(o.Context(), app))
+	o.edit("pol", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Owners = []string{"zoe"} })
+	app = o.app()
+	o.must(auditSpec(o.Context(), o.Client, o.r.AuditLogger, app, app.Spec))
+	events := o.log.GetEvents()
+	e := events[len(events)-1]
+	if e.Action != "ApplicationChanged" || e.Details["changed"] != "" || e.Details["spec.links[pay]"] != "" || !strings.Contains(e.Details["note"], "another version of chorister") || !strings.Contains(e.Details["spec"], "zoe") {
+		t.Errorf("got %s by %s: %v", e.Action, e.Actor, e.Details)
+	}
+}

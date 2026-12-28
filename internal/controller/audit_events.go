@@ -584,7 +584,8 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 	// Without a generation only something else is on record, such as a rule by others.
 	isNew := audited == nil || audited.Generation == 0
 	var known map[string]string
-	if !isNew {
+	anew := !isNew && readsAnew(obj)
+	if !isNew && !anew { // Hashes of another version can differ without an edit, and nobody may be named for that.
 		known = audited.SpecParts
 	}
 	var details map[string]string
@@ -602,6 +603,9 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 			details["note"] = "the record of the controller could not be relied on, so nobody knows whether the spec changed"
 		} else {
 			details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
+			if anew {
+				details["note"] = "another version of chorister read the object before this change, and it can read parts differently. So this doesn't say which parts changed"
+			}
 		}
 	}
 	// What is declared now doesn't say what somebody took back and declared again in between. If nothing says

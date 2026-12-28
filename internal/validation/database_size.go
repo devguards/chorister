@@ -31,7 +31,7 @@ import (
 
 // SecondInstance is what ha of a ChoDatabase promises, for people. chorister doesn't ask StackGres to wait for the
 // second instance before a write is confirmed, so it gets the changes a moment later.
-const SecondInstance = "a second instance on another node takes over by itself. This is best effort: what was written in the last moment before a crash can be lost"
+const SecondInstance = "it asks for a second instance on another node, which takes over by itself if it runs. This is best effort: what was written in the last moment before a crash can be lost"
 
 // DatabaseVolume returns how big the volume of a database of this size is.
 func DatabaseVolume(size string) string {

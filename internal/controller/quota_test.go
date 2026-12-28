@@ -123,7 +123,7 @@ var _ = Describe("A database in a domain with a quota", func() {
 		By("a database with a second instance")
 		db.Spec.HA = true
 		Expect(k8sClient.Update(ctx, db)).To(Succeed())
-		Expect(asks("quota-over-3")).To(ContainElement("ChoDatabase main has ha: a second instance on another node takes over by itself. This is best effort: " +
+		Expect(asks("quota-over-3")).To(ContainElement("ChoDatabase main has ha: it asks for a second instance on another node, which takes over by itself if it runs. This is best effort: " +
 			"what was written in the last moment before a crash can be lost"))
 	})
 })

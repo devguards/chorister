@@ -136,7 +136,9 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 		content, sealed = Content{}, false
 	}
 	if in != nil && sealed && in.Generation == generation(app) {
-		return stand{content: content}.know(in)
+		// A link that was approved with auth waits again, and nothing says any more who wrote it.
+		asked, _ := AskedForLogin([]byte(in.Spec))
+		return stand{content: content, unknown: len(asked) > 0}.know(in)
 	}
 	t, good := trailOf(app, vouch.HasKey())
 	refused := in != nil && in.Refused >= generation(app)

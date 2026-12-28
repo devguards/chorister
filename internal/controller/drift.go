@@ -575,7 +575,8 @@ func (k *ruleKeeper) forgetDeleted(ctx context.Context) error {
 	}
 	var errs []error
 	written := k.rules().Written
-	for domain, uid := range app.Status.DeletedNamespaces {
+	for _, domain := range slices.Sorted(maps.Keys(app.Status.DeletedNamespaces)) {
+		uid := app.Status.DeletedNamespaces[domain]
 		namespace := app.Name + "-" + domain
 		ns, err := liveNamespace(ctx, k.target, namespace)
 		if err != nil {

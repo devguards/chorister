@@ -40,6 +40,8 @@ const (
 	dataWrite = `{"name":"data","supplies":{"services":["ledger"],"port":5432,"databases":[{"name":"ledger","access":"write"}]}}`
 	dataAlone = `{"name":"data"}`
 	toData    = `{"name":"nightly","target":"shop","targetDomain":"data","port":8080,"consumers":["night"]}`
+	// toDataWithLogin is how an older version of chorister wrote it down.
+	toDataWithLogin = `{"name":"nightly","target":"shop","targetDomain":"data","port":8080,"consumers":["night"],"auth":{"type":"jwt"}}`
 )
 
 // closedAll is what is in force when nothing is, as the log has it.
@@ -118,6 +120,21 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataAlone, "")),
 			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toData))),
 		}, []string{"stats-night (all programs) to shop-data, port 8080: asked for by dana@example.com at 2025-03-02 12:00:00 (event 2)", "No link was opened or taken back"}, []string{"| stats-night"}},
+		"approved while it asked for a login, which kept it closed": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
+			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toDataWithLogin))), inStats(inForce("stats-opens-1")),
+		}, []string{"No link was opened or taken back"}, []string{"| stats-night"}},
+		"approved again once links have no login": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
+			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toDataWithLogin))), inStats(inForce("stats-opens-1")),
+			inStats(logged("", actionApplicationReread, appStats, "spec", spec(`{"name":"night"}`, toData))), inStats(inForce("stats-opens-2")),
+		}, []string{"with request stats-opens-2 of application stats at 2025-03-06 12:00:00 (event 6)"}, []string{"stats-opens-1"}},
+		"approved again before the period": {94, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(dataSells, "")), inForce("shop-opens-1"),
+			inStats(logged(dana, actionApplicationCreated, appStats, "spec", spec(`{"name":"night"}`, toDataWithLogin))), inStats(inForce("stats-opens-1")),
+			inStats(logged("", actionApplicationReread, appStats, "spec", spec(`{"name":"night"}`, toData))), inStats(inForce("stats-opens-2")),
+			logged("chorister", "NothingElse", appShop),
+		}, []string{"1 link was there before the period and stayed"}, nil},
 		"there before the period": {97, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "changed", "policy"),

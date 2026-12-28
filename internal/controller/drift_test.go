@@ -2431,6 +2431,44 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		approved(app)
 	}
+	It("are on record as deleted also after chorister once couldn't delete their namespace", func() {
+		app := newApp()
+		settle(app)
+		said()
+		namespace, fails, declared := app.Name+"-auth", true, app.Spec.DeepCopy()
+		c = interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+			says := (&client.DeleteOptions{}).ApplyOptions(options)
+			if _, is := o.(*corev1.Namespace); is && fails && len(says.DryRun) == 0 {
+				return apierrors.NewInternalError(fmt.Errorf("the API server stopped just now"))
+			}
+			return inner.Delete(ctx, o, options...)
+		}})
+		takeOut(app)
+		Expect(reconcileOnce(app)).NotTo(Succeed())
+		Expect(app.Status.DeletedNamespaces).To(HaveKey("auth"))
+		app.Spec, fails = *declared, false
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		settle(app)
+		Expect(app.Status.DeletedNamespaces).To(BeEmpty())
+		said()
+
+		Expect(k8sClient.Delete(ctx, deny(namespace))).To(Succeed()) // by somebody, and then the namespace, too
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+		again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Labels: ns.Labels, Annotations: ns.Annotations}}
+		Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+		Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(namespace))).To(Succeed())
+		ns.Spec.Finalizers = nil
+		Expect(k8sClient.SubResource("finalize").Update(ctx, ns)).To(Succeed())
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		for range 3 {
+			_ = reconcileOnce(app)
+		}
+		Expect(said()).To(ContainElement(ContainSubstring("NetworkPolicy " + namespace + "/default-deny was deleted.")))
+	})
+
 	It("leave the status alone while two domains wait for a last backup", func() {
 		app := newApp()
 		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "web"})
