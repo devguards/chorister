@@ -1136,6 +1136,16 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		Expect(only()).To(Equal(metav1.ConditionTrue))
 		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentGone ChoCompute " + app.Name + "-auth/api"}))
+
+		By("at the first look, also in a domain whose namespace chorister hasn't on record yet")
+		delete(app.Status.NamespaceUIDs, "auth")
+		delete(app.Status.NamespaceSeals, "auth")
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		compute.ResourceVersion = ""
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		Expect(reconcileOnce(app)).To(Succeed())
+		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentFound ChoCompute " + app.Name + "-auth/api"}))
+		Expect(only()).To(Equal(metav1.ConditionFalse))
 	})
 
 	It("show what somebody puts into production while the application is being deleted", func() {
@@ -1372,6 +1382,38 @@ var _ = Describe("Changes by others", func() {
 		looks()
 		Expect(isolations()).To(Equal([]string{"auth: DomainIsolated by unknown"}))
 		opensAgain("auth")
+	})
+
+	It("open nothing for what somebody makes while the application is being deleted, until the log has that", func() {
+		monitoring := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("drift%d-monitoring", run), Labels: map[string]string{compiler.LabelMonitoring: compiler.MonitoringComponent}}}
+		Expect(k8sClient.Create(ctx, monitoring)).To(Succeed())
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "with-monitoring"},
+			Spec: choristerv1alpha1.ChoClusterSpec{Observability: &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: monitoring.Name}}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		app := newApp()
+		settle(app)
+		waitingDatabase(app, "auth")
+		settle(app)
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		looks := func() {
+			for range 3 {
+				Expect(reconcileOnce(app)).NotTo(Succeed()) // It waits for the backup, or for the log.
+			}
+		}
+		looks()
+		said()
+
+		log.broken = true
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "byhand", Namespace: app.Name + "-pay"}, Spec: choristerv1alpha1.ChoComputeSpec{
+			Application: app.Name, Domain: "pay", Image: "a:1", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}})).To(Succeed())
+		looks()
+		way := cilium("CiliumNetworkPolicy", "", "")
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "byhand-metrics"), way))).To(BeTrue())
+		log.broken = false
+		looks()
+		Expect(said()).To(Equal([]string{"pay: UnpromotedComponentFound ChoCompute " + app.Name + "-pay/byhand"}))
+		Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "byhand-metrics"), way)).To(Succeed(), "as in normal life")
 	})
 
 	It("say what somebody opens in a domain that was taken out and waits for a last backup", func() {

@@ -190,3 +190,22 @@ func TestAnotherKeyLeavesADoubtAboutWhatOthersMade(t *testing.T) {
 	expect("another", 0, 0, "and again")
 	expect("a third", 0, 1, "changed since")
 }
+
+// An earlier version of chorister put hashes without a key on record. The same says the same with one, whichever of the two has it.
+func TestAHashWithoutTheKeyIsTheSameAsOneWithIt(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	keyed := func(hash string) string { return strings.ReplaceAll(withKey(hash), ".", contentKey) }
+	one, another := shortHash("made-up"), shortHash("another")
+	for _, noted := range []string{one, keyed(one)} {
+		for _, now := range []string{one, keyed(one)} {
+			if !isSameHash(noted, now) {
+				t.Errorf("%s isn't the same as %s", noted, now)
+			}
+		}
+		for _, now := range []string{another, keyed(another)} {
+			if isSameHash(noted, now) {
+				t.Errorf("%s is the same as %s", noted, now)
+			}
+		}
+	}
+}
