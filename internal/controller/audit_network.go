@@ -164,7 +164,7 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 		return err
 	}
 	// Many paths take more than one event, so that people can read each of them.
-	for part := 0; len(opened)+len(closed) > 0; part++ {
+	for part := 0; len(opened)+len(closed)+len(still) > 0; part++ {
 		if part > 0 || len(events) == 0 {
 			events = append(events, newAuditEvent(network, "NetworkPathsChanged", auditActorController, auditResultSuccess, map[string]string{
 				"reason": "The rules of this ChoNetwork follow its spec and its application. Who changed those is in the events about them",
@@ -177,9 +177,9 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 		}
 		if len(closed) > 0 {
 			event.Details["closed"], closed = joinSome(closed)
-			if len(still) > 0 {
-				event.Details[detailStillOpen], still = joinSome(still)
-			}
+		}
+		if len(still) > 0 {
+			event.Details[detailStillOpen], still = joinSome(still)
 		}
 		if reopened {
 			event.Details["order"] = "A path that is under closed and under opened was closed first"

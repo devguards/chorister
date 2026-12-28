@@ -334,6 +334,29 @@ var _ = Describe("The gateway to the internet", func() {
 		last := events[len(events)-1]
 		Expect(last.Details).To(And(HaveKeyWithValue("closed", "internet to twice/web:8080/paid without a login"), HaveKeyWithValue("stillOpen", "/paid through ChoNetwork hook")))
 
+		By("asking for a path that the younger one has open, while the audit log is down")
+		other := of("other", choristerv1alpha1.NetworkRouteSpec{Path: "/other", Auth: "none"})
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		reconcileBoth(production, "other")
+		Expect(paths("other")).To(ConsistOf("/other"))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "hook"}, hook)).To(Succeed())
+		hook.Spec.Ingress.Routes = append(hook.Spec.Ingress.Routes, choristerv1alpha1.NetworkRouteSpec{Path: "/other", Auth: "none"})
+		Expect(k8sClient.Update(ctx, hook)).To(Succeed())
+		reconcileBoth(production, "hook", "other")
+		Expect(paths("other")).To(ConsistOf("/other"), "older isn't enough")
+		Expect(paths("hook")).To(ConsistOf("/paid"))
+
+		By("closing one of two that are on record as open at once, also without the log")
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "hook"}, hook)).To(Succeed())
+		hook.Status.Audited.Facts = append(hook.Status.Audited.Facts, "open=internet to twice/web:8080/other without a login")
+		Expect(k8sClient.Status().Update(ctx, hook)).To(Succeed())
+		networks.AuditLogger = &switchLogger{broken: true}
+		_, _ = networks.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: production, Name: "other"}})
+		Expect(paths("other")).To(BeEmpty())
+		networks.AuditLogger = log
+		reconcileBoth(production, "hook", "other")
+		Expect(paths("hook")).To(ConsistOf("/paid", "/other"))
+
 		By("giving it to the other one when the first is gone")
 		Expect(k8sClient.Delete(ctx, hook)).To(Succeed())
 		reconcileBoth(production, "hook", "boss")

@@ -29,6 +29,8 @@ func TestAPathBelongsToOneNetwork(t *testing.T) {
 	}
 	elsewhere := network("b", 2, open("/a"))
 	elsewhere.Namespace, elsewhere.Spec.Domain = "shop-api", "api"
+	sandbox := network("b", 2, open("/a"))
+	sandbox.Namespace = "shop-web-sandbox-dana"
 	for name, tt := range map[string]struct {
 		a, b   choristerv1alpha1.ChoNetwork
 		shared []string
@@ -41,6 +43,7 @@ func TestAPathBelongsToOneNetwork(t *testing.T) {
 		"a login on one that opened": {network("a", 3, asks("/a")), onRecord(network("b", 2, open("/a")), "/a"), []string{"/a"}, "b"},
 		"nobody publishes it":        {network("a", 1, asks("/a")), network("b", 2, asks("/a")), nil, ""},
 		"one below the other":        {network("a", 1, open("/a")), network("b", 2, open("/a/b"), asks("/a/"), asks("/a/*")), nil, ""},
+		"in a sandbox":               {network("a", 1, open("/a")), sandbox, nil, ""},
 		"another domain":             {network("a", 1, open("/a")), elsewhere, nil, ""},
 	} {
 		if got, back := SharedPaths(&tt.a, &tt.b), SharedPaths(&tt.b, &tt.a); !slices.Equal(got, tt.shared) || !slices.Equal(back, tt.shared) {

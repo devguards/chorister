@@ -129,6 +129,10 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 			By("replacing one in production, which only a promotion does")
 			validator := ChoNetworkCustomValidator{Reader: k8sClient}
+			ownNamespace("default", "myapp-payments")
+			before := network("before", "myapp-payments", open)
+			Expect(k8sClient.Create(ctx, before)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, before))).To(Succeed()) })
 			_, err := validator.ValidateCreate(ctx, network("hook", "myapp-payments", open))
 			Expect(err).NotTo(HaveOccurred())
 			for _, obj := range []*choristerv1alpha1.ChoNetwork{hook, boss} {

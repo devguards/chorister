@@ -110,7 +110,7 @@ kubectl describe chonetwork hook -n shop-callbacks
 | `NotApproved` | Step 1 waits for somebody: `chorister requests --app shop` |
 | `ValidationFailed` | The message says what doesn't fit |
 | `WrongPort` | `ingress.port` isn't the `port` of the ChoCompute with the same name, so nothing answers. Correct it in the sandbox and promote again |
-| `PathTaken` | Another ChoNetwork in this domain has the same path, and the message names it. Only that one decides whether the path is open. Take it out of one of them |
+| `PathTaken` | Another ChoNetwork in this domain has the same path, and the message names it. Only that one decides whether the path is open. Take it out of one of them. While both have it, it can go over to the older one when the domain was isolated for a time |
 | `PathsStayClosed` | The rest is open. The paths that it names stay closed, because they ask for a login or have a wildcard. The approvers were warned of them, and the promotion doesn't wait for them |
 
 ## To close it
