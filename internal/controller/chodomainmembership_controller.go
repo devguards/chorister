@@ -400,7 +400,8 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 
 	var desired []*rbacv1.RoleBinding
 	unrecorded := map[string]bool{} // namespaces of sandboxes
-	var own []string                // sandboxes on record
+	places := map[string]client.Object{domainNs: app, membership.Namespace: object}
+	var own []string // sandboxes on record
 	for _, sb := range sandboxList.Items {
 		if sb.Spec.Application == membership.Spec.Application && sb.Spec.Domain == membership.Spec.Domain {
 			// Only grant access to the sandbox owned by this member (Gap 21)
@@ -413,7 +414,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 			} else if err != nil {
 				return none, err
 			}
-			unrecorded[sbNs] = !onRecord(&sb)
+			unrecorded[sbNs], places[sbNs] = !onRecord(&sb), &sb
 			if onRecord(&sb) {
 				own = append(own, sb.Name)
 			}
@@ -476,7 +477,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 		}
 	}
 	for _, rb := range missing {
-		if err := r.giveBinding(ctx, object, rb); err != nil {
+		if err := r.giveBinding(ctx, placedFor(r.Client, places[rb.Namespace]), object, rb); err != nil {
 			return none, err
 		}
 	}
@@ -779,9 +780,9 @@ func isLeftOver(existing, desired *rbacv1.RoleBinding) bool {
 }
 
 // giveBinding makes the desired RoleBinding, also from what is left of an earlier one.
-func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, desired *rbacv1.RoleBinding) error {
+func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, c client.Client, membership *choristerv1alpha1.ChoDomainMembership, desired *rbacv1.RoleBinding) error {
 	made := desired.DeepCopy()
-	err := r.Create(ctx, made)
+	err := c.Create(ctx, made)
 	if err == nil {
 		return r.accessGiven(ctx, membership, desired, made)
 	}
@@ -794,7 +795,7 @@ func (r *ChoDomainMembershipReconciler) giveBinding(ctx context.Context, members
 	}
 	existing.Subjects = desired.Subjects
 	filledAgain(existing.UID)
-	if err := r.Update(ctx, existing); err != nil {
+	if err := c.Update(ctx, existing); err != nil {
 		return err
 	}
 	return r.accessGiven(ctx, membership, desired, existing)

@@ -121,7 +121,11 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			}
 			// Until the log has the deletion, the namespace stays, and what others open in it is undone.
 			var closeErr error
-			if sandbox.Status.Namespace == nsName {
+			refused, err := r.checkNamespace(ctx, sandbox, targetClient)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if sandbox.Status.Namespace == nsName && refused == nil { // Otherwise somebody else's is there now.
 				if closeErr = r.keepSandboxClosed(ctx, sandbox, nsName, targetClient); errors.IsConflict(closeErr) {
 					return ctrl.Result{}, closeErr
 				}
@@ -495,7 +499,7 @@ func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *c
 	for _, policy := range compiler.CompileDatabaseAccess(nsName, labels, databases, dns) {
 		wanted = append(wanted, toUnstructured(policy))
 	}
-	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}
+	keeper := &ruleKeeper{home: r.Client, target: placedFor(targetClient, sandbox), obj: sandbox}
 	oldErr := keeper.endOldOwner(ctx, sandbox, nsName) // Until that works, the new owner isn't put on record.
 	keeper.checks = []foreignCheck{{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 		return keeper.foreignRights(ctx, []string{nsName}, func(m *choristerv1alpha1.ChoDomainMembership, _ string) string {

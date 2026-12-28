@@ -558,7 +558,7 @@ func alteredIn(component client.Object) *[]choristerv1alpha1.AlteredObject {
 }
 
 func newMaker(c client.Client, component client.Object) *maker {
-	return &maker{Client: c, component: component, before: *alteredIn(component), records: slices.Clone(*recordsIn(component)), seen: map[string]bool{}}
+	return &maker{Client: placedFor(c, component), component: component, before: *alteredIn(component), records: slices.Clone(*recordsIn(component)), seen: map[string]bool{}}
 }
 
 // declaredBy returns the hash of a declaration, for the record and for writtenAnnotation.

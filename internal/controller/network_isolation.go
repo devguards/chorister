@@ -192,7 +192,7 @@ func (r *ChoApplicationReconciler) closeRemoved(ctx context.Context, app *choris
 	}
 	var errs []error
 	for _, policy := range gone {
-		_, err := takeAway(ctx, r.Client, app.UID, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())}) // inspect says if it is still open.
+		_, err := takeAway(ctx, placedFor(r.Client, app), app.UID, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())}) // inspect says if it is still open.
 		if err == nil {
 			logf.FromContext(ctx).Info("Deleted what is no longer declared", "kind", policy.GetKind(), "namespace", policy.GetNamespace(), "name", policy.GetName())
 		} else if !errors.IsConflict(err) {
@@ -507,7 +507,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	}
 	errs = append(errs, keeper.write(ctx, rules), writeLeft(ctx, keeper, left))
 	for _, object := range others {
-		if err := ensureUnstructured(ctx, r.Client, object); err != nil {
+		if err := ensureUnstructured(ctx, placedFor(r.Client, app), object); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))
 		}
 	}
@@ -516,7 +516,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 
 // keeper looks after the network policies in the namespaces of the domains.
 func (r *ChoApplicationReconciler) keeper(app *choristerv1alpha1.ChoApplication) *ruleKeeper {
-	return &ruleKeeper{home: r.Client, target: r.Client, obj: app, managedBy: managedByApplication,
+	return &ruleKeeper{home: r.Client, target: placedFor(r.Client, app), obj: app, managedBy: managedByApplication,
 		domainOf: func(namespace string) string { return strings.TrimPrefix(namespace, app.Name+"-") }}
 }
 
@@ -768,7 +768,7 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 				if narrow := narrowed(object, want); narrow != nil {
 					if !equality.Semantic.DeepEqual(object.Object["spec"], narrow.Object["spec"]) {
 						narrow.SetResourceVersion(object.GetResourceVersion())
-						errs = append(errs, r.Update(ctx, narrow))
+						errs = append(errs, placedFor(r.Client, app).Update(ctx, narrow))
 					}
 					continue
 				}
@@ -783,9 +783,9 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 			}
 			var err error
 			if _, isOurs := networkRulesOf(app).Written[ruleKey(object)]; isOurs {
-				_, err = takeAway(ctx, r.Client, app.UID, object)
+				_, err = takeAway(ctx, placedFor(r.Client, app), app.UID, object)
 			} else {
-				err = client.IgnoreNotFound(r.Delete(ctx, object))
+				err = client.IgnoreNotFound(placedFor(r.Client, app).Delete(ctx, object))
 			}
 			if err != nil {
 				errs = append(errs, err)

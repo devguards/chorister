@@ -300,7 +300,7 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 		}
 	}
 	name := client.ObjectKeyFromObject(network)
-	keeper := &ruleKeeper{home: r.Client, target: r.Client, obj: network, managedBy: managedByNetwork}
+	keeper := &ruleKeeper{home: r.Client, target: placedFor(r.Client, network), obj: network, managedBy: managedByNetwork}
 	leftover, err := r.closePaths(ctx, name, network.UID, left, false)
 	if err != nil {
 		return err

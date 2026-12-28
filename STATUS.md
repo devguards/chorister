@@ -25,6 +25,9 @@ means:
   changes and calls gone nothing either. Ready and the evidence say so, since when, and the command that puts it back. The conditions about production are
   Unknown (`NotChecked`) meanwhile. `NamespaceSeenAgain` in the log says from when to when that was. A domain that left the application doesn't get the annotation
   back, as chorister would delete the namespace next: it stays, with all that is in it, and `NamespaceRefused` says so (`left`).
+  If somebody deletes a namespace of chorister and at once makes another with its name, chorister writes nothing into that one: before each write into
+  the namespace of a domain or a sandbox it asks the API server whose that is now, and for what a component needs, whether the component is still there. After it made something it asks again,
+  and takes that back if somebody made the other namespace in between. If the API server refuses that too, chorister's own log names what is left (`Could not take back`).
   Promotions and memberships also act only in namespaces of their own application.
   A promotion for another one ends as Failed; a membership loses the access it had
   and shows Ready=False, reason `NamespaceRefused`. Each refusal is one audit event.

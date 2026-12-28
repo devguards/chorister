@@ -326,6 +326,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil || !proceed {
 			return res, err
 		}
+		production = placedFor(production, app)
 	}
 
 	// If Approved, execute the promotion

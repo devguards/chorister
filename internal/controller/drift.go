@@ -595,6 +595,12 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			errs = append(errs, k.checkAltered(want[key], found))
 			continue
 		}
+		if err := checkPlace(ctx, k.target, k.obj, strings.Split(key, "/")[1]); isReplacedPlace(err) && want[key] == nil {
+			delete(written, key) // It went with the namespace before, and its end is on record.
+			continue
+		} else if err != nil {
+			return nil, err
+		}
 		if len(changes) == 0 {
 			if err := k.upToDate(ctx); err != nil {
 				return nil, err
@@ -711,7 +717,12 @@ func (k *ruleKeeper) remove(ctx context.Context, wanted []*unstructured.Unstruct
 		if found, err := k.readRule(ctx, key); err != nil {
 			errs = append(errs, err)
 		} else if found != nil {
-			_, err := takeAway(ctx, k.target, k.obj.GetUID(), found) // foreign says if it is still open.
+			// foreign says if it is still open.
+			_, err := takeAway(ctx, k.target, k.obj.GetUID(), found)
+			if isReplacedPlace(err) { // It is somebody else's under the same name.
+				delete(k.rules().Written, key)
+				continue
+			}
 			errs = append(errs, err)
 		}
 	}

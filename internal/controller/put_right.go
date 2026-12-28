@@ -479,6 +479,7 @@ func isStillOurs(declared, there client.Object) bool {
 // putRight writes what chorister declares for obj into the target cluster, and puts on record what somebody
 // else did to it. home is the cluster of obj.
 func putRight(ctx context.Context, home, target client.Client, obj, declared client.Object) error {
+	target = placedFor(target, obj)
 	kind, err := apiutil.GVKForObject(declared, target.Scheme())
 	if err != nil {
 		return err
@@ -512,6 +513,9 @@ func putRight(ctx context.Context, home, target client.Client, obj, declared cli
 		return nil
 	}
 
+	if err := checkPlace(ctx, target, obj, declared.GetNamespace()); err != nil {
+		return err // What is missing there was in another namespace, and nobody touched it here.
+	}
 	if look.did == wasDeleted {
 		// Kubernetes deletes everything in a namespace that goes, and the cache may not know yet that it does.
 		if goes, err := isGoing(ctx, target, declared.GetNamespace()); err != nil {
@@ -681,6 +685,7 @@ func isGoing(ctx context.Context, c client.Client, name string) (bool, error) {
 // dropRight deletes what isn't declared for obj any more, and puts on record what somebody else did to it before.
 // The labels of undeclared are what chorister takes it for its own by.
 func dropRight(ctx context.Context, home, target client.Client, obj, undeclared client.Object) error {
+	target = placedFor(target, obj)
 	kind, err := apiutil.GVKForObject(undeclared, target.Scheme())
 	if err != nil {
 		return err

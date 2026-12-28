@@ -118,6 +118,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		return ctrl.Result{}, err
 	}
+	own := *r
+	own.Client = placedFor(r.Client, db)
+	r = &own
 	known := maps.Clone(db.Status.StackGres)
 
 	// Controller revision labeling — skip if namespace revision doesn't match
