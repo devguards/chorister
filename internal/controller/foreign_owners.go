@@ -461,7 +461,7 @@ func (s *ownersSeen) finding(kind string, there client.Object, foreign, kept, ow
 	switch {
 	case len(foreign) > 0:
 		one.By, one.From = whoWroteOwners(there, foreign, nil)
-		if why := stateOf(there).causeOf(foreign); len(why.by) > 0 && len(why.later) > 0 { // It is being deleted, and not for those.
+		if why := stateOf(there).causeOf(foreign); len(why.by) > 0 && len(why.later) > 0 { // It is being deleted, and that need not be for those.
 			one.By, one.From = why.names(), why.from()
 		}
 		one.By = s.explain(kind, there, foreign, one.By)
@@ -816,9 +816,6 @@ func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choris
 			how = text + ". "
 			if look.why = why; len(why.owners) > 0 {
 				look.fields = []changedField{{path: ownersPath, is: shownOwners(why.owners)}}
-				if doubt := why.doubt(); doubt != "" {
-					how += doubt + ". "
-				}
 			}
 		}
 		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e },

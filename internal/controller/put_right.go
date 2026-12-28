@@ -619,8 +619,8 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 			details[heldDetail] = held
 		}
 	}
-	if len(look.why.by) > 0 { // Kubernetes deleted it for an owner, and these wrote one.
-		if details["client"] = redact.Join(look.why.clients(), "; "); look.why.from() != nil {
+	if look.why.note(details); len(look.why.by) > 0 { // Kubernetes deleted it for an owner, and these wrote one.
+		if look.why.from() != nil {
 			details["from"] = look.why.from().UTC().Format(time.RFC3339)
 		}
 	} else if there != nil {

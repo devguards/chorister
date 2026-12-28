@@ -276,12 +276,7 @@ func grafanaLoginGone(ctx context.Context, cluster *choristerv1alpha1.ChoCluster
 		actorUnknownDetail: actorNotSeenReason}
 	if len(why.owners) > 0 {
 		details["values.Secret."+grafanaLoginSecret] = valuesText([]changedField{{path: ownersPath, is: shownOwners(why.owners)}})
-		if by := why.clients(); len(by) > 0 {
-			details["client"] = redact.Join(by, "; ")
-		}
-		if doubt := why.doubt(); doubt != "" {
-			details["went"] += ". " + doubt
-		}
 	}
+	why.note(details)
 	return newAuditEvent(cluster, "GrafanaLoginDeleted", auditActorUnknown, auditResultSuccess, details, loginFact+uid)
 }

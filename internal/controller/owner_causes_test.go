@@ -79,22 +79,24 @@ var _ = Describe("who is named for the owner that something was deleted for", fu
 			putRightEvent(cluster, declared, nil, corev1.SchemeGroupVersion.WithKind("ConfigMap"), lookedAt{did: wasDeleted}, "chorister makes it again"),
 			grafanaLoginGone(ctx, cluster, "default", string(login.UID), "chorister makes another password"),
 		} {
-			all = append(all, e.Details["client"]+" | "+e.Details["changed"]+" | "+e.Details["went"])
+			all = append(all, e.Details["client"]+" | "+e.Details["ownerWrittenAfter"]+" | "+e.Details["changed"]+" | "+e.Details["went"])
 		}
 		return all
 	}
 
-	It("is the one who was there first, and nobody who wrote the same owner while a finalizer kept it", func() {
+	// The API server keeps only the last time of each writer. So the second one can have been there before too, and the first one can have written another owner then.
+	It("is the one who was there first, but not for sure if somebody wrote the same owner while a finalizer kept it", func() {
 		applies(guilty)
 		aSecond()
 		goes()
 		aSecond()
 		applies(innocent)
-		Expect(went(garbageCollector)).To(And(HaveKeyWithValue("client", HavePrefix(guilty+" at ")), HaveKeyWithValue("ownerWrittenAfter", HavePrefix(innocent+" at "))))
+		Expect(went(garbageCollector)).To(And(HaveKeyWithValue("client", HavePrefix(guilty+" at ")), HaveKeyWithValue("ownerWrittenAfter", HavePrefix(innocent+" at ")),
+			HaveKeyWithValue("went", ContainSubstring(severalOwners)), HaveKeyWithValue(ownerDoubt, severalOwners)))
 		found := (&ownersSeen{Client: k8sClient, component: &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "memo"}}}).finding("ConfigMap", made, made.OwnerReferences, nil, nil)
-		Expect(found.By).To(And(ContainSubstring(guilty), Not(ContainSubstring(innocent))), "as long as it is there")
+		Expect(found.By).To(And(HavePrefix(`who calls itself "`+guilty+`", at `), MatchRegexp(innocent+`", at [^;]*, when it was being deleted already`)), "as long as it is there")
 		for _, says := range everywhere() {
-			Expect(says).To(And(ContainSubstring(guilty), Not(ContainSubstring(innocent)), Not(ContainSubstring("isn't known"))))
+			Expect(says).To(And(ContainSubstring(guilty), MatchRegexp(innocent+".*(being deleted already|"+severalOwners+")"), ContainSubstring(severalOwners)))
 		}
 	})
 
@@ -106,7 +108,9 @@ var _ = Describe("who is named for the owner that something was deleted for", fu
 		Expect(went(garbageCollector)).To(And(Not(HaveKey("client")), HaveKeyWithValue("ownerWrittenAfter", HavePrefix(guilty+" at ")),
 			HaveKeyWithValue("went", And(ContainSubstring("isn't known whether that owner was there before"), Not(ContainSubstring("so it wasn't deleted for that one"))))))
 		for _, says := range everywhere() {
-			Expect(says).To(And(ContainSubstring("isn't known whether that owner was there before"), Not(ContainSubstring(guilty))))
+			Expect(says).To(ContainSubstring("isn't known whether that owner was there before"))
+			Expect(says).NotTo(HavePrefix(guilty))
+			Expect(says).NotTo(ContainSubstring("calls itself"))
 		}
 	})
 
@@ -120,7 +124,71 @@ var _ = Describe("who is named for the owner that something was deleted for", fu
 		for _, says := range everywhere() {
 			Expect(says).To(And(ContainSubstring(innocent), ContainSubstring("isn't known what was first")))
 		}
-		Expect(went(garbageCollector)["went"]).NotTo(ContainSubstring("isn't known"), "that one deletes only for an owner that is there")
+	})
+
+	inOneSecond := func() {
+		for time.Now().Nanosecond() > 200_000_000 {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	replaces := func(who, owner string) {
+		GinkgoHelper()
+		other := foreignOwner
+		other.Name, other.UID = owner, types.UID(owner+"-uid")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(made), made)).To(Succeed())
+		made.OwnerReferences = []metav1.OwnerReference{other}
+		Expect(k8sClient.Update(ctx, made, client.FieldOwner(who))).To(Succeed())
+	}
+
+	It("isn't said for sure of one who put another owner in place of the one that it went for, in the same second", func() {
+		replaces(guilty, "trap")
+		aSecond()
+		inOneSecond()
+		goes()
+		replaces(innocent, "its-own")
+		Expect(went(garbageCollector)).To(And(HaveKeyWithValue("client", HavePrefix(innocent+" at ")), HaveKeyWithValue("went", ContainSubstring("isn't known what was first")), HaveKeyWithValue(ownerDoubt, sameSecond)))
+		for _, says := range everywhere() {
+			Expect(says).To(And(ContainSubstring(innocent), ContainSubstring("isn't known what was first")))
+		}
+	})
+
+	DescribeTable("isn't said for sure of one while another one is noted who wrote on it again later", func(sameSecond bool) {
+		applies(guilty)
+		if !sameSecond {
+			applies(innocent)
+		}
+		aSecond()
+		inOneSecond()
+		goes()
+		if sameSecond {
+			applies(innocent)
+		}
+		aSecond()
+		applies(guilty) // which renews its only time
+		Expect(went(garbageCollector)).To(And(HaveKeyWithValue("client", HavePrefix(innocent+" at ")), HaveKeyWithValue("ownerWrittenAfter", HavePrefix(guilty+" at ")), HaveKeyWithValue("went", ContainSubstring(severalOwners)),
+			HaveKeyWithValue(ownerDoubt, severalOwners)))
+		for _, says := range everywhere() {
+			Expect(says).To(And(ContainSubstring(innocent), ContainSubstring(guilty), ContainSubstring(severalOwners)))
+		}
+	},
+		Entry("if both had written before", false),
+		Entry("if this one wrote in the second in which the deletion began", true),
+	)
+
+	It("is all of them if chorister took their owners off when Kubernetes had begun already", func() {
+		applies(guilty)
+		aSecond()
+		applies(innocent)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(made), made)).To(Succeed())
+		deleted.takesOff(made)
+		made.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, made, client.FieldOwner(ourName()))).To(Succeed())
+		aSecond()
+		goes()
+		for _, actor := range []string{garbageCollector, auditActorUnknown} {
+			Expect(went(actor)).To(And(HaveKeyWithValue("client", And(ContainSubstring(guilty+" at "), ContainSubstring(innocent+" at "))),
+				HaveKeyWithValue("went", And(ContainSubstring("chorister took that one off at "), HaveSuffix(severalOwners))), HaveKeyWithValue(ownerDoubt, severalOwners)))
+		}
 	})
 
 	It("is all of them if more than one had written an owner there", func() {
@@ -138,7 +206,7 @@ var _ = Describe("who is named for the owner that something was deleted for", fu
 	})
 
 	for _, first := range []bool{false, true} {
-		It(fmt.Sprintf("is nobody who wrote on the SGCluster of a database when it was being deleted, also if somebody had before: %v", first), func() {
+		It(fmt.Sprintf("is nobody for sure who wrote on the SGCluster of a database when it was being deleted, also if somebody had before: %v", first), func() {
 			namespace, db := databaseAtWork()
 			writes := 0
 			c := withStackGres(&writes, namespace, db)
@@ -150,15 +218,15 @@ var _ = Describe("who is named for the owner that something was deleted for", fu
 			}
 			gone := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: sgClusterGVK.Kind}, ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: sgClusterName(db), UID: "cause-" + made.UID,
 				OwnerReferences: []metav1.OwnerReference{foreignOwner}, DeletionTimestamp: &began, CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)), ManagedFields: []metav1.ManagedFieldsEntry{note(innocent, 30*time.Second)}}}
-			by := And(HavePrefix(nameless+". "), ContainSubstring("isn't known whether that owner was there before"))
+			by := And(HavePrefix(nameless+". "), ContainSubstring("isn't known whether that owner was there before"), Not(ContainSubstring(innocent)))
 			if first {
 				gone.ManagedFields = append(gone.ManagedFields, note(guilty, 2*time.Minute))
-				by = And(HavePrefix(`who calls itself "`+guilty+`", at `), HaveSuffix(". "+deletedFor))
+				by = And(HavePrefix(`who calls itself "`+guilty+`", at `), ContainSubstring(`; who calls itself "`+innocent+`", at `), HaveSuffix(", when it was being deleted already. "+severalOwners))
 			}
 			seesDeletions.Delete(event.DeleteEvent{Object: gone})
 			Expect(takeOwnersOff(ctx, c, db)).To(Succeed())
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
-			Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", sgClusterGVK.Kind), HaveField("By", And(by, Not(ContainSubstring(innocent)))))))
+			Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", sgClusterGVK.Kind), HaveField("By", by))))
 			Expect(describeOne(db.Status.Altered[0], "here")).NotTo(ContainSubstring("off again"), "it is gone")
 		})
 	}

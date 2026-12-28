@@ -1029,7 +1029,7 @@ var _ = Describe("An owner that doesn't belong there", func() {
 			isOwned()
 			_, why := deleted.freedLate(string(claim.UID), time.Now(), only(k8sClient.Scheme(), storage))
 			Expect(why.owners).To(ConsistOf(HaveField("Name", "trap")), "for the event about a volume that Kubernetes was deleting already")
-			Expect(why.clients()).To(ConsistOf(HavePrefix("kubectl-edit at ")))
+			Expect(clientTexts(why.by)).To(ConsistOf(HavePrefix("kubectl-edit at ")))
 			same()
 			later()
 

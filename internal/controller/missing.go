@@ -17,7 +17,6 @@ limitations under the License.
 package controller
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -520,44 +519,36 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 	}
 	may := ownersOfLost(object[0], one)
 	how, why := last.goneText(may)
-	later := clientTexts(why.later)
 	if first != nil {
-		if then, before := first.goneText(may); len(before.owners) > 0 { // Somebody can have written there since.
-			how, why = then, before
+		if _, before := first.goneText(may); len(before.owners) > 0 { // Somebody can have written there since.
+			why = before.and(why)
+			how = why.text()
 		}
 	}
-	foreign, by := why.owners, why.clients()
-	// If the garbage collector asked, it was for an owner that was there.
-	if doubt := why.doubt(); len(foreign) > 0 && doubt != "" && (event.Actor != garbageCollector || !why.unsure) {
-		how += ". " + doubt
-	}
-	going := goingSince(last, details)
-	if before, off := deleted.freedLate(details["uid"], going, may); before != nil && len(foreign) == 0 {
-		foreign, by = off.owners, off.clients()
+	if before, off := deleted.freedLate(details["uid"], goingSince(last, details), may); before != nil && len(why.owners) == 0 {
+		why = off.and(why)
 		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, but Kubernetes deletes an object when all its owners are gone, "+
 			"and can have begun with that before", before.at.UTC().Format(time.RFC3339))
-	} else if before != nil && !cmp.Or(first, last).writtenBefore(foreign, going) {
-		foreign, by = append(off.owners, foreign...), append(off.clients(), by...)
+		if doubt := why.doubt(); doubt != "" {
+			how += ". " + doubt
+		}
+	} else if before != nil {
+		why = off.and(why)
 		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, and then it had another one. Kubernetes deletes an object when all its owners are gone, "+
 			"and it isn't known for which of them it did", before.at.UTC().Format(time.RFC3339))
 	}
 	if kept {
 		how = redact.Sprintf("It is being deleted, and it is still there because of the finalizer %s. %s", redact.Join(one.there.GetFinalizers(), ", "), how)
 	}
-	if event.Actor == auditActorUnknown || len(foreign) > 0 || len(later) > 0 {
+	if event.Actor == auditActorUnknown || len(why.owners) > 0 || len(why.later) > 0 {
 		details["went"] = how
 	}
-	if len(later) > 0 {
-		details["ownerWrittenAfter"] = redact.Join(later, "; ")
-	}
-	if len(foreign) == 0 {
+	why.note(details)
+	if len(why.owners) == 0 {
 		return
 	}
-	shown, _ := json.Marshal(shownOwners(foreign)) // plain values can't fail
+	shown, _ := json.Marshal(shownOwners(why.owners)) // plain values can't fail
 	details["owners"] = string(shown)
-	if len(by) > 0 {
-		details["client"] = redact.Join(by, "; ")
-	}
 }
 
 // goingSince returns when somebody asked to delete what is lost, or else when it was gone. The API server's own time is best: it also notes the

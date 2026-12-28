@@ -1118,7 +1118,7 @@ func sameLoss(earlier, later *audit.Record) *audit.Record {
 		both.Details[writtenAfter] = later.Details["client"] // Older versions named whoever wrote an owner last.
 		take("client")
 	}
-	for _, name := range []string{"client", choristerDeleted, askedAt, writtenAfter} {
+	for _, name := range []string{"client", choristerDeleted, askedAt, writtenAfter, ownerDoubt} {
 		if both.Details[name] == "" {
 			take(name)
 		}
@@ -1636,12 +1636,15 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 	} else if state := e.detail("state"); state != "" && (e.detail(choristerDeleted) == "" || state != "was deleted") {
 		text += ". It " + state
 	}
-	if client := e.detail("client"); strings.Contains(client, "; ") {
+	client, later := e.detail("client"), e.detail(writtenAfter)
+	if strings.Contains(client, "; ") {
 		text += ". More than one had written an owner on it that isn't there, with " + client + ". Kubernetes deletes what only has such owners, and it isn't known for which of them it did"
+	} else if client != "" && (later != "" || isInDoubt(e.detail)) {
+		text += ". Somebody had written an owner on it that isn't there, with " + client + ". Kubernetes deletes what only has such owners, but it isn't known whether it did for that one"
 	} else if client != "" {
 		text += ". Somebody had written an owner on it that isn't there, with " + client + ", and Kubernetes deletes what only has such owners"
 	}
-	if later := e.detail(writtenAfter); later != "" {
+	if later != "" {
 		text += ". An owner was also written on it with " + later + " when it was being deleted already. That doesn't say whether it was there before"
 	}
 	text += stillOn(e.detail)
@@ -1693,6 +1696,21 @@ const askedAt = "deletionAskedAt"
 
 // writtenAfter is the detail that says who wrote an owner on something when it was being deleted already.
 const writtenAfter = "ownerWrittenAfter"
+
+// ownerDoubt is the detail that says what isn't known about the owner that something was deleted for.
+const ownerDoubt = "ownerDoubt"
+
+// isInDoubt says whether it isn't known that something was deleted for the owner of the one whom an event names. Older versions said that only in "went", or
+// not at all if it was in the second in which somebody asked for the deletion: the API server notes no more than seconds.
+func isInDoubt(detail func(string) string) bool {
+	if detail(ownerDoubt) != "" || strings.Contains(detail("went"), "it isn't known") {
+		return true
+	}
+	client := detail("client")
+	asked, err := time.Parse(time.RFC3339, detail(askedAt))
+	wrote, badTime := time.Parse(time.RFC3339, client[strings.LastIndex(client, " ")+1:])
+	return err == nil && badTime == nil && !wrote.Before(asked)
+}
 
 // lost says which promotion brought what is missing, who deleted it if that is known, and when it can have gone.
 func lost(who string, detail func(string) string) string {
@@ -2333,7 +2351,11 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 			}
 			kind, name, _ := strings.Cut(what, " ")
 			if e.Details["altered."+kind+"."+name[strings.Index(name, "/")+1:]] == "metadata.ownerReferences" {
-				what += " (somebody wrote an owner there, and Kubernetes deletes it when all its owners are gone)"
+				what += " (somebody wrote an owner there, and Kubernetes deletes it when all its owners are gone"
+				if e.Details[ownerDoubt] != "" {
+					what += ", and it isn't known for whose it did"
+				}
+				what += ")"
 			}
 			if strings.Contains(then, "could not") || strings.Contains(then, "changed it again") || strings.Contains(then, "chorister leaves it") ||
 				strings.Contains(then, "Another key is there") {

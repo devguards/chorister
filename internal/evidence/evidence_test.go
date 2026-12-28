@@ -538,6 +538,11 @@ func TestFindingsFromEvents(t *testing.T) {
 			"client", "kubectl-edit at 2026-01-01T00:59:55Z", "from", "2026-01-01T00:59:55Z", "altered.ConfigMap.chorister-audit-head", "metadata.ownerReferences")}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: ConfigMap cho-system/chorister-audit-head (somebody wrote an owner there, " +
 				"and Kubernetes deletes it when all its owners are gone) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
+		"the end of the audit log deleted for an owner of whom nobody knows who wrote it": {events: []audit.Event{event("MadeByChoristerChanged", "changed",
+			"ConfigMap cho-system/chorister-audit-head was deleted. chorister makes it again", "ownerDoubt", "More than one had written an owner there",
+			"client", "kubectl-edit at 2026-01-01T00:59:55Z", "from", "2026-01-01T00:59:55Z", "altered.ConfigMap.chorister-audit-head", "metadata.ownerReferences")}, ended: []string{
+			"From 2026-01-01 00:59:55 to 01:00:00: **What chorister made was changed**: ConfigMap cho-system/chorister-audit-head (somebody wrote an owner there, " +
+				"and Kubernetes deletes it when all its owners are gone, and it isn't known for whose it did) in domain web. chorister put this right at once. Changed with kubectl-edit at 2026-01-01T00:59:55Z (see event 1)"}},
 		"the end of the audit log taken away": {events: []audit.Event{{Action: audit.ActionLogEndPutBack, Actor: "system:chorister-controller", Resource: "ConfigMap/chorister-audit-head", Namespace: "cho-system",
 			Result: "success", Details: map[string]string{"changed": "ConfigMap cho-system/chorister-audit-head was replaced by one that ends at event 1, such as an old copy. chorister had the end in memory"}}}, ended: []string{
 			"At 2026-01-01 01:00:00: **Somebody took the end of the audit log away or changed it**: ConfigMap cho-system/chorister-audit-head. chorister put this right at once (see event 1)"}},
@@ -723,7 +728,7 @@ func TestFindingsFromEvents(t *testing.T) {
 		}, holds: []string{
 			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-memo-0, with the data of ChoCache shop-web/memo. " +
 				"Somebody asked to delete it at 2026-01-01 00:59:56, and chorister noticed at 2026-01-01 00:59:57. It was deleted, and another one has its name. " +
-				"Somebody had written an owner on it that isn't there, with first-tool at 2026-01-01T00:59:56Z, and Kubernetes deletes what only has such owners. " +
+				"Somebody had written an owner on it that isn't there, with first-tool at 2026-01-01T00:59:56Z. Kubernetes deletes what only has such owners, but it isn't known whether it did for that one. " +
 				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z when it was being deleted already. That doesn't say whether it was there before. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see events 1 and 2)",
 			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
@@ -735,6 +740,26 @@ func TestFindingsFromEvents(t *testing.T) {
 				"More than one had written an owner on it that isn't there, with first-tool at 2026-01-01T00:59:56Z; second-tool at 2026-01-01T00:59:56Z. " +
 				"Kubernetes deletes what only has such owners, and it isn't known for which of them it did. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 04:00:00 (see event 4)"}},
+		"volumes with a writer of whom the event says that it isn't known whether they went for that owner": {events: []audit.Event{
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-one-0", "component", "ChoQueue shop-web/one", "uid", "one", "state", "was deleted",
+				"client", "some-tool at 2026-01-01T00:59:50Z", "ownerDoubt", "That was in the same second in which its deletion began", "goneBefore", "2026-01-01T00:59:57Z"),
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-two-0", "component", "ChoQueue shop-web/two", "uid", "two", "state", "was deleted", // of an older version
+				"client", "some-tool at 2026-01-01T00:59:50Z", "went", "It had an owner that somebody wrote there. That was in the same second in which its deletion began, so it isn't known what was first", "goneBefore", "2026-01-01T00:59:57Z"),
+			event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-three-0", "component", "ChoQueue shop-web/three", "uid", "three", "state", "was deleted", // of one that didn't say it for the garbage collector
+				"client", "some-tool at 2026-01-01T00:59:56Z", "went", "It had an owner that somebody wrote there", "deletionAskedAt", "2026-01-01T00:59:56Z", "noticedAt", "2026-01-01T00:59:57Z"),
+		}, holds: []string{
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-one-0, with the data of ChoQueue shop-web/one. " +
+				"It went before 2026-01-01 00:59:57. It was deleted. " +
+				"Somebody had written an owner on it that isn't there, with some-tool at 2026-01-01T00:59:50Z. Kubernetes deletes what only has such owners, but it isn't known whether it did for that one. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)",
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-two-0, with the data of ChoQueue shop-web/two. " +
+				"It went before 2026-01-01 00:59:57. It was deleted. " +
+				"Somebody had written an owner on it that isn't there, with some-tool at 2026-01-01T00:59:50Z. Kubernetes deletes what only has such owners, but it isn't known whether it did for that one. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)",
+			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-three-0, with the data of ChoQueue shop-web/three. " +
+				"Somebody asked to delete it at 2026-01-01 00:59:56, and chorister noticed at 2026-01-01 00:59:57. It was deleted. " +
+				"Somebody had written an owner on it that isn't there, with some-tool at 2026-01-01T00:59:56Z. Kubernetes deletes what only has such owners, but it isn't known whether it did for that one. " +
+				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 03:00:00 (see event 3)"}},
 		"several SGClusters of a database that went one after the other": {events: []audit.Event{
 			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "uid", "one", "state", "was deleted",
 				"client", "kubectl-patch at 2026-01-01T00:59:55Z", "goneAfter", "2026-01-01T00:59:00Z", "goneBefore", "2026-01-01T01:00:00Z"),
