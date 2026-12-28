@@ -75,6 +75,13 @@ func (s *summary) encryptedIn() []encryptedFor {
 	// forget ends what is known at a time, also what began after it.
 	forget := func(from time.Time, why string) {
 		for len(all) > 1 && !last().from.Before(from) {
+			if said := last().said; said != nil && said.Timestamp.Equal(last().from) {
+				from = last().from.Add(time.Second) // It was so when they said it, and only what came then isn't known.
+				if !from.Before(s.m.Period.To) {
+					return
+				}
+				break
+			}
 			if last().said == nil {
 				why = last().why // It says more: chorister was away, and with its next answer nobody had asked for long.
 			}
@@ -142,6 +149,16 @@ func latest(a, b time.Time) time.Time {
 	return b
 }
 
+// began is when it can have begun at the earliest: chorister asks every few minutes, and saw it only then.
+func (one encryptedFor) began() time.Time {
+	if one.said != nil && one.said.Action != actionEncrypted {
+		if t, err := time.Parse(time.RFC3339, one.said.Details["notBefore"]); err == nil && t.Before(one.from) {
+			return t
+		}
+	}
+	return one.from
+}
+
 // begunIn says which promotions into production began in a time, and returns the numbers of those events. The state of the nodes
 // doesn't tell: chorister asks them for each promotion, and puts on record only what it sees every five minutes.
 func (s *summary) begunIn(from, until time.Time) (string, []uint64) {
@@ -155,13 +172,13 @@ func (s *summary) begunIn(from, until time.Time) (string, []uint64) {
 		names, events = append(names, fmt.Sprintf("%s (event %d)", text(name), e.Seq)), append(events, e.Seq)
 	}
 	if len(names) == 0 {
-		return "No promotion into production that began then is in the log", nil
+		return "No promotion of this application into production that began then is in the log", nil
 	}
 	const most = 10
 	if more := len(names) - most; more > 0 {
 		names, events = append(names[:most], fmt.Sprintf("and %d more", more)), events[:most]
 	}
-	return "Promotions into production that began then: " + redact.Join(names, ", "), events
+	return "Promotions of this application into production that began then: " + redact.Join(names, ", "), events
 }
 
 // encryptionSection says for the whole period whether what went between nodes was encrypted, and what never is.
@@ -175,7 +192,7 @@ func (s *summary) encryptionSection() {
 	var lines []string
 	for _, one := range s.encryptedIn() {
 		line := fmt.Sprintf("From %s to %s: ", at(one.from), at(one.until))
-		began, _ := s.begunIn(one.from, one.until)
+		began, _ := s.begunIn(one.began(), one.until)
 		if one.said == nil {
 			lines = append(lines, fmt.Sprintf("%sit isn't known: %s. %s", line, one.why, began))
 			continue
@@ -227,7 +244,7 @@ func (s *summary) findInClear(f *findings) {
 		if one.said == nil || one.said.Action != actionNotEncrypted {
 			continue
 		}
-		began, events := s.begunIn(one.from, one.until)
+		began, events := s.begunIn(one.began(), one.until)
 		found := finding{rank: checkFailed, title: "Not every node encrypted what goes to other nodes", detail: one.said.Details["found"], from: one.from,
 			look: []string{"part 2"}, events: append([]uint64{one.said.Seq}, events...),
 			advice: "What pods sent to pods on other nodes in that time could be read on the way. " + began}

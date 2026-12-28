@@ -78,11 +78,11 @@ func TestEncryptionOverThePeriod(t *testing.T) {
 			[]string{"the cluster had one node, so nothing went from node to node. Nobody knows since when", "it isn't known. Can't tell whether these nodes encrypt: b"}, 0, 0},
 		"no ChoCluster before the period": {10, []audit.Event{on(1), about("ClusterDeleted", 50)}, []string{"nobody asked, because the ChoCluster was deleted"}, 0, 0},
 		"chorister was away": {10, []audit.Event{on(1), away(93, 98), promotion("late", 95), nobodyAsked(on(98), 93)},
-			[]string{"every node encrypted (event 1)", "nobody asked, because no controller of chorister ran. Promotions into production that began then: late (event 3)", "every node encrypted (event 4)"}, 0, 0},
+			[]string{"every node encrypted (event 1)", "nobody asked, because no controller of chorister ran. Promotions of this application into production that began then: late (event 3)", "every node encrypted (event 4)"}, 0, 0},
 		"away before the period, and it never asked again": {10, []audit.Event{on(1), away(20, 50)}, []string{"nobody asked, because no controller of chorister ran"}, 0, 0},
 		"away for a moment": {10, []audit.Event{on(1), about(actionControllerAway, 95, "since", stamp(95, -2), "until", stamp(95, 0))},
 			[]string{"every node encrypted (event 1)", "nobody asked", "every node encrypted (event 1)"}, 0, 0},
-		"nobody asked for long": {10, []audit.Event{on(1), nobodyAsked(on(98), 93)}, []string{"every node encrypted (event 1)", "nobody asked. No promotion into production that began then is in the log", "every node encrypted (event 2)"}, 0, 0},
+		"nobody asked for long": {10, []audit.Event{on(1), nobodyAsked(on(98), 93)}, []string{"every node encrypted (event 1)", "nobody asked. No promotion of this application into production that began then is in the log", "every node encrypted (event 2)"}, 0, 0},
 		"chorister ran without its log": {10, []audit.Event{on(1), about(audit.ActionLogOff, 96, audit.DetailFrom, stamp(93, 0), audit.DetailUntil, stamp(96, 0)), on(98)},
 			[]string{"every node encrypted (event 1)", "nobody recorded it", "every node encrypted (event 3)"}, 0, 0},
 		"the log was begun again": {10, []audit.Event{on(1), about("ClusterChanged", 93), about(audit.ActionLogBegunAgain, 96), on(98)},
@@ -138,10 +138,35 @@ func TestEncryptionOverThePeriod(t *testing.T) {
 		}
 	})
 
+	// chorister saw a node in clear, and stopped before it noted that it had asked again. So it was in clear at least then.
+	t.Run("in clear, and then nobody asked", func(t *testing.T) {
+		again := on(95)
+		again.Timestamp = again.Timestamp.Add(69 * time.Minute)
+		again.Details["nobodyAskedSince"] = stamp(95, 0)
+		gone := about(actionControllerAway, 95, "since", stamp(95, 8), "until", stamp(95, 68))
+		gone.Timestamp = gone.Timestamp.Add(68 * time.Minute)
+		begun := about(audit.ActionLogBegunAgain, 96)
+		missing := chainOf(t, 10, on(1), off(95), on(96), about("ClusterChanged", 97))
+		missing.Lines = slices.Delete(missing.Lines, 1, 2)
+		for name, log := range map[string]*audit.Excerpt{
+			"chorister was away": chainOf(t, 10, on(1), off(95), gone, again), "the log was begun again": chainOf(t, 10, on(1), off(95), begun), "the next event is missing": missing,
+		} {
+			ended := foundIn(log, &content{}).ended
+			if i := slices.IndexFunc(ended, func(f finding) bool { return f.title == inClear }); i < 0 || !ended[i].until.Equal(ended[i].from.Add(time.Second)) {
+				t.Errorf("%s: it is on record that a node was in clear, and the evidence has %+v", name, ended)
+			}
+		}
+	})
+
 	t.Run("a promotion that began in clear", func(t *testing.T) {
+		found := func(day int) audit.Event {
+			return about(actionNotEncrypted, day, "found", "nodes that don't encrypt: b", "notBefore", stamp(day-1, 0))
+		}
 		for want, events := range map[string][]audit.Event{
-			"Promotions into production that began then: late (event 3)": {on(1), off(95), promotion("late", 95), on(96)},
-			"No promotion into production that began then is in the log": {promotion("early", 90), on(94), off(95), on(96), promotion("later", 97)},
+			"Promotions of this application into production that began then: late (event 3)": {on(1), found(95), promotion("late", 95), on(96)},
+			"No promotion of this application into production that began then is in the log": {promotion("early", 90), on(94), found(95), on(96), promotion("later", 97)},
+			// chorister saw it a day after it can have begun.
+			"production that began then: before (event 2)": {on(1), promotion("before", 94), found(95), on(96)},
 		} {
 			ended := foundIn(chainOf(t, 100, events...), &content{}).ended
 			if i := slices.IndexFunc(ended, func(f finding) bool { return f.title == inClear }); i < 0 || !strings.Contains(ended[i].advice, want) {
