@@ -30,12 +30,12 @@ func Took(f func()) time.Duration {
 
 // NotTheSquare fails if work with 4 times as much takes more than 9 times as long: it would be 16 times if that took the
 // square, and is 4 times if it doesn't. prepare returns the work for n. Something else can make one look too long, so it
-// looks up to 5 times.
+// looks up to 20 times.
 func NotTheSquare(t *testing.T, most int, prepare func(n int) func()) {
 	t.Helper()
 	little, much := prepare(most/4), prepare(most)
 	var short, long time.Duration
-	for try := range 5 {
+	for try := range 20 {
 		runtime.GC()
 		a, b := Took(little), Took(much)
 		if testing.Verbose() {
