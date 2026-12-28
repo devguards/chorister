@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -65,12 +66,20 @@ func isShown(kind, field string, value any) bool {
 // wholeHash is what the status keeps of all that an object says. more is whatever else counts.
 func wholeHash(kind string, content map[string]any, more ...any) string {
 	parts := append([]any{content}, more...)
+	if isAllShown(kind, content) {
+		return shortHash(parts...)
+	}
+	return keyedHash(parts...)
+}
+
+// isAllShown is isShown for all that an object says.
+func isAllShown(kind string, content map[string]any) bool {
 	for field, value := range endsOf("", content) {
 		if !isShown(kind, field, value) {
-			return keyedHash(parts...)
+			return false
 		}
 	}
-	return shortHash(parts...)
+	return true
 }
 
 // isHashOf says whether one of the hashes in noted (see orLeft) is of these. An earlier version of chorister made none with a key. If the key isn't there
@@ -89,12 +98,21 @@ func isHashOfAll(noted string, hashes map[string]string, content map[string]any,
 	return isHashOf(noted, append([]any{content}, more...)...)
 }
 
-// contentKey is what stands for the dot of a keyedHash in WrittenObject.Content, which has one of its own.
+// contentKey is what stands for the dot of a keyedHash in WrittenObject.Content and in ruleState, which have dots of their own.
 const contentKey = "-"
 
 // contentHashOf is wholeHash for WrittenObject.Content.
 func contentHashOf(object client.Object, content map[string]any) string {
 	return strings.ReplaceAll(wholeHash(reflect.TypeOf(object).Elem().Name(), content), ".", contentKey)
+}
+
+// stateHash is a hash for ruleState, of parts that have the spec of o in them.
+func stateHash(o *unstructured.Unstructured, parts ...any) string {
+	hash := shortHash(parts...)
+	if isAllShown(o.GetKind(), map[string]any{"spec": o.Object["spec"]}) {
+		return hash
+	}
+	return strings.ReplaceAll(withKey(hash), ".", contentKey)
 }
 
 // hasOtherKey is isOtherKey for WrittenObject.Content.
@@ -103,7 +121,7 @@ func hasOtherKey(content string) bool {
 	return isOtherKey(strings.ReplaceAll(hash, contentKey, "."))
 }
 
-// isSameHash compares two of contentHashOf. An earlier version of chorister made none with a key. If the key of noted isn't there any more, nobody can
+// isSameHash compares two of contentHashOf or stateHash. An earlier version of chorister made none with a key. If the key of noted isn't there any more, nobody can
 // tell, and nobody is accused.
 func isSameHash(noted, now string) bool {
 	keyed := func(hash string) string { return strings.ReplaceAll(withKey(hash), ".", contentKey) }

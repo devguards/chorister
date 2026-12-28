@@ -486,7 +486,7 @@ means:
   and what it may do comes first (image, command, rights, volumes), and labels last, so nobody hides another image behind twenty labels. The names take
   16 KiB at most and the values 24 KiB: what has no room is counted by what it is (`5000 spec.template.metadata.labels`), and a long value is cut and says by how
   much. What chorister wrote last is in `status.written` of the component, which the admission rules let nobody else write (of what the object says only a hash, and one with chorister's key where something can be a
-  password, so that nobody can guess it from there), and not only in a note on the object: `kubectl replace` takes that off in the same step, and before, such a change was put right without a word. So it also counts when somebody only takes
+  password, so that nobody can guess it from there; so is what `status.rules` of the application keeps about what others made), and not only in a note on the object: `kubectl replace` takes that off in the same step, and before, such a change was put right without a word. So it also counts when somebody only takes
   off the note or the owner, or gives the owner another name (a change of the object wakes chorister by that name, so nobody would see the next one), deletes the object (`metadata.uid`; chorister makes it again, and Kubernetes doesn't keep who it was) or changes it just when something else is declared (then
   `by` says that a field can differ because of either, and what it said before is missing). An object of somebody else in the place of chorister's is
   on record with all that it says, also if it doesn't say who made it (`by` is then `somebody, and nobody knows who`): whoever writes an object chooses

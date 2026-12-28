@@ -90,3 +90,56 @@ func TestTheRecordOfADeploymentGivesNoPasswordAway(t *testing.T) {
 		t.Error("the record is still with the key from before")
 	}
 }
+
+// Whoever may read the application, but not what somebody made for StackGres in production, tries the same with status.rules.
+func TestTheStateOfWhatOthersMadeGivesNoPasswordAway(t *testing.T) {
+	vouch.Use([]byte("made up for this test, 32 bytes long"))
+	t.Cleanup(func() { vouch.Use([]byte("the key of the tests")) })
+	cluster := func(password string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"instances": int64(1)}}}
+		o.SetGroupVersionKind(sgClusterGVK)
+		o.SetUID("one")
+		if password != "" {
+			env := []any{map[string]any{"name": "DATABASE_PASSWORD", "value": password}}
+			o.Object["spec"].(map[string]any)["pods"] = map[string]any{"customContainers": []any{map[string]any{"name": "x", "env": env}}}
+		}
+		return o
+	}
+	limit := func(password string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"metrics": []any{map[string]any{"external": map[string]any{"password": password}}}}}}
+		o.SetGroupVersionKind(hpaKind)
+		o.SetUID("one")
+		return o
+	}
+	for name, c := range map[string]struct {
+		of   func(password string) *unstructured.Unstructured
+		part int    // of the state, which has the spec in it
+		old  string // that part as an earlier version of chorister made it
+	}{
+		"an SGCluster":  {cluster, 1, shortHash(cluster("").GetUID(), cluster("made-up").Object["spec"])},
+		"an autoscaler": {limit, 2, shortHash(limit("").GetLabels(), limit("").GetOwnerReferences(), limit("").Object["subjects"], limit("made-up").Object["spec"])},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := ruleState(c.of("made-up"))
+			if strings.Contains(state, c.old) {
+				t.Errorf("the state %s has the hash %s, which anybody can make", state, c.old)
+			}
+			parts := strings.Split(state, ".")
+			parts[c.part] = c.old
+			older := strings.Join(parts, ".")
+			for _, recorded := range []string{state, older} {
+				if !sameState(recorded, state) || sameState(recorded, ruleState(c.of("another"))) {
+					t.Errorf("with %s on record, the same has to be the same, and another password a change", recorded)
+				}
+			}
+			vouch.Use([]byte("and one more for this, 32 bytes long"))
+			defer vouch.Use([]byte("made up for this test, 32 bytes long"))
+			if now := ruleState(c.of("made-up")); now == state || !sameState(state, now) {
+				t.Errorf("another key accuses nobody: %s, and before %s", now, state)
+			}
+		})
+	}
+	if state := ruleState(cluster("")); !strings.Contains(state, "."+shortHash(cluster("").GetUID(), cluster("").Object["spec"])+".") {
+		t.Errorf("the state %s needs the key, although all of the SGCluster may be in the log", state)
+	}
+}

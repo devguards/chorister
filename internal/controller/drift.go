@@ -287,10 +287,11 @@ func ruleState(o *unstructured.Unstructured) string {
 	if programs := o.Object[programsField]; programs != nil {
 		parts = append(parts, programs)
 	}
-	if isLimit(o.GetKind()) { // Most of them have no generation.
+	limits, ofStackGres := isLimit(o.GetKind()), o.GroupVersionKind().Group == sgClusterGVK.Group
+	if limits { // Most of them have no generation.
 		parts = append(parts, o.Object["spec"])
 	}
-	if o.GroupVersionKind().Group == sgClusterGVK.Group { // Here a new status is a new generation too.
+	if ofStackGres { // Here a new status is a new generation too.
 		content = o.Object["spec"]
 	}
 	if note := o.GetAnnotations()[putBackAnnotation]; note != "" {
@@ -300,15 +301,22 @@ func ruleState(o *unstructured.Unstructured) string {
 	if ofPrograms, _ := o.Object[programsFormat].(string); ofPrograms != "" {
 		format += "-" + ofPrograms
 	}
-	return strings.Join([]string{format, shortHash(o.GetUID(), content), shortHash(parts...)}, ".")
+	is, rest := shortHash(o.GetUID(), content), shortHash(parts...)
+	if ofStackGres {
+		is = stateHash(o, o.GetUID(), content)
+	} else if limits {
+		rest = stateHash(o, parts...)
+	}
+	return strings.Join([]string{format, is, rest}, ".")
 }
 
 // sameState compares a state on record with the one now. Another version of chorister may
 // have looked at other fields, and that is no change by anybody. The UID and the
-// generation (the spec for StackGres) mean the same to every version, and one of them changes with every spec.
+// generation (the spec for StackGres) mean the same to every version, and one of them changes with every spec. What can be a secret has a hash that takes
+// chorister's key, and an earlier version made it without.
 func sameState(recorded, now string) bool {
 	then, is := strings.Split(recorded, "."), strings.Split(now, ".")
-	return recorded == now || len(then) == len(is) && then[0] != is[0] && then[1] == is[1]
+	return recorded == now || len(then) == 3 && len(is) == 3 && isSameHash(then[1], is[1]) && (then[0] != is[0] || isSameHash(then[2], is[2]))
 }
 
 // readRule reads a rule from the API server, not from a cache: a reader of unstructured
@@ -1057,7 +1065,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		now[key] = ruleState(found[key])
 		rule, isAltered := k.altered[key]
 		if isAltered { // chorister itself writes it again and again, and makes a new one if it is gone.
-			now[key] = strings.Join([]string{stateFormat, shortHash(strings.Join(slices.Sorted(slices.Values(namesOf(rule.changed))), ", ")), shortHash(rule.found.Object["spec"])}, ".")
+			now[key] = strings.Join([]string{stateFormat, shortHash(strings.Join(slices.Sorted(slices.Values(namesOf(rule.changed))), ", ")), stateHash(rule.found, rule.found.Object["spec"])}, ".")
 		} else if k.unclear[key] {
 			now[key] = rules.Foreign[key]
 		}
