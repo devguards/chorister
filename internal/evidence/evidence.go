@@ -188,6 +188,8 @@ type declared struct {
 	Sandboxes   []choristerv1alpha1.ChoSandbox   `json:"sandboxes"`
 	Networks    []choristerv1alpha1.ChoNetwork   `json:"networks"`
 	Cluster     *clusterNow                      `json:"cluster,omitempty"`
+	// NotCompared is null in bundles of older versions, which don't say anything about that.
+	NotCompared []notCompared `json:"notCompared"`
 }
 
 // clusterNow is what the ChoClusters say now of what their events are about, each as "kind namespace/name". What is null is not

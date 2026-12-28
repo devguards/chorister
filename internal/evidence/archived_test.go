@@ -18,13 +18,18 @@ package evidence
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -62,5 +67,84 @@ func TestArchivedDatabaseWithoutBackupsIsNotOver(t *testing.T) {
 		if is := strings.Contains(text, "It was over when this was collected"); is != over || !strings.Contains(text, state) {
 			t.Errorf("BackedUp is %s: got %s", status, text)
 		}
+	}
+}
+
+// An earlier version made these, so chorister has no record with which it could compare them, and an event about a change of one never comes.
+func TestWhatNobodyComparedIsNamed(t *testing.T) {
+	log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop))
+	ago := func(d time.Duration) metav1.Time { return metav1.NewTime(log.Read.Add(-d)) }
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: shop, Namespace: "default"}}
+	mine := ownership.ForDomain(app, web)
+	sandbox := ownership.SandboxNamespace(shop, web, "anna")
+	database := func(namespace, name string, status metav1.ConditionStatus, reason string, since, archived time.Duration) *choristerv1alpha1.ChoDatabase {
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		db.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Message: name + " is left alone."}}
+		if status != "" {
+			db.Status.Conditions = append(db.Status.Conditions, metav1.Condition{Type: "AsWritten", Status: status, Reason: reason, LastTransitionTime: ago(since)})
+		}
+		if archived > 0 {
+			at := ago(archived)
+			db.Status.ArchivedAt = &at
+		}
+		return db
+	}
+	compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: mine.Namespace}}
+	compute.Status.Conditions = []metav1.Condition{{Type: "AsWritten", Status: metav1.ConditionUnknown, Reason: "NotCompared", LastTransitionTime: ago(time.Hour)}}
+	const unknown, notCompared = metav1.ConditionUnknown, "NotCompared"
+	cluster := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(app, compute,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: mine.Namespace, Labels: mine.Labels, Annotations: map[string]string{ownership.Annotation: mine.Owner}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandbox, Labels: map[string]string{ownership.LabelApplication: shop, ownership.LabelDomain: web, ownership.LabelSandbox: "anna"},
+			Annotations: map[string]string{ownership.Annotation: "ChoSandbox/default/anna"}}},
+		database(mine.Namespace, "main", unknown, notCompared, 24*time.Hour, 48*time.Hour),
+		database(mine.Namespace, "silent", "", "", 0, 48*time.Hour),
+		database(mine.Namespace, "just-made", unknown, notCompared, time.Minute, 48*time.Hour),
+		database(mine.Namespace, "right", metav1.ConditionTrue, "AsLeft", time.Hour, 48*time.Hour),
+		database(mine.Namespace, "new", "", "", 0, 0),
+		database(sandbox, "trial", unknown, notCompared, time.Hour, 48*time.Hour),
+	).Build()
+	doubts := func(cluster client.Client) (lines []string) {
+		declared, err := collectDeclared(context.Background(), cluster, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// As it is in the file.
+		data, err := json.Marshal(declared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		declared = nil
+		if err := json.Unmarshal(data, &declared); err != nil {
+			t.Fatal(err)
+		}
+		for _, one := range foundIn(log, &content{declared: declared}).unknown {
+			if strings.HasPrefix(one.title, "Whether somebody changed what chorister made for") {
+				lines = append(lines, one.detail)
+			}
+		}
+		return lines
+	}
+	const so = ". So a change of it can be missing in the audit log and in this summary"
+	want := []string{
+		"ChoCompute shop-web/api: since " + at(ago(time.Hour).Time) + " chorister can't compare it. It has no complete record of what it made for it, or can't read what is there" + so,
+		"ChoDatabase shop-web/main, archived since " + at(ago(48*time.Hour).Time) + ": since " + at(ago(24*time.Hour).Time) +
+			" chorister can't compare it. It has no complete record of what it made for it, or can't read what is there" + so + ". What the component says about itself: main is left alone",
+		"ChoDatabase shop-web/silent, archived since " + at(ago(48*time.Hour).Time) + ": chorister has never said that it compared it" + so + ". What the component says about itself: silent is left alone",
+	}
+	if got := doubts(cluster); !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+
+	cannotRead := interceptor.NewClient(cluster, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, is := list.(*choristerv1alpha1.ChoDatabaseList); is {
+			return errors.New("no answer")
+		}
+		return c.List(ctx, list, opts...)
+	}})
+	if got := doubts(cannotRead); len(got) != 1 || !strings.HasPrefix(got[0], "namespace shop-web: nobody could read here which components are in it") || !strings.Contains(got[0], "no answer") {
+		t.Errorf("got %q", got)
+	}
+	if f := foundIn(log, &content{declared: &declared{}}); slices.ContainsFunc(f.unknown, func(one finding) bool { return strings.Contains(one.title, "what chorister made for") }) {
+		t.Errorf("a bundle of an older version can't say it: %+v", f.unknown)
 	}
 }

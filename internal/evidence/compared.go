@@ -1,0 +1,135 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+// notCompared is a component in production of which chorister can't say whether what it made for it is still right. So a change of that
+// has no event.
+type notCompared struct {
+	// Name is as "kind namespace/name", or the namespace if Problem says that nobody could read what is in it.
+	Name string `json:"name"`
+	// Since is when chorister began to say so. Without it, chorister has never said anything about that.
+	Since    *metav1.Time `json:"since,omitempty"`
+	Archived *metav1.Time `json:"archived,omitempty"`
+	// Ready is what the component says about itself, so also why chorister leaves it alone.
+	Ready   string `json:"ready,omitempty"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// collectNotCompared looks into the namespaces of the domains of an application. places are of all namespaces.
+func collectNotCompared(ctx context.Context, c client.Client, application string, namespaces []corev1.Namespace, places map[string]ownership.Place) []notCompared {
+	all := []notCompared{}
+	for i := range namespaces {
+		ns := &namespaces[i]
+		if places[ns.Name].Application != application || !strings.HasPrefix(ns.Annotations[ownership.Annotation], "ChoApplication/") {
+			continue
+		}
+		components, err := query.NewQuerier(c).ListDomainResources(ctx, ns.Name)
+		if err != nil {
+			all = append(all, notCompared{Name: ns.Name, Problem: redact.Text(err.Error())})
+			continue
+		}
+		add := func(kind, name string, conditions []metav1.Condition, archived *metav1.Time) {
+			one := notCompared{Name: kind + " " + ns.Name + "/" + name, Archived: archived}
+			switch says := meta.FindStatusCondition(conditions, "AsWritten"); {
+			case says == nil && archived == nil:
+				return // Most likely chorister made nothing for it yet.
+			case says != nil && (says.Status != metav1.ConditionUnknown || says.Reason != "NotCompared"):
+				return
+			case says != nil:
+				one.Since = &says.LastTransitionTime
+			}
+			if ready := meta.FindStatusCondition(conditions, "Ready"); ready != nil {
+				one.Ready = ready.Message
+			}
+			all = append(all, one)
+		}
+		for i := range components.Computes {
+			o := &components.Computes[i]
+			add("ChoCompute", o.Name, o.Status.Conditions, nil)
+		}
+		for i := range components.Databases {
+			o := &components.Databases[i]
+			add("ChoDatabase", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+		}
+		for i := range components.Queues {
+			o := &components.Queues[i]
+			add("ChoQueue", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+		}
+		for i := range components.Caches {
+			o := &components.Caches[i]
+			add("ChoCache", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+		}
+		for i := range components.Storages {
+			o := &components.Storages[i]
+			add("ChoStorage", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+		}
+	}
+	slices.SortFunc(all, func(a, b notCompared) int { return cmp.Compare(a.Name, b.Name) })
+	return all
+}
+
+// soonCompared is how long chorister may need until it has compared what it has just made. It looks once a minute, and can say only at the
+// look after the one that made something that it is right.
+const soonCompared = 5 * time.Minute
+
+// findNotCompared names what chorister can't judge, or whoever reads the bundle takes it that nobody changed anything there.
+func (s *summary) findNotCompared(f *findings) {
+	if s.c.declared == nil {
+		return
+	}
+	for _, one := range s.c.declared.NotCompared {
+		const title = "Whether somebody changed what chorister made for a component in production"
+		name := one.Name
+		if one.Archived != nil {
+			name += ", archived since " + at(one.Archived.Time)
+		}
+		var text string
+		switch since := cmp.Or(one.Since, one.Archived); {
+		case one.Problem != "":
+			text = fmt.Sprintf("namespace %s: nobody could read here which components are in it and what chorister says about them: %s", name, one.Problem)
+		case since == nil || s.m.CollectedAt.Sub(since.Time) < soonCompared:
+			continue
+		case one.Since == nil:
+			text = name + ": chorister has never said that it compared it"
+		default:
+			text = fmt.Sprintf("%s: since %s chorister can't compare it. It has no complete record of what it made for it, or can't read what is there", name, at(since.Time))
+		}
+		text += ". So a change of it can be missing in the audit log and in this summary"
+		if ready := strings.TrimSuffix(one.Ready, "."); ready != "" {
+			text += ". What the component says about itself: " + ready
+		}
+		f.doubt(title, text, applicationFile)
+	}
+}

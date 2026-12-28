@@ -270,9 +270,10 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	}
 	// By the namespace, as anybody can write another application into the spec. Then the ChoNetwork would be in
 	// the evidence of that one, and missing here.
-	places := ownership.PlacesOf(slices.DeleteFunc(namespaces.Items, func(ns corev1.Namespace) bool {
+	namespaces.Items = slices.DeleteFunc(namespaces.Items, func(ns corev1.Namespace) bool {
 		return ownership.HomeOf(ns.Annotations[ownership.Annotation]) != app.Namespace
-	}))
+	})
+	places := ownership.PlacesOf(namespaces.Items)
 	// Read again, so that it is as new as the rest.
 	name := client.ObjectKeyFromObject(app)
 	app = &choristerv1alpha1.ChoApplication{}
@@ -293,6 +294,7 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	return &declared{
 		Application: *app,
 		Cluster:     collectCluster(ctx, c),
+		NotCompared: collectNotCompared(ctx, c, app.Name, namespaces.Items, places),
 		Sandboxes: own(sandboxes.Items, app.Name, func(s *choristerv1alpha1.ChoSandbox) (client.Object, string) {
 			return s, s.Spec.Application
 		}),
