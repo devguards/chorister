@@ -715,6 +715,9 @@ func alikeIn(name string, now []string) string {
 	return "In the cluster it is " + now[0] + ". Another one can look the same in the audit log"
 }
 
+// repeatedProblems is the detail of an event that stands for several, with what was wrong by the others.
+const repeatedProblems = "repeated.problems"
+
 // again is how often something came once more without an event of its own. chorister holds those back after the first ones, and says
 // only how many they were, and since when.
 type again struct {
@@ -1004,12 +1007,14 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 				continue
 			}
 			now.addProblems(e.Details["problems"])
+			now.addProblems(e.Details["previous.problems"])
+			now.addProblems(e.Details[repeatedProblems])
 			now.events, now.states = append(now.events, e.Seq), append(now.states, e)
 		case e.Action == gone:
 			now.end, now.events = e, append(now.events, e.Seq)
-			if now.first == nil {
-				now.addProblems(e.Details["previous.problems"])
-			}
+			// With events that were held back, what was wrong at the end is in no other one.
+			now.addProblems(e.Details["previous.problems"])
+			now.addProblems(e.Details[repeatedProblems])
 			delete(open, key)
 		}
 	}
@@ -1018,7 +1023,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 
 func (e *episode) addProblems(problems string) {
 	for problem := range strings.SplitSeq(problems, "; ") {
-		if !slices.Contains(e.problems, problem) {
+		if problem != "" && !slices.Contains(e.problems, problem) {
 			e.problems = append(e.problems, problem)
 		}
 	}
@@ -1369,6 +1374,7 @@ func (s *summary) noted(e *episode, gone string) {
 			e.waits = &audit.Record{}
 			e.waits.Timestamp, e.waits.Details = w.At, map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown}
 			e.again = e.again.and(w.Repeated)
+			e.addProblems(w.Problems)
 		}
 	}
 }
@@ -1381,6 +1387,7 @@ func (s *summary) cameAgain(e *episode, found string) {
 	for _, w := range s.c.declared.Cluster.Waiting {
 		if w.Action == found && !w.At.Before(e.last.Timestamp) {
 			e.again = e.again.and(w.Repeated)
+			e.addProblems(w.Problems)
 		}
 	}
 }
@@ -2157,7 +2164,7 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 		how, advice = changeFailed, "The API server trusts only the certificate of chorister. So changes of applications, memberships and requests were refused if another server was asked, "+
 			"unless that had the key in the Secret chorister-webhook-cert. Who deleted a volume claim then isn't on record"
 	}
-	one := e.finding(how, title, strings.Join(slices.DeleteFunc(slices.Clone(e.problems), func(p string) bool { return p == "" }), "; "))
+	one := e.finding(how, title, strings.Join(e.problems, "; "))
 	if client := e.detail("client"); client != "" {
 		one.detail += ". Changed with " + client
 	}

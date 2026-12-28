@@ -137,6 +137,9 @@ func TestTheEndOfAGapThatIsNotInTheLogYet(t *testing.T) {
 		"one that waits": {audited: choristerv1alpha1.AuditedState{Repeated: map[string]choristerv1alpha1.RepeatedChange{"AdmissionRules": {
 			Held: end(later, map[string]string{"until": soon.UTC().Format(time.RFC3339), "repeated": "7 times since " + soon.UTC().Format(time.RFC3339)})}}}, until: soon, says: "It came again at least 7 times after " + at(soon) + ", and it can have been over in between"},
 		"one that Loki doesn't take": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, nil)}}, until: later, says: "was not in the audit log yet"},
+		"one about another rule that waits": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{
+			"previous.problems": "ValidatingAdmissionPolicyBinding chorister-volumes is missing", "repeated.problems": "ValidatingAdmissionPolicyBinding chorister-parts is missing"})}},
+			until: later, says: "chorister-volumes and chorister-parts. "},
 		"nobody knows when": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(later, map[string]string{"untilUnknown": "why"})}}, until: later,
 			says: "and nothing says since when", noEnd: true},
 		"one of the gap before": {audited: choristerv1alpha1.AuditedState{Pending: []string{end(began.Add(-time.Minute), nil)}}, says: "no event says when it ended", noEnd: true},
@@ -181,6 +184,11 @@ func TestHowLongTheRulesWereAwayWhileEventsWereHeldBack(t *testing.T) {
 			"chorister-volumes. It came again at least 5 times after 2026-01-01 19:01:00, and it can have been over in between: nobody knows how long it lasted in all. An administrator"}},
 		"both": {events: slices.Concat(first, back), want: []string{": at least 7 times, the first at 2026-01-01 19:00:00, the last until 19:23:20, at least 30 seconds in all. " +
 			"There is no event for 5 of them, so nobody knows how long it lasted then. It was about chorister-volumes. "}},
+		"another one was away in those that were held back": {events: slices.Concat(back[:1], []audit.Event{at(700, "Restored", "repeated", "8 times since 2026-01-01T19:01:00Z",
+			"previous.problems", "ValidatingAdmissionPolicyBinding chorister-parts is missing", "repeated.problems", "ValidatingAdmissionPolicyBinding chorister-components is missing")}),
+			want: []string{"chorister-volumes, chorister-parts and chorister-components. It came again at least 8 times", "Deployments, jobs and pods; "}},
+		"another one is away in an event that waits": {events: back[:1], waiting: []waitingEvent{{Action: rules + "Missing", At: back[1].Timestamp, Repeated: "3 times since 2026-01-01T19:01:00Z",
+			Problems: "ValidatingAdmissionPolicyBinding chorister-parts is missing"}}, want: []string{"chorister-volumes and chorister-parts. It came again at least 3 times"}},
 		"away now, with an event that waits": {events: back[:1], waiting: []waitingEvent{
 			{Action: rules + "Missing", At: back[1].Timestamp, Repeated: "3 times since 2026-01-01T19:01:00Z"}, {Action: "WebhooksMissing", At: back[1].Timestamp, Repeated: "9 times since 2026-01-01T19:01:00Z"}},
 			want: []string{"It came again at least 3 times after 2026-01-01 19:01:00, and it can have been over in between", "Since 2026-01-01 19:01:00"}},

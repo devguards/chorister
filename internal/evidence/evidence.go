@@ -214,6 +214,8 @@ type waitingEvent struct {
 	Until        string `json:"until,omitempty"`
 	UntilUnknown string `json:"untilUnknown,omitempty"`
 	Repeated     string `json:"repeated,omitempty"`
+	// Problems is all that the event says was wrong.
+	Problems string `json:"problems,omitempty"`
 }
 
 // content is what the files say. What is missing is nil.

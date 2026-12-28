@@ -20,8 +20,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -94,5 +96,46 @@ func TestWhatIsRememberedHasALimit(t *testing.T) {
 	}
 	if got := size(); got > maxRemembered*11/10 || waits == 0 || waits == long || inLog != long*(maxRepeats+1)-waits {
 		t.Errorf("%d bytes, %d wait, %d are in the log", got, waits, inLog)
+	}
+}
+
+// Somebody takes away one rule after the other, again and again, and chorister writes each back. Whoever reads the events has to learn of each that was away.
+func TestNoRuleIsLostInWhatIsHeldBack(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "main", UID: "the-cluster"}}
+	var repeated map[string]choristerv1alpha1.RepeatedChange
+	away := func(rule string) {
+		problem := "ValidatingAdmissionPolicyBinding " + rule + " is missing"
+		for _, e := range []audit.Event{{Action: "AdmissionRulesMissing", Details: map[string]string{"problems": problem}},
+			{Action: "AdmissionRulesRestored", Details: map[string]string{"previous.problems": problem}}} {
+			calm(cluster, &repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{e})
+		}
+	}
+	rules := []string{"chorister-parts", "chorister-components", "chorister-volumes"}
+	for range maxRepeats + 1 {
+		for _, rule := range rules {
+			away(rule)
+		}
+	}
+	// As if ten minutes were over.
+	r := repeated["AdmissionRules"]
+	waits := eventIn(r.Held)
+	r.Last = metav1.NewTime(time.Now().Add(-2 * repeatInterval))
+	repeated["AdmissionRules"] = r
+	out := calm(cluster, &repeated, func(e audit.Event) audit.Event { return e }, nil)
+	if len(out) != 1 || out[0].Action != waits.Action {
+		t.Fatalf("got %v", out)
+	}
+	if got := out[0].Details["previous.problems"] + "; " + out[0].Details[repeatedProblems]; strings.Count(got, " is missing") != len(rules) ||
+		slices.ContainsFunc(rules, func(rule string) bool { return !strings.Contains(got, rule) }) {
+		t.Errorf("the event that waited says %v", out[0].Details)
+	}
+
+	for range maxRepeats {
+		away(rules[0])
+	}
+	r = repeated["AdmissionRules"]
+	if e := eventIn(r.Held); r.Held == "" || e.Details[repeatedProblems] != "" {
+		t.Errorf("only one was away since, and what waits says %v", e.Details)
 	}
 }

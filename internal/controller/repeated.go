@@ -59,6 +59,8 @@ const (
 	maxRemembered = 256 << 10
 
 	repeatedDetail = "repeated"
+	// repeatedProblems is what was wrong in the events that waited, if the last one, which stands for all of them, doesn't say it.
+	repeatedProblems = "repeated.problems"
 )
 
 // foreignKinds are all that foreignOf can return.
@@ -196,9 +198,33 @@ func hold(obj client.Object, r *choristerv1alpha1.RepeatedChange, e audit.Event,
 	if r.HeldTimes > 0 {
 		e.Details = maps.Clone(e.Details)
 		e.Details[repeatedDetail] = fmt.Sprintf("%d times since %s", r.HeldTimes, r.Last.UTC().Format(time.RFC3339))
+		if r.Held != "" && vouch.Good(r.Seal, heldParts(obj, r.Held)) {
+			keepProblems(e.Details, eventIn(r.Held).Details)
+		}
 	}
 	r.Held = audit.Pack(asSaved(e))
 	r.Seal = vouch.Seal(heldParts(obj, r.Held))
+}
+
+// keepProblems adds what was wrong by the event that waited until now to the details of the one that takes its place, unless they say it.
+func keepProblems(details, before map[string]string) {
+	problem := func(text string) string { return timesOrTime.ReplaceAllString(text, "") } // The same once more has another time.
+	var says, all []string
+	for _, key := range []string{"problems", "previous.problems"} {
+		for one := range strings.SplitSeq(details[key], "; ") {
+			says = append(says, problem(one))
+		}
+	}
+	for _, text := range []string{before[repeatedProblems], before["previous.problems"], before["problems"]} {
+		for one := range strings.SplitSeq(text, "; ") {
+			if one != "" && !slices.Contains(says, problem(one)) {
+				says, all = append(says, problem(one)), append(all, one)
+			}
+		}
+	}
+	if len(all) > 0 {
+		details[repeatedProblems] = redact.Join(all, "; ")
+	}
 }
 
 func heldParts(obj client.Object, line string) vouch.Parts {
