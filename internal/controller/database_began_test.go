@@ -52,13 +52,14 @@ import (
 // oneCluster has production in c, and the rest in the cluster of these tests.
 type oneCluster struct {
 	multicluster.ClientFactory
-	c client.Client
+	c   client.Client
+	err error // why there is no client for it
 }
 
 func (o oneCluster) ClientForRole(context.Context, multicluster.ClusterRole) (client.Client, string, error) {
 	return o.c, "far", nil
 }
-func (o oneCluster) ClientFor(context.Context, string) (client.Client, error) { return o.c, nil }
+func (o oneCluster) ClientFor(context.Context, string) (client.Client, error) { return o.c, o.err }
 
 // unbornWorld is all that a database leaves that StackGres can't start with its backup, as seen on a cluster on 2026-12-26: PostgreSQL ended with
 // "recovery ended before configured recovery target was reached", again and again.

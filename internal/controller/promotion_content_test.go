@@ -1047,6 +1047,86 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(told()).To(HaveExactElements(HavePrefix("PromotedComponentMissing mallory@example.com "), HavePrefix("PromotedComponentSettled ")))
 		})
 
+		// closed asks for a promotion after change, and expects that the old one goes although the new one doesn't run.
+		closed := func(change func(web *choristerv1alpha1.ChoNetwork)) {
+			GinkgoHelper()
+			web := &choristerv1alpha1.ChoNetwork{}
+			Expect(there(web, "web")).To(BeTrue())
+			change(web)
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+			ask(app.Name + "-2")
+			Expect(pr.Status.Phase).To(Equal("Executing"), "shop doesn't run")
+			Expect(oldStays()).To(BeFalse(), "what its approvers closed must not stay open")
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(told()).To(BeEmpty())
+		}
+		two := choristerv1alpha1.NetworkRouteSpec{Path: "/two", Auth: "none"}
+
+		It("closes at once what has two public paths if only one of them goes over", func() {
+			closed(func(web *choristerv1alpha1.ChoNetwork) {
+				web.Spec.Ingress.Routes = append(web.Spec.Ingress.Routes, two)
+			})
+		})
+
+		It("closes at once what reaches an outside host that the new one doesn't", func() {
+			closed(func(web *choristerv1alpha1.ChoNetwork) {
+				web.Spec.Egress = &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.example.com"}}
+			})
+		})
+
+		It("closes at once what has a path that only goes over to a ChoNetwork that no promotion put there", func() {
+			closed(func(web *choristerv1alpha1.ChoNetwork) {
+				web.Spec.Ingress.Routes = append(web.Spec.Ingress.Routes, two)
+				foreign := way("somebodys")
+				foreign.Namespace, foreign.Spec.Ingress.Routes = app.Name+"-api", []choristerv1alpha1.NetworkRouteSpec{two}
+				Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+			})
+		})
+
+		It("tries again, and ends nothing, if something changes the old one while chorister removes it", func() {
+			ask(app.Name + "-2")
+			program(metav1.ConditionTrue)
+			r.Client = removing(func(string) error {
+				return apierrors.NewConflict(schema.GroupResource{Resource: "ChoNetwork"}, "web", errors.New("it was changed"))
+			}, nothing)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(rolledOut().Reason).NotTo(Equal("NotRemoved"), "the cluster refused nothing")
+			Expect(pr.Status.Removals.RefusedAt).To(BeNil())
+			Expect(oldStays()).To(BeTrue())
+			r.Client = k8sClient
+			look()
+			Expect(oldStays()).To(BeFalse())
+			Expect(told()).To(BeEmpty())
+		})
+
+		It("lets a request go if its cluster is away, and says what nobody can tell then", func() {
+			ask(app.Name + "-2")
+			pr.Status.TargetCluster = "far"
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			r.ClusterClients = oneCluster{err: errors.New("no way there")}
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			look()
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr))).To(BeTrue())
+			events := log.GetEvents()
+			Expect(events[len(events)-1].Action).To(Equal("PromotionDeleted"))
+			Expect(events[len(events)-1].Details).To(HaveKeyWithValue("message", And(HavePrefix("Whether what it removes is still in production can't be said: "), ContainSubstring("no way there"))))
+		})
+
+		It("keeps a request until it can look at production here, or somebody could be accused of what it removed", func() {
+			ask(app.Name + "-2")
+			r.ClusterClients = oneCluster{err: errors.New("no answer")}
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).To(MatchError(ContainSubstring("no answer")))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed(), "it is still there")
+			r.ClusterClients = nil
+			look()
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr))).To(BeTrue())
+		})
+
 		It("accuses nobody if an earlier version began the promotion, and didn't note what it removes", func() {
 			ask(app.Name + "-2")
 			pr.Status.Removals = nil
