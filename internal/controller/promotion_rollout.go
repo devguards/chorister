@@ -125,6 +125,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	} else if paused {
 		cond.Status, cond.Reason = metav1.ConditionUnknown, reasonBackupRuns
 	}
+	waitsFor := cond.Message // whatStays says the rest if the promotion fails.
 	if len(stay) > 0 {
 		cond.Message += ". Until the new programs run, this stays: " + stay.text()
 	}
@@ -133,7 +134,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
 	}
 	if limit, over := r.timeIsUp(pr); over {
-		return ctrl.Result{}, fail("RolloutFailed", fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, cond.Message))
+		return ctrl.Result{}, fail("RolloutFailed", fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, waitsFor))
 	}
 	return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
 }

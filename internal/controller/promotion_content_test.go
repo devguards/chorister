@@ -830,6 +830,7 @@ var _ = Describe("What was approved is what runs", func() {
 			r.RolloutLimit = time.Nanosecond
 			ask(app.Name + "-2")
 			Expect(failure()).To(ContainSubstring("Still in production, because what gets its public paths doesn't run: ChoCompute/web, ChoNetwork/web. The next promotion"))
+			Expect(strings.Count(failure(), "ChoNetwork/web")).To(Equal(1), "once is enough")
 			Expect(oldStays()).To(BeTrue())
 			Expect(recorded()).To(ContainElements("ChoCompute/web", "ChoNetwork/web", "ChoCompute/shop"))
 
