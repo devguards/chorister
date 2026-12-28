@@ -382,7 +382,7 @@ func stateOf(ctx context.Context, c client.Client, v opening.View, req *choriste
 	missing := map[string]int{}
 	domains := req.Spec.Domains()
 	orgAdmins := HasRole(rules.AllowedRoles, "org-admin") // They count for every domain, see openingRoles.
-	if orgAdmins && len(domains) > 1 && len(rules.AllowedRoles) == 1 {
+	if orgAdmins && len(domains) > 0 && len(rules.AllowedRoles) == 1 {
 		least := slices.MinFunc(domains, func(a, b string) int { return count[a] - count[b] })
 		domains, count[""] = []string{""}, count[least]
 	}

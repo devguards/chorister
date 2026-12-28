@@ -134,7 +134,7 @@ func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
 		"role taken out of those that count": {change: func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.ChoOpeningRequest) {
 			app.Spec.Policy.Promotion.AllowedRoles = []string{"org-admin"}
 			app.Annotations[opening.Annotation] = opening.Note(nil, app, "ann")
-		}, waits: "2 more people with the role org-admin in domain web"},
+		}, waits: "2 more people with the role org-admin in any domain of shop"},
 		"role that ended since":  {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = past }, waits: "1 more person"},
 		"role that is changed":   {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = viewer }, waits: "1 more person"},
 		"role in another domain": {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "db" }, waits: "1 more person"},
