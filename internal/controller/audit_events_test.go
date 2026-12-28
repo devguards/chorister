@@ -822,15 +822,18 @@ var _ = Describe("Audit events", func() {
 		edit(app, "dave", edits.RemovedDomain+"old", func() { app.Spec.Domains = app.Spec.Domains[:2] })
 		settle(r, app)
 		goes(db, secret)
-		Expect(events()).To(Equal([]string{"ApplicationChanged by dave", "DomainNamespaceDeleted by dave", "DatabaseLoginGone by " + auditActorController}))
+		// The test made the database itself, without a promotion.
+		Expect(events()).To(Equal([]string{"UnpromotedComponentFound by " + auditActorUnknown, "ApplicationChanged by dave", "DomainNamespaceDeleted by dave",
+			"DatabaseLoginGone by " + auditActorController}))
 
 		By("the application is deleted")
 		db, secret = supply("db")
 		log.Events = nil
 		edit(app, "frank", edits.Deletion, func() {})
 		settle(r, app)
-		// The test made the database itself, without a promotion.
-		Expect(events()).To(Equal([]string{"UnpromotedComponentFound by " + auditActorUnknown, "DomainNamespaceDeleted by frank", "DomainNamespaceDeleted by frank"}))
+		// The one that is gone is the database of before.
+		Expect(events()).To(Equal([]string{"UnpromotedComponentFound by " + auditActorUnknown, "UnpromotedComponentGone by " + auditActorUnknown,
+			"DomainNamespaceDeleted by frank", "DomainNamespaceDeleted by frank"}))
 		goes(db, secret)
 		settle(r, app)
 		Expect(events()).To(Equal([]string{"DatabaseLoginGone by " + auditActorController, "UnpromotedComponentGone by " + auditActorUnknown, "ApplicationDeleted by frank"}))
