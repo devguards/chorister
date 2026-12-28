@@ -271,7 +271,7 @@ A PostgreSQL database, run by StackGres. Developers write it.
 | `spec.resources.requests` | map of quantity | Requests describes the minimum amount of compute resources required. If Requests is omitted for a container, it defaults to Limits if that is explicitly specified, otherwise to an implementation-defined value. Requests cannot exceed Limits. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/. |
 | `spec.restoreFrom` | string | restoreFrom is a backup of this database, as status.lastBackup.path names it. Production begins with what is in it, up to the last change that reached the bucket. It counts only for a database that has no data there yet, or none that can come back because its machine or volume is gone for good: a promotion doesn't put it over other data. In a sandbox the database begins empty. |
 | `spec.restoreTime` | time | restoreTime has the database in restoreFrom come back as it was at this time, and not at its last change, for example 2026-12-26T14:30:00Z or 2026-12-26T15:30:00+01:00. chorister takes the newest backup that was complete by then, and the changes after it. It takes no time that the files in the bucket can't lead to. |
-| `spec.size` | string | size is small, medium or large. Any other is small. **Partly.** `small`, `medium` and `large`. Any other name gets the one of `small`. |
+| `spec.size` | string | size is small, medium or large. Any other is small. **Partly.** [What each is](sizes.md). Any other name gets the one of `small`. |
 
 **status**
 
@@ -318,7 +318,7 @@ A queue (NATS). It asks for no login. Developers write it.
 | `spec.resources.claims[].request` | string | Request is the name chosen for a request in the referenced claim. If empty, everything from the claim is made available, otherwise only the result of this request. |
 | `spec.resources.limits` | map of quantity | Limits describes the maximum amount of compute resources allowed. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/. |
 | `spec.resources.requests` | map of quantity | Requests describes the minimum amount of compute resources required. If Requests is omitted for a container, it defaults to Limits if that is explicitly specified, otherwise to an implementation-defined value. Requests cannot exceed Limits. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/. |
-| `spec.size` | string | size is small, medium or large. Any other is small. **Partly.** `small`, `medium` and `large`. Any other name gets the one of `small`. |
+| `spec.size` | string | size is small, medium or large. Any other is small. **Partly.** [What each is](sizes.md). Any other name gets the one of `small`. |
 | `spec.storageSize` | string | storageSize is the PVC size for NATS JetStream data durability (e.g. "5Gi"). Defaults to "1Gi" if not specified. |
 | `spec.type`\* | string | type is the queue type. chorister can't run "streaming" yet. Default: `"nats"`. One of `nats`, `streaming`. **Partly.** `nats` works. A `streaming` queue doesn't exist yet, and `Ready` is False for it. |
 
@@ -359,7 +359,7 @@ A cache (Dragonfly, which speaks the language of Redis). It asks for no login. D
 | `spec.resources.claims[].request` | string | Request is the name chosen for a request in the referenced claim. If empty, everything from the claim is made available, otherwise only the result of this request. |
 | `spec.resources.limits` | map of quantity | Limits describes the maximum amount of compute resources allowed. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/. |
 | `spec.resources.requests` | map of quantity | Requests describes the minimum amount of compute resources required. If Requests is omitted for a container, it defaults to Limits if that is explicitly specified, otherwise to an implementation-defined value. Requests cannot exceed Limits. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/. |
-| `spec.size` | string | size is small, medium or large. Any other is small. **Partly.** `small`, `medium` and `large`. Any other name gets the one of `small`. |
+| `spec.size` | string | size is small, medium or large. Any other is small. **Partly.** [What each is](sizes.md). Any other name gets the one of `small`. |
 
 **status**
 

@@ -41,7 +41,52 @@ The ways of the domain are `declared-but-closed`, and the reason is that it is i
 ## If it doesn't work
 
 - **`ITS NETWORK MAY STILL BE OPEN`:** chorister couldn't close it in time and goes on trying. Look whether it runs: `kubectl get pods -n cho-system`.
-- **`is NOT isolated, because chorister didn't answer`:** close the network by hand, as "Break-glass" in [Security and compliance](../SECURITY_COMPLIANCE.md) says.
+- **`is NOT isolated, because chorister didn't answer`**, or no answer for a minute: go on [without chorister](#if-chorister-doesnt-answer). You don't have to wait for the minute.
+
+## If chorister doesn't answer
+
+`isolate` needs chorister. If that is down, or you don't trust it any more, close the domain with a network policy of your own. It works as long as Kubernetes and Cilium do.
+
+**1. Take the rule away that lets nobody but chorister write network policies.** As the administrator:
+
+```bash
+kubectl delete validatingadmissionpolicybinding chorister-network-policies
+sleep 5    # until Kubernetes has noticed
+```
+
+**2. Close the domain.** The namespace is `<application>-<domain>`. As the administrator:
+
+```bash
+kubectl create -f - <<EOF
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: emergency, namespace: shop-payments}
+spec:
+  endpointSelector: {}
+  ingressDeny: [{fromEntities: [world, cluster]}]
+  egressDeny: [{toEntities: [world, cluster]}]
+EOF
+```
+
+What is denied here counts more than all that chorister allows, so it holds also when chorister comes back. It closes more than `isolate` does: the programs of the domain can't reach each other either. chorister hasn't noted this as an isolation, so promotions aren't blocked.
+
+**3. See that it is closed.** Something that uses the domain gets no answer any more. In the shop, as the administrator:
+
+```bash
+kubectl logs -n shop-web deployment/page --tail 2
+```
+
+It says `no answer`.
+
+**4. When chorister runs again, undo it in this order.** First isolate the domain properly, so that it stays closed in between. Then take your policy away, and put the rule back, with the image that you installed chorister with. As the administrator:
+
+```bash
+chorister admin isolate --app shop --domain payments
+kubectl delete ciliumnetworkpolicy emergency -n shop-payments
+chorister setup --image chorister:dev
+```
+
+From here on it is an isolation like any other, and [ends like one](#end-it). While the rule was away, everybody who may write network policies could do so in production. chorister puts that on record when it runs again, and an auditor will ask about it: write down who did it, when and why.
 
 ## What stays open
 

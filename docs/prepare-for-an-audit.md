@@ -15,7 +15,7 @@ You are an administrator of the cluster who may read its pods, nodes, network po
 - **Choose how strict it is.** `policy.compliance` is `essential`, `standard` or `regulated`: see [Security and compliance](../SECURITY_COMPLIANCE.md). To make it stricter later is possible. To make it easier needs an approval.
 - **See how long the log stays.** Set `policy.auditRetention` in the ChoApplication to the period and some months more. chorister keeps at least two years. Give the log a disk, or a bucket, that holds that much: [Look after the audit log](audit-log.md#where-loki-keeps-its-data).
 - **[Turn on encryption](encryption.md)**, between machines and on disks.
-- **Set up backups**, if you have databases: [Get a database back](restore-a-database.md). Restore one, too. An auditor asks whether you tried.
+- **[Set up backups](back-up-databases.md)**, if you have databases. [Get one back](restore-a-database.md), too. An auditor asks whether you tried.
 
 ## 2. Each month
 

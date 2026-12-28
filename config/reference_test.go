@@ -88,7 +88,7 @@ var notes = map[string]map[string]note{
 		"status.cisBenchmark":              notBuilt("kube-bench is scheduled, and nobody collects its results."),
 	},
 	"ChoDatabase": {
-		"spec.size":        partly("`small`, `medium` and `large`. Any other name gets the one of `small`."),
+		"spec.size":        partly("[What each is](sizes.md). Any other name gets the one of `small`."),
 		"spec.ha":          partly("Starts a second instance on another node. What was written in the last moment before a crash can be lost."),
 		"spec.resources":   notBuilt("The size decides."),
 		"status.instances": partly("How many were asked for, not how many run."),
@@ -102,13 +102,13 @@ var notes = map[string]map[string]note{
 		"spec.gpu.memory":  notBuilt("Any GPU of the type will do."),
 	},
 	"ChoCache": {
-		"spec.size":     partly("`small`, `medium` and `large`. Any other name gets the one of `small`."),
+		"spec.size":     partly("[What each is](sizes.md). Any other name gets the one of `small`."),
 		"spec.replicas": partly("More than one start, each with its own data. None is a copy of another."),
 		"spec.ha":       notBuilt("Each instance has its own data. None is a copy of another."),
 	},
 	"ChoQueue": {
 		"spec.type":                partly("`nats` works. A `streaming` queue doesn't exist yet, and `Ready` is False for it."),
-		"spec.size":                partly("`small`, `medium` and `large`. Any other name gets the one of `small`."),
+		"spec.size":                partly("[What each is](sizes.md). Any other name gets the one of `small`."),
 		"spec.jetStream.maxBytes":  partly("Limits only streams in memory, not those on disk, and no higher than 60% of the memory limit."),
 		"spec.jetStream.retention": partly("Only `limits`. Otherwise whoever creates a stream decides."),
 		"spec.jetStream.maxAge":    notBuilt("Whoever creates a stream decides."),

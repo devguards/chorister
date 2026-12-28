@@ -2,16 +2,55 @@
 
 **When you need it:** a database in production is gone, or somebody deleted or changed rows that you need back. If a promotion took it out less than 30 days ago, you may not need a backup: a promotion that has it again brings it back with its data.
 
-**Who does it:** a developer writes it into a sandbox, and somebody else approves the promotion. It only works if whoever runs the cluster set up a place for backups before.
+**Who does it:** a developer writes it into a sandbox, and somebody else approves the promotion. It only works if whoever runs the cluster [set up a place for backups](back-up-databases.md) before.
 
 | What happened | Where to read on |
 |---|---|
-| The whole database is gone | Right below |
+| The whole database is gone | [In five steps](#in-five-steps), right below |
 | You want it as it was at a certain time | [As it was at a certain time](#as-it-was-at-a-certain-time) |
 | Only some rows are missing, and the database runs | [A few rows, while the database runs](#a-few-rows-while-the-database-runs) |
 | A machine is lost | [When a machine is lost for good](#when-a-machine-is-lost-for-good) |
 
-A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
+## In five steps
+
+For the ChoDatabase `main` in the domain `payments` of the application `shop`, which is gone from production. Dana develops and Olga approves: [who types what](example-shop.md#who-types-what).
+
+**1. Find the path of the last backup.** Perhaps somebody wrote it down. If not, the audit log has it, with [a way to the log](prepare-for-an-audit.md#4-collect-the-evidence). As the administrator:
+
+```bash
+chorister admin audit --action DomainNamespaceDeleted --since 30d --output json | grep lastBackup
+```
+
+It begins with `s3://`. If it isn't there either, look [in the bucket](#what-comes-back).
+
+**2. Have a sandbox with the database**, under the same names as before. If the application or the domain is gone too, make them again first. The other programs of the domain have to be in the sandbox as well, or the promotion takes them out of production.
+
+**3. Name the path, and ask.** As Dana, with your path:
+
+```bash
+kubectl patch chodatabase main -n shop-payments-sandbox-dana --type merge -p '{"spec":{"restoreFrom":"s3://..."}}'
+chorister promote --app shop --domain payments --sandbox dana
+```
+
+**4. Approve it.** As Olga, who sees the path in the list of changes:
+
+```bash
+chorister requests --app shop
+chorister approve shop-payments-5ndsp --confirm
+```
+
+**5. See that it runs, and look at the data.** As the administrator:
+
+```bash
+kubectl wait chodatabase/main -n shop-payments --for=condition=Ready --timeout=15m
+kubectl get chodatabase main -n shop-payments -o jsonpath='{.status.restored}'
+```
+
+It says from which backup it is. The last minute or so before the loss can be missing. If it doesn't get ready, see [If it never begins](#if-it-never-begins). The database has a new password. Programs that take it from the Secret of the database get it by themselves.
+
+## What comes back
+
+A database in production that is gone, also with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
 
 ```bash
 path=$(kubectl get chodatabase main -n shop-payments -o jsonpath='{.status.lastBackup.path}')

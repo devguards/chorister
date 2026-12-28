@@ -126,7 +126,7 @@ One pod runs in `library-lending`. [Bring a change into production, and undo it]
 Take them one at a time, and look each time that it works:
 
 1. **More programs of the same domain.** Inside a domain everything reaches everything, so they need no link. Put them into the same sandbox. A promotion makes production the same as the sandbox, so what isn't in there goes.
-2. **A database**: [What you write](what-you-write.md#what-runs-in-it) has an example. Your cluster needs StackGres for that. [Set up backups](restore-a-database.md) before there is anything to lose. chorister doesn't take a database over that runs somewhere else. You make a new one and copy the data.
+2. **A database**: [What you write](what-you-write.md#what-runs-in-it) has an example. Your cluster needs StackGres for that. [Set up backups](back-up-databases.md) before there is anything to lose. chorister doesn't take a database over that runs somewhere else. You make a new one and copy the data.
 3. **The second domain**, as in step 2 of [Connect two domains](connect-two-domains.md#the-new-domain), and the link between them.
 4. **How strict it shall be**: `policy.compliance` is `essential` at first. [Security and compliance](../SECURITY_COMPLIANCE.md) says what the other levels ask for.
 

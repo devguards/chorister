@@ -14,7 +14,7 @@ chorister runs Loki, Mimir, Alloy and Grafana itself. It installs no other opera
 | Encryption between nodes, a setting of Cilium | No promotion into production begins, and no application is `Ready`. With a single node nothing goes from node to node, so there it isn't needed. See [encryption.md](encryption.md) |
 | A default StorageClass | Loki gets no disk, so the audit log is only in the output of the controller. Mimir gets none either, so there are no metrics |
 | Cilium's Gateway API | Nothing can be published to the internet |
-| StackGres | A ChoDatabase gets no database. With StackGres it runs. For backups, name a bucket in `spec.databaseBackups` of the ChoCluster |
+| StackGres | A ChoDatabase gets no database. With StackGres it runs. For backups you need [a bucket](back-up-databases.md) |
 | Tetragon | Nobody logs which programs run in restricted domains and regulated applications |
 
 Queues (NATS), caches (Dragonfly) and image scans (Trivy) need no operator.

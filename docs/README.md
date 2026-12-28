@@ -35,6 +35,7 @@ All guides go on with the shop from Getting started, and say who types what. [Th
 | [Approve a link](approve-a-link.md) | Who has to agree before something opens, and how does that go? |
 | [See who can reach what](access.md) | Which ways are open, and is that what was declared? |
 | [Turn on encryption](encryption.md) | How do I encrypt between machines and on disks, and how do I see that it is on? |
+| [Back up databases](back-up-databases.md) | Where do backups go, and how do I turn them on? |
 | [Get a database back](restore-a-database.md) | It is gone, or somebody deleted rows. What now? |
 | [Collect evidence for an audit](evidence.md) | What do I give the auditor, and how do they check it? |
 | [Look after the audit log](audit-log.md) | Where is it, how long does it stay, who may read it, and what if it is down? |
@@ -45,6 +46,7 @@ All guides go on with the shop from Getting started, and say who types what. [Th
 |---|---|
 | [All commands](reference/commands.md) | Which command do I need, and what are its flags? |
 | [All fields](reference/fields.md) | What can I write in a file, what are the defaults, and what does a field really do today? |
+| [Sizes](reference/sizes.md) | How much CPU, memory and disk are `small`, `medium` and `large`? |
 | [Who may do what](reference/roles.md) | What does each role allow in production, in a sandbox, and in the application? |
 | [Security and compliance](../SECURITY_COMPLIANCE.md) | What does each level of `compliance` change, and which controls of SOC 2, ISO 27001 and CIS does a check support? |
 | [Examples](../config/samples/README.md) | What does a file of each kind look like, with comments? |

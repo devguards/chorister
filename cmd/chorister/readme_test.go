@@ -188,7 +188,7 @@ func TestBlocksWaitForThePortForward(t *testing.T) {
 // Nobody can approve their own request, so whoever follows a guide has to know as whom to type.
 func TestGuidesSayWhoTypes(t *testing.T) {
 	who := regexp.MustCompile(`\b[Aa]s (Dana|Olga|the administrator|the auditor)\b.*:$`)
-	for _, guide := range []string{"begin-with-your-own-application", "call-an-outside-api",
+	for _, guide := range []string{"back-up-databases", "begin-with-your-own-application", "call-an-outside-api",
 		"connect-two-domains", "example-shop", "give-a-program-a-key", "isolate-a-domain", "people",
 		"prepare-for-an-audit", "promote-and-undo", "share-a-database"} {
 		text, err := os.ReadFile("../../docs/" + guide + ".md")
