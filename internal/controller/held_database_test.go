@@ -47,13 +47,13 @@ type losesAnswer struct {
 	does bool
 }
 
-// answers answers each Update of an SGCluster with an error, and does nothing.
-type answers struct {
+// refusesUpdate answers each Update of an SGCluster with an error, and does nothing.
+type refusesUpdate struct {
 	client.Client
 	err error
 }
 
-func (c answers) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+func (c refusesUpdate) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
 	if obj.GetObjectKind().GroupVersionKind() == sgClusterGVK {
 		return c.err
 	}
@@ -335,13 +335,13 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(db.Status.Altered).To(ConsistOf(changedIt("carl", false, "spec.configurations.backups")))
 	},
 		Entry("with a conflict", func(c client.Client) client.Client {
-			return answers{c, apierrors.NewConflict(sgClusters, "pay-main", errors.New("somebody wrote it"))}
+			return refusesUpdate{c, apierrors.NewConflict(sgClusters, "pay-main", errors.New("somebody wrote it"))}
 		}),
 		Entry("because a webhook refuses it", func(c client.Client) client.Client {
-			return answers{c, apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no"))}
+			return refusesUpdate{c, apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no"))}
 		}),
 		Entry("without an answer, and it wasn't written", func(c client.Client) client.Client {
-			return answers{c, errors.New("connection reset by peer")}
+			return refusesUpdate{c, errors.New("connection reset by peer")}
 		}),
 		Entry("without an answer, and it was written", func(c client.Client) client.Client { return losesAnswer{c, true} }),
 	)
@@ -535,7 +535,7 @@ var _ = Describe("What chorister itself writes for a database of which it change
 	DescribeTable("says of what somebody took away whether it can have been chorister", func(err error, by string) {
 		noBucket()
 		counts := &saves{Client: c}
-		no := answers{counts, err}
+		no := refusesUpdate{counts, err}
 		Expect(through(no)).NotTo(Succeed())
 		aPast()
 		counts.times = 0
@@ -573,7 +573,7 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		}
 	},
 		Entry("in the archive, when a webhook of StackGres is away", noBucket, func() client.Client {
-			return answers{c, apierrors.NewInternalError(errors.New("failed calling webhook"))}
+			return refusesUpdate{c, apierrors.NewInternalError(errors.New("failed calling webhook"))}
 		}),
 		Entry("when it is being deleted", func() { Expect(c.Delete(ctx, db)).To(Succeed()) }, func() client.Client { return noBackups{c} }),
 	)

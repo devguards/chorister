@@ -56,7 +56,7 @@ fmt: ## Run go fmt against code.
 
 .PHONY: vet
 vet: ## Run go vet against code.
-	go vet ./...
+	go vet -tags=docker,e2e ./...
 
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
