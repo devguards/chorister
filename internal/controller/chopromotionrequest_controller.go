@@ -114,6 +114,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		content, refusal = r.promotionContent(ctx, pr, production, cluster)
 	}
 	if unresolved := (*unresolvedError)(nil); goerrors.As(refusal, &unresolved) {
+		meta.RemoveStatusCondition(&pr.Status.Conditions, conditionTrafficEncrypted) // Nobody looks at the nodes until then.
 		log.Info("Promotion request waits for the digests of its images", "name", pr.Name, "reason", unresolved.message)
 		return ctrl.Result{RequeueAfter: imageRetryInterval}, r.Status().Update(ctx, pr)
 	}
@@ -140,6 +141,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	if unconnected != nil {
+		meta.RemoveStatusCondition(&pr.Status.Conditions, conditionTrafficEncrypted) // Nobody can ask its nodes now.
 		setCondition(&pr.Status.Conditions, clusterNotConnected(conditionClusterConnected, pr, unconnected))
 		return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
 	}
@@ -353,8 +355,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// If Approved, execute the promotion
 	if pr.Status.Phase == "Approved" {
-		if inClear {
-			return ctrl.Result{RequeueAfter: nextLook}, r.Status().Update(ctx, pr)
+		// Again, because what is above can take minutes: a scan does.
+		if inClear, _ = awaitEncryption(ctx, pr, production); inClear {
+			return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
 		}
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
 			"Started copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
@@ -455,6 +458,7 @@ func (r *ChoPromotionRequestReconciler) notAsRead(ctx context.Context, pr *chori
 	if pr.Status.Phase == "" {
 		toPending(pr)
 	}
+	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionTrafficEncrypted) // Nobody looks at the nodes until then.
 	setCondition(&pr.Status.Conditions, metav1.Condition{Type: conditionDatabasesSettled, Status: metav1.ConditionFalse, Reason: "Waiting",
 		Message: why.message, ObservedGeneration: pr.Generation})
 	return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
@@ -516,8 +520,14 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 		})
 		return false, ctrl.Result{RequeueAfter: recordCheckInterval}, r.Status().Update(ctx, pr)
 	}
-	if scan := meta.FindStatusCondition(pr.Status.Conditions, conditionSecurityScan); approval.NeedsSecurityScan(app) &&
-		(scan == nil || scan.Status == metav1.ConditionFalse) { // The content is the same, so once is enough.
+	scan := meta.FindStatusCondition(pr.Status.Conditions, conditionSecurityScan)
+	if scan != nil && scan.Status == metav1.ConditionTrue && pr.Status.Phase != choristerv1alpha1.PromotionExecuting &&
+		(time.Since(scan.LastTransitionTime.Time) > scanCounts || isAhead(scan.LastTransitionTime)) {
+		// Without it, the next one gets a time of its own.
+		meta.RemoveStatusCondition(&pr.Status.Conditions, conditionSecurityScan)
+		scan = nil
+	}
+	if approval.NeedsSecurityScan(app) && (scan == nil || scan.Status == metav1.ConditionFalse) {
 		return r.gatePromotionOnSecurityScan(ctx, pr, content)
 	}
 	return true, ctrl.Result{}, nil
@@ -923,6 +933,10 @@ func (r *ChoPromotionRequestReconciler) getScanner() scanning.Scanner {
 
 // conditionSecurityScan says what the scan of the images of a promotion found.
 const conditionSecurityScan = "SecurityScanReady"
+
+// scanCounts is how long a promotion can wait after a scan before its images are scanned again. They are the same, but
+// what is known of them isn't.
+const scanCounts = 24 * time.Hour
 
 // Conditions start like this while a promotion waits, and endWaiting takes it out again.
 const (

@@ -46,7 +46,7 @@ const wireguardKey = "network.cilium.io/wg-pub-key"
 // Transit is what the nodes say about encryption of the traffic between them.
 type Transit struct {
 	// Status is True when every node encrypts, False when one says that it
-	// doesn't, and Unknown when that can't be told.
+	// doesn't, and Unknown when that can't be told, also because they do it in different ways.
 	Status metav1.ConditionStatus
 	// OneNode says that Status is True only because there is no other node to send something to.
 	OneNode bool
@@ -94,6 +94,7 @@ func InTransit(ctx context.Context, c client.Client) Transit {
 	}
 
 	var on, off, unclear []string
+	ways := map[string]bool{}
 	for i := range nodes.Items {
 		name := nodes.Items[i].Name
 		node, agent := byName[name], agents[name]
@@ -113,6 +114,7 @@ func InTransit(ctx context.Context, c client.Client) Transit {
 			off = append(off, name)
 		default:
 			on = append(on, name+" ("+how+")")
+			ways[how] = true
 		}
 	}
 	switch {
@@ -123,6 +125,8 @@ func InTransit(ctx context.Context, c client.Client) Transit {
 		return Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: " + list(off)}
 	case len(unclear) > 0:
 		return Transit{Status: metav1.ConditionUnknown, Detail: "can't tell whether these nodes encrypt: " + list(unclear)}
+	case len(ways) > 1:
+		return Transit{Status: metav1.ConditionUnknown, Detail: "some nodes encrypt with WireGuard and others with IPsec, so they may not encrypt to each other: " + list(on)}
 	case len(on) == 0:
 		return Transit{Status: metav1.ConditionUnknown, Detail: "no nodes found"}
 	}

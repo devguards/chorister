@@ -21,9 +21,9 @@ Every five minutes the controller asks each node what it runs. The answer is the
 | `True` | `Encrypted` | Every node encrypts |
 | `True` | `OneNode` | The cluster has one node, so nothing goes from node to node. Turn encryption on before you add another one |
 | `False` | `NotEncrypted` | At least one node says that it doesn't. The message names it |
-| `Unknown` | `CannotTell` | A node has no Cilium agent that is ready, or this isn't Cilium |
+| `Unknown` | `CannotTell` | A node has no Cilium agent that is ready, some nodes use WireGuard and others IPsec, so they may not encrypt to each other, or this isn't Cilium |
 
-**No promotion into production begins unless it is `True`** in the cluster of production. People can approve meanwhile: `chorister promote`, `chorister approve` and the page say what it waits for, and it goes on by itself, about half a minute after the last node encrypts. A sandbox isn't held up.
+**No promotion into production begins unless it is `True`** in the cluster of production. People can approve meanwhile: `chorister promote`, `chorister approve` and the page say what it waits for, and it goes on by itself, about half a minute after the last node encrypts. The nodes are asked again right before it begins, and its images are scanned again if the last scan is older than a day. A sandbox isn't held up.
 
 **What is open or runs stays so.** Otherwise one node that starts anew would stop everybody. So traffic goes on in clear when encryption ends, and a promotion that has begun is brought to its end.
 

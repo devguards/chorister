@@ -74,7 +74,7 @@ func TestInTransit(t *testing.T) {
 		detail string
 	}{
 		"WireGuard on every node":      {[]client.Object{node("b"), agent("b", true, "True"), ciliumNode("b", "keyB", wireguard)}, metav1.ConditionTrue, "a (WireGuard), b (WireGuard)"},
-		"IPsec":                        {[]client.Object{node("b"), agent("b", true, "True"), ciliumNode("b", "", 3)}, metav1.ConditionTrue, "b (IPsec)"},
+		"one of them with IPsec":       {[]client.Object{node("b"), agent("b", true, "True"), ciliumNode("b", "", 3)}, metav1.ConditionUnknown, "may not encrypt to each other: a (WireGuard), b (IPsec)"},
 		"off on one node":              {[]client.Object{node("b"), agent("b", true, "True"), ciliumNode("b", "", 0)}, metav1.ConditionFalse, "don't encrypt: b"},
 		"switched on, but not running": {[]client.Object{node("b"), agent("b", true, "False"), ciliumNode("b", "keyB", wireguard), config("true")}, metav1.ConditionUnknown, "b (its Cilium agent isn't ready)"},
 		"no agent":                     {[]client.Object{node("b"), ciliumNode("b", "keyB", wireguard)}, metav1.ConditionUnknown, "b (its Cilium agent isn't ready)"},
@@ -106,6 +106,7 @@ func TestInTransitOneNode(t *testing.T) {
 		"off":            {off, metav1.ConditionTrue, true, "one node"},
 		"its agent away": {off[:1], metav1.ConditionTrue, true, "one node"},
 		"on":             {[]client.Object{node("a"), agent("a", true, "True"), ciliumNode("a", "keyA", 255)}, metav1.ConditionTrue, false, "a (WireGuard)"},
+		"IPsec on both":  {[]client.Object{node("a"), agent("a", true, "True"), ciliumNode("a", "", 3), node("b"), agent("b", true, "True"), ciliumNode("b", "", 3)}, metav1.ConditionTrue, false, "a (IPsec), b (IPsec)"},
 		"a second node":  {append([]client.Object{node("b")}, off...), metav1.ConditionFalse, false, "don't encrypt: a"},
 	} {
 		c := fake.NewClientBuilder().WithScheme(scheme()).WithObjects(tt.objects...).Build()

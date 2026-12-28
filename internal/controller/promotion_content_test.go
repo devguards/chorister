@@ -56,6 +56,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/registry"
@@ -93,6 +94,16 @@ func (s imagesScanner) ScanImages(_ context.Context, images []string, credential
 		*s.images = append(*s.images, fmt.Sprint(credentials))
 	}
 	return scanning.ScanResult{Scanner: "test"}, nil
+}
+
+// farAway is the API server of the tests in the role of another cluster.
+type farAway struct{ client.Client }
+
+// unreachable is a factory whose clusters don't answer.
+type unreachable struct{ multicluster.ClientFactory }
+
+func (unreachable) ClientForRole(context.Context, multicluster.ClusterRole) (client.Client, string, error) {
+	return nil, "far", errors.New("no route to host")
 }
 
 var _ = Describe("What was approved is what runs", func() {
@@ -1667,6 +1678,121 @@ var _ = Describe("What was approved is what runs", func() {
 		nodesSay(encryption.Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: b"})
 		settle()
 		Expect(pr.Status.Phase).To(Equal("Completed"))
+	})
+
+	inClear := encryption.Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: b"}
+
+	It("begins nothing if a node stops encrypting while the images are scanned", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		r.Scanner = scannerFunc(func() error { nodesSay(inClear); return nil })
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		again, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.RequeueAfter).To(Equal(clusterRetryInterval), "nothing wakes it")
+		settle()
+		Expect(inProduction()).To(BeEmpty())
+		Expect(pr.Status.Phase).To(Equal("Approved"), "people did approve it")
+		Expect(query.PromotionInClear(pr)).To(And(ContainSubstring("don't encrypt: b"), Not(ContainSubstring("can approve"))))
+
+		InTransit = everyNodeEncrypts
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+	})
+
+	It("looks again at the nodes while it waits, approved or not, and writes only what is new", func() {
+		look := func() time.Duration {
+			GinkgoHelper()
+			again, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			return again.RequeueAfter
+		}
+		Expect(look()).To(Equal(encryptionCheckInterval), "the first look")
+		Expect(look()).To(Equal(encryptionCheckInterval), "approvals are missing")
+		port := 40000
+		InTransit = func(context.Context, client.Client) encryption.Transit {
+			port++
+			return encryption.Transit{Status: metav1.ConditionUnknown, Detail: fmt.Sprintf("could not read: read tcp 192.0.2.1:%d->192.0.2.2:443: connection reset", port)}
+		}
+		DeferCleanup(func() { InTransit = everyNodeEncrypts })
+		Expect(look()).To(Equal(clusterRetryInterval))
+		version := pr.ResourceVersion
+		look()
+		Expect(pr.ResourceVersion).To(Equal(version), "each write wakes it at once")
+		Expect(query.PromotionInClear(pr)).To(ContainSubstring("People can approve"))
+
+		By("one that was approved before")
+		pr.Status.Phase = "Approved"
+		approve("bob@example.com")
+		approve("carol@example.com")
+		Expect(look()).To(Equal(clusterRetryInterval))
+		version = pr.ResourceVersion
+		Expect(look()).To(Equal(clusterRetryInterval))
+		Expect(pr.ResourceVersion).To(Equal(version))
+		Expect(pr.Status.Phase).To(Equal("Approved"))
+		Expect(inProduction()).To(BeEmpty())
+	})
+
+	It("asks the cluster of production, not its own", func() {
+		r.ClusterClients = oneCluster{c: farAway{everythingRuns{k8sClient}}}
+		far, home := inClear, everyNodeEncrypts(ctx, nil)
+		InTransit = func(_ context.Context, c client.Client) encryption.Transit {
+			if p, ok := c.(placed); ok {
+				c = p.Client
+			}
+			if _, ok := c.(farAway); ok {
+				return far
+			}
+			return home
+		}
+		DeferCleanup(func() { InTransit = everyNodeEncrypts })
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.TargetCluster).To(Equal("far"))
+		Expect(query.PromotionInClear(pr)).NotTo(BeEmpty())
+		Expect(inProduction()).To(BeEmpty())
+
+		By("not saying any more what it waited for, once it waits for something else")
+		r.ClusterClients = unreachable{}
+		settle()
+		Expect(query.PromotionInClear(pr)).To(BeEmpty(), "nobody knows that now")
+		Expect(query.PromotionState(pr)).To(ContainSubstring("no route to host"))
+		version := pr.ResourceVersion
+		settle()
+		Expect(pr.ResourceVersion).To(Equal(version))
+
+		r.ClusterClients = oneCluster{c: farAway{everythingRuns{k8sClient}}}
+		far, home = home, far
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+	})
+
+	It("scans the images again if the last scan is older than a day, once", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		scans := 0
+		r.Scanner = scannerFunc(func() error { scans++; return nil })
+		nodesSay(inClear)
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(scans).To(Equal(1))
+		meta.FindStatusCondition(pr.Status.Conditions, conditionSecurityScan).LastTransitionTime = metav1.NewTime(time.Now().Add(-25 * time.Hour))
+		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
+		settle()
+		Expect(scans).To(Equal(2), "what is known of an image today isn't what was known then")
+		InTransit = everyNodeEncrypts
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(scans).To(Equal(2))
 	})
 
 	It("says what the last scan came to, not what an earlier one did", func() {

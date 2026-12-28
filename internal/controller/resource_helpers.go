@@ -71,7 +71,7 @@ func clusterNotConnected(condition string, obj client.Object, err error) metav1.
 		Type:               condition,
 		Status:             metav1.ConditionFalse,
 		Reason:             "ClusterNotConnected",
-		Message:            fmt.Sprintf("Nothing is done until chorister gets to the right cluster: %v", err),
+		Message:            fmt.Sprintf("Nothing is done until chorister gets to the right cluster: %s", stableText(err)),
 		ObservedGeneration: obj.GetGeneration(),
 	}
 }

@@ -1462,7 +1462,7 @@ Status fields only claim what the controller verified:
   choose says with what it comes, chorister or StackGres, because only a newer version of that changes it.
 - **Nothing to scan**: a domain without pods and without a `ChoCompute` has no vulnerability report,
   and the condition `VulnerabilityScanningReady` is Unknown with the reason `NothingToScan`. The scan before
-  a promotion only looks at the images of its `ChoCompute`s; without one, `SecurityScanReady` says the same.
+  a promotion only looks at the images of its `ChoCompute`s; without one, `SecurityScanReady` says the same. If a promotion waits for longer than a day after its scan, the images are scanned again before it begins.
 - A StorageClass counts as encrypted only when `encrypted: "true"`, with a driver that is
   known to act on it, or the `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.

@@ -270,7 +270,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Before anything that can fail, so that a failure can't leave behind what was true before it.
-	encrypted := encryptedCondition(InTransit(ctx, r.Client), app.Generation)
+	encrypted := encryptedCondition(askNodes(ctx, r.Client), app.Generation)
 	setCondition(&app.Status.Conditions, encrypted)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 

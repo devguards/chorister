@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -56,6 +57,13 @@ const (
 	actionOneNode           = "TrafficOnOneNode"
 )
 
+// askNodes asks the nodes of a cluster. Its text stays the same while the answer does.
+func askNodes(ctx context.Context, c client.Client) encryption.Transit {
+	found := InTransit(ctx, c)
+	found.Detail = stableText(errors.New(found.Detail))
+	return found
+}
+
 // encryptedCondition says in a status what the nodes say.
 func encryptedCondition(found encryption.Transit, generation int64) metav1.Condition {
 	c := metav1.Condition{Type: conditionTrafficEncrypted, Status: found.Status, ObservedGeneration: generation,
@@ -80,7 +88,7 @@ func encryptedCondition(found encryption.Transit, generation int64) metav1.Condi
 // awaitEncryption says in a request whether it has to wait because a node of the cluster of production doesn't encrypt, or
 // can't be asked. changed says that the status has something else to say than before.
 func awaitEncryption(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production client.Client) (waits, changed bool) {
-	found := InTransit(ctx, production)
+	found := askNodes(ctx, production)
 	if found.Status == metav1.ConditionTrue {
 		return false, meta.RemoveStatusCondition(&pr.Status.Conditions, conditionTrafficEncrypted)
 	}
@@ -88,6 +96,9 @@ func awaitEncryption(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequ
 	c := metav1.Condition{Type: conditionTrafficEncrypted, Status: metav1.ConditionFalse, Reason: "CannotTell", ObservedGeneration: pr.Generation,
 		Message: "People can approve this promotion, but it begins only when every node of the cluster of production encrypts what goes to other nodes. " +
 			"Then it goes on by itself. Now: " + found.Detail}
+	if pr.Status.Phase == choristerv1alpha1.PromotionApproved {
+		c.Message = strings.Replace(c.Message, "People can approve this promotion", "This promotion is approved", 1)
+	}
 	if found.Status == metav1.ConditionFalse {
 		c.Reason = "NotEncrypted"
 		c.Message += ". " + encryption.HowToTurnOn
@@ -103,7 +114,7 @@ func (r *ChoClusterReconciler) checkEncryption(ctx context.Context, cluster *cho
 	if r.now != nil {
 		now = r.now()
 	}
-	found := InTransit(ctx, r.Client)
+	found := askNodes(ctx, r.Client)
 	before := slices.Clone(cluster.Status.Conditions)
 	setCondition(&cluster.Status.Conditions, encryptedCondition(found, cluster.Generation))
 	save := func() error {
