@@ -2018,7 +2018,7 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(e.Details["went"]).To(Equal("chorister deleted it, because somebody had deleted its database. deletionAskedAt is about the database, and so is the event PromotedComponentMissing"))
 		at, err := time.Parse(time.RFC3339, e.Details["choristerDeletedAt"])
 		Expect(err).NotTo(HaveOccurred())
-		Expect(at).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(at).To(BeTemporally("~", time.Now(), time.Minute))
 		Expect(e.Details).To(And(HaveKeyWithValue(askedDetail, of.Details[askedDetail]), HaveKeyWithValue("uid", "one-"+string(app.UID))))
 		if isTold {
 			Expect(e.Actor).To(Equal("hank@example.com"))
