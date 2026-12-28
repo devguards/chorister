@@ -265,11 +265,28 @@ func (r *ChoApplicationReconciler) keepRunning(ctx context.Context, app *chorist
 		return err
 	}
 	before := keeper.rules().DeepCopy()
-	err = writeLeft(ctx, keeper, rules)
+	err = goerrors.Join(r.endIsolation(ctx, app, stillDeclared(app).Spec.Domains, owners), writeLeft(ctx, keeper, rules))
 	if !equality.Semantic.DeepEqual(before, keeper.rules()) {
 		err = goerrors.Join(err, r.Status().Update(ctx, app))
 	}
 	return err
+}
+
+// endIsolation removes the policy that cuts off a domain from those of domains that wait for their end and that nobody isolates any more. With it a
+// database there never gets the last backup for which that end waits. It opens the domain, so the log must have it first.
+func (r *ChoApplicationReconciler) endIsolation(ctx context.Context, app *choristerv1alpha1.ChoApplication, domains []choristerv1alpha1.DomainSpec, owners ownership.Owners) error {
+	var errs []error
+	for _, domain := range domains {
+		if app.IsIsolated(domain.Name) || !owners.HasDomain(app, domain.Name) {
+			continue
+		}
+		policy, err := r.keeper(app).readRule(ctx, ruleKey(toUnstructured(compiler.CompileIsolated(app, domain.Name))))
+		if err == nil && policy != nil && policy.GetLabels()[labelManagedBy] == managedByApplication {
+			_, err = takeAway(ctx, placedFor(r.Client, app), app.UID, policy)
+		}
+		errs = append(errs, err)
+	}
+	return goerrors.Join(errs...)
 }
 
 // writeLeft writes rules in domains that are about to go. It doesn't matter if one is gone already.
@@ -505,7 +522,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, databases, metrics, false))
 		}
 	}
-	errs = append(errs, keeper.write(ctx, rules), writeLeft(ctx, keeper, left))
+	errs = append(errs, keeper.write(ctx, rules), r.endIsolation(ctx, app, leftDomains(app), owners), writeLeft(ctx, keeper, left))
 	for _, object := range others {
 		if err := ensureUnstructured(ctx, placedFor(r.Client, app), object); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))

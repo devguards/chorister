@@ -150,12 +150,19 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if err := r.recordDeletions(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 			}
-			keepErr := r.keepRunning(ctx, app, owners)
-			if errors.IsConflict(keepErr) {
-				return ctrl.Result{}, keepErr
+			// What keepRunning opens waits for the log, as in normal life. What goes doesn't.
+			lastErr := auditLastEdits(ctx, r.Client, r.AuditLogger, app)
+			if lastErr == nil {
+				keepErr := r.keepRunning(ctx, app, owners)
+				if errors.IsConflict(keepErr) {
+					return ctrl.Result{}, keepErr
+				}
+				closeErr = goerrors.Join(closeErr, keepErr)
 			}
-			closeErr = goerrors.Join(closeErr, keepErr)
 			left, dependentsErr := r.deleteDependents(ctx, app)
+			if lastErr != nil {
+				return ctrl.Result{}, r.notRecorded(ctx, app, goerrors.Join(closeErr, dependentsErr), lastErr)
+			}
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, goerrors.Join(closeErr, dependentsErr), err)
 			}
@@ -579,9 +586,6 @@ func (r *ChoApplicationReconciler) loginsLeft(ctx context.Context, app *choriste
 // cleanupDomainNamespaces deletes all domain namespaces tracked in status.
 func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	log := logf.FromContext(ctx)
-	if err := auditLastEdits(ctx, r.Client, r.AuditLogger, app); err != nil {
-		return err
-	}
 	// Before the first one goes, all have to be settled.
 	if _, err := lastbackup.Of(ctx, r.live(), app, slices.Sorted(maps.Keys(app.Status.DomainNamespaces))...); err != nil { // Sorted, or Ready changes at each look.
 		return err

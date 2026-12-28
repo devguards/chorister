@@ -337,7 +337,12 @@ func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, o
 		}
 		list = slices.DeleteFunc(list, func(e edits.Edit) bool { return e.What == edits.Spec }) // specEvents has them.
 	}
-	events := append(editEvents(obj, list), last...)
+	var isolations []audit.Event
+	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok { // As auditSpec says it: a domain is isolated and opened again meanwhile, too.
+		next.Facts, isolations = isolationChanges(app)
+		list = slices.DeleteFunc(list, isIsolation)
+	}
+	events := append(append(editEvents(obj, list), last...), isolations...)
 	if unseen && !hasSpecEvents(obj) {
 		events = nameUnseen(obj, events)
 	}

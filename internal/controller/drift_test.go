@@ -1212,16 +1212,7 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		// There is no StackGres here. The volume of each database without a backup is enough for the deletion to wait.
 		for _, domain := range []string{"auth", "pay"} {
-			namespace := app.Name + "-" + domain
-			for _, o := range []client.Object{
-				&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: namespace},
-					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: domain, Engine: "postgres"}},
-				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: domain + "-main-data-" + domain + "-main-0", Labels: map[string]string{"stackgres.io/cluster-name": domain + "-main"}},
-					Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-						Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}},
-			} {
-				Expect(k8sClient.Create(ctx, o)).To(Succeed())
-			}
+			waitingDatabase(app, domain)
 		}
 		settle(app)
 		goes := func(domain string) string {
@@ -1276,6 +1267,92 @@ var _ = Describe("Changes by others", func() {
 		follows("auth")
 		follows("pay")
 		Expect(said()).To(BeEmpty())
+	})
+
+	It("open a domain again that waits for a last backup, once the log has that nobody isolates it any more", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "with-bucket"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://one.example", CredentialsSecret: "bucket"}}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		app := newApp()
+		settle(app)
+		// There is no StackGres here. The volume of each database without a backup is enough for the deletion to wait.
+		for _, domain := range []string{"auth", "pay"} {
+			waitingDatabase(app, domain)
+		}
+		settle(app)
+		// isolate says so in the annotation, as somebody whom no webhook noted.
+		isolate := func(domain string, on bool) {
+			GinkgoHelper()
+			key := choristerv1alpha1.IsolateAnnotationPrefix + domain
+			if app.Annotations == nil {
+				app.Annotations = map[string]string{}
+			}
+			if delete(app.Annotations, key); on {
+				app.Annotations[key] = "true"
+			}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		}
+		looks := func() {
+			for range 3 {
+				_ = reconcileOnce(app) // It says that it waits, or that the log is down.
+			}
+		}
+		is := func(domain, policy string) bool {
+			GinkgoHelper()
+			err := k8sClient.Get(ctx, keyOf(app.Name+"-"+domain, policy), cilium("CiliumNetworkPolicy", "", ""))
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			return err == nil
+		}
+		// isolations returns the events about them since the last call.
+		isolations := func() (out []string) {
+			for _, e := range log.GetEvents() {
+				if e.Action == "DomainIsolated" || e.Action == "DomainRestored" {
+					out = append(out, e.Domain+": "+e.Action+" by "+e.Actor)
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		opensAgain := func(domain string) {
+			GinkgoHelper()
+			Expect(is(domain, compiler.IsolatedPolicy)).To(BeTrue())
+			isolations()
+			log.broken = true
+			isolate(domain, false)
+			looks()
+			Expect(is(domain, compiler.IsolatedPolicy)).To(BeTrue(), "nobody could see in the log that it is open")
+			log.broken = false
+			looks()
+			Expect(is(domain, compiler.IsolatedPolicy)).To(BeFalse(), "nothing gets to the bucket, though nobody isolates the domain any more")
+			Expect(is(domain, compiler.BackupPolicy)).To(BeTrue())
+			Expect(isolations()).To(Equal([]string{domain + ": DomainRestored by unknown"}))
+			version := app.ResourceVersion
+			time.Sleep(1100 * time.Millisecond)
+			looks()
+			Expect(app.ResourceVersion).To(Equal(version))
+		}
+
+		By("somebody taking an isolated domain out of the application")
+		isolate("auth", true)
+		looks()
+		app.Spec.Domains = slices.DeleteFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == "auth" })
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		looks()
+		opensAgain("auth")
+
+		By("somebody deleting the application, with one isolated and another one isolated only then")
+		isolate("pay", true)
+		looks()
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		looks()
+		opensAgain("pay")
+		isolate("auth", true)
+		looks()
+		Expect(isolations()).To(Equal([]string{"auth: DomainIsolated by unknown"}))
+		opensAgain("auth")
 	})
 
 	It("show when a pod in production comes from no component", func() {
@@ -2677,3 +2754,18 @@ var _ = Describe("Changes by others", func() {
 		check(sandbox, own+"/posing")
 	})
 })
+
+// waitingDatabase makes a database in a domain of app, with a volume and without a backup.
+func waitingDatabase(app *choristerv1alpha1.ChoApplication, domain string) {
+	GinkgoHelper()
+	namespace := app.Name + "-" + domain
+	for _, o := range []client.Object{
+		&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: domain, Engine: "postgres"}},
+		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: domain + "-main-data-" + domain + "-main-0", Labels: map[string]string{"stackgres.io/cluster-name": domain + "-main"}},
+			Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}},
+	} {
+		Expect(k8sClient.Create(ctx, o)).To(Succeed())
+	}
+}

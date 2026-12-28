@@ -680,9 +680,11 @@ func recordedIsolations(app *choristerv1alpha1.ChoApplication) (domains, others 
 // unrecordedIsolations returns the notes about domains that were isolated or restored
 // and that no event tells of yet.
 func unrecordedIsolations(app *choristerv1alpha1.ChoApplication) []edits.Edit {
-	return slices.DeleteFunc(unrecordedEdits(app), func(e edits.Edit) bool {
-		return !strings.HasPrefix(e.What, edits.Isolated) && !strings.HasPrefix(e.What, edits.Restored)
-	})
+	return slices.DeleteFunc(unrecordedEdits(app), func(e edits.Edit) bool { return !isIsolation(e) })
+}
+
+func isIsolation(e edits.Edit) bool {
+	return strings.HasPrefix(e.What, edits.Isolated) || strings.HasPrefix(e.What, edits.Restored)
 }
 
 // onRecord tells whether the audit log has all that is known about obj, and whether it is as
