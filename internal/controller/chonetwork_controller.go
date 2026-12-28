@@ -238,7 +238,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", redact.Join(validationErrors, "; ")
 	}
-	if app != nil && app.IsIsolated(network.Spec.Domain) {
+	if app != nil && compiler.SandboxOf(network) == "" && app.IsIsolated(network.Spec.Domain) {
 		ready.Reason = "DomainIsolated"
 	}
 

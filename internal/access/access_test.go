@@ -544,6 +544,55 @@ func TestIsolatedDomain(t *testing.T) {
 	}
 }
 
+// The repair for an isolated domain is made in a sandbox, so that keeps its ways out. Production has none.
+func TestSandboxOfAnIsolatedDomain(t *testing.T) {
+	sandbox := choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "dana", Namespace: "cho-system"},
+		Spec: choristerv1alpha1.ChoSandboxSpec{Application: "shop", Domain: "payments", Name: "dana"}}
+	claim := ownership.ForSandbox(&sandbox)
+	from := claim.Namespace + "/api -> api.example.com TCP 443"
+	for _, recorded := range []bool{true, false} {
+		in := shop(t, func(app *choristerv1alpha1.ChoApplication) {
+			app.Annotations[choristerv1alpha1.IsolateAnnotationPrefix+"payments"] = set
+			app.Status.Audited = &choristerv1alpha1.AuditedState{}
+			if recorded {
+				app.Status.Audited.Facts = []string{"payments"}
+			}
+		})
+		in.Sandboxes = append(in.Sandboxes, sandbox)
+		labels := map[string]string{corev1.LabelMetadataName: claim.Namespace}
+		maps.Copy(labels, claim.Labels)
+		in.Namespaces = append(in.Namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: claim.Namespace, Labels: labels,
+			Annotations: map[string]string{ownership.Annotation: claim.Owner}}})
+		pod := map[string]string{"app": "api"}
+		maps.Copy(pod, claim.Labels)
+		in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: claim.Namespace, Labels: pod}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+		network := in.Networks[0].DeepCopy()
+		network.Namespace, network.Spec.Ingress = claim.Namespace, nil
+		network.Status.Audited = &choristerv1alpha1.AuditedState{}
+		in.Networks = append(in.Networks, *network)
+		in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny(claim.Namespace, nil), *compiler.CompileAllowSameNamespace(claim.Namespace, nil))
+
+		// Nothing opens before the log has the isolation, and then it isn't called closed on purpose.
+		for _, row := range Compare(in).Rows {
+			if row.From+" -> "+row.To+" "+row.Ports == from && (row.isolated || row.unrecorded == recorded) {
+				t.Errorf("recorded %v: %+v", recorded, row)
+			}
+		}
+		objects, _ := validation.CompileNetwork(network, in.App, in.DNS)
+		for _, o := range objects {
+			in.CiliumPolicies = append(in.CiliumPolicies, *o)
+		}
+		m := Compare(in)
+		if !slices.Contains(rows(m, Open), from) {
+			t.Errorf("the sandbox has no way out: %v", rows(m, Open))
+		}
+		expect(t, "not declared", rows(m, NotDeclared))
+		if !slices.Contains(rows(m, Closed), "shop-payments/api -> api.example.com TCP 443") {
+			t.Errorf("production isn't closed: %v", rows(m, Closed))
+		}
+	}
+}
+
 // A ChoNetwork can name a path that its application forbids. That doesn't declare it.
 func TestForbiddenPathWithoutLogin(t *testing.T) {
 	in := shop(t, nil) // The policies as if it were still allowed.

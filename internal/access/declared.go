@@ -269,8 +269,10 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		if in.wants != nil && network.Namespace != app.Name+"-"+network.Spec.Domain {
 			app = in.wants
 		}
-		// That also closes the ChoNetworks in the sandboxes of an isolated domain.
-		suspended := isolated(app, network.Spec.Domain)
+		suspended := ""
+		if compiler.SandboxOf(network) == "" { // An isolation closes nothing in a sandbox.
+			suspended = isolated(app, network.Spec.Domain)
+		}
 		objects, problems := validation.CompileNetwork(network, withoutIsolation(app), in.DNS)
 		notAgreed = append(notAgreed, problems...)
 		for _, object := range objects {
@@ -370,6 +372,9 @@ func waitsForLog(app *choristerv1alpha1.ChoApplication, network *choristerv1alph
 		}) {
 			return false
 		}
+	}
+	if app.IsIsolated(network.Spec.Domain) && app.Status.Audited != nil && !slices.Contains(app.Status.Audited.Facts, network.Spec.Domain) {
+		return true // The isolation itself isn't on record yet, and a sandbox opens nothing new before that.
 	}
 	return !audited.Covers(network.Generation) || waitsToOpen(app, network.Spec.Domain) ||
 		(app.Status.Audited == nil || len(app.Status.Audited.Unedited) == 0) && !app.Status.Audited.Covers(app.Generation)

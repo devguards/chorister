@@ -707,6 +707,21 @@ var _ = Describe("Application isolation", func() {
 			Application: "isoshop", Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"good.example"}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		dana := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "isoshop-pay-dana", Namespace: app.Namespace},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "isoshop", Domain: "pay", Name: "dana", Owner: "dana@example.com"}}
+		Expect(k8sClient.Create(ctx, dana)).To(Succeed())
+		claim := ownership.ForSandbox(dana)
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: claim.Namespace, Labels: claim.Labels,
+			Annotations: map[string]string{ownership.Annotation: claim.Owner}}})).To(Succeed())
+		tried := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: claim.Namespace}, Spec: *network.Spec.DeepCopy()}
+		Expect(k8sClient.Create(ctx, tried)).To(Succeed())
+		inSandbox := func() *metav1.Condition {
+			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(tried)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tried), tried)).To(Succeed())
+			return meta.FindStatusCondition(tried.Status.Conditions, "Ready")
+		}
 		networkReady := func() *metav1.Condition {
 			r := &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
@@ -724,6 +739,8 @@ var _ = Describe("Application isolation", func() {
 			Expect(policyNames("isobank-till")).To(ContainElement("link-egress-to-isoshop-pay-8080"))
 		}
 		open()
+		Expect(inSandbox().Status).To(Equal(metav1.ConditionTrue))
+		Expect(ciliumPolicyNames(claim.Namespace)).To(ConsistOf("api-egress"))
 		down := audit.NewFailingLogger(errors.New("loki is down"))
 		isolate := func(value string) {
 			app.Annotations = map[string]string{"chorister.dev/isolate-pay": value}
@@ -748,6 +765,10 @@ var _ = Describe("Application isolation", func() {
 		Expect(meta.FindStatusCondition(bank.Status.Conditions, "LinksReady").Message).To(ContainSubstring("is isolated"))
 		Expect(networkReady().Reason).To(Equal("DomainIsolated"))
 		Expect(ciliumPolicyNames("isoshop-pay")).To(ConsistOf("isolated"))
+
+		By("leaving a sandbox of the domain open, where the repair is made")
+		Expect(inSandbox().Status).To(Equal(metav1.ConditionTrue))
+		Expect(ciliumPolicyNames(claim.Namespace)).To(ConsistOf("api-egress"))
 
 		By("repairing the policy that cuts it off")
 		cut := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "isoshop-pay", "isolated", nil)
