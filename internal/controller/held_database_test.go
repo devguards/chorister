@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -735,5 +736,128 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(c.Status().Update(ctx, db)).To(Succeed())
 		look()
 		Expect(db.Status.Altered).To(ConsistOf(HaveField("Fields", ConsistOf("spec.instances"))))
+	})
+
+	// longAgo has chorister's last attempt to write the SGCluster be so long ago that it isn't on its way any more.
+	longAgo := func() {
+		GinkgoHelper()
+		key := "SGCluster/pay-main" + leftKey
+		pair, _, is := strings.Cut(db.Status.StackGres[key], unanswered)
+		if !is {
+			return // It knows already what became of it.
+		}
+		db.Status.StackGres[key] = pair + unanswered + strconv.FormatInt(time.Now().Add(-askedFor-time.Minute).Unix(), 10)
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+	}
+	bucketBack := func() {
+		GinkgoHelper()
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		cluster.Spec.DatabaseBackups = &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://s3.example.com", CredentialsSecret: "bucket"}
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+	}
+	takesBackups := func(spec map[string]any) { delete(spec["configurations"].(map[string]any), "backups") }
+
+	DescribeTable("says that somebody took the backups away after chorister failed to and doesn't want to any more", func(err error, changed, isUnknown bool) {
+		if changed {
+			edit("anna", sgClusterGVK, set("instances", int64(7)))
+			look()
+		}
+		noBucket()
+		Expect(through(refusesUpdate{c, err})).NotTo(Succeed())
+		bucketBack()
+		look()
+		if isUnknown {
+			longAgo()
+		}
+		look()
+		before := db.Status.DeepCopy() // The fake client gives each write another version.
+		aPast()
+		look()
+		Expect(db.Status).To(Equal(*before))
+		for _, noted := range db.Status.StackGresFields["SGCluster/pay-main"+leftKey] {
+			Expect(noted).NotTo(ContainSubstring(orLeft))
+		}
+		if changed {
+			Expect(db.Status.Altered).To(ConsistOf(changedIt("anna", false, "spec.instances")))
+			edit("bert", sgClusterGVK, takesBackups)
+			_, err := lookHeld(ctx, c, db)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.Status.Altered).To(ConsistOf(changedIt("", false, "spec.instances", "spec.configurations.backups")))
+			return
+		}
+		Expect(db.Status.Altered).To(BeEmpty())
+		edit("bert", sgClusterGVK, takesBackups)
+		_, err = lookHeld(ctx, c, db)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(db.Status.Altered).To(ConsistOf(And(changedIt("", false, "spec.configurations.backups"), HaveField("By", nameless))))
+	},
+		Entry("after a conflict", apierrors.NewConflict(sgClusters, "pay-main", errors.New("somebody wrote it")), false, false),
+		Entry("after a webhook refused it", apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no")), false, false),
+		Entry("without an answer", errors.New("connection reset by peer"), false, true),
+		Entry("after a webhook refused it, with another change before", apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no")), true, false),
+		Entry("without an answer, with another change before", errors.New("connection reset by peer"), true, true),
+	)
+
+	DescribeTable("accuses nobody for what it wrote without an answer, whenever it hears of that", func(before bool) {
+		if before {
+			edit("anna", sgClusterGVK, set("instances", int64(7)))
+			look()
+		}
+		noBucket()
+		Expect(through(losesAnswer{c, true})).NotTo(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		longAgo()
+		bucketBack()
+		for range 2 {
+			look()
+			if before {
+				Expect(db.Status.Altered).To(ConsistOf(changedIt("anna", false, "spec.instances")))
+			} else {
+				Expect(db.Status.Altered).To(BeEmpty())
+			}
+		}
+	}, Entry("alone", false), Entry("with a change of somebody else before", true))
+
+	It("counts an earlier write without an answer when the next one is refused", func() {
+		noBucket()
+		Expect(through(refusesUpdate{c, errors.New("connection reset by peer")})).NotTo(Succeed())
+		Expect(through(refusesUpdate{c, apierrors.NewConflict(sgClusters, "pay-main", errors.New("somebody wrote it"))})).NotTo(Succeed())
+		bucketBack()
+		edit(ourName(), sgClusterGVK, takesBackups) // Now it arrives.
+		look()
+		Expect(db.Status.Altered).To(BeEmpty())
+	})
+
+	It("doesn't keep an attempt of an earlier version of chorister, which has no time", func() {
+		noBucket()
+		Expect(through(refusesUpdate{c, apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no"))})).NotTo(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+		key := "SGCluster/pay-main" + leftKey
+		pair := partsOf(db.Status.StackGres[key]).hashes
+		for _, old := range []string{pair, pair + ",refused"} {
+			db.Status.StackGres[key] = old
+			there, err := read(sgClusterGVK)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(isLeft(db, "SGCluster/pay-main", there)).To(BeTrue())
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			bucketBack()
+			look()
+			Expect(db.Status.Altered).To(BeEmpty())
+			Expect(db.Status.StackGres[key]).NotTo(ContainSubstring(orLeft))
+		}
+	})
+
+	It("says that somebody deleted the storage after chorister failed to and doesn't want to any more, also if the key of the bucket is gone", func() {
+		noBucket()
+		Expect(through(deletes{c, func(client.Object) {}, apierrors.NewForbidden(sgClusters, "pay-main", errors.New("no"))})).NotTo(Succeed())
+		bucketBack()
+		Expect(c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"}})).To(Succeed())
+		look()
+		Expect(db.Status.StackGres).NotTo(HaveKey("SGObjectStorage/pay-main" + goesKey))
+		storage, err := read(sgObjectStorageGVK)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Delete(ctx, storage)).To(Succeed())
+		look()
+		Expect(db.Status.Altered).To(ContainElement(And(HaveField("Kind", "SGObjectStorage"), HaveField("PutBack", false), HaveField("Fields", ConsistOf(allDeleted)))))
 	})
 })

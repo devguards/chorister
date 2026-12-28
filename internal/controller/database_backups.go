@@ -146,6 +146,9 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 	if plan.bucket == nil {
 		return plan, r.forgetBucket(ctx, db)
 	}
+	if err := r.keepBucket(ctx, db); err != nil {
+		return nil, err
+	}
 
 	name := sgClusterName(db)
 	if err := plan.readKey(ctx, r.Client); err != nil {
@@ -192,6 +195,37 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 func (p *backupPlan) backups() []any {
 	keep := int64((archiveRetention(p.app) + backupEvery - 1) / backupEvery)
 	return []any{map[string]any{"sgObjectStorage": p.storage, "retention": keep}}
+}
+
+// keepBucket takes back what forgetBucket noted that chorister was about to do, if it didn't come to that and there is a bucket again. Else what somebody
+// does to these objects from now on would count as done by chorister. A write that got no answer can still be on its way, see dropPending.
+func (r *ChoDatabaseReconciler) keepBucket(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	storage, cluster := ofStackGres(db, sgObjectStorageGVK, nil), ofStackGres(db, sgClusterGVK, nil)
+	there := func(object *unstructured.Unstructured) (bool, error) {
+		err := r.Get(ctx, client.ObjectKeyFromObject(object), object)
+		if err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
+			return false, fmt.Errorf("look for what the bucket is in: %w", err)
+		}
+		return err == nil, nil
+	}
+	goes := storage.GetKind() + "/" + storage.GetName() + goesKey
+	if _, noted := db.Status.StackGres[goes]; noted {
+		if is, err := there(storage); err != nil {
+			return err
+		} else if is && storage.GetDeletionTimestamp() == nil {
+			delete(db.Status.StackGres, goes)
+		}
+	}
+	key := cluster.GetKind() + "/" + cluster.GetName()
+	last, isPending := newest(db.Status.StackGresFields[key+leftKey]["spec.configurations.backups"])
+	if isPending && last == "" && partsOf(db.Status.StackGres[key+leftKey]).isRefused {
+		if is, err := there(cluster); err != nil {
+			return err
+		} else if is {
+			dropPending(db, key, cluster)
+		}
+	}
+	return nil
 }
 
 // forgetBucket takes away what planBackups made, when the ChoCluster names no bucket any more: the key opens

@@ -599,9 +599,14 @@ func (r *ChoDatabaseReconciler) writeSettings(ctx context.Context, db *chorister
 const (
 	orLeft   = ","
 	byFields = "by its fields, "
-	// refused comes after both if chorister knows that it wrote nothing. They stay, because a write that is refused for good would else change the
-	// status twice at each look, and each of these changes has chorister look again.
-	refused = ",refused"
+	// unanswered or refused comes after both, with the time of the last attempt in seconds. refused says that chorister knows that it wrote nothing. Both hashes
+	// stay all the same, because a write that is refused for good would else change the status twice at each look, and each of these changes has
+	// chorister look again. For the same reason the time can be half of askedFor too early.
+	unanswered = ",asked "
+	refused    = ",refused "
+	// askedFor is how long a write can still be on its way. The API server gives up after a minute. If the object says by then what it said before,
+	// chorister doesn't want that write any more, or it would have tried it again, and only what is there is right. See dropPending.
+	askedFor = 5 * time.Minute
 	// writtenOrNot is for an object that is neither.
 	writtenOrNot = "chorister itself, which was about to write it and doesn't know what became of that, or somebody else. Nobody knows"
 )
@@ -615,15 +620,18 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 	left, known := db.Status.StackGres[key+leftKey]
 	var before *unstructured.Unstructured
 	var hashes map[string]string
-	pending, wasLeft := "", false
+	pending, at, wasLeft, isUnknown := "", "", false, false
 	there, err := write(func(was, after *unstructured.Unstructured) error {
 		if was == nil || !known {
 			return nil
 		}
+		settlePending(db, key, was)
 		before, wasLeft = was.DeepCopy(), isLeft(db, key, was)
 		if !wasLeft {
 			r.lookAtMade(ctx, db, object.GroupVersionKind(), was)
 		}
+		last := partsOf(left)
+		isUnknown = !last.isRefused && stillPending(db, key, was) && time.Since(last.at) <= askedFor // Another write can still be on its way.
 		// If chorister can't save what became of this, the next look can still tell.
 		hashes = maps.Clone(db.Status.StackGresFields[key+leftKey])
 		switch {
@@ -632,11 +640,17 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 		case hashes != nil:
 			pending = byFields + string(was.GetUID())
 		default:
-			pending = left // Nobody can tell its fields apart, and it isn't as chorister left it.
+			pending = last.hashes // Nobody can tell its fields apart, and it isn't as chorister left it.
 		}
-		if left != pending+refused {
-			setStackGres(db, key+leftKey, pending)
+		at = strconv.FormatInt(time.Now().Unix(), 10)
+		if last.hashes == pending && time.Since(last.at) < askedFor/2 {
+			at = strconv.FormatInt(last.at.Unix(), 10)
 		}
+		mark := unanswered
+		if last.hashes == pending && last.isRefused {
+			mark = refused
+		}
+		setStackGres(db, key+leftKey, pending+mark+at)
 		for field, hash := range writtenHashes(was, after) {
 			if hashes != nil && !isOneOf(hashes[field], hash) {
 				db.Status.StackGresFields[key+leftKey][field] = hashes[field] + orLeft + hash
@@ -654,8 +668,8 @@ func (r *ChoDatabaseReconciler) noteOwnWrite(ctx context.Context, db *choristerv
 			setField(db.Status.StackGresFields[key+leftKey], field, hash)
 		}
 	case err != nil && (wasLeft || hashes != nil):
-		if setStackGres(db, key+leftKey, pending); isRefused(err) {
-			setStackGres(db, key+leftKey, pending+refused)
+		if setStackGres(db, key+leftKey, pending+unanswered+at); isRefused(err) && !isUnknown {
+			setStackGres(db, key+leftKey, pending+refused+at)
 		}
 	}
 	if last := alteredEntry(db, object.GetKind(), object.GetName()); err == nil && before != nil && last != nil && last.Version == versionOf(before) {
@@ -687,9 +701,61 @@ func newest(noted string) (last string, isPending bool) {
 	return noted[at+1:], at >= 0
 }
 
+// ownAttempt is what status.stackGres says of an object as chorister left it, see orLeft.
+type ownAttempt struct {
+	hashes    string
+	isRefused bool
+	at        time.Time // of the last attempt to write it, or nothing if an earlier version of chorister made it
+}
+
+func partsOf(left string) (parts ownAttempt) {
+	parts.hashes = left
+	for _, mark := range []string{unanswered, refused, strings.TrimSpace(refused)} { // An earlier version of chorister kept no time.
+		if hashes, at, is := strings.Cut(left, mark); is {
+			parts.hashes, parts.isRefused = hashes, mark != unanswered
+			if seconds, err := strconv.ParseInt(at, 10, 64); err == nil {
+				parts.at = time.Unix(seconds, 0)
+			}
+			break
+		}
+	}
+	return parts
+}
+
+// dropPending notes that only what is there now is right, of an object that chorister was about to write and doesn't want to write any more. What says
+// what chorister was about to write is its own, and what somebody else changed before stays that.
+func dropPending(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) {
+	settlePending(db, key, there)
+	if isLeft(db, key, there) {
+		setLeft(db, key, there)
+		return
+	}
+	left, hashes := partsOf(db.Status.StackGres[key+leftKey]).hashes, db.Status.StackGresFields[key+leftKey]
+	if hashes == nil {
+		return // Nobody can tell its fields apart.
+	}
+	ends, wrote := endsOf("", map[string]any{"spec": there.Object["spec"]}), true
+	for field, noted := range hashes {
+		halves := strings.Split(noted, orLeft)
+		if len(halves) == 1 {
+			continue
+		}
+		value, has := ends[field]
+		at := slices.IndexFunc(halves, func(hash string) bool { return has && isHashOf(hash, value) || !has && hash == "" })
+		wrote = wrote && at > 0
+		setField(hashes, field, halves[max(at, 0)])
+	}
+	if halves := strings.Split(left, orLeft); !strings.HasPrefix(left, byFields) {
+		if left = halves[0]; wrote {
+			left = halves[len(halves)-1]
+		}
+	}
+	setStackGres(db, key+leftKey, left)
+}
+
 // stillPending says whether chorister was about to write an object, and it doesn't say yet what it would then.
 func stillPending(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) bool {
-	left, hashes := strings.TrimSuffix(db.Status.StackGres[key+leftKey], refused), db.Status.StackGresFields[key+leftKey]
+	left, hashes := partsOf(db.Status.StackGres[key+leftKey]).hashes, db.Status.StackGresFields[key+leftKey]
 	for _, noted := range hashes {
 		if _, isPending := newest(noted); isPending {
 			return true
@@ -745,7 +811,7 @@ func isRefused(err error) bool {
 
 // isLeft says whether an object is as chorister left it, or as it was about to write it.
 func isLeft(db *choristerv1alpha1.ChoDatabase, key string, there *unstructured.Unstructured) bool {
-	left := strings.TrimSuffix(db.Status.StackGres[key+leftKey], refused)
+	left := partsOf(db.Status.StackGres[key+leftKey]).hashes
 	if uid, is := strings.CutPrefix(left, byFields); is {
 		hashes := db.Status.StackGresFields[key+leftKey]
 		return uid == string(there.GetUID()) && hashes != nil && len(changedSince(hashes, map[string]any{"spec": there.Object["spec"]})) == 0
@@ -801,8 +867,11 @@ func (r *ChoDatabaseReconciler) lookHeld(ctx context.Context, db *choristerv1alp
 // lookAtMade compares an object of StackGres with how chorister left it.
 func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, there *unstructured.Unstructured) {
 	key := kind.Kind + "/" + there.GetName()
-	left, wasRefused := strings.CutSuffix(db.Status.StackGres[key+leftKey], refused)
-	isPending := strings.Contains(left, orLeft) && !strings.HasPrefix(left, byFields)
+	if last := partsOf(db.Status.StackGres[key+leftKey]); stillPending(db, key, there) && time.Since(last.at) > askedFor {
+		dropPending(db, key, there)
+	}
+	left := partsOf(db.Status.StackGres[key+leftKey])
+	isPending := strings.Contains(left.hashes, orLeft) && !strings.HasPrefix(left.hashes, byFields)
 	settlePending(db, key, there)
 	labels := changedLabels(db, key, there)
 	var changed []changedField
@@ -818,7 +887,7 @@ func (r *ChoDatabaseReconciler) lookAtMade(ctx context.Context, db *choristerv1a
 	} else if changed = changedSince(db.Status.StackGresFields[key+leftKey], map[string]any{"spec": there.Object["spec"]}); len(changed) == 0 {
 		changed = []changedField{{path: "spec", is: there.Object["spec"], wasUnknown: true}}
 	}
-	isPending = !wasRefused && (isPending || slices.ContainsFunc(changed, func(field changedField) bool {
+	isPending = !left.isRefused && (isPending || slices.ContainsFunc(changed, func(field changedField) bool {
 		return strings.Contains(db.Status.StackGresFields[key+leftKey][field.path], orLeft)
 	}))
 	changed = inOrder(append(changed, labels...))

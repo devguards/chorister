@@ -729,6 +729,8 @@ means:
     or that there are none. While a database is left alone because its volume isn't encrypted, its backups go on (seen on 2026-12-26 for the last
     one before a deletion; the daily one only in a test). For an archived database, `BackedUp` says how a backup that was running ended, and that the next one comes when
     somebody deletes it. When its SGCluster is gone, is being deleted or names no bucket, none comes: `BackedUp` and `ChangesSaved` say so and why. While it still has a volume, it can be deleted only when an administrator gives the data up.
+    When the ChoCluster names no bucket any more, chorister takes it out of the SGCluster. If somebody else does that while chorister tries, or within five minutes after an attempt that got no answer, that counts as done by
+    chorister. Once there is a bucket again, or that time is over, it goes on record as a change of somebody else.
     `Applied` of an archived database is `Unknown`, because chorister doesn't look, or `False` without an SGCluster (in tests; not yet seen on a cluster). The audit log has `DatabaseNotBackedUp` with the reason, and `DatabaseBackedUpAgain` when that is over; part 1 of the
     evidence says from when to when. The check `databases-backed-up` fails without a recent backup or when a later one failed. Whoever asks for a promotion
     or approves it reads which database gets no backups, or has a problem with them.
