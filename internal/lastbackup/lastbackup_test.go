@@ -46,6 +46,10 @@ func TestOf(t *testing.T) {
 	deleted := func(app *choristerv1alpha1.ChoApplication) {
 		app.DeletionTimestamp, app.Finalizers = &metav1.Time{Time: asked}, []string{"x/y"}
 	}
+	isolated := func(app *choristerv1alpha1.ChoApplication) {
+		left(app)
+		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"}
+	}
 	for name, tt := range map[string]struct {
 		change            func(app *choristerv1alpha1.ChoApplication)
 		backup            *choristerv1alpha1.DatabaseBackup
@@ -60,6 +64,7 @@ func TestOf(t *testing.T) {
 		"the application is deleted, with a new one":  {change: deleted, backup: at(0), goes: true, mayBeAsked: true},
 		"without a bucket by now, with a new one":     {change: deleted, backup: at(0), noBucket: true, goes: true, mayBeAsked: true},
 		"the domain left, and nobody noted when":      {change: left, backup: at(0), goes: true, mayBeAsked: true},
+		"the domain left while it was isolated":       {change: isolated, backup: at(-31 * time.Minute), mayBeAsked: true, says: "no last backup until that ends: chorister admin unisolate --app shop --domain pay"},
 		"the same, with one older than an hour":       {change: left, backup: at(-31 * time.Minute), mayBeAsked: true, says: "chorister makes it"},
 	} {
 		t.Run(name, func(t *testing.T) {

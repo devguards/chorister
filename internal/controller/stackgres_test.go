@@ -2580,6 +2580,41 @@ var _ = Describe("A database with StackGres", func() {
 			return w
 		}
 
+		It("and says so while its domain is isolated, which stops it", func() {
+			namespace, db := databaseAtWork()
+			writes := 0
+			c := withStackGres(&writes, namespace, db)
+			r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+			app := &choristerv1alpha1.ChoApplication{}
+			key := client.ObjectKey{Namespace: "default", Name: "bank"}
+			says := func(annotations map[string]string) string {
+				GinkgoHelper()
+				Expect(c.Get(ctx, key, app)).To(Succeed())
+				app.Annotations = annotations
+				app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pay"}}
+				app.Status.DomainNamespaces = map[string]string{"pay": namespace.Name}
+				app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation, Revision: 1, Facts: isolatedDomains(app)}
+				sealRecord(app)
+				Expect(c.Update(ctx, app)).To(Succeed())
+				for range 3 {
+					_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				return meta.FindStatusCondition(db.Status.Conditions, "Ready").Message
+			}
+			before := says(nil)
+			Expect(before).To(HavePrefix("Can't be used: "))
+			Expect(says(map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"})).To(Equal(
+				"Its domain is isolated. That stops a database, takes none of its data, and lets it start again when it is over. " + before))
+			Expect(says(map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "other": "true"})).To(Equal(before))
+			w := atWork(c, db)
+			Expect(c.Create(ctx, w.set)).To(Succeed())
+			Expect(c.Create(ctx, w.lease)).To(Succeed())
+			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			Expect(says(map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"})).NotTo(ContainSubstring("is isolated"), "nothing stopped it yet")
+		})
+
 		It("and the audit log has once from when to when nobody could, and which instance took over", func() {
 			namespace, db := databaseAtWork()
 			db.UID = "db"

@@ -345,6 +345,10 @@ func (e *Error) check(name string, there *found, asked time.Time) Database {
 		if c := meta.FindStatusCondition(there.db.Status.Conditions, "BackedUp"); c != nil && !asked.IsZero() {
 			e.how = append(e.how, name+": "+c.Message)
 		}
+		domain, _, _ := strings.Cut(name, "/")
+		if app, ok := e.Object.(*choristerv1alpha1.ChoApplication); ok && app.IsIsolated(domain) {
+			e.how = append(e.how, redact.Sprintf("Domain %[1]s is isolated, which stops its databases, so there is no last backup until that ends: chorister admin unisolate --app %[2]s --domain %[1]s", domain, app.Name))
+		}
 	}
 	return d
 }

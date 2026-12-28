@@ -356,6 +356,10 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		if ready, result = workloadCondition(db, problem, nil); problem != "" {
 			ready.Message = "Can't be used: " + redact.Item(problem)
+			// StackGres can't work without the API server, which the isolation takes from it.
+			if app := production.app; app != nil && app.IsIsolated(strings.TrimPrefix(db.Namespace, app.Name+"-")) {
+				ready.Message = "Its domain is isolated. That stops a database, takes none of its data, and lets it start again when it is over. " + ready.Message
+			}
 		} else if comes {
 			result.RequeueAfter = passwordCheck
 		} else {

@@ -8,7 +8,7 @@ This closes all ways in and out of one domain in production, also those that are
 
 You are an administrator: only they may change the ChoApplication. The example is the domain `payments` of the shop from [Getting started](getting-started.md). To try it out there, [make the shop](example-shop.md#make-the-shop) if you don't have it. The administrator types everything on this page.
 
-Know what it means for others: whoever uses the domain gets no answer. And **a database in the domain stops** within about 30 seconds, also for the domain's own programs. It keeps its data.
+Know what it means for others: whoever uses the domain gets no answer. And **a database in the domain stops** within about 30 seconds, also for the domain's own programs. It keeps its data. Its Ready says why it stopped, and it starts again after the isolation. While it is stopped it gets no backup, so a domain that you take out of the application stays until you end its isolation.
 
 ## Steps
 
