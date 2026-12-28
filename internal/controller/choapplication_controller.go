@@ -52,7 +52,9 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -72,6 +74,16 @@ type ChoApplicationReconciler struct {
 	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	AuditLogger audit.Logger
+	// ClusterClients has the cluster of production, if that is another one.
+	ClusterClients multicluster.ClientFactory
+
+	// elsewhere is what the nodes of that cluster said last. All applications ask, one after the other, and each would
+	// wait until a cluster that is gone doesn't answer, also one that somebody wants to isolate.
+	elsewhere struct {
+		at      time.Time
+		cluster string
+		found   encryption.Transit
+	}
 
 	// complete is when this process last found all in production that is on record, by the
 	// UID of the application.
@@ -270,7 +282,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Before anything that can fail, so that a failure can't leave behind what was true before it.
-	encrypted := encryptedCondition(askNodes(ctx, r.Client), app.Generation)
+	encrypted := r.encryptedInProduction(ctx, app)
 	setCondition(&app.Status.Conditions, encrypted)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 

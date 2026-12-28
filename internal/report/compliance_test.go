@@ -1215,6 +1215,17 @@ func TestComplianceReport_EncryptionInTransit(t *testing.T) {
 	}
 }
 
+// TestComplianceReport_EncryptionElsewhere verifies that this cluster doesn't answer for the one where production is.
+func TestComplianceReport_EncryptionElsewhere(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}},
+		&choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "cho-system"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			Clusters: []choristerv1alpha1.ClusterRegistryEntry{{Name: "near", Role: "sandbox"}, {Name: "far", Role: "production"}}}}).Build()
+	app := testReportApp("myproduct", "essential", []choristerv1alpha1.DomainSpec{{Name: "payments"}})
+	if got := findCheck(t, c, app, "traffic-encrypted"); got.Status != CheckUnknown || !strings.Contains(got.Evidence, "the cluster far") || strings.Contains(got.Evidence, "one node") {
+		t.Errorf("got %s %q, want Unknown for the cluster far", got.Status, got.Evidence)
+	}
+}
+
 func TestComplianceReport_Scans(t *testing.T) {
 	scan := func(age time.Duration, criticals ...string) client.Object {
 		r := &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "cho-system"},

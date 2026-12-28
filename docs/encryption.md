@@ -23,13 +23,15 @@ Every five minutes the controller asks each node what it runs. The answer is the
 | `False` | `NotEncrypted` | At least one node says that it doesn't. The message names it |
 | `Unknown` | `CannotTell` | A node has no Cilium agent that is ready, some nodes use WireGuard and others IPsec, so they may not encrypt to each other, or this isn't Cilium |
 
+If production is in another cluster, all of this is about the nodes over there, also for the application and the ChoCluster in the home cluster, and the messages name that cluster. chorister doesn't say then what the nodes of the home cluster do. Its account in the other cluster has to list nodes, pods and CiliumNodes there, and read the ConfigMap `cilium-config`.
+
 **No promotion into production begins unless it is `True`** in the cluster of production. People can approve meanwhile: `chorister promote`, `chorister approve` and the page say what it waits for, and it goes on by itself, about half a minute after the last node encrypts. The nodes are asked again right before it begins, and its images are scanned again if the last scan is older than a day. A sandbox isn't held up.
 
 **What is open or runs stays so.** Otherwise one node that starts anew would stop everybody. So traffic goes on in clear when encryption ends, and a promotion that has begun is brought to its end.
 
-The audit log has each change once, by nobody, because chorister sees it and not who made it: `TrafficNotEncrypted`, `TrafficEncrypted`, `TrafficOnOneNode`, and `TrafficEncryptionUnknown` when a node couldn't be asked for 15 minutes. The first look is there too. So `chorister admin evidence collect` can say for each moment of its period whether all nodes encrypted, or that nobody knows. What was over between two looks isn't there. The log is about its own cluster: with production in another one, look at the chorister over there.
+The audit log has each change once, by nobody, because chorister sees it and not who made it: `TrafficNotEncrypted`, `TrafficEncrypted`, `TrafficOnOneNode`, and `TrafficEncryptionUnknown` when a node couldn't be asked for 15 minutes. The first look is there too, and every 90 days that it is still so, because a log keeps events only for a time. When chorister hadn't asked for more than half an hour, for example because it wasn't running, the next answer says since when (`nobodyAskedSince`). So `chorister admin evidence collect` can say for each moment of its period whether all nodes encrypted, or that nobody knows. What was over between two looks isn't there. The log is about its own cluster: with production in another one, look at the chorister over there.
 
-The check `traffic-encrypted` in `chorister admin compliance report` asks the nodes again, and `chorister admin cluster requirements` shows how to turn encryption on.
+The check `traffic-encrypted` in `chorister admin compliance report` asks the nodes again (it is `Unknown` with production in another cluster, which this command doesn't read), and `chorister admin cluster requirements` shows how to turn encryption on.
 
 ### What stays in clear
 

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,7 +31,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/multicluster"
 )
 
 // The API server of the tests has neither nodes nor Cilium. For all tests that don't say
@@ -114,4 +117,148 @@ var _ = Describe("Encryption between nodes", func() {
 		nodesSay(off)
 		Expect(said()).To(Equal([]string{actionNotEncrypted}))
 	})
+
+	Describe("goes on record so that the evidence claims no more than chorister knew:", func() {
+		var (
+			log     *switchLogger
+			cluster *choristerv1alpha1.ChoCluster
+			r       *ChoClusterReconciler
+			start   time.Time
+		)
+		off := encryption.Transit{Status: metav1.ConditionFalse, Detail: "nodes that don't encrypt: b"}
+		away := encryption.Transit{Status: metav1.ConditionUnknown, Detail: "can't tell whether these nodes encrypt: b"}
+		// at has chorister look, and returns the events of that.
+		at := func(after time.Duration) (all []audit.Event) {
+			GinkgoHelper()
+			log.Events = nil
+			r.now = func() time.Time { return start.Add(after) }
+			for range 2 {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			for _, e := range log.GetEvents() {
+				if strings.HasPrefix(e.Action, "Traffic") {
+					all = append(all, e)
+				}
+			}
+			return all
+		}
+		// every has it look every five minutes from one time to another, where nothing is to be put on record.
+		every := func(from, to time.Duration) {
+			GinkgoHelper()
+			for ; from < to; from += encryptionCheckInterval {
+				Expect(at(from)).To(BeEmpty())
+			}
+		}
+		newProcess := func() {
+			r = &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log, ClusterClients: r.ClusterClients}
+		}
+		// onRecord has status.audited say this of the last event.
+		onRecord := func(e encryptionRecord) {
+			GinkgoHelper()
+			next := *cluster.Status.Audited.DeepCopy()
+			next.Facts = []string{e.fact()}
+			Expect(saveChange(ctx, k8sClient, cluster, next)).To(Succeed())
+		}
+		text := func(after time.Duration) string { return start.Add(after).UTC().Format(time.RFC3339) }
+		BeforeEach(func() {
+			log, start = &switchLogger{}, time.Now().Truncate(time.Second)
+			cluster = &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("encryption%d", time.Now().UnixNano()), Namespace: "default"}}
+			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+			DeferCleanup(func() { deleteCluster(cluster) })
+			r = &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			for range 3 { // It makes the login of Grafana first, and takes an event out of its status with the next look.
+				at(0)
+			}
+		})
+
+		It("since when it can be in clear, if nobody knew for hours before", func() {
+			nodesSay(away)
+			every(5*time.Minute, 15*time.Minute)
+			Expect(at(20 * time.Minute)).To(ConsistOf(HaveField("Action", actionEncryptionUnknown)))
+			every(25*time.Minute, 60*time.Minute)
+			nodesSay(off)
+			Expect(at(time.Hour)).To(ConsistOf(And(HaveField("Action", actionNotEncrypted), HaveField("Details", HaveKeyWithValue("notBefore", text(0))))))
+		})
+
+		It("that it is still so, every 90 days", func() {
+			onRecord(encryptionRecord{state: actionEncrypted, recorded: start.Add(-encryptionAgain - time.Minute), looked: start.Add(-5 * time.Minute)})
+			Expect(at(0)).To(ConsistOf(And(HaveField("Action", actionEncrypted), HaveField("Actor", auditActorUnknown),
+				HaveField("Details", HaveKeyWithValue("reason", ContainSubstring("still so"))), HaveField("Details", Not(HaveKey(detailNobodyAsked))))))
+			every(5*time.Minute, 15*time.Minute)
+		})
+
+		It("from when to when nobody asked, also over a restart", func() {
+			every(5*time.Minute, 41*time.Minute)
+			newProcess()
+			Expect(at(5 * time.Hour)).To(ConsistOf(And(HaveField("Action", actionEncrypted), HaveField("Details", HaveKeyWithValue(detailNobodyAsked, text(30*time.Minute))))))
+			Expect(at(5*time.Hour + 5*time.Minute)).To(BeEmpty())
+
+			By("not forgetting it while a node can't be asked either")
+			onRecord(encryptionRecord{state: actionEncrypted, recorded: start.Add(-3 * time.Hour), looked: start.Add(-2 * time.Hour)})
+			nodesSay(away)
+			Expect(at(5 * time.Minute)).To(BeEmpty())
+			InTransit = everyNodeEncrypts
+			Expect(at(10 * time.Minute)).To(ConsistOf(HaveField("Details", HaveKeyWithValue(detailNobodyAsked, text(-2*time.Hour)))))
+		})
+
+		It("which cluster it is about, the one where production is", func() {
+			far, home := off, everyNodeEncrypts(ctx, nil)
+			InTransit = func(_ context.Context, c client.Client) encryption.Transit {
+				if _, ok := c.(farAway); ok {
+					return far
+				}
+				return home
+			}
+			DeferCleanup(func() { InTransit = everyNodeEncrypts })
+			r.ClusterClients = farClients{farAway{k8sClient}, nil}
+			Expect(at(5 * time.Minute)).To(ConsistOf(And(HaveField("Action", actionNotEncrypted), HaveField("Details", HaveKeyWithValue("cluster", "far")),
+				HaveField("Details", Not(HaveKey("notBefore"))), HaveField("Details", HaveKeyWithValue("reason", ContainSubstring("became the cluster of production"))))))
+			said := meta.FindStatusCondition(cluster.Status.Conditions, conditionTrafficEncrypted)
+			Expect(said.Status).To(Equal(metav1.ConditionFalse))
+			Expect(said.Message).To(ContainSubstring("in the cluster far, where production is"))
+
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"owner@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}},
+					Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}}}}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			ready := func(clusters multicluster.ClientFactory) *metav1.Condition {
+				GinkgoHelper()
+				a := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log, ClusterClients: clusters}
+				var again reconcile.Result
+				for range 3 {
+					var err error
+					again, err = a.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(again.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", encryptionCheckInterval)), "nothing wakes it")
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				return meta.FindStatusCondition(app.Status.Conditions, "Ready")
+			}
+			Expect(ready(r.ClusterClients)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("in the cluster far, where production is"))))
+			far, home = home, far
+			Expect(ready(r.ClusterClients)).To(HaveField("Status", metav1.ConditionTrue))
+			gone := farClients{nil, errors.New("no route to host")}
+			Expect(ready(gone)).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Message", ContainSubstring("no route to host"))))
+
+			Expect(at(10 * time.Minute)).To(ConsistOf(And(HaveField("Action", actionEncrypted), HaveField("Details", HaveKeyWithValue("cluster", "far")))))
+			r.ClusterClients = gone
+			every(15*time.Minute, 16*time.Minute)
+			Expect(at(30 * time.Minute)).To(ConsistOf(And(HaveField("Action", actionEncryptionUnknown), HaveField("Details", HaveKeyWithValue("cluster", "far")))))
+		})
+	})
 })
+
+// farClients is a factory with production in the cluster far, which has this client or this error.
+type farClients struct {
+	c   client.Client
+	err error
+}
+
+func (f farClients) Local() client.Client                                     { return k8sClient }
+func (f farClients) Refresh(context.Context) error                            { return nil }
+func (f farClients) ClientFor(context.Context, string) (client.Client, error) { return f.c, f.err }
+func (f farClients) ClientForRole(context.Context, multicluster.ClusterRole) (client.Client, string, error) {
+	return f.c, "far", f.err
+}

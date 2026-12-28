@@ -43,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/placeholder"
@@ -690,13 +691,29 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 	return check
 }
 
-// checkEncryptionInTransit asks the nodes whether they encrypt what goes from one to another.
+// checkEncryptionInTransit asks the nodes whether they encrypt what goes from one to another. Only those of production
+// count, and this command only reads the cluster of chorister.
 func checkEncryptionInTransit(ctx context.Context, c client.Client) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "traffic-encrypted",
 		Description: "Encryption between nodes",
 	}
 	var f findings
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := c.List(ctx, clusters); err != nil {
+		f.unknown = append(f.unknown, fmt.Sprintf("in which cluster production is (%v)", err))
+	}
+	for i := range clusters.Items {
+		for _, entry := range clusters.Items[i].Spec.Clusters {
+			if entry.Role == string(multicluster.ClusterRoleProduction) {
+				f.unknown = append(f.unknown, fmt.Sprintf("whether the nodes of the cluster %s encrypt, where production is. The controller asks them: see the condition TrafficEncrypted of the ChoCluster", entry.Name))
+			}
+		}
+	}
+	if len(f.unknown) > 0 {
+		f.apply(&check, "Asked no node, because this only reads the cluster that chorister runs in")
+		return check
+	}
 	found := encryption.InTransit(ctx, c)
 	switch found.Status {
 	case metav1.ConditionTrue:

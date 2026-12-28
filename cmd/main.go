@@ -307,10 +307,11 @@ func main() {
 	}
 
 	if err := (&controller.ChoApplicationReconciler{
-		Client:      mgr.GetClient(),
-		APIReader:   mgr.GetAPIReader(),
-		Scheme:      mgr.GetScheme(),
-		AuditLogger: auditLogger,
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		Scheme:         mgr.GetScheme(),
+		AuditLogger:    auditLogger,
+		ClusterClients: clusterClients,
 	}).SetupWithManager(held); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoApplication")
 		os.Exit(1)

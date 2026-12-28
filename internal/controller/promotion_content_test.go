@@ -56,7 +56,6 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/encryption"
-	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/registry"
@@ -98,13 +97,6 @@ func (s imagesScanner) ScanImages(_ context.Context, images []string, credential
 
 // farAway is the API server of the tests in the role of another cluster.
 type farAway struct{ client.Client }
-
-// unreachable is a factory whose clusters don't answer.
-type unreachable struct{ multicluster.ClientFactory }
-
-func (unreachable) ClientForRole(context.Context, multicluster.ClusterRole) (client.Client, string, error) {
-	return nil, "far", errors.New("no route to host")
-}
 
 var _ = Describe("What was approved is what runs", func() {
 	const ns = "default"
@@ -1759,7 +1751,7 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(inProduction()).To(BeEmpty())
 
 		By("not saying any more what it waited for, once it waits for something else")
-		r.ClusterClients = unreachable{}
+		r.ClusterClients = farClients{nil, errors.New("no route to host")}
 		settle()
 		Expect(query.PromotionInClear(pr)).To(BeEmpty(), "nobody knows that now")
 		Expect(query.PromotionState(pr)).To(ContainSubstring("no route to host"))
