@@ -117,8 +117,9 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
-- [ ] **A program that gets a new name in a promotion, with its public path.** Tried with an API server only. The old one should answer until the new one runs, and the path should be away for no more than about two
-      seconds then. With a new one that never starts, the old one should still answer after the promotion failed. An opened rule in a domain that waits to be deleted should close within two seconds.
+- [ ] **A program that gets a new name in a promotion** while production is in a second cluster, or while a node has no room for both programs. In one cluster it was tried: the path was away for less than a second, and it
+      stayed open when the new program never started.
+- [ ] **An opened rule in a domain that waits to be deleted.** It should close within two seconds.
 - [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs`, `deletedNamespaces` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
 - [ ] **The end of the audit log and the key of the seals.** Emptied, changed and replaced by a short key while two pods of chorister run: tried, and all was put back within a minute. Still open: an owner that isn't there on each
