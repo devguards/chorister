@@ -13,7 +13,7 @@ A person gets access by a **membership**: who, in which domain, with which role,
 | `domain-admin` | Like a developer, with more rights in their own sandboxes. Approves only if the application counts this role |
 | `org-admin` | The same. If the application counts this role, it approves in all domains of the application |
 
-`policy.promotion.allowedRoles` of the ChoApplication says which roles approve. Nobody approves their own work, whatever the role. In production everybody only looks.
+`policy.promotion.allowedRoles` of the ChoApplication says which roles approve. Nobody approves their own work, whatever the role. In production everybody only looks. [Who may do what](reference/roles.md) has all of it in tables.
 
 ## Before you begin
 
