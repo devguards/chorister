@@ -268,6 +268,8 @@ chorister uninstall --confirm
 
 | To know | Read |
 |---|---|
+| What a domain is, and where to draw the line between two | [docs/domains.md](docs/domains.md) |
+| How it works: sandbox, promotion, approval, link, evidence, and what each word means | [docs/how-it-works.md](docs/how-it-works.md) |
 | What a file of each kind looks like, with an example that you can apply | [config/samples](config/samples/README.md) |
 | Who has to approve a link before it opens, and how that goes | [docs/approve-a-link.md](docs/approve-a-link.md) |
 | Which ways are open, what the verdicts mean, and what nobody can see | [docs/access.md](docs/access.md) |

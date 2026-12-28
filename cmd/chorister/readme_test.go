@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,14 +50,88 @@ func commandsIn(text string) (all [][]string) {
 	return all
 }
 
-// Whoever types what the documents say gets no "unknown command" and no "unknown flag".
-func TestCommandsInTheDocuments(t *testing.T) {
-	files, err := filepath.Glob("../../docs/*.md")
+// documents returns the files that people read who use chorister.
+func documents(t *testing.T) []string {
+	t.Helper()
+	var files []string
+	for _, pattern := range []string{"../../README.md", "../../config/samples/README.md", "../../docs/*.md", "../../docs/*/*.md"} {
+		found, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, found...)
+	}
+	return files
+}
+
+var (
+	fenced   = regexp.MustCompile("(?ms)^ *```.*?^ *```$")
+	quoted   = regexp.MustCompile("`[^`\n]*`")
+	link     = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	heading  = regexp.MustCompile(`(?m)^#+ +(.+)$`)
+	noAnchor = regexp.MustCompile(`[^\p{L}\p{N}_ -]`)
+)
+
+// anchorsOf returns what a link can name in a document behind the "#", as GitHub makes it of the headings.
+func anchorsOf(t *testing.T, file string) map[string]bool {
+	t.Helper()
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchors := map[string]bool{}
+	for _, title := range heading.FindAllStringSubmatch(fenced.ReplaceAllString(string(text), ""), -1) {
+		name := link.ReplaceAllString(title[1], "]")
+		anchor := strings.ReplaceAll(noAnchor.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), ""), " ", "-")
+		for n := 1; anchors[anchor]; n++ { // The second one of a name has -1 behind it.
+			if next := anchor + "-" + strconv.Itoa(n); !anchors[next] {
+				anchor = next
+			}
+		}
+		anchors[anchor] = true
+	}
+	return anchors
+}
+
+// Whoever follows a link from one document to another one gets there, also to the right heading.
+func TestLinksInTheDocuments(t *testing.T) {
+	files, err := filepath.Glob("../../*.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := 0
-	for _, file := range append(files, "../../README.md") {
+	for _, file := range slices.Compact(slices.Sorted(slices.Values(append(files, documents(t)...)))) {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prose := quoted.ReplaceAllString(fenced.ReplaceAllString(string(text), ""), "")
+		for _, to := range link.FindAllStringSubmatch(prose, -1) {
+			if strings.Contains(to[1], "://") || strings.HasPrefix(to[1], "mailto:") {
+				continue
+			}
+			found++
+			name, anchor, _ := strings.Cut(to[1], "#")
+			target := file
+			if name != "" {
+				target = filepath.Join(filepath.Dir(file), name)
+			}
+			if _, err := os.Stat(target); err != nil {
+				t.Errorf("%s: nothing is at %s", file, to[1])
+			} else if anchor != "" && !anchorsOf(t, target)[anchor] {
+				t.Errorf("%s: %s has no heading for #%s", file, target, anchor)
+			}
+		}
+	}
+	if found < 30 {
+		t.Errorf("found only %d links: does this test still see them?", found)
+	}
+}
+
+// Whoever types what the documents say gets no "unknown command" and no "unknown flag".
+func TestCommandsInTheDocuments(t *testing.T) {
+	found := 0
+	for _, file := range documents(t) {
 		text, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

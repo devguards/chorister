@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -31,32 +32,63 @@ import (
 )
 
 // Somebody copies the first example they see. The API server has to take each as it is, with no field that it doesn't know.
-var _ = Describe("The examples in README.md", func() {
+var _ = Describe("The examples in the documents", func() {
 	It("are taken as they are", func() {
 		for _, name := range []string{"cho-system", "readme"} {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 		}
-		text, err := os.ReadFile("../../../README.md")
-		Expect(err).NotTo(HaveOccurred())
-		kinds := map[string]bool{}
-		for _, block := range regexp.MustCompile("(?s)(?:```yaml|<<EOF)\n(.*?)\n(?:```|EOF)").FindAllStringSubmatch(string(text), -1) {
-			for example := range strings.SplitSeq(block[1], "\n---\n") {
+		var files []string
+		for _, pattern := range []string{"../../../README.md", "../../../docs/*.md", "../../../docs/*/*.md"} {
+			found, err := filepath.Glob(pattern)
+			Expect(err).NotTo(HaveOccurred())
+			files = append(files, found...)
+		}
+		kinds := map[string]int{}
+		for _, file := range files {
+			text, err := os.ReadFile(file)
+			Expect(err).NotTo(HaveOccurred())
+			var examples []string
+			domains := "" // Two sides of a link stand in two blocks, and only fit together.
+			for _, block := range regexp.MustCompile("(?s)(?:```yaml|<<EOF)\n(.*?)\n(?:```|EOF)").FindAllStringSubmatch(string(text), -1) {
+				for example := range strings.SplitSeq(block[1], "\n---\n") {
+					if strings.HasPrefix(example, "- name: ") {
+						domains += "\n" + example
+						continue
+					}
+					examples = append(examples, example)
+				}
+			}
+			if domains != "" {
+				examples = append(examples, "domains:"+domains)
+			}
+			for _, example := range examples {
+				where := file + ":\n" + example
+				if strings.HasPrefix(example, "domains:") { // A part of an application, to save the reader the rest.
+					example = "apiVersion: chorister.dev/v1alpha1\nkind: ChoApplication\nmetadata: {namespace: cho-system}\nspec:\n" +
+						"  owners: [platform@example.com]\n" +
+						"  policy: {compliance: essential, promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}}\n" +
+						"  " + strings.ReplaceAll(example, "\n", "\n  ")
+				}
 				obj := &unstructured.Unstructured{}
-				Expect(yaml.UnmarshalStrict([]byte(example), &obj.Object)).To(Succeed(), example)
+				Expect(yaml.UnmarshalStrict([]byte(example), &obj.Object)).To(Succeed(), where)
 				if obj.GroupVersionKind().Group != "chorister.dev" {
 					continue
 				}
-				obj.SetName("readme")                  // Other tests have an application with the name of the example.
-				if obj.GetKind() != "ChoApplication" { // `chorister apply` adds these.
+				obj.SetName("readme") // Other tests have an application with the name of the example.
+				switch obj.GetKind() {
+				case "ChoApplication", "ChoCluster", "ChoDomainMembership", "ChoSandbox", "ChoPromotionRequest":
+				default: // `chorister apply` adds these.
 					obj.SetNamespace(homeOf("readme", "readers", "payments"))
 					Expect(unstructured.SetNestedField(obj.Object, "readers", "spec", "application")).To(Succeed())
 					Expect(unstructured.SetNestedField(obj.Object, "payments", "spec", "domain")).To(Succeed())
 				}
-				Expect(k8sClient.Create(ctx, obj, client.DryRunAll, client.FieldValidation("Strict"))).To(Succeed(), example)
-				kinds[obj.GetKind()] = true
+				Expect(k8sClient.Create(ctx, obj, client.DryRunAll, client.FieldValidation("Strict"))).To(Succeed(), where)
+				kinds[obj.GetKind()]++
 			}
 		}
-		Expect(kinds).To(HaveLen(4), "ChoApplication, ChoDatabase, ChoCompute and ChoNetwork, got %v", kinds)
+		for _, kind := range []string{"ChoApplication", "ChoDatabase", "ChoCompute", "ChoNetwork"} {
+			Expect(kinds).To(HaveKey(kind))
+		}
 	})
 })

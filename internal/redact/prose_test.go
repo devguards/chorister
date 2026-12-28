@@ -194,6 +194,8 @@ func TestTextsOfChorister(t *testing.T) {
 	}
 	// And what it says about itself, but for the examples of a password.
 	files, _ := filepath.Glob("../../docs/*.md")
+	more, _ := filepath.Glob("../../docs/*/*.md")
+	files = append(files, more...)
 	for _, file := range append(files, "../../STATUS.md", "../../README.md") {
 		content, err := os.ReadFile(file)
 		if err != nil || len(files) == 0 {
