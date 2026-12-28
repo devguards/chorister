@@ -694,6 +694,81 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(states).To(HaveExactElements(ContainSubstring("doesn't say where to"), ContainSubstring("it has no SGCluster")))
 	})
 
+	// completes makes a backup as StackGres does. Without the name that wal-g gave it, chorister can't look for it in the bucket and goes by what StackGres says.
+	completes := func(name string, ago time.Duration, internal string) {
+		GinkgoHelper()
+		complete := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db)})
+		complete.SetName(name)
+		complete.SetLabels(map[string]string{labelManagedBy: databaseManager, labelDatabaseUID: string(db.UID)})
+		began := time.Now().Add(-ago).UTC().Format(time.RFC3339)
+		complete.Object["status"] = map[string]any{"backupPath": "of/pay-main/2026", "internalName": internal,
+			"process":        map[string]any{"status": "Completed", "timing": map[string]any{"start": began, "stored": began}},
+			"sgBackupConfig": map[string]any{"storage": map[string]any{"s3Compatible": map[string]any{"bucket": "safe"}}}}
+		Expect(c.Create(ctx, complete)).To(Succeed())
+	}
+
+	DescribeTable("doesn't say that an archived database is backed up again when its last backup went, once its bucket is back", func(first bool) {
+		completes("pay-main-1", 26*time.Hour, "")
+		completes("pay-main-2", 2*time.Hour, "")
+		look()
+		Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+		loses := func() {
+			newest := ofStackGres(db, sgBackupGVK, nil)
+			newest.SetName("pay-main-2")
+			Expect(c.Delete(ctx, newest)).To(Succeed())
+		}
+		aPast()
+		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
+		if first {
+			loses()
+			look()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonBackupMissing)))
+			aPast()
+		}
+		noBucket()
+		for range 2 {
+			look()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNoBackups)))
+			Expect(db.Status.LastBackup).To(BeNil())
+		}
+		if !first {
+			loses()
+		}
+		aPast()
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		for range 2 {
+			look()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonBackupMissing)))
+			Expect(db.Status.LostBackup).To(HaveField("Name", "pay-main-2"))
+			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-1"))
+		}
+	},
+		Entry("before the bucket went", true),
+		Entry("while there was no bucket", false),
+	)
+
+	It("says neither that the last backup is there nor that it went while the bucket doesn't answer after it is back", func() {
+		cluster.Spec.DatabaseBackups.Endpoint = "http://127.0.0.1:1"
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		completes("pay-main-1", 2*time.Hour, "base_1")
+		look()
+		Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
+		aPast()
+		noBucket()
+		look()
+		aPast()
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		for range 2 {
+			look()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("chorister couldn't look whether it is still there"))))
+			Expect(db.Status.LostBackup).To(BeNil())
+			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-1"))
+		}
+	})
+
 	It("tries again to give an archived database its bucket back while StackGres doesn't let it", func() {
 		bucket, before := cluster.Spec.DatabaseBackups.DeepCopy(), backupsIn()
 		noBucket()

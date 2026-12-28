@@ -351,6 +351,7 @@ type backups struct {
 	complete   []sgBackup // The newest first.
 	last       *choristerv1alpha1.DatabaseBackup
 	lost       *choristerv1alpha1.DatabaseBackup // a later one that isn't in the bucket any more
+	unread     bool                              // The bucket didn't say what is in it.
 	unlisted   bool                              // The SGBackup of that is gone, not only what is in the bucket.
 	lastStart  string                            // The first file with changes that the last one needs.
 	lastGiven  time.Duration                     // How long the last one could have taken.
@@ -411,6 +412,9 @@ func (b *backups) use(one *sgBackup) {
 // by what it saw last until then, or while it can't look.
 func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, have *backups) {
 	last, lost, looks := db.Status.LastBackup, db.Status.LostBackup, looksAgain(db.Status.Changes)
+	if hadNoBucket(db) {
+		lost = nil // It only couldn't be seen.
+	}
 	have.last, have.lastStart = nil, ""
 	for i := range have.complete {
 		one := &have.complete[i]
@@ -418,6 +422,7 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 		if looks {
 			listed, whole, err = r.inBucket(ctx, plan, one)
 			looks = err == nil // The message of ChangesSaved says why not.
+			have.unread = !looks
 		}
 		if !looks {
 			at := one.Status.Process.Timing.Start.Truncate(time.Second) // As it is saved.
@@ -434,6 +439,12 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 			return // A restored database takes the last one that is listed, and fails with this.
 		}
 	}
+}
+
+// hadNoBucket says whether chorister knew no bucket when it last looked at the backups of db.
+func hadNoBucket(db *choristerv1alpha1.ChoDatabase) bool {
+	was := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp)
+	return was != nil && was.Status == metav1.ConditionFalse && was.Reason == reasonNoBackups
 }
 
 // remember has b.lost be the last backup that chorister noted if its SGBackup is gone: then nothing but that note says that there was one. One in a
@@ -748,7 +759,10 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return message, nil
 	}
 	if plan.bucket == nil {
-		db.Status.LastBackup, db.Status.LostBackup = nil, nil
+		if last, lost := db.Status.LastBackup, db.Status.LostBackup; last != nil && (lost == nil || last.StartedAt.After(lost.StartedAt.Time)) {
+			db.Status.LostBackup = last // Somebody can delete it before there is a bucket again. See remember.
+		}
+		db.Status.LastBackup = nil
 		if err := r.saveChanges(ctx, db, plan, ""); err != nil {
 			return "", err
 		}
@@ -833,6 +847,8 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		switch {
 		case have.lost != nil:
 			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
+		case hadNoBucket(db) && have.unread && have.last != nil: // The reason stays too, or the next look would call it lost if it isn't there.
+			return say(was.Status, reasonNoBackups, last+", and chorister couldn't look whether it is still there"+next)
 		case was.Reason == reasonNoLastBackup && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && was.LastTransitionTime.After(db.Status.ArchivedAt.Time):
 			// There was no bucket for a while, and what is in it now is what was there when the database was archived.
 		case was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
