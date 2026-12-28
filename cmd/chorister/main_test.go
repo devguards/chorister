@@ -3416,6 +3416,37 @@ func TestCLI_AdminIsolateAsksAgain(t *testing.T) {
 	}
 }
 
+// Whoever isolates a domain a second time, while chorister is away, must not hear that it is open.
+func TestCLI_AdminIsolateAgain(t *testing.T) {
+	poll, limit, patience := setupPoll, waitForWebhooks, isolationPatience
+	defer func() { setupPoll, waitForWebhooks, isolationPatience = poll, limit, patience }()
+	setupPoll, waitForWebhooks, isolationPatience = 5*time.Millisecond, 100*time.Millisecond, 20*time.Millisecond
+	policy := &unstructured.Unstructured{}
+	policy.SetAPIVersion("cilium.io/v2")
+	policy.SetKind("CiliumNetworkPolicy")
+	policy.SetNamespace("shop-pay")
+	policy.SetName("isolated")
+	for name, there := range map[string][]client.Object{"closed": {policy}, "blocked, but not closed": nil} {
+		app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Active", "essential")
+		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"}
+		builder := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(append(there, app)...)
+		fc := builder.WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return apierrors.NewInternalError(errors.New("failed calling webhook"))
+			}}).Build()
+		out, err := executeCmdWithClient(fc, "admin", "isolate", "--app", "shop", "--domain", "pay", "--timeout", "100ms")
+		says := fmt.Sprint(out, err)
+		if strings.Contains(says, "NOT isolated") {
+			t.Errorf("%s: says that it isn't isolated: %s", name, says)
+		}
+		closed := there != nil
+		if closed != (err == nil) || closed != strings.Contains(out, "is isolated.\nIt was isolated already") ||
+			closed == strings.Contains(says, "MAY STILL BE OPEN") {
+			t.Errorf("%s: %s", name, says)
+		}
+	}
+}
+
 // Who isolates a domain has to know that its databases stop, and soon if nothing is closed yet.
 func TestCLI_AdminIsolateSaysWhatStops(t *testing.T) {
 	poll, limit, patience := setupPoll, waitForWebhooks, isolationPatience

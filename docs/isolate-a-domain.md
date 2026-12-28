@@ -28,6 +28,8 @@ Still possible: traffic between its own pods, and from the node a pod runs on. I
 
 If the domain has databases, a line below names those that stop.
 
+If the domain was isolated before, the command says so and changes nothing. It needs no chorister for that.
+
 Connections that were open are cut as well. This works while the audit log is down, too.
 
 ## How you see that it worked

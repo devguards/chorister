@@ -2571,6 +2571,10 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 				return fmt.Errorf("application %s has no domain %q, so nothing was isolated", app, domainName)
 			}
 			annotationKey := choristerv1alpha1.IsolateAnnotationPrefix + domainName
+			already, changed := choApp.IsIsolated(domainName), ""
+			if already {
+				changed = "It was isolated already, so nothing changed.\n"
+			}
 			patch := client.MergeFrom(choApp.DeepCopy())
 			if choApp.Annotations == nil {
 				choApp.Annotations = make(map[string]string)
@@ -2590,6 +2594,9 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 			// up to a minute, and the other one in between. Who isolates a domain can't wait.
 			said := false
 			err = until(cmd.Context(), waitForWebhooks, func(ctx context.Context) (string, error) {
+				if already { // Then there is nothing to ask chorister for, and it can be away.
+					return "", nil
+				}
 				err := c.Patch(ctx, choApp, patch)
 				if !apierrors.IsInternalError(err) {
 					return "", err
@@ -2619,9 +2626,9 @@ comes back with its data. Sandboxes of the domain have namespaces of their own a
 			}
 			late.done()
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `Domain %s in application %s is isolated.
-Closed: all traffic between it and other domains, links, the internet and DNS. Promotions are blocked.
+%sClosed: all traffic between it and other domains, links, the internet and DNS. Promotions are blocked.
 Still possible: traffic between its own pods, and from the node a pod runs on. Its sandboxes are not affected.
-`, domainName, app)
+`, domainName, app, changed)
 			if stops := databasesStop(cmd.Context(), c, app+"-"+domainName); stops != "" {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), safeText(stops))
 			}
