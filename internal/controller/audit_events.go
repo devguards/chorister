@@ -1055,6 +1055,9 @@ func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, 
 			return err
 		}
 		details["note"] = "it never had a namespace, and nobody had rights by it"
+		if sb.Status.LastApplyTime != nil { // It was ready once, and reportRefusal took the namespace off its status.
+			details["note"] = "it had a namespace before, and lost it: SandboxNamespaceGone or SandboxRefused says when. chorister leaves alone what has that name now"
+		}
 		return writeAudit(ctx, c, logger, sb, newAuditEvent(sb, "SandboxDeleted", actor, auditResultSuccess, details))
 	}
 	action := "SandboxDestroyed"

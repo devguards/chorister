@@ -2065,6 +2065,7 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"SandboxRefused" + byController}))
 		Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
 		settle(sr, sb)
+		Expect(log.Events[len(log.Events)-1].Details).To(HaveKeyWithValue("note", "it never had a namespace, and nobody had rights by it"))
 		Expect(events()).To(Equal([]string{"SandboxDeleted by unknown"})) // The evidence takes SandboxDestroyed for the end of the sandbox of that name.
 
 		By("a sandbox that gets its namespace after all")
@@ -2076,6 +2077,17 @@ var _ = Describe("Audit events", func() {
 		settle(sr, sb)
 		// The namespace was there before the sandbox had it, so nobody knows who made what is in it.
 		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown", actionPutRight + " by unknown", "SandboxEditorsRefused by unknown"}))
+
+		By("and that loses it before it goes")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandboxNs), sandboxNs)).To(Succeed())
+		sandboxNs.Annotations[ownership.Annotation] = "ChoApplication/team/other"
+		Expect(k8sClient.Update(ctx, sandboxNs)).To(Succeed())
+		retry(sr, sb)
+		Expect(sb.Status.Namespace).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
+		settle(sr, sb)
+		Expect(log.Events[len(log.Events)-1].Details).To(HaveKeyWithValue("note", HavePrefix("it had a namespace before, and lost it")))
+		Expect(events()).To(ContainElement("SandboxDeleted by unknown"))
 	})
 })
 
