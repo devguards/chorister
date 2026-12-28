@@ -146,7 +146,7 @@ func (r *ChoDomainMembershipReconciler) lookAtOne(ctx context.Context, m *choris
 	there := emptyAccess(key)
 	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(there), there); errors.IsNotFound(err) {
 		if there = nil; known {
-			if gone, err := r.wentWithNamespace(ctx, emptyAccess(key).GetNamespace()); err != nil {
+			if gone, err := r.wentWithNamespace(ctx, emptyAccess(key).GetNamespace(), record.at()); err != nil {
 				return nil, false, false, err
 			} else if gone {
 				delete(m.Status.Audited.Objects, key)
@@ -229,11 +229,14 @@ func lookAtLeft(declared, there client.Object, r objectRecord) (look lookedAt, e
 	return look, err
 }
 
-// wentWithNamespace says whether a namespace is gone or goes. Kubernetes deletes everything in it then.
-func (r *ChoDomainMembershipReconciler) wentWithNamespace(ctx context.Context, name string) (bool, error) {
+// wentWithNamespace says whether the namespace into which chorister wrote something then is gone or goes, or whether there is another one with its name
+// since. Kubernetes deletes everything in it then.
+func (r *ChoDomainMembershipReconciler) wentWithNamespace(ctx context.Context, name string, written *metav1.Time) (bool, error) {
 	ns := &corev1.Namespace{}
-	err := r.uncached().Get(ctx, client.ObjectKey{Name: name}, ns)
-	return errors.IsNotFound(err) || err == nil && !ns.DeletionTimestamp.IsZero(), client.IgnoreNotFound(err)
+	if err := r.uncached().Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		return errors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return !ns.DeletionTimestamp.IsZero() || written != nil && ns.CreationTimestamp.After(written.Time), nil
 }
 
 // accessWritten records that chorister wrote. mark says what it has still to do, or that something changed it.
