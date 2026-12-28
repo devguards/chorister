@@ -81,7 +81,7 @@ td strong { color: #a4161a; }
 <li>Cluster: <code>2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1</code>. Made by chorister dev.</li>
 <li><strong>This bundle holds personal data</strong>: names and addresses of people who asked, approved or have access. Pass it on with care.</li>
 </ul>
-<p>An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.</p>
+<p>An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a closed place of one person for trying things out, and it begins empty. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.</p>
 <p>Part 1 is the result. The other parts are for looking things up, and each says which file it is from.</p>
 <p>In names of places, <code>store-x</code> is the domain x of this application, <code>store-x-sandbox-y</code> is its sandbox y, and what follows a slash is one program there. Other names are other parts of the cluster or outside it.</p>
 <h2 id="part-1">1. What is wrong, and what could not be checked</h2>
@@ -297,7 +297,7 @@ td strong { color: #a4161a; }
 <li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
 <li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
 </ul>
-<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 34 of bundles, as the version named at the top does.</p>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 35 of bundles, as the version named at the top does.</p>
 <p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
 </body>
 </html>

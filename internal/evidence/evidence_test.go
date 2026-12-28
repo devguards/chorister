@@ -102,6 +102,16 @@ func TestSummaryStaysTheSame(t *testing.T) {
 	}
 }
 
+// An auditor who takes a sandbox for a copy of a domain looks for production's data in it.
+func TestSummarySaysWhatASandboxIs(t *testing.T) {
+	for _, name := range samples {
+		got := string(bundleIn(t, name).Files[SummaryFile])
+		if strings.Contains(got, "copy of a domain") || !strings.Contains(got, "A sandbox is a closed place of one person for trying things out, and it begins empty.") {
+			t.Errorf("%s: the summary doesn't say what a sandbox is", name)
+		}
+	}
+}
+
 func newScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()

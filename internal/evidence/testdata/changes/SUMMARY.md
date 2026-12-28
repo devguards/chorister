@@ -27,7 +27,7 @@ Collected at 2026-12-26 05:52:15 by ada@example.com. All times are UTC.
 - Cluster: `5378d8fa-bfdc-49c6-a233-9a5f9b0fd3bd`. Made by chorister dev.
 - **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.
 
-An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.
+An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a closed place of one person for trying things out, and it begins empty. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.
 
 Part 1 is the result. The other parts are for looking things up, and each says which file it is from.
 
@@ -317,6 +317,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 34 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 35 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

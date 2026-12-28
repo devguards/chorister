@@ -243,7 +243,7 @@ func (s *summary) head() {
 	s.line("- Cluster: `%s`. Made by chorister %s.", text(s.m.Cluster), text(s.m.Tool))
 	s.line("- **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.\n")
 	s.line("An application is divided into domains, and nothing gets from one to another unless it is declared. " +
-		"A sandbox is a copy of a domain for trying things out. A pod is a running program. " +
+		"A sandbox is a closed place of one person for trying things out, and it begins empty. A pod is a running program. " +
 		"A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.\n")
 	s.line("Part 1 is the result. The other parts are for looking things up, and each says which file it is from.\n")
 	app := text(s.m.Application)
