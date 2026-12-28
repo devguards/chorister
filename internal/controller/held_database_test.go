@@ -1123,6 +1123,35 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			Expect(events(actionBackedUpAgain)).To(HaveLen(1))
 		})
 
+		DescribeTable("doesn't say so of one that lost its bucket before somebody archived it", func(waits bool) {
+			answers(yes)
+			completes("pay-main-1", 20*time.Hour, "base_1")
+			fresh()
+			noBucket()
+			aPast()
+			fresh()
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNoBackups)))
+			db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleArchived, ptr.To(metav1.NewTime(time.Now().Add(time.Second))), ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			fresh()
+			if waits {
+				answers(nil)
+				for range 2 {
+					fresh()
+					Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("couldn't look whether it is still there"))))
+				}
+			}
+			answers(yes)
+			for range 2 {
+				fresh()
+				Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", reasonNoLastBackup)), "what came after the bucket went is in no backup")
+			}
+			Expect(events(actionBackedUpAgain)).To(BeEmpty())
+		},
+			Entry("and the bucket answers at once when it is back", false),
+			Entry("and the bucket doesn't answer at first when it is back", true),
+		)
+
 		It("still goes by the last one that it saw while the bucket doesn't answer about the next one", func() {
 			answers(yes)
 			completes("pay-main-1", 26*time.Hour, "base_1")

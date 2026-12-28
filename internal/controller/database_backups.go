@@ -946,12 +946,16 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 			was = *there
 		}
 		notSeen := was.Reason == reasonNotSeen
+		// What it wrote after somebody had taken its bucket away is in no backup. That the bucket doesn't answer now mustn't hide that.
+		hadNone := !notSeen && db.Status.ArchivedAt != nil && was.LastTransitionTime.Before(db.Status.ArchivedAt)
 		if was.Reason == reasonNoBackups || notSeen {
 			was.Reason = reasonNoLastBackup // There is a bucket again, so what is wrong now is something else, and that has to be on record.
 		}
 		switch {
 		case have.lost != nil:
 			return say(metav1.ConditionFalse, reasonBackupMissing, last+next)
+		case have.unsure != nil && was.Reason == reasonNoLastBackup && hadNone:
+			return say(metav1.ConditionFalse, reasonNoLastBackup, last+next)
 		case have.unsure != nil:
 			return say(metav1.ConditionFalse, reasonNotSeen, last+next)
 		case notSeen && plan.never == "" && have.last != nil && db.Status.ArchivedAt != nil && db.Status.ArchivedAt.Sub(have.last.StartedAt.Time) < backupTooOld:
