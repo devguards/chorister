@@ -2343,6 +2343,46 @@ var _ = Describe("Changes by others", func() {
 		})
 	})
 
+	It("get on record in a domain that was taken out and that isn't deleted yet though chorister let go of it", func() {
+		app := newApp()
+		settle(app)
+		namespace, refuses := app.Name+"-auth", true
+		c = interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+			if _, ok := o.(*corev1.Namespace); ok && refuses {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, o.GetName(), fmt.Errorf("a rule of somebody else"))
+			}
+			return inner.Delete(ctx, o, options...)
+		}})
+		app.Spec.Domains = app.Spec.Domains[:1] // without auth
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		looks := func() {
+			GinkgoHelper()
+			for range 3 {
+				Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("a rule of somebody else")))
+			}
+		}
+		looks()
+		Expect(said()).To(BeEmpty())
+		Expect(app.Status.NamespaceUIDs).NotTo(HaveKey("auth"))
+
+		Expect(k8sClient.Create(ctx, cilium("CiliumNetworkPolicy", namespace, "own"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: namespace},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+			Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "mallory"}}})).To(Succeed())
+		looks()
+		Expect(said()).To(ConsistOf("auth: ForeignNetworkPolicyFound CiliumNetworkPolicy "+namespace+"/own", "auth: "+onlyMemberships.found+" RoleBinding "+namespace+"/mine"))
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionFalse))
+		Expect(meta.FindStatusCondition(app.Status.Conditions, onlyPromoted.condition)).To(HaveField("Status", metav1.ConditionUnknown))
+
+		refuses = false
+		for range 3 {
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
+		Expect(said()).NotTo(ContainElement(ContainSubstring("was deleted")))
+	})
+
 	DescribeTable("name who did it, also when that comes while chorister looks at something else", func(name string) {
 		app := newApp()
 		settle(app)

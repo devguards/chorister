@@ -1086,7 +1086,7 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, k.notSeen()
 	case len(k.forgotten) > 0 && what != onlyMemberships:
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked,
-			"chorister is about to delete these namespaces, and doesn't check any more what is in them: "+redact.Join(k.forgotten, ", ")
+			"chorister deletes these namespaces as soon as it can, and doesn't check any more what is in them: "+redact.Join(k.forgotten, ", ")
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }

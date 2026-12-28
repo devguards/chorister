@@ -564,9 +564,24 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 		return err
 	}
 	declared := stillDeclared(app)
+	goes := func(ctx context.Context, namespace string) (bool, error) {
+		ns := &corev1.Namespace{}
+		err := r.live().Get(ctx, types.NamespacedName{Name: namespace}, ns)
+		return errors.IsNotFound(err) || err == nil && !ns.DeletionTimestamp.IsZero(), client.IgnoreNotFound(err)
+	}
 	var namespaces []string
-	waiting := slices.DeleteFunc(leftDomains(declared), func(d choristerv1alpha1.DomainSpec) bool { return app.Status.NamespaceUIDs[d.Name] == "" }) // See letGo.
-	for _, domain := range append(slices.Clone(declared.Spec.Domains), waiting...) {
+	waiting := slices.Clone(declared.Spec.Domains)
+	for _, domain := range leftDomains(declared) {
+		if app.Status.NamespaceUIDs[domain.Name] == "" {
+			if going, err := goes(ctx, app.Name+"-"+domain.Name); err != nil {
+				return err
+			} else if going {
+				continue
+			}
+		}
+		waiting = append(waiting, domain)
+	}
+	for _, domain := range waiting {
 		if owners.HasDomain(app, domain.Name) {
 			namespaces = append(namespaces, app.Name+"-"+domain.Name)
 		}
@@ -575,11 +590,7 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	rules = append(rules, leftRules(declared, neighbours, owners, dns, databases, metrics)...)
 	keeper := r.keeper(app)
 	keeper.left, keeper.unseen = leftWithFindings(app, namespaces, owners), unseen
-	keeper.goes = func(ctx context.Context, namespace string) (bool, error) {
-		ns := &corev1.Namespace{}
-		err := r.live().Get(ctx, types.NamespacedName{Name: namespace}, ns)
-		return errors.IsNotFound(err) || err == nil && !ns.DeletionTimestamp.IsZero(), client.IgnoreNotFound(err)
-	}
+	keeper.goes = goes
 	all := append(slices.Clone(namespaces), keeper.left...)
 	if keeper.forgotten, err = forgottenOf(ctx, app, namespaces, keeper.goes); err != nil {
 		return err
@@ -617,12 +628,15 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	return keeper.inspect(ctx, rules, namespaces)
 }
 
-// forgottenOf returns the namespaces of an application that is being deleted that aren't on its record, but don't go yet: letGo took them off it, or
-// they were too new to get on it. Everything there would look as if nobody had promoted it.
+// forgottenOf returns the namespaces that chorister wants to delete, of an application that is being deleted or of a domain that was taken out, that aren't
+// on record, but don't go yet: letGo took them off it, they were too new to get on it, or somebody made them again in place of the one on record.
+// Everything there would look as if nobody had promoted it.
 func forgottenOf(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces []string, goes func(context.Context, string) (bool, error)) ([]string, error) {
 	var forgotten []string
 	for _, namespace := range namespaces {
-		if app.DeletionTimestamp.IsZero() || app.Status.NamespaceUIDs[strings.TrimPrefix(namespace, app.Name+"-")] != "" {
+		domain := strings.TrimPrefix(namespace, app.Name+"-")
+		isDeclared := app.DeletionTimestamp.IsZero() && slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain })
+		if isDeclared || app.Status.NamespaceUIDs[domain] != "" {
 			continue
 		}
 		if going, err := goes(ctx, namespace); err != nil {
