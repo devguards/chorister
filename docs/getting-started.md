@@ -26,7 +26,7 @@ chorister puts a wall around each domain. Two people work with it: **Dana** deve
 You need `docker`, [`kind`](https://kind.sigs.k8s.io/) 0.29 or later, [`helm`](https://helm.sh/), the [`cilium` program](https://docs.cilium.io/en/v1.18/gettingstarted/k8s-install-default/#install-the-cilium-cli), `kubectl`, `openssl`, `make` and Go. And this repository, because nobody publishes chorister yet:
 
 ```bash
-git clone https://github.com/chorister-dev/chorister
+git clone https://github.com/devguards/chorister
 cd chorister
 ```
 
