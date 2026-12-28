@@ -61,7 +61,7 @@ An application: its domains, the links between them, and its rules. An administr
 | `spec.owners`\* | list of string | owners is a list of email addresses for application owners. **Partly.** Shown, gives nobody access. |
 | `spec.policy`\* | object | policy defines the application-level policy boundary. |
 | `spec.policy.archiveRetention` | string | archiveRetention is the minimum archive retention period for stateful resources. Must be >= 30d. Defaults to 30d. |
-| `spec.policy.auditRetention` | string | auditRetention is the duration to retain audit logs (e.g. "2y", "90d"). |
+| `spec.policy.auditRetention` | string | auditRetention says how long to keep the audit log (e.g. "3y"). There is one log for all applications: the longest period counts, and it is never less than two years. |
 | `spec.policy.compliance`\* | string | compliance is the compliance profile for this application. Default: `"essential"`. One of `essential`, `standard`, `regulated`. **Partly.** What each level changes is in [Security and compliance](../../SECURITY_COMPLIANCE.md). The rest is the same in all. |
 | `spec.policy.ha` | object | ha defines the high-availability strategy. Not enforced yet: everything runs in one cluster, without failover. **Not built.** Everything runs in one cluster, without failover. |
 | `spec.policy.ha.clusters` | object | clusters defines the primary and failover clusters (for multi-cluster). |
@@ -187,11 +187,11 @@ A program or a job. Developers write it.
 |---|---|---|
 | `spec.application`\* | string | application is the parent application name. |
 | `spec.args` | list of string | args overrides the container arguments. |
-| `spec.autoscaling` | object | autoscaling defines HPA configuration. Not enforced yet: chorister sets the number of pods back to replicas. **Partly.** Makes an autoscaler. That one needs the metrics server and `resources`, which nobody checks. It wasn't tried on a real cluster. |
-| `spec.autoscaling.maxReplicas`\* | integer | maxReplicas is the upper bound for autoscaling. At least -2.147483648e+09. |
+| `spec.autoscaling` | object | autoscaling lets Kubernetes choose how many pods run (HPA). chorister then leaves their number alone. **Partly.** Makes an autoscaler. That one needs the metrics server and `resources`, which nobody checks. It wasn't tried on a real cluster. |
+| `spec.autoscaling.maxReplicas`\* | integer | maxReplicas is the upper bound for autoscaling. |
 | `spec.autoscaling.minReplicas`\* | integer | minReplicas is the lower bound for autoscaling. At least 1. |
-| `spec.autoscaling.targetCPUPercent` | integer | targetCPUPercent is the target CPU utilization percentage. At least -2.147483648e+09. |
-| `spec.autoscaling.targetMemoryPercent` | integer | targetMemoryPercent is the target memory utilization percentage. At least -2.147483648e+09. |
+| `spec.autoscaling.targetCPUPercent` | integer | targetCPUPercent is the target CPU utilization percentage. |
+| `spec.autoscaling.targetMemoryPercent` | integer | targetMemoryPercent is the target memory utilization percentage. |
 | `spec.command` | list of string | command overrides the container entrypoint. |
 | `spec.domain`\* | string | domain is the domain this compute belongs to. |
 | `spec.env` | list of object | env defines environment variables for the container. |
@@ -226,8 +226,8 @@ A program or a job. Developers write it.
 | `spec.metrics` | object | metrics says where the component answers with its metrics, in the format of Prometheus. In production, the collector of chorister's monitoring stack then may ask for that path on that port, and nobody else gets in through this. Without it, nothing opens. Sandboxes stay closed. Only for long-running and gpu. |
 | `spec.metrics.path` | string | path is what the collector asks for. Default: `"/metrics"`. |
 | `spec.metrics.port`\* | integer | port is the TCP port. It can be the one of the component itself: only requests for path get through to the collector. At least 1. At most 65535. |
-| `spec.port` | integer | port is the primary container port. At least -2.147483648e+09. **Partly.** Not for jobs. |
-| `spec.replicas` | integer | replicas is the desired replica count (for long-running variant). Default: `1`. At least -2.147483648e+09. **Partly.** Not for jobs. |
+| `spec.port` | integer | port is the primary container port. **Partly.** Not for jobs. |
+| `spec.replicas` | integer | replicas is the desired replica count (for long-running variant). Default: `1`. **Partly.** Not for jobs. |
 | `spec.resources` | object | resources defines explicit CPU/memory requests and limits. |
 | `spec.resources.claims` | list of object | Claims lists the names of resources, defined in spec.resourceClaims, that are used by this container. This field depends on the DynamicResourceAllocation feature gate. This field is immutable. It can only be set for containers. |
 | `spec.resources.claims[].name`\* | string | Name must match the name of one entry in pod.spec.resourceClaims of the Pod where this field is used. It makes that resource available inside a container. |
@@ -248,7 +248,7 @@ A program or a job. Developers write it.
 | `status.compiledWithRevision` | string | compiledWithRevision is the controller revision that compiled this resource. |
 | `status.conditions` | list of object | conditions represent the current state of the ChoCompute resource. |
 | `status.ready` | boolean | ready indicates whether the compute resource is fully available. |
-| `status.readyReplicas` | integer | readyReplicas is the number of ready replicas. At least -2.147483648e+09. |
+| `status.readyReplicas` | integer | readyReplicas is the number of ready replicas. |
 | `status.written` | list of object | written is what chorister made for this, as it was when chorister last wrote it. A difference is from somebody else. |
 
 ## ChoDatabase
@@ -286,7 +286,7 @@ A PostgreSQL database, run by StackGres. Developers write it.
 | `status.consumers` | list of object | consumers are the other domains that have a login of their own, in production. One whose way is gone stays here until PostgreSQL doesn't know its user any more and the audit log has that. |
 | `status.credentialsSecretRef` | string | credentialsSecretRef is the name of the Secret that opens the database, with the keys uri, host, port, database, username and password. A ChoCompute names it in env. Whoever may change the password in it changes the one of the database. |
 | `status.deletableAfter` | time | deletableAfter is when the resource becomes eligible for explicit deletion. |
-| `status.instances` | integer | instances is the number of instances StackGres was asked for. At least -2.147483648e+09. **Partly.** How many were asked for, not how many run. |
+| `status.instances` | integer | instances is the number of instances StackGres was asked for. **Partly.** How many were asked for, not how many run. |
 | `status.lastBackup` | object | lastBackup is the last one that chorister saw complete in the bucket. The condition BackedUp says whether it is recent enough. |
 | `status.lifecycle` | string | lifecycle is the stateful resource lifecycle state. One of `Active`, `Archived`, `Deletable`. |
 | `status.lostBackup` | object | lostBackup is a later one that StackGres made, and that isn't in the bucket any more, or not all of it, or whose SGBackup is gone. Then lastBackup is the one that a restored database would begin with, if there is one. A new backup that chorister could see there ends that. |

@@ -64,9 +64,8 @@ spec:
                   type: string
                 type: array
               autoscaling:
-                description: |-
-                  autoscaling defines HPA configuration.
-                  Not enforced yet: chorister sets the number of pods back to replicas.
+                description: autoscaling lets Kubernetes choose how many pods run
+                  (HPA). chorister then leaves their number alone.
                 properties:
                   maxReplicas:
                     description: maxReplicas is the upper bound for autoscaling.

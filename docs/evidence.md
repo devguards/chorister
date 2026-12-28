@@ -7,7 +7,8 @@
 This opens a way to the audit log, collects everything about one application, and writes it into one file:
 
 ```bash
-kubectl port-forward -n cho-monitoring svc/loki 3100:3100 &
+kubectl port-forward -n cho-monitoring svc/loki 3100:3100 > /dev/null &
+sleep 3    # until the way is open
 export CHORISTER_LOKI_URL=http://localhost:3100
 chorister admin evidence collect --app myproduct --since 90d --output myproduct.tar.gz
 ```

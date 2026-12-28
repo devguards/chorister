@@ -29,7 +29,7 @@ Read the part about what is removed with care.
 chorister promote --app shop --domain payments --sandbox dana
 ```
 
-It prints all changes and makes a request with a name like `shop-payments-5ndsp`. Leave the sandbox alone from now on. If it changes, the request ends, and you ask again.
+It prints all changes and makes a request with a name like `shop-payments-5ndsp`. Leave the sandbox alone from now on. If it changes, the request is no longer good: it still takes an approval, and then it fails. So ask again after a change, and let somebody [reject](reference/commands.md#chorister-reject) the old request.
 
 **3. Somebody else looks and approves:**
 
@@ -55,7 +55,7 @@ It ends with `Condition "Completed" met on promotion/shop-payments-5ndsp`.
 
 - **It waits.** It says for what: an approval, a scan of the images, or the audit log.
 - **It failed.** What was copied before that stays in production. Correct the sandbox and ask again. If the new program doesn't start, the promotion fails after ten minutes.
-- **The domain is isolated.** Somebody [cut it off](isolate-a-domain.md). Nothing goes into production until that is over.
+- **The domain is isolated.** Somebody [cut it off](isolate-a-domain.md). A request that is approved meanwhile fails, and changes nothing. Ask again when the isolation is over.
 
 ## Undo it
 

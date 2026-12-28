@@ -157,3 +157,30 @@ func TestCommandsInTheDocuments(t *testing.T) {
 		t.Errorf("found only %d commands: does this test still see them?", found)
 	}
 }
+
+// A block is pasted as a whole. What comes right after a port-forward in the background would find nobody there yet.
+func TestBlocksWaitForThePortForward(t *testing.T) {
+	found := 0
+	block := regexp.MustCompile("(?ms)^```bash\n(.*?)^```$")
+	for _, file := range documents(t) {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range block.FindAllStringSubmatch(string(text), -1) {
+			lines := strings.Split(strings.TrimSpace(match[1]), "\n")
+			for i, line := range lines[:len(lines)-1] {
+				if !strings.Contains(line, "port-forward") || !strings.HasSuffix(line, "&") {
+					continue
+				}
+				found++
+				if !strings.HasPrefix(lines[i+1], "sleep ") {
+					t.Errorf("%s: no wait after %q", file, line)
+				}
+			}
+		}
+	}
+	if found < 3 {
+		t.Errorf("found only %d blocks with a port-forward: does this test still see them?", found)
+	}
+}

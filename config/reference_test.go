@@ -18,6 +18,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -174,10 +175,10 @@ func limits(p apiextensionsv1.JSONSchemaProps) string {
 		}
 		all = append(all, "One of "+strings.Join(one, ", "))
 	}
-	if p.Minimum != nil {
+	if p.Minimum != nil && *p.Minimum > math.MinInt32 { // the schemas name the bounds of the type itself, too
 		all = append(all, fmt.Sprintf("At least %g", *p.Minimum))
 	}
-	if p.Maximum != nil && *p.Maximum < 1<<31-1 {
+	if p.Maximum != nil && *p.Maximum < math.MaxInt32 {
 		all = append(all, fmt.Sprintf("At most %g", *p.Maximum))
 	}
 	for _, rule := range p.XValidations {
@@ -296,6 +297,9 @@ func TestFieldReference(t *testing.T) {
 	}
 	for _, field := range lost {
 		t.Errorf("there is a note about %s, and no such field", field)
+	}
+	if strings.Contains(page, "2147483648") || strings.Contains(page, "2.147483648e+09") {
+		t.Error("the page shows the smallest number of a type as if it were a limit")
 	}
 	if os.Getenv("UPDATE_DOCS") != "" {
 		if err := os.WriteFile(fieldReference, []byte(page), 0o600); err != nil {

@@ -37,6 +37,7 @@ The audit log is inside the cluster. The first command opens a way to it from yo
 
 ```bash
 kubectl -n cho-monitoring port-forward service/loki 3100 > /dev/null &
+sleep 3    # until the way is open
 export CHORISTER_LOKI_URL=http://localhost:3100
 chorister admin audit verify
 chorister admin evidence collect --app shop --since 1y --output shop.tar.gz

@@ -119,7 +119,7 @@ links:
 supplies: {services: [api], port: 8080, consumers: [{application: shop, domain: orders}]}
 ```
 
-While `bank` doesn't name `shop`, the link stays closed. `kubectl describe choapplication shop -n cho-system` says so in the condition `LinksReady`: `application "bank" has not agreed`, and what to add there.
+On each side somebody else approves. While `bank` doesn't name `shop`, the link stays closed. Once the side of `shop` is approved, `kubectl describe choapplication shop -n cho-system` says so in the condition `LinksReady`: `application "bank" has not agreed`, and what to add there.
 
 ## What a domain gives you, and what it costs
 

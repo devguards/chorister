@@ -284,8 +284,9 @@ spec:
                       Must be >= 30d. Defaults to 30d.
                     type: string
                   auditRetention:
-                    description: auditRetention is the duration to retain audit logs
-                      (e.g. "2y", "90d").
+                    description: |-
+                      auditRetention says how long to keep the audit log (e.g. "3y"). There is one log for all applications:
+                      the longest period counts, and it is never less than two years.
                     type: string
                   compliance:
                     default: essential

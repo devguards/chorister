@@ -59,7 +59,7 @@ kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved 
 chorister admin access --app shop
 ```
 
-The second command has a line with `declared-and-open` from `shop-orders` to `shop-payments/payments-api`.
+The second command has a line with `declared-and-open` from `shop-orders/orders-api` to `shop-payments/payments-api`.
 
 ## If it doesn't work
 

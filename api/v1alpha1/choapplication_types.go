@@ -55,7 +55,8 @@ type ApplicationPolicy struct {
 	// +kubebuilder:default=essential
 	Compliance string `json:"compliance"`
 
-	// auditRetention is the duration to retain audit logs (e.g. "2y", "90d").
+	// auditRetention says how long to keep the audit log (e.g. "3y"). There is one log for all applications:
+	// the longest period counts, and it is never less than two years.
 	// +optional
 	AuditRetention string `json:"auditRetention,omitempty"`
 
