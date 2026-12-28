@@ -368,6 +368,7 @@ var _ = Describe("Who changed something", func() {
 
 	DescribeTable("is who wrote the fields that differ, and not who wrote something else after that", func(change func(*appsv1.Deployment), by func() []string) {
 		aPast()
+		before := time.Now().Truncate(time.Second) // The API server notes no more than seconds.
 		edit("mallory", change)
 		written := time.Now()
 		aPast()
@@ -381,7 +382,7 @@ var _ = Describe("Who changed something", func() {
 		if strings.Contains(found[0].By, "mallory") {
 			Expect(found[0].From).NotTo(BeNil())
 			Expect(found[0].By).To(ContainSubstring(found[0].From.UTC().Format(time.RFC3339)), "the time is of the one who is named")
-			Expect(found[0].From.Time).To(BeTemporally("~", written, time.Second))
+			Expect(found[0].From.Time).To(And(BeTemporally(">=", before), BeTemporally("<=", written)))
 		} else {
 			Expect(found[0].From).To(BeNil())
 		}
