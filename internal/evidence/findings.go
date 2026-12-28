@@ -338,6 +338,7 @@ func together(same []finding) finding {
 	var first, last time.Time
 	var noStart, noEnd int
 	var again again
+	var atLeast bool
 	over := !same[0].until.IsZero()
 	for i := range same {
 		f := &same[i]
@@ -361,7 +362,12 @@ func together(same []finding) finding {
 		if f.noEnd {
 			noEnd++
 		}
-		again.times += f.again.times
+		if f.again.times > 0 {
+			atLeast, again.times = true, again.times+f.again.times
+			if f.again.ofItself {
+				again.times--
+			}
+		}
 		for _, name := range f.about {
 			if !slices.Contains(one.about, name) {
 				one.about = append(one.about, name)
@@ -374,10 +380,10 @@ func together(same []finding) finding {
 	one.from, one.until = first, last
 	if over {
 		one.detail = fmt.Sprintf("%d times, the first at %s, the last until %s", len(same)+again.times, at(first), after(first, last))
-		if again.times > 0 {
+		if atLeast {
 			one.detail = "at least " + one.detail
 		}
-		if long := inAll(same); long > 0 && noStart+noEnd+again.times > 0 {
+		if long := inAll(same); long > 0 && (atLeast || noStart+noEnd > 0) {
 			one.detail += ", at least " + duration(long) + " in all"
 		} else if long > 0 {
 			one.detail += ", " + duration(long) + " in all"
@@ -684,6 +690,8 @@ type episode struct {
 	says []*audit.Record
 	// alike says that the log has the name in another way than the cluster, so that another one can look the same there.
 	alike string
+	// unfiled says that the log has none of its events yet.
+	unfiled bool
 }
 
 // inLog returns the name of an object, such as "RoleBinding shop-web/x", as the audit log has it: people choose the names of
@@ -724,6 +732,8 @@ const repeatedProblems = "repeated.problems"
 type again struct {
 	times int
 	since string
+	// ofItself says that the first of these is what the event itself is about, and not another one after it.
+	ofItself bool
 }
 
 // and adds what the detail "repeated" of an event says, such as "3 times since 2026-01-01T00:50:00Z".
@@ -733,7 +743,7 @@ func (a again) and(repeated string) again {
 	if n, _ := fmt.Sscanf(repeated, "%d times since %s", &times, &since); n < 2 || times < 1 {
 		return a
 	}
-	return again{a.times + times, cmp.Or(a.since, cmp.Or(timeIn(since), since))}
+	return again{a.times + times, cmp.Or(a.since, cmp.Or(timeIn(since), since)), a.ofItself}
 }
 
 func (a again) String() string {
@@ -773,6 +783,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 		f.detail += ". It was over when this was collected, and no event says when it ended"
 	case e.first == nil:
 		f.detail += ". No event in the bundle says since when"
+	}
+	if e.unfiled {
+		f.detail += ". chorister has noted that, and the audit log had no event about it yet when this was collected"
 	}
 	if n := len(e.says); n > 0 && e.end == nil {
 		f.detail += fmt.Sprintf(". Event %d says that it was over, but a line after that one is missing in the log or was changed, so nothing shows that chorister wrote it", e.says[n-1].Seq)
@@ -984,12 +997,14 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			}
 			continue
 		}
-		if now == nil && (e.Action == found || e.Action == gone) {
+		isFirst := now == nil
+		if isFirst && (e.Action == found || e.Action == gone) {
 			// The end alone means that no event here says when it began.
-			now = &episode{name: name}
+			now = &episode{name: name, again: again{ofItself: true}.and(e.Details["repeated"])}
+			now.again.ofItself = now.again.times > 0
 			all = append(all, now)
 		}
-		if now != nil && (e.Action == found || e.Action == gone) {
+		if now != nil && (e.Action == found || e.Action == gone) && !isFirst {
 			now.again = now.again.and(e.Details["repeated"])
 		}
 		switch {
@@ -1041,6 +1056,7 @@ func (e *episode) losses() (all []*episode) {
 			one := *e
 			one.first, one.last, one.states, one.events = state, state, []*audit.Record{state}, nil
 			one.again = again{}.and(state.Details["repeated"])
+			one.again.ofItself = e.again.ofItself && state == e.first
 			all = append(all, &one)
 			continue
 		}
@@ -1353,44 +1369,74 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 			all = append(all, &episode{name: name})
 		}
 	}
+	if detail == "" || detail == ofItself {
+		all = s.withWaiting(all, events, found, gone, isGone)
+	}
 	for _, e := range all {
+		if e.end != nil || e.waits != nil {
+			continue
+		}
 		if isGone(e) {
 			s.notThere(e)
-			s.noted(e, gone)
-		} else if e.end == nil {
-			s.cameAgain(e, found)
+		} else {
 			e.alike = alikeIn(e.name, there[e.name])
 		}
 	}
 	return all
 }
 
-// noted looks whether chorister knows when something ended, and only the log doesn't have the event about that yet.
-func (s *summary) noted(e *episode, gone string) {
-	if e.over.IsZero() || s.c.declared == nil || s.c.declared.Cluster == nil {
-		return
+// withWaiting adds to all what the events say that chorister has noted and that aren't in the log yet: how one of all went on or ended, and
+// what began since then. That can be over too, and then nothing but these events tells of it.
+func (s *summary) withWaiting(all []*episode, events []audit.Record, found, gone string, isGone func(*episode) bool) []*episode {
+	if s.c.declared == nil || s.c.declared.Cluster == nil {
+		return all
 	}
-	for _, w := range s.c.declared.Cluster.Waiting {
-		if w.Action == gone && (e.last == nil || !w.At.Before(e.last.Timestamp)) {
-			e.waits = &audit.Record{}
-			e.waits.Timestamp, e.waits.Details = w.At, map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown}
-			e.again = e.again.and(w.Repeated)
-			e.addProblems(w.Problems)
+	var last time.Time
+	for i := range events {
+		if e := &events[i]; e.Action == found || e.Action == gone {
+			last = e.Timestamp
 		}
 	}
+	var waiting []waitingEvent
+	for _, w := range s.c.declared.Cluster.Waiting {
+		// Shortly after chorister wrote one into the log, its status can still have it.
+		if inTheLog := slices.ContainsFunc(events, func(e audit.Record) bool { return e.Action == w.Action && e.Timestamp.Equal(w.At) }); !inTheLog &&
+			(w.Action == found || w.Action == gone) && !w.At.Before(last) {
+			waiting = append(waiting, w)
+		}
+	}
+	slices.SortStableFunc(waiting, func(a, b waitingEvent) int { return a.At.Compare(b.At) })
+	for _, e := range all {
+		if e.end == nil && e.last != nil {
+			waiting = e.goesOn(waiting, gone, isGone(e))
+		}
+	}
+	records := make([]audit.Record, len(waiting))
+	for i, w := range waiting {
+		records[i].Action, records[i].Timestamp, records[i].Resource = w.Action, w.At, "ChoCluster/"
+		records[i].Details = map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown, "repeated": w.Repeated, "problems": w.Problems, "previous.problems": w.Problems,
+			"from": w.From, "notBefore": w.NotBefore, "reason": w.Reason, "client": w.Client}
+	}
+	for _, e := range episodes(records, found, gone, "") {
+		e.unfiled, e.events = true, nil
+		all = append(all, e)
+	}
+	return all
 }
 
-// cameAgain looks how often something that is there now came once more since the last event about it that the log has.
-func (s *summary) cameAgain(e *episode, found string) {
-	if s.c.declared == nil || s.c.declared.Cluster == nil || e.last == nil {
-		return
-	}
-	for _, w := range s.c.declared.Cluster.Waiting {
-		if w.Action == found && !w.At.Before(e.last.Timestamp) {
-			e.again = e.again.and(w.Repeated)
-			e.addProblems(w.Problems)
+// goesOn takes from waiting what is still about e, which the log has the beginning of, and returns the rest.
+func (e *episode) goesOn(waiting []waitingEvent, gone string, isOver bool) []waitingEvent {
+	for i, w := range waiting {
+		e.again = e.again.and(w.Repeated)
+		e.addProblems(w.Problems)
+		// If it is still there and nothing says that it began anew, only the cluster knows better.
+		if w.Action == gone && (isOver || slices.ContainsFunc(waiting[i:], func(later waitingEvent) bool { return later.Action != gone })) {
+			e.over, e.waits = w.At, &audit.Record{}
+			e.waits.Timestamp, e.waits.Details = w.At, map[string]string{"until": w.Until, untilUnknown: w.UntilUnknown}
+			return waiting[i+1:]
 		}
 	}
+	return nil
 }
 
 // findForeign finds what did not come from chorister, and leaves the policies to findPaths and

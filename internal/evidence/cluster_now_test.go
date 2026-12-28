@@ -178,6 +178,8 @@ func TestHowLongTheRulesWereAwayWhileEventsWereHeldBack(t *testing.T) {
 		events  []audit.Event
 		waiting []waitingEvent
 		want    []string
+		// webhooks says that these are away too.
+		webhooks bool
 	}{
 		"each has its events": {events: first, want: []string{"From 2026-01-01 19:00:00 to 19:00:30: ", "chorister-volumes. An administrator"}},
 		"some are held back": {events: back, want: []string{"From 2026-01-01 19:01:00 to 19:23:20: ",
@@ -191,17 +193,24 @@ func TestHowLongTheRulesWereAwayWhileEventsWereHeldBack(t *testing.T) {
 			Problems: "ValidatingAdmissionPolicyBinding chorister-parts is missing"}}, want: []string{"chorister-volumes and chorister-parts. It came again at least 3 times"}},
 		"away now, with an event that waits": {events: back[:1], waiting: []waitingEvent{
 			{Action: rules + "Missing", At: back[1].Timestamp, Repeated: "3 times since 2026-01-01T19:01:00Z"}, {Action: "WebhooksMissing", At: back[1].Timestamp, Repeated: "9 times since 2026-01-01T19:01:00Z"}},
-			want: []string{"It came again at least 3 times after 2026-01-01 19:01:00, and it can have been over in between", "Since 2026-01-01 19:01:00"}},
+			want: []string{"It came again at least 3 times after 2026-01-01 19:01:00, and it can have been over in between", "Since 2026-01-01 19:01:00"}, webhooks: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			with := foreign()
 			with.declared.Cluster = &clusterNow{Waiting: c.waiting}
 			f := foundIn(events(time.Date(2026, 1, 1, 19, 0, 0, 0, time.UTC), c.events...), with)
-			var lines []string
+			var lines, webhooks []string
 			for _, one := range slices.Concat(f.holds, f.ended) {
-				if one.rank == rulesOff {
+				if one.rank == rulesOff && strings.HasPrefix(one.title, "The webhooks") {
+					if webhooks = append(webhooks, one.detail); !strings.Contains(one.detail, "It came again at least 9 times") {
+						t.Errorf("got %s", one.detail)
+					}
+				} else if one.rank == rulesOff {
 					lines = append(lines, one.markdown())
 				}
+			}
+			if (len(webhooks) == 1) != c.webhooks {
+				t.Errorf("the webhooks: %q", webhooks)
 			}
 			if len(lines) != 1 {
 				t.Fatalf("want one line, got %q", lines)
@@ -210,6 +219,83 @@ func TestHowLongTheRulesWereAwayWhileEventsWereHeldBack(t *testing.T) {
 				if !strings.Contains(lines[0], want) {
 					t.Errorf("want %q in:\n%s", want, lines[0])
 				}
+			}
+		})
+	}
+}
+
+// What began after all that is in the log, and is over again before chorister could write anything about it into the log, is in no event. The
+// bundle says it all the same, or whoever takes a rule away while Loki is down is never asked.
+func TestAGapThatIsOnlyInEventsThatWait(t *testing.T) {
+	const missing, restored = "AdmissionRulesMissing", "AdmissionRulesRestored"
+	begin := time.Date(2026, 1, 1, 19, 0, 0, 0, time.UTC)
+	p := func(names ...string) string {
+		all := make([]string, len(names))
+		for i, name := range names {
+			all[i] = "ValidatingAdmissionPolicyBinding chorister-" + name + " is missing"
+		}
+		return strings.Join(all, "; ")
+	}
+	event := func(second int, action string, details ...string) audit.Event {
+		e := logged("unknown", action, "ChoCluster/default", details...)
+		e.Timestamp = begin.Add(time.Duration(second) * time.Second)
+		return e
+	}
+	pack := func(second int, action string, details ...string) string {
+		return audit.Pack(event(second, action, details...))
+	}
+	pass := &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: report.AdmissionRulesControl, Status: report.CheckPass}}}
+	fail := &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: report.AdmissionRulesControl, Status: report.CheckFail}}}
+	const unfiled = "chorister has noted that, and the audit log had no event about it yet when this was collected"
+	closed := []audit.Event{event(0, missing, "problems", p("rights")), event(30, restored, "previous.problems", p("rights"))}
+	for name, c := range map[string]struct {
+		log     []audit.Event
+		pending []string
+		held    string
+		now     *report.ComplianceResult
+		want    []string
+		no      string
+	}{
+		"nothing in the log": {pending: []string{pack(60, missing, "problems", p("volumes")), pack(65, restored, "previous.problems", p("volumes"), "until", "2026-01-01T19:01:03Z")}, now: pass,
+			want: []string{"From 2026-01-01 19:01:00 to 19:01:03: ", "were not all in force", "chorister-volumes. " + unfiled}, no: "It was over when"},
+		"after one that is over in the log": {log: closed, pending: []string{pack(60, missing, "problems", p("volumes")), pack(65, restored, "previous.problems", p("volumes"))}, now: pass,
+			want: []string{": 2 times", "35 seconds in all", "chorister-rights", "chorister-volumes", unfiled}},
+		"it goes on": {pending: []string{pack(60, missing, "problems", p("volumes"), "from", "2026-01-01T19:00:58Z")}, now: fail,
+			want: []string{"are not all in force", "Since 2026-01-01 19:00:58", unfiled}},
+		"nobody knows when it began": {pending: []string{pack(60, restored, "previous.problems", p("volumes"))}, now: pass, want: []string{"were not all in force", "chorister-volumes", unfiled}},
+		"one ends and another one begins": {log: closed[:1], pending: []string{pack(60, restored, "previous.problems", p("rights")), pack(65, missing, "problems", p("volumes")),
+			pack(70, restored, "previous.problems", p("volumes"))}, now: pass, want: []string{"chorister-rights", "chorister-volumes", ": 2 times", "the last until 19:01:10"}},
+		"one that is held back": {log: closed, held: pack(65, restored, "previous.problems", p("volumes"), "repeated", "3 times since 2026-01-01T19:00:30Z"), now: pass,
+			want: []string{": at least 4 times", "no event for 2 of them", "chorister-rights", "chorister-volumes", unfiled}},
+		"its event is in the log, and the status has it still": {log: closed, pending: []string{audit.Pack(closed[1])}, now: pass, want: []string{"From 2026-01-01 19:00:00 to 19:00:30"}, no: unfiled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+			cluster.Status.Audited = &choristerv1alpha1.AuditedState{Pending: c.pending}
+			if c.held != "" {
+				cluster.Status.Audited.Repeated = map[string]choristerv1alpha1.RepeatedChange{"AdmissionRules": {Held: c.held}}
+			}
+			with := foreign()
+			with.compliance = c.now
+			with.declared.Cluster = collectCluster(context.Background(), fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(cluster).Build())
+			f := foundIn(events(begin, append([]audit.Event{logged(ada, actionApplicationCreated, appShop)}, c.log...)...), with)
+			var lines, details []string
+			for _, one := range slices.Concat(f.holds, f.ended) {
+				if one.rank == rulesOff {
+					lines = append(lines, one.markdown())
+					for _, time := range one.times { // In part 8.
+						details = append(details, time.detail)
+					}
+				}
+			}
+			got := strings.Join(append(lines, details...), "\n")
+			for _, want := range c.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("want %q in:\n%s", want, got)
+				}
+			}
+			if len(lines) != 1 || c.no != "" && strings.Contains(got, c.no) {
+				t.Errorf("want one line without %q, got:\n%s", c.no, got)
 			}
 		})
 	}

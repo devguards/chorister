@@ -399,7 +399,7 @@ means:
   `AdmissionRulesRestored`) with from and until as far as known, and part 1 of the evidence says so. `until` is when the last
   rule was made or written, also if chorister looked hours later. If somebody only took out what had been added while chorister
   wasn't running, Kubernetes notes no time: then there is no `until`, and `untilUnknown` says so. A gap that comes again and again has its end
-  in the log up to ten minutes later; the evidence takes it from the ChoCluster until then, without a look at the seal of that note. The webhooks
+  in the log up to ten minutes later; the evidence takes it from the ChoCluster until then, without a look at the seal of that note. That is so too for a whole gap of which the log has nothing yet, and then the evidence says so. The webhooks
   are put back at once (condition `WebhooksInstalled`), and so is a policy or a binding that is there with another content; the
   event has what was changed. One that was deleted stays away until `chorister setup`, because taking a binding away is how an
   administrator gets past them in an emergency. Nobody can tell who it was: Kubernetes only notes the program,

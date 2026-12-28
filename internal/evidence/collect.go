@@ -244,8 +244,9 @@ func collectCluster(ctx context.Context, c client.Client) *clusterNow {
 			if e, err := audit.Unpack(line); err == nil && slices.ContainsFunc(remarkable, func(kind struct{ found, gone, detail string }) bool {
 				return (kind.gone == e.Action || kind.found == e.Action) && (kind.detail == "" || kind.detail == ofItself)
 			}) {
-				now.Waiting = append(now.Waiting, waitingEvent{e.Action, e.Timestamp.UTC(), e.Details["until"], e.Details[untilUnknown], e.Details["repeated"],
-					strings.Join(slices.DeleteFunc([]string{e.Details["problems"], e.Details["previous.problems"], e.Details[repeatedProblems]}, func(text string) bool { return text == "" }), "; ")})
+				now.Waiting = append(now.Waiting, waitingEvent{Action: e.Action, At: e.Timestamp.UTC(), Until: e.Details["until"], UntilUnknown: e.Details[untilUnknown], Repeated: e.Details["repeated"],
+					From: e.Details["from"], NotBefore: e.Details["notBefore"], Reason: e.Details["reason"], Client: e.Details["client"],
+					Problems: strings.Join(slices.DeleteFunc([]string{e.Details["problems"], e.Details["previous.problems"], e.Details[repeatedProblems]}, func(text string) bool { return text == "" }), "; ")})
 			}
 		}
 		if len(audited.Unedited) > 0 {
