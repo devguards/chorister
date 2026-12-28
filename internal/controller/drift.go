@@ -28,15 +28,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -228,7 +231,14 @@ func newRuleChange(key, what, then string, found *unstructured.Unstructured) rul
 // wroteBy says who wrote these fields of the rule, or if none is known, what is in it.
 func (c *ruleChange) wroteBy(found *unstructured.Unstructured, changed []changedField) {
 	c.From, c.Client = "", ""
-	if by, from := clientsOf(found, changed, lastWriteOf(found, noteOfFields.hasState), c.perhapsOurs, c.since); by != "" {
+	last := lastWriteOf(found, noteOfFields.hasState)
+	if last.Manager == ourName() && !c.perhapsOurs { // The rule isn't as chorister wrote it, so whoever wrote in the same second did that later.
+		other := lastWriteOf(found, func(n noteOfFields) bool { return n.entry.Manager != ourName() && n.hasState() })
+		if other.Time != nil && !other.Time.Before(last.Time) {
+			last = other
+		}
+	}
+	if by, from := clientsOf(found, changed, last, c.perhapsOurs, c.since); by != "" {
 		if c.Client = by; from != nil {
 			c.From = from.UTC().Format(time.RFC3339)
 		}
@@ -375,6 +385,9 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	before := k.obj.DeepCopyObject()
 	k.recall()
 	rules := k.rules()
+	for key, entry := range rules.Written {
+		rules.Written[key] = strings.TrimSuffix(entryNow(k.obj.GetUID(), key, entry), ownEntry)
+	}
 	if err := k.forget(ctx, wanted); err != nil {
 		return err
 	}
@@ -464,12 +477,18 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 			return err
 		}
 	}
+	settled := k.settledEntries()
 	k.mark(wanted)
 	if len(events) == 0 {
-		if equality.Semantic.DeepEqual(before, k.obj) {
-			return err
+		if !equality.Semantic.DeepEqual(before, k.obj) {
+			saveErr := k.home.Status().Update(ctx, k.obj)
+			err = goerrors.Join(err, k.remember(saveErr))
+			if errors.IsConflict(saveErr) {
+				return err
+			}
 		}
-		return goerrors.Join(err, k.remember(k.home.Status().Update(ctx, k.obj)))
+		settled()
+		return err
 	}
 	for i := range events {
 		events[i] = k.asIncident(events[i])
@@ -481,6 +500,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	saveErr := saveChange(ctx, k.home, k.obj, next, events...)
 	if !errors.IsConflict(saveErr) { // remember keeps them otherwise.
 		saidLeft()
+		settled()
 	}
 	return goerrors.Join(err, k.remember(saveErr))
 }
@@ -679,8 +699,7 @@ func (k *ruleKeeper) inspectLast(ctx context.Context, logger audit.Logger, names
 	var changes []ruleChange
 	written := k.rules().Written
 	for _, key := range slices.Sorted(maps.Keys(written)) {
-		_, state, known := strings.Cut(written[key], "/")
-		if !known || strings.Split(key, "/")[1] != namespace {
+		if strings.Split(key, "/")[1] != namespace {
 			continue
 		}
 		found, err := k.readRule(ctx, key)
@@ -688,7 +707,7 @@ func (k *ruleKeeper) inspectLast(ctx context.Context, logger audit.Logger, names
 			logf.FromContext(ctx).Error(err, "Could not compare a network policy before the deletion of its namespace", "policy", key)
 			continue
 		}
-		if found != nil && sameState(state, ruleState(found)) {
+		if isAsSeen(k.obj.GetUID(), key, written[key], found) {
 			continue
 		}
 		change := newRuleChange(key, "was changed", "chorister deletes its namespace", found)
@@ -724,6 +743,9 @@ func (k *ruleKeeper) inspectLast(ctx context.Context, logger audit.Logger, names
 	} else if err != nil {
 		return err
 	}
+	for _, change := range changes {
+		emptiedEntries.Delete(entryKey{k.obj.GetUID(), change.key})
+	}
 	return k.remember(nil)
 }
 
@@ -744,6 +766,81 @@ func namespaceGoes(err error) bool {
 	return errors.HasStatusCause(err, corev1.NamespaceTerminatingCause) || errors.IsNotFound(err)
 }
 
+// emptiedEntries has what status.rules.written said of a rule before chorister emptied that entry, by the UID of the object that the rule is for and
+// the key of the rule. If somebody else changes the rule before chorister does, the next inspect compares it with that. Once chorister has written or
+// deleted it, it is one of its own: ownEntry, or with what it left there if that isn't as declared yet. That counts even if the entry isn't empty.
+var emptiedEntries sync.Map
+
+const (
+	ownEntry      = "own"
+	narrowedEntry = "narrowed/"
+)
+
+func isOwnEntry(entry string) bool {
+	return entry == ownEntry || strings.HasPrefix(entry, narrowedEntry)
+}
+
+// entryNow is what chorister knows of a rule if status.rules.written says entry.
+func entryNow(of types.UID, key, entry string) string {
+	if known, ok := emptiedEntries.Load(entryKey{of, key}); ok && (entry == "" || isOwnEntry(known.(string))) {
+		return known.(string)
+	}
+	return entry
+}
+
+type entryKey struct {
+	of  types.UID
+	key string
+}
+
+// settledEntries returns what forgets the ones of rules that are in another state now, by what this look found, or that are off the record. It has to come before mark, and to be
+// called once that is saved, or remembered.
+func (k *ruleKeeper) settledEntries() func() {
+	settled := map[entryKey]any{}
+	emptiedEntries.Range(func(id, before any) bool {
+		if id := id.(entryKey); id.of == k.obj.GetUID() && before != k.rules().Written[id.key] {
+			settled[id] = before
+		}
+		return true
+	})
+	return func() {
+		for id, before := range settled {
+			emptiedEntries.CompareAndDelete(id, before) // mark can have noted another one.
+		}
+	}
+}
+
+func emptyEntry(obj client.Object, key string) {
+	written, id := networkRulesOf(obj).Written, entryKey{obj.GetUID(), key}
+	if entry, known := written[key]; !known {
+		emptiedEntries.Delete(id) // It is a new one, whatever had its name before.
+	} else if entry = entryNow(id.of, key, entry); strings.Contains(entry, "/") {
+		emptiedEntries.Store(id, entry)
+	}
+	written[key] = ""
+}
+
+// isAsSeen says whether a rule still is as chorister's last look left it, as far as it knows: entry is what status.rules.written says of it.
+func isAsSeen(of types.UID, key, entry string, found *unstructured.Unstructured) bool {
+	_, state, known := strings.Cut(entryNow(of, key, entry), "/")
+	return !known || found != nil && sameState(state, ruleState(found))
+}
+
+// changedJustNow makes the next look come at once. That puts on record who did what, and then chorister does what it was about to do.
+func changedJustNow(key string) error {
+	_, name, _ := strings.Cut(key, "/")
+	return errors.NewConflict(networkingv1.Resource("networkpolicies"), name, goerrors.New("somebody changed it just now"))
+}
+
+// writeOwn is for each write of chorister to a rule on record, and each deletion.
+func writeOwn(of types.UID, key string, write func() error) error {
+	err := write()
+	if !errors.IsConflict(err) { // Then it wrote nothing.
+		emptiedEntries.Store(entryKey{of, key}, ownEntry)
+	}
+	return err
+}
+
 // mark empties the entries of the rules that are about to change.
 func (k *ruleKeeper) mark(wanted []*unstructured.Unstructured) {
 	written := k.rules().Written
@@ -752,12 +849,12 @@ func (k *ruleKeeper) mark(wanted []*unstructured.Unstructured) {
 		key := ruleKey(o)
 		keep[key] = true
 		if declared, _, known := strings.Cut(written[key], "/"); !known || declared != declaredHash(o) {
-			written[key] = ""
+			emptyEntry(k.obj, key)
 		}
 	}
 	for key := range written {
 		if !keep[key] && !k.isUnseen(key) {
-			written[key] = ""
+			emptyEntry(k.obj, key)
 		}
 	}
 	maps.DeleteFunc(k.rules().Tried, func(key, _ string) bool { return !keep[key] })
@@ -783,9 +880,14 @@ func (k *ruleKeeper) remove(ctx context.Context, wanted []*unstructured.Unstruct
 		}
 		if found, err := k.readRule(ctx, key); err != nil {
 			errs = append(errs, err)
+		} else if !isAsSeen(k.obj.GetUID(), key, k.rules().Written[key], found) {
+			errs = append(errs, changedJustNow(key))
 		} else if found != nil {
 			// foreign says if it is still open.
-			_, err := takeAway(ctx, k.target, k.obj.GetUID(), found)
+			err := writeOwn(k.obj.GetUID(), key, func() error {
+				_, err := takeAway(ctx, k.target, k.obj.GetUID(), found)
+				return err
+			})
 			if isReplacedPlace(err) { // It is somebody else's under the same name.
 				delete(k.rules().Written, key)
 				continue
@@ -812,7 +914,16 @@ func (k *ruleKeeper) write(ctx context.Context, wanted []*unstructured.Unstructu
 				continue
 			}
 		}
-		if err := ensureUnstructured(ctx, k.target, o); err != nil {
+		if _, emptied := emptiedEntries.Load(entryKey{k.obj.GetUID(), key}); emptied {
+			if found, err := k.readRule(ctx, key); err != nil {
+				errs = append(errs, err)
+				continue
+			} else if !isAsSeen(k.obj.GetUID(), key, "", found) {
+				errs = append(errs, changedJustNow(key))
+				continue
+			}
+		}
+		if err := writeOwn(k.obj.GetUID(), key, func() error { return ensureUnstructured(ctx, k.target, o) }); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s/%s: %w", o.GetKind(), o.GetNamespace(), o.GetName(), err))
 			continue
 		}
@@ -823,6 +934,7 @@ func (k *ruleKeeper) write(ctx context.Context, wanted []*unstructured.Unstructu
 				continue // Still altered, see checkAltered.
 			}
 		}
+		emptiedEntries.Delete(entryKey{k.obj.GetUID(), key})
 		filledAgain(o.GetUID())
 		delete(k.rules().Tried, key)
 		k.rules().Written[key] = declared + "/" + ruleState(o)

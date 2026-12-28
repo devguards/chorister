@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	goerrors "errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -2465,6 +2467,155 @@ var _ = Describe("Changes by others", func() {
 		Entry("in a policy within the domain", "allow-same-namespace"),
 		Entry("in one of a declared way", "allow-egress-to-auth-8080"))
 
+	// changesAt makes a change right after the nth time that chorister saves the status of an object of the kind of obj, and says whether it came to that.
+	changesAt := func(nth int, kind client.Object, change func() bool) *bool {
+		saves, done := 0, false
+		c = interceptor.NewClient(c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+			err := inner.SubResource(sub).Update(ctx, o, options...)
+			if err != nil || reflect.TypeOf(o) != reflect.TypeOf(kind) {
+				return err
+			}
+			if saves++; saves == nth {
+				done = change()
+			}
+			return nil
+		}})
+		return &done
+	}
+	noEgress := func(network *choristerv1alpha1.ChoNetwork) {
+		network.Spec.Egress = nil
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+	}
+	noWay := func(spec *choristerv1alpha1.ChoApplicationSpec) { spec.Domains[0].Consumes = nil }
+	DescribeTable("name who did it, also in what chorister is about to delete or to write itself", func(edit func(*choristerv1alpha1.ChoApplicationSpec), isolated bool, name string, isLogDown bool) {
+		reached := 0
+		for nth := 1; nth <= 3; nth++ {
+			run++
+			app := newApp()
+			app.Spec.Domains[0].Consumes[0].Services = []string{"api", "more"}
+			app.Spec.Domains[1].Supplies.Services = []string{"api", "more"}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			settle(app)
+			said()
+			log.Events = nil
+			if edit(&app.Spec); isolated {
+				app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"}
+			}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			aPast()
+			before := c
+			done := changesAt(nth, app, func() bool {
+				policy := &networkingv1.NetworkPolicy{}
+				return k8sClient.Get(ctx, keyOf(app.Name+"-pay", name), policy) == nil && opens(policy) == nil
+			})
+			log.broken = isLogDown
+			_ = reconcileOnce(app) // Perhaps it has to look again.
+			c = before
+			for range 2 {
+				_ = reconcileOnce(app)
+			}
+			policy := &networkingv1.NetworkPolicy{}
+			if err := k8sClient.Get(ctx, keyOf(app.Name+"-pay", name), policy); err == nil {
+				Expect(policy.Spec.Egress).NotTo(ContainElement(networkingv1.NetworkPolicyEgressRule{}), "it is closed, whatever the log does")
+			} else {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			}
+			log.broken = false
+			settle(app)
+			if !*done {
+				continue
+			}
+			reached++
+			var all []map[string]string
+			for _, e := range log.GetEvents() {
+				if e.Action == actionRulesChanged {
+					all = append(all, e.Details)
+				}
+			}
+			Expect(all).To(ConsistOf(And(HaveKeyWithValue("client", HavePrefix("mallory at ")), HaveKeyWithValue("found.NetworkPolicy."+name, ContainSubstring(`{}]`)),
+				HaveKeyWithValue("changed", HavePrefix("NetworkPolicy "+app.Name+"-pay/"+name+" was changed.")))), "after save %d", nth)
+		}
+		Expect(reached).To(BeNumerically(">", 0))
+	},
+		Entry("a way that is taken out", noWay, false, "allow-egress-to-auth-8080", false),
+		Entry("a way that is taken out while the log is down", noWay, false, "allow-egress-to-auth-8080", true),
+		Entry("a way that gets narrower", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+			spec.Domains[0].Consumes[0].Services = []string{"api"}
+		}, false, "allow-egress-to-auth-8080", false),
+		Entry("a way out of a domain that somebody isolates", func(*choristerv1alpha1.ChoApplicationSpec) {}, true, "allow-egress-to-auth-8080", false),
+		Entry("what stays when a way is taken out", noWay, false, "allow-same-namespace", false))
+
+	DescribeTable("name who opened a rule of a ChoNetwork that chorister is about to delete or to write itself", func(edit func(*choristerv1alpha1.ChoNetwork), isLogDown bool) {
+		app := newApp()
+		settle(app)
+		network := newNetwork(app.Name)
+		settle(network)
+		reached := 0
+		for nth := range 4 {
+			network.Spec.Egress = &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.example.com"}}
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			settle(network)
+			said()
+			log.Events = nil
+			opensEgress := func() bool {
+				policy := cilium("CiliumNetworkPolicy", "", "")
+				if k8sClient.Get(ctx, keyOf(network.Namespace, "out-egress"), policy) != nil {
+					return false
+				}
+				policy.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"all"}}}
+				return k8sClient.Update(ctx, policy, client.FieldOwner("mallory")) == nil
+			}
+			aPast()
+			edit(network)
+			before, done := c, ptr.To(true)
+			if log.broken = isLogDown; nth == 0 {
+				Expect(opensEgress()).To(BeTrue())
+			} else {
+				done = changesAt(nth, network, opensEgress)
+			}
+			look := func() {
+				_, _ = (&ChoNetworkReconciler{Client: everythingPromoted{SavesStatus(c)}, Scheme: c.Scheme(), AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+			}
+			look() // Perhaps it has to look again.
+			c = before
+			look()
+			look()
+			policy := cilium("CiliumNetworkPolicy", "", "")
+			if err := k8sClient.Get(ctx, keyOf(network.Namespace, "out-egress"), policy); err == nil {
+				Expect(fmt.Sprint(policy.Object["spec"])).NotTo(ContainSubstring("toEntities:[all]"), "it is closed, whatever the log does")
+			} else {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			}
+			log.broken = false
+			for range 3 {
+				look()
+			}
+			if *done {
+				reached++
+				var all []map[string]string
+				for _, e := range log.GetEvents() {
+					if e.Action == actionRulesChanged {
+						all = append(all, e.Details)
+					}
+				}
+				Expect(all).To(ConsistOf(And(HaveKeyWithValue("client", HavePrefix("mallory at ")), HaveKeyWithValue("found.CiliumNetworkPolicy.out-egress", ContainSubstring(`"toEntities":["all"]`)))), "after save %d", nth)
+			}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network); apierrors.IsNotFound(err) {
+				network = newNetwork(app.Name)
+				settle(network)
+			} else {
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		Expect(reached).To(BeNumerically(">", 1))
+	},
+		Entry("when nobody declares it any more", noEgress, false),
+		Entry("when nobody declares it any more and the log is down", noEgress, true),
+		Entry("when somebody deletes the ChoNetwork", func(network *choristerv1alpha1.ChoNetwork) { Expect(k8sClient.Delete(ctx, network)).To(Succeed()) }, false),
+		Entry("when somebody deletes the ChoNetwork and the log is down", func(network *choristerv1alpha1.ChoNetwork) { Expect(k8sClient.Delete(ctx, network)).To(Succeed()) }, true))
+
 	DescribeTable("name who did it, also when that comes right before chorister deletes the namespace", func(what string, change func(*networkingv1.NetworkPolicy) error, then string) {
 		app := newApp()
 		settle(app)
@@ -3109,5 +3260,36 @@ func waitingDatabase(app *choristerv1alpha1.ChoApplication, domain string) {
 				Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}},
 	} {
 		Expect(k8sClient.Create(ctx, o)).To(Succeed())
+	}
+}
+
+// Another rule can get the name of one that chorister was about to change when its namespace went. It must not look as if somebody had changed it.
+func TestEmptiedEntryIsOfOneRule(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{UID: "emptied-entries"}}
+	written := networkRulesOf(app).Written
+	other := toUnstructured(&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "new"}})
+	isOther := func(key string) bool { return isAsSeen(app.UID, key, "", other) }
+
+	for _, key := range []string{"one", "two", "three"} {
+		written[key] = "declared/5.a.b"
+	}
+	emptyEntry(app, "one")
+	emptyEntry(app, "two")
+	if written["one"] != "" || isOther("one") || isOther("two") {
+		t.Fatal("chorister would overwrite what somebody changed")
+	}
+	_ = writeOwn(app.UID, "three", func() error { return nil })
+	if emptyEntry(app, "three"); !isOther("three") {
+		t.Error("what chorister wrote itself looks like a change by somebody")
+	}
+	delete(written, "one")
+	emptyEntry(app, "one")
+	if !isOther("one") {
+		t.Error("a new rule is compared with an old one of its name")
+	}
+	delete(written, "two")
+	(&ruleKeeper{obj: app}).settledEntries()()
+	if !isOther("two") {
+		t.Error("a rule that is off the record is still compared")
 	}
 }

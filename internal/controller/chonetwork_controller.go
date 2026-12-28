@@ -82,9 +82,17 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 	if !network.DeletionTimestamp.IsZero() {
-		// Closing doesn't wait for the audit log, the end of the object does.
+		// What somebody did to its rules goes with them. Closing doesn't wait for the audit log, the end of the object does.
+		keeper := &ruleKeeper{home: r.Client, target: placedFor(r.Client, network), obj: network, managedBy: managedByNetwork}
+		inspectErr := keeper.inspect(ctx, nil, nil)
+		if errors.IsConflict(inspectErr) {
+			return ctrl.Result{}, inspectErr
+		}
 		if _, err := r.closePaths(ctx, req.NamespacedName, network.UID, nil, true); err != nil {
 			return r.stillOpen(ctx, network, err)
+		}
+		if inspectErr != nil {
+			return ctrl.Result{}, inspectErr
 		}
 		if err := sayEmptied(ctx, r.Client, r.AuditLogger, network); err != nil {
 			return ctrl.Result{}, err
@@ -369,7 +377,15 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 			leftover = append(leftover, object)
 			if remove {
 				var left client.Object
-				if left, err = takeAway(ctx, r.Client, of, object); left != nil {
+				if !isAsSeen(of, ruleKey(object), "", object) {
+					errs = append(errs, changedJustNow(ruleKey(object)))
+					continue
+				}
+				err = writeOwn(of, ruleKey(object), func() (err error) {
+					left, err = takeAway(ctx, r.Client, of, object)
+					return err
+				})
+				if left != nil {
 					held.left = append(held.left, left)
 				}
 			}

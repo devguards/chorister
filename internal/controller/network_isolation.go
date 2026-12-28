@@ -173,7 +173,7 @@ func (r *ChoApplicationReconciler) closeRemoved(ctx context.Context, app *choris
 			return err
 		}
 		if found != nil && slices.Contains(waysOpen, found.GetLabels()[compiler.LabelNetpolType]) && sameState(state, ruleState(found)) {
-			written[key] = "" // chorister is about to remove it.
+			emptyEntry(app, key) // chorister is about to remove it.
 			gone = append(gone, found)
 		}
 	}
@@ -185,7 +185,10 @@ func (r *ChoApplicationReconciler) closeRemoved(ctx context.Context, app *choris
 	}
 	var errs []error
 	for _, policy := range gone {
-		_, err := takeAway(ctx, placedFor(r.Client, app), app.UID, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())}) // inspect says if it is still open.
+		err := writeOwn(app.UID, ruleKey(policy), func() error {
+			_, err := takeAway(ctx, placedFor(r.Client, app), app.UID, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())}) // inspect says if it is still open.
+			return err
+		})
 		if err == nil {
 			logf.FromContext(ctx).Info("Deleted what is no longer declared", "kind", policy.GetKind(), "namespace", policy.GetNamespace(), "name", policy.GetName())
 		} else if !errors.IsConflict(err) {
@@ -275,7 +278,14 @@ func (r *ChoApplicationReconciler) endIsolation(ctx context.Context, app *choris
 		}
 		policy, err := r.keeper(app).readRule(ctx, ruleKey(toUnstructured(compiler.CompileIsolated(app, domain.Name))))
 		if err == nil && policy != nil && policy.GetLabels()[labelManagedBy] == managedByApplication {
-			_, err = takeAway(ctx, placedFor(r.Client, app), app.UID, policy)
+			if key := ruleKey(policy); !isAsSeen(app.UID, key, networkRulesOf(app).Written[key], policy) {
+				err = changedJustNow(key)
+			} else {
+				err = writeOwn(app.UID, key, func() error {
+					_, err := takeAway(ctx, placedFor(r.Client, app), app.UID, policy)
+					return err
+				})
+			}
 		}
 		errs = append(errs, err)
 	}
@@ -786,7 +796,7 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 		}
 		for i := range list.Items {
 			object := &list.Items[i]
-			if _, state, known := strings.Cut(networkRulesOf(app).Written[ruleKey(object)], "/"); known && !sameState(state, ruleState(object)) {
+			if !isAsSeen(app.UID, ruleKey(object), networkRulesOf(app).Written[ruleKey(object)], object) {
 				continue // Somebody changed it since inspect looked, and only the next inspect puts on record who and what, and puts it right.
 			}
 			if want := wanted[object.GetKind()+"/"+object.GetName()]; want != nil {
@@ -796,7 +806,11 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 				if narrow := narrowed(object, want); narrow != nil {
 					if !equality.Semantic.DeepEqual(object.Object["spec"], narrow.Object["spec"]) {
 						narrow.SetResourceVersion(object.GetResourceVersion())
-						errs = append(errs, placedFor(r.Client, app).Update(ctx, narrow))
+						err := writeOwn(app.UID, ruleKey(object), func() error { return placedFor(r.Client, app).Update(ctx, narrow) })
+						if err == nil { // Not as declared yet, but nobody else may change that either.
+							emptiedEntries.Store(entryKey{app.UID, ruleKey(object)}, narrowedEntry+ruleState(narrow))
+						}
+						errs = append(errs, err)
 					}
 					continue
 				}
@@ -811,7 +825,10 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 			}
 			var err error
 			if _, isOurs := networkRulesOf(app).Written[ruleKey(object)]; isOurs {
-				_, err = takeAway(ctx, placedFor(r.Client, app), app.UID, object)
+				err = writeOwn(app.UID, ruleKey(object), func() error {
+					_, err := takeAway(ctx, placedFor(r.Client, app), app.UID, object)
+					return err
+				})
 			} else {
 				err = client.IgnoreNotFound(placedFor(r.Client, app).Delete(ctx, object))
 			}
