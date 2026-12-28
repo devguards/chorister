@@ -2428,6 +2428,26 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(runs("web")).To(Equal(image))
 			look(networks, out)
 			Expect(open()).To(BeEmpty())
+
+			By("not even once somebody took chorister's finalizer off, so that the application is gone and the namespace stays")
+			Expect(patchFinalizer(ctx, k8sClient, app, applicationFinalizerName, controllerutil.RemoveFinalizer)).To(Succeed())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
+			web.Spec.Image = "worse:1"
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+			third := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "third", Namespace: inProd}, Spec: second.Spec}
+			Expect(k8sClient.Create(ctx, third)).To(Succeed())
+			for _, one := range []*choristerv1alpha1.ChoCompute{web, second, third} {
+				Expect(look(computes, one)).To(Equal("NotPromoted"))
+				Expect(ready(one.Status.Conditions).Message).To(And(ContainSubstring("isn't in this cluster"), ContainSubstring("nobody repairs them"), ContainSubstring("Create the application again"), Not(ContainSubstring("Somebody"))))
+			}
+			Expect(runs("web")).To(Equal(image))
+			Expect(runs("byhand") + runs("third")).To(BeEmpty())
+			version = third.ResourceVersion
+			aPast()
+			look(computes, third)
+			Expect(third.ResourceVersion).To(Equal(version))
+			look(networks, out)
+			Expect(open()).To(BeEmpty())
 		})
 	})
 })

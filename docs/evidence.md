@@ -49,7 +49,7 @@ You need the rights that `admin access` needs, and must be able to read choriste
 
 ### Cleaning up after an application that is gone
 
-After `ApplicationGone` the namespaces of the application are still there, with everything in them, and chorister looks after them no more. To clean up, make the ChoApplication again under the same name, with all the domains it had. chorister takes the namespaces back. Then delete it in the ordinary way:
+After `ApplicationGone` the namespaces of the application are still there, with everything in them, and chorister looks after them no more. What ran goes on running. Nothing new starts there and no component changes anything, also not one that somebody writes by hand: its `Ready` says `NotPromoted`. The network rules stay, but if somebody changes them, nobody repairs them or writes that down. To clean up, make the ChoApplication again under the same name, with all the domains it had. chorister takes the namespaces back. Then delete it in the ordinary way:
 
 ```bash
 kubectl get namespace -o custom-columns='NAME:.metadata.name,OWNER:.metadata.annotations.chorister\.dev/owner' | grep 'ChoApplication/cho-system/shop$'

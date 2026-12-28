@@ -36,7 +36,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
-	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("ChoCompute Controller", func() {
@@ -603,16 +602,9 @@ var _ = Describe("ChoCompute Controller", func() {
 	Context("Phase 19.1 — Controller revision labeling", func() {
 		It("should reconcile resources in matching-revision namespace", func() {
 			// Create a namespace with revision label "1-0"
-			ns := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "rev-match-test-payments",
-					Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/rev-match-test"},
-					Labels:      map[string]string{LabelRevision: "1-0"},
-				},
-			}
-			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
+			ns, home := &corev1.Namespace{}, homeOf("rev-match-test", "payments")
 			// Ensure label is set even if namespace pre-existed
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rev-match-test-payments"}, ns)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: home}, ns)).To(Succeed())
 			if ns.Labels == nil {
 				ns.Labels = map[string]string{}
 			}
@@ -622,7 +614,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-match-compute", Namespace: "rev-match-test-payments"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-match-compute", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "rev-match-test",
 					Domain:      "payments",
@@ -711,22 +703,16 @@ var _ = Describe("ChoCompute Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
 
 			// Create a namespace without revision label
-			ns := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "rev-unlabeled-test-payments",
-					Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/rev-unlabeled-test"},
-				},
-			}
-			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
+			ns, home := &corev1.Namespace{}, homeOf("rev-unlabeled-test", "payments")
 			// Ensure no revision label
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rev-unlabeled-test-payments"}, ns)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: home}, ns)).To(Succeed())
 			delete(ns.Labels, LabelRevision)
 			Expect(k8sClient.Update(ctx, ns)).To(Succeed())
 
 			replicas := int32(1)
 			port := int32(8080)
 			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "rev-unlabeled-compute", Namespace: "rev-unlabeled-test-payments"},
+				ObjectMeta: metav1.ObjectMeta{Name: "rev-unlabeled-compute", Namespace: home},
 				Spec: choristerv1alpha1.ChoComputeSpec{
 					Application: "rev-unlabeled-test",
 					Domain:      "payments",

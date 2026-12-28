@@ -23,12 +23,14 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -241,6 +243,27 @@ var _ = Describe("Work for a second cluster", Ordered, func() {
 			approve()
 			settle()
 			Expect(landed()).To(ConsistOf("far"))
+
+			By("starting nothing over there, because only the application here has the promotion on record")
+			web := &choristerv1alpha1.ChoCompute{}
+			at := client.ObjectKey{Namespace: name + "-api", Name: "web"}
+			held := func() string {
+				GinkgoHelper()
+				_, err := (&ChoComputeReconciler{Client: far, Scheme: far.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: at})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(far.Get(ctx, at, web)).To(Succeed())
+				Expect(apierrors.IsNotFound(far.Get(ctx, at, &appsv1.Deployment{}))).To(BeTrue())
+				ready := meta.FindStatusCondition(web.Status.Conditions, "Ready")
+				Expect(ready).NotTo(BeNil())
+				return ready.Reason + ": " + ready.Message
+			}
+			Expect(held()).To(HavePrefix("NotPromoted: This isn't what a promotion put into production"))
+
+			By("nor if the application over there is gone, and only the one here is left")
+			Expect(far.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+			Expect(patchFinalizer(ctx, far, there, applicationFinalizerName, controllerutil.RemoveFinalizer)).To(Succeed())
+			Expect(far.Delete(ctx, there)).To(Succeed())
+			Expect(held()).To(HavePrefix("NotPromoted: Its application default/" + name + " isn't in this cluster"))
 		})
 
 		DescribeTable("waits while chorister can't get there", func(breakIt func(), want string) {

@@ -86,7 +86,7 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
       no sandbox can be made or deleted: the rules let only a pod of that cluster do it, and the chorister at home isn't one. Without them, nothing protects
       production there. Besides:
-      - Nobody looks whether it is as promoted (`AsPromoted` is Unknown), and the chorister over there says that no promotion made it.
+      - Nobody looks whether it is as promoted (`AsPromoted` is Unknown), and the chorister over there says that no promotion made it. So it starts nothing of it (`NotPromoted`; seen with two API servers).
       - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
       - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.

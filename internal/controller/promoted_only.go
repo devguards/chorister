@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,8 +45,14 @@ func notPromoted(ctx context.Context, c client.Client, obj client.Object) (strin
 		return "", err
 	}
 	app, domain, err := promotedInto(ctx, c, ns)
-	if err != nil || app == nil {
+	if err == nil && app == nil { // The cache can have the namespace and not yet its application.
+		app, domain, err = promotedInto(ctx, liveClient{liveReader{c}}, ns)
+	}
+	if err != nil {
 		return "", err
+	}
+	if app == nil {
+		return withoutApplication(ns), nil
 	}
 	now, err := promotionContent{{reflect.TypeOf(obj).Elem().Name(), obj}}.summary()
 	if err != nil {
@@ -74,6 +82,23 @@ func notPromoted(ctx context.Context, c client.Client, obj client.Object) (strin
 			"If somebody still needs it, put the domain back into the application, and promote it", nil
 	}
 	return says + "The next promotion of this domain puts that right", nil
+}
+
+// withoutApplication says why nothing starts in a namespace that is a domain of an application that isn't there, or nothing for any other. Nothing says
+// any more what was approved. chorister makes such a namespace only for an application in the same cluster, also if that is the second one of a
+// production, and lets the application go only once it deletes the namespace. So somebody took the finalizer off, or made the namespace by hand.
+func withoutApplication(ns *corev1.Namespace) string {
+	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
+	if len(owner) != 3 || owner[0] != kindApplication {
+		return ""
+	}
+	if ns.DeletionTimestamp != nil {
+		return "Its application is gone and its namespace is being deleted, so chorister starts and changes nothing because of it. It goes with the namespace"
+	}
+	return fmt.Sprintf("Its application %s/%s isn't in this cluster, though this namespace is one of its domains. So nothing says whether this was approved, and chorister starts and changes nothing because of it. "+
+		"What ran before goes on running. The network rules of the namespace stay as they are, and nobody repairs them if somebody changes them. "+
+		"Create the application again with the same name and namespace, and promote this domain. If nobody needs it any more, delete that application then, "+
+		"and this goes with it, once each database has its last backup", owner[1], owner[2])
 }
 
 // wrongPlace returns why obj, a component, can't be in its namespace, or nothing.
