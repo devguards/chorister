@@ -1043,6 +1043,91 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(oldStays()).To(BeFalse())
 		})
 
+		It("gives what still has to get ready its time from when the old one went, and doesn't wait for its finalizers", func() {
+			old := &choristerv1alpha1.ChoNetwork{}
+			Expect(there(old, "web")).To(BeTrue())
+			old.Finalizers = append(old.Finalizers, "example.com/slow")
+			Expect(k8sClient.Update(ctx, old)).To(Succeed())
+			ask(app.Name + "-2")
+			rolledOut().LastTransitionTime = metav1.NewTime(time.Now().Add(-9 * time.Minute))
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			program(metav1.ConditionTrue)
+			look()
+			Expect(oldStays()).To(BeFalse())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), old)).To(Succeed(), "it is only on its way")
+			Expect(rolledOut().Reason).To(Equal("TakingOver"))
+			look()
+			Expect(rolledOut().Message).To(Equal("ChoNetwork/shop wasn't picked up yet"))
+			Expect(rolledOut().LastTransitionTime.Time).To(BeTemporally("~", time.Now(), time.Minute))
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			old.Finalizers = nil
+			Expect(k8sClient.Update(ctx, old)).To(Succeed())
+		})
+
+		It("misses what somebody deletes of the new ones while the old one stays", func() {
+			ask(app.Name + "-2")
+			shop := &choristerv1alpha1.ChoCompute{}
+			Expect(there(shop, "shop")).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, shop)).To(Succeed())
+			Expect(accused()).To(HaveLen(1))
+			Expect(accused()).To(HaveKey(HaveSuffix("-api/shop")))
+		})
+
+		It("leaves the record of a later promotion alone", func() {
+			ask(app.Name + "-2")
+			first := pr
+			promoted := &choristerv1alpha1.ChoCompute{}
+			Expect(there(promoted, "shop")).To(BeTrue())
+			withoutWay() // The program gets its old name back.
+			Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: compute.Namespace}, Spec: compute.Spec})).To(Succeed())
+			Expect(k8sClient.Create(ctx, way("web"))).To(Succeed())
+			web := &choristerv1alpha1.ChoCompute{}
+			say(web, "web", &web.Status.Conditions, metav1.ConditionTrue)
+			ask(app.Name + "-3")
+			Expect(there(&choristerv1alpha1.ChoCompute{}, "shop")).To(BeFalse())
+			Expect(recorded()).To(ConsistOf("ChoCompute/web", "ChoNetwork/web"))
+
+			// chorister hasn't looked at the first one since. What it promoted doesn't count any more.
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: app.Name + "-api"}, Spec: promoted.Spec})).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(first), first)).To(Succeed())
+			Expect(isCopied(first) && first.Status.Phase == "Executing").To(BeTrue())
+			found, err := findUnpromoted(ctx, k8sClient, app, []string{app.Name + "-api"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(HaveLen(1))
+			Expect(found[0].GetName()).To(Equal("shop"))
+
+			Expect(there(web, "web")).To(BeTrue()) // Somebody takes away what the later one promoted, and the first request.
+			Expect(k8sClient.Delete(ctx, web)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+			pr = first
+			look()
+			Expect(recorded()).To(ContainElement("ChoCompute/web"))
+			Expect(accused()).To(HaveKey(HaveSuffix("-api/web")), "no promotion took it away")
+		})
+
+		It("doesn't ask for the quota of another cluster", func() {
+			r.ClusterClients = oneCluster{c: farAway{k8sClient}}
+			ask(app.Name + "-2")
+			pr.Status.TargetCluster = "far"
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("1m")}}
+			for _, name := range []string{"web", "shop"} {
+				c := &choristerv1alpha1.ChoCompute{}
+				Expect(there(c, name)).To(BeTrue())
+				c.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("700m")}}
+				Expect(k8sClient.Update(ctx, c)).To(Succeed())
+			}
+			stays := func() promotionContent {
+				_, stay, _, _, err := goingOut(ctx, k8sClient, app.Name+"-api", pr, app)
+				Expect(err).NotTo(HaveOccurred())
+				return stay
+			}
+			Expect(stays()).To(HaveLen(2), "chorister makes no quota there")
+			pr.Status.TargetCluster = ""
+			Expect(stays()).To(BeEmpty())
+		})
+
 		It("says in the log what stays if somebody deletes the request meanwhile", func() {
 			ask(app.Name + "-2")
 			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
