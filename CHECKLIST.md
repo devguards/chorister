@@ -52,11 +52,16 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **After `kubectl replace --force`, a finding can say that something else was declared at the same time, though nothing was** (reported from an earlier test, not looked at again).
 - [ ] **A quota that is too small, before a promotion.** With a quota of 4 CPU, promote three replicas without limits and a small database: does `chorister promote` say "needs at least 5", and
       does Kubernetes then refuse what it says? With something in the archive too.
-- [ ] **Try on a cluster what chorister sees while it changes nothing.** In production, with the rules `chorister-promotions` and `chorister-components` away: change `spec.env` of a ChoCompute, so that it is
-      `NotPromoted`, and then the image of its Deployment. Within a minute `AlteredObjectFound` has to name the image and who wrote it, and `AsWritten` is False. Then undo it: `AlteredObjectGone`. The same
-      with a ChoDatabase and its SGCluster: does StackGres itself change something there that chorister then says of it?
 - [ ] **Whoever takes the same away a second time within a minute is in no event**, if chorister has put it right in between (by reading). It is an owner or a label, for example, and
       Kubernetes keeps nobody for what is gone, so it looks the same as a webhook that takes it off on its way in each time.
+- [ ] **The status keeps a hash of each object that chorister made, which can include a password** (by reading). Somebody who writes one into a Deployment past the rules leaves an unkeyed hash of
+      the whole object in `status.written`, from which a short one could be guessed. For a ChoDatabase such hashes need chorister's key already (`secret_hashes.go`).
+- [ ] **Pods that a deletion leaves behind in a sandbox run on without an event** (seen, watched for 1.5 minutes). `kubectl delete --cascade=orphan` does that. In production the log has `UnexplainedPodsFound`.
+- [ ] **A last backup that StackGres was told to leave alone gives the wrong reason** (by reading). With `stackgres.io/reconciliation-pause` on the SGBackup, chorister gives up after its time and says that the pod
+      didn't run. It should name the annotation.
+- [ ] **`DatabaseLoginGone` doesn't say when PostgreSQL was never asked** (by reading), because its server was gone. If the database starts again on its old volume, the user is still in there for about a minute.
+- [ ] **While a look at a live database fails early, what chorister made isn't compared** (by reading). For archived and deleted ones it is. The longer it fails, the rarer the looks, up to 16 minutes apart, and
+      what somebody changes and takes back in between isn't on record.
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
       means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither
@@ -129,7 +134,6 @@ Here is only what somebody would notice, the most important first. Finished line
       set `whenDeleted: Delete` on the StatefulSet of a queue in the archive. Restart the pod of an archived database just while its SGCluster is being deleted: if a new claim is left, the evidence has to name it after
       "left behind:" (`volumes-encrypted`), and Break-glass has to be enough to delete it. Lose an SGCluster with a living foreign owner beside its StatefulSet on the claim: when chorister takes that one off, the claim has to stay.
       The claim of a storage that a pod uses, in a sensitive domain whose StorageClass says nothing about encryption.
-- [ ] **The address of a queue and a cache when they are deleted.** chorister deletes it itself now: is it gone, and does the deletion end, also with `--cascade=foreground` and `--cascade=orphan`, and for an application with a request to open something?
 - [ ] **An owner with the right name and a wrong UID** on a StatefulSet, volume claim or SGBackup of a database while Kubernetes' garbage collector and StackGres run, with the
       rules on and off: who is faster, and is the writer named? Then lose an SGCluster, or restore one: nobody may be accused. Look at the owners of a scheduled SGBackup too.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
