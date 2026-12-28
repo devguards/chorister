@@ -858,6 +858,8 @@ var _ = Describe("What was approved is what runs", func() {
 			ask(app.Name + "-2")
 			Expect(pr.Status.Phase).To(Equal("Executing"))
 			Expect(oldStays()).To(BeFalse(), "or the new one could never start")
+			Expect(pr.Status.Content.Warnings).To(ContainElement("ChoNetwork/web goes at once, because the quota of the domain has no room for the old and the new programs together. " +
+				"Nobody answers at its public paths until this runs: ChoCompute/shop"))
 			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
 		})
 
@@ -1042,6 +1044,48 @@ var _ = Describe("What was approved is what runs", func() {
 			ask(app.Name + "-3") // It changes something else only.
 			Expect(pr.Status.Content.Warnings).To(ContainElement(says))
 			Expect(oldStays()).To(BeFalse())
+		})
+
+		// besides imitates a program "other" in production that was there before and doesn't run. It gets "/two", which "web" had as well.
+		besides := func() {
+			GinkgoHelper()
+			web, old := &choristerv1alpha1.ChoNetwork{}, &choristerv1alpha1.ChoCompute{}
+			Expect(there(web, "web") && there(old, "web")).To(BeTrue())
+			web.Spec.Ingress.Routes = append(web.Spec.Ingress.Routes, choristerv1alpha1.NetworkRouteSpec{Path: "/two", Auth: "none"})
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+			for namespace, spec := range map[string]*choristerv1alpha1.ChoComputeSpec{compute.Namespace: &compute.Spec, app.Name + "-api": &old.Spec} {
+				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: namespace}, Spec: *spec.DeepCopy()})).To(Succeed())
+			}
+			two := way("other")
+			two.Spec.Ingress.Routes[0].Path = "/two"
+			Expect(k8sClient.Create(ctx, two)).To(Succeed())
+		}
+
+		It("tells the approvers what a path waits for if one of two programs isn't changed and doesn't run", func() {
+			besides()
+			ask(app.Name + "-2")
+			Expect(pr.Status.Content.Warnings).To(ContainElement("ChoCompute/other gets some of the public paths of ChoNetwork/web, didn't run when this was asked for, and this promotion doesn't change it. " +
+				"So ChoNetwork/web goes once this runs: ChoCompute/shop. From then on nobody answers at those paths until ChoCompute/other runs"))
+			Expect(pr.Status.Content.Warnings).NotTo(ContainElement(ContainSubstring("at once")))
+			Expect(oldStays()).To(BeTrue())
+			program(metav1.ConditionTrue)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(oldStays()).To(BeFalse(), "as its approvers read")
+			Expect(rolledOut().Message).To(HavePrefix("This goes now: "), "other doesn't run")
+		})
+
+		It("says that the new programs run only if all of them do", func() {
+			besides()
+			ask(app.Name + "-2")
+			other := &choristerv1alpha1.ChoCompute{}
+			say(other, "other", &other.Status.Conditions, metav1.ConditionTrue)
+			program(metav1.ConditionTrue)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(rolledOut().Message).To(HavePrefix("The new programs run, so this goes now: "))
 		})
 
 		It("gives what still has to get ready its time from when the old one went, and doesn't wait for its finalizers", func() {

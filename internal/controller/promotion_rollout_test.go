@@ -55,8 +55,21 @@ func TestTakenOver(t *testing.T) {
 		{"only an outside host", network("web", bank), []choristerv1alpha1.ChoNetwork{network("shop", bank)}, nil},
 		{"no open path", network("web", nil, choristerv1alpha1.NetworkRouteSpec{Path: "/a"}), []choristerv1alpha1.ChoNetwork{network("shop", nil, open("/a"))}, nil},
 	} {
-		if by := takenOver(&test.old, test.comes); !slices.Equal(by, test.by) {
-			t.Errorf("%s: taken over by %q, want %q", test.name, by, test.by)
+		// Every second one is changed.
+		content := &choristerv1alpha1.PromotionContent{}
+		for i, n := range test.comes {
+			content.Resources = append(content.Resources, choristerv1alpha1.PromotedResource{Kind: "ChoCompute", Name: n.Name}, choristerv1alpha1.PromotedResource{Kind: "ChoNetwork", Name: n.Name})
+			if i%2 == 0 {
+				content.Changes = append(content.Changes, choristerv1alpha1.ComponentChange{Kind: "ChoCompute", Name: n.Name})
+			}
+		}
+		changed, others := takenOver(&test.old, test.comes, content)
+		by := make([]string, 0, len(changed)+len(others))
+		for _, r := range slices.Concat(changed, others) {
+			by = append(by, r.Name)
+		}
+		if !slices.Equal(by, test.by) || len(changed) != (len(by)+1)/2 {
+			t.Errorf("%s: taken over by %q, of which %d are changed, want %q", test.name, by, len(changed), test.by)
 		}
 	}
 }

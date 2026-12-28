@@ -171,21 +171,17 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 	waits := map[string]bool{}
 	run := true // all that goes now had to wait for a program
 	for _, old := range goes.networks() {
-		by := takenOver(&old, comes)
-		var programs []choristerv1alpha1.PromotedResource
-		for _, res := range content.Resources {
-			if res.Kind == "ChoCompute" && slices.Contains(by, res.Name) && slices.ContainsFunc(content.Changes, func(c choristerv1alpha1.ComponentChange) bool {
-				return c.Kind == res.Kind && c.Name == res.Name
-			}) {
-				programs = append(programs, res)
-			}
+		changed, others := takenOver(&old, comes, content)
+		waitsFor, _, _, _, err := rolloutState(ctx, production, namespace, changed)
+		if err != nil {
+			return nil, nil, "", nil, err
 		}
-		waitsFor, _, _, _, err := rolloutState(ctx, production, namespace, programs)
+		down, _, _, _, err := rolloutState(ctx, production, namespace, others)
 		if err != nil {
 			return nil, nil, "", nil, err
 		}
 		waits[old.Name] = len(waitsFor) > 0
-		run = run && len(programs) > 0
+		run = run && len(changed) > 0 && len(down) == 0
 	}
 	for _, r := range goes {
 		if waits[r.object.GetName()] {
@@ -202,50 +198,83 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 	return goes, stay, why, there, nil
 }
 
-// takenOver returns which of the ChoNetworks that come take over the public paths of old, or nothing if old has none or
-// if any path or outside host of it closes. A path that asks for a login from now on closes too.
-func takenOver(old *choristerv1alpha1.ChoNetwork, comes []choristerv1alpha1.ChoNetwork) (by []string) {
+// takenOver returns the programs that get the public paths of old from a promotion of content, whose ChoNetworks are comes.
+// old waits for those that the promotion adds or changes, and never for the others: nothing here makes them run. There are
+// none if old has no public path, or if any path or outside host of it closes. A path that asks for a login from now on
+// closes too.
+func takenOver(old *choristerv1alpha1.ChoNetwork, comes []choristerv1alpha1.ChoNetwork, content *choristerv1alpha1.PromotionContent) (changed, others []choristerv1alpha1.PromotedResource) {
 	if old.Spec.Ingress == nil {
-		return nil
+		return nil, nil
 	}
+	var by []string
 	for _, path := range compiler.PublicPaths(old.Spec.Ingress) {
 		i := slices.IndexFunc(comes, func(n choristerv1alpha1.ChoNetwork) bool {
 			return n.Spec.Ingress != nil && slices.Contains(compiler.PublicPaths(n.Spec.Ingress), path)
 		})
 		if i < 0 {
-			return nil
+			return nil, nil
 		}
-		if !slices.Contains(by, comes[i].Name) {
-			by = append(by, comes[i].Name)
-		}
+		by = append(by, comes[i].Name)
 	}
 	if old.Spec.Egress != nil {
 		for _, host := range old.Spec.Egress.Allowlist {
 			if !slices.ContainsFunc(comes, func(n choristerv1alpha1.ChoNetwork) bool {
 				return n.Spec.Egress != nil && slices.Contains(n.Spec.Egress.Allowlist, host)
 			}) {
-				return nil
+				return nil, nil
 			}
 		}
 	}
-	return by
+	for _, res := range content.Resources {
+		if res.Kind != "ChoCompute" || !slices.Contains(by, res.Name) {
+			continue
+		}
+		if slices.ContainsFunc(content.Changes, func(c choristerv1alpha1.ComponentChange) bool { return c.Kind == res.Kind && c.Name == res.Name }) {
+			changed = append(changed, res)
+		} else {
+			others = append(others, res)
+		}
+	}
+	return changed, others
 }
 
-// goesTooEarly says which public paths would go to a program that doesn't run, and that this promotion doesn't change, so
-// that nothing waits for it. That can be on purpose: maybe it can only start once the old one is gone.
-func (content promotionContent) goesTooEarly(ctx context.Context, target client.Client, namespace string, production promotionContent, changes []choristerv1alpha1.ComponentChange) (warnings []string, err error) {
-	for _, old := range content.leftovers(production).networks() {
-		for _, name := range takenOver(&old, content.networks()) {
-			if production.get("ChoCompute", name) == nil || slices.ContainsFunc(changes, func(c choristerv1alpha1.ComponentChange) bool { return c.Kind == "ChoCompute" && c.Name == name }) {
-				continue
-			}
-			waiting, _, _, _, err := rolloutState(ctx, target, namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: name}})
+// goesTooEarly says for which public paths nobody answers for a while, and when what has them now goes, by the same rule as
+// goingOut: if the quota has no room for the old and the new programs, or if they go to a program that doesn't run and that
+// this promotion doesn't change. That can be on purpose: maybe it can only start once the old one is gone.
+func (content promotionContent) goesTooEarly(ctx context.Context, target client.Client, namespace string, production promotionContent, app *choristerv1alpha1.ChoApplication, summary *choristerv1alpha1.PromotionContent) (warnings []string, err error) {
+	leftovers := content.leftovers(production)
+	var over []string
+	if app != nil {
+		if over, err = slices.Concat(content, leftovers).overQuota(app, production); err != nil {
+			return nil, err
+		}
+	}
+	for _, old := range leftovers.networks() {
+		changed, others := takenOver(&old, content.networks(), summary)
+		awaited := make([]string, 0, len(changed))
+		for _, res := range changed {
+			awaited = append(awaited, res.Kind+"/"+res.Name)
+		}
+		if len(over) > 0 && len(changed) > 0 {
+			warnings = append(warnings, redact.Sprintf("ChoNetwork/%s goes at once, because the quota of the domain has no room for the old and the new programs together. "+
+				"Nobody answers at its public paths until this runs: %s", old.Name, redact.Join(awaited, ", ")))
+		}
+		for _, res := range others {
+			waiting, _, _, _, err := rolloutState(ctx, target, namespace, []choristerv1alpha1.PromotedResource{res})
 			if err != nil {
 				return nil, err
-			} else if len(waiting) > 0 {
-				warnings = append(warnings, redact.Sprintf("ChoCompute/%[1]s gets the public paths of ChoNetwork/%[2]s, didn't run when this was asked for, and this promotion doesn't change it. "+
-					"So ChoNetwork/%[2]s goes at once, and nobody answers there until ChoCompute/%[1]s runs", name, old.Name))
+			} else if len(waiting) == 0 {
+				continue
 			}
+			part, when := "the public paths", "at once, and nobody answers there"
+			if len(changed)+len(others) > 1 {
+				part, when = "some of the public paths", "at once, and nobody answers at those paths"
+			}
+			if len(over) == 0 && len(changed) > 0 {
+				when = "once this runs: " + redact.Join(awaited, ", ") + ". From then on nobody answers at those paths"
+			}
+			warnings = append(warnings, redact.Sprintf("ChoCompute/%[1]s gets %[3]s of ChoNetwork/%[2]s, didn't run when this was asked for, and this promotion doesn't change it. "+
+				"So ChoNetwork/%[2]s goes %[4]s until ChoCompute/%[1]s runs", res.Name, old.Name, part, when))
 		}
 	}
 	return warnings, nil

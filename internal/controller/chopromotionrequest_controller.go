@@ -646,7 +646,11 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	summary.Warnings = append(summary.Warnings, content.resizes(production)...)
 	summary.Warnings = append(summary.Warnings, content.secondInstances()...)
 	summary.Warnings = append(summary.Warnings, content.closedPaths()...)
-	early, err := content.goesTooEarly(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, production, summary.Changes)
+	limited := app
+	if cluster != "" { // chorister makes no quota elsewhere.
+		limited = nil
+	}
+	early, err := content.goesTooEarly(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, production, limited, summary)
 	if err != nil {
 		return nil, err
 	}
@@ -656,8 +660,8 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	summary.Warnings = append(summary.Warnings, secrets...)
-	if cluster == "" { // chorister makes no quota elsewhere.
-		over, err := content.overQuota(app, production)
+	if limited != nil {
+		over, err := content.overQuota(limited, production)
 		if err != nil {
 			return nil, err
 		}
