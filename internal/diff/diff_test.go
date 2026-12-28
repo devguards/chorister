@@ -119,18 +119,54 @@ func TestDiff_Changed(t *testing.T) {
 	}
 }
 
+// promote says of a program with the same tag that it stays, unless the tag moved. diff can't know that it did.
 func TestDiff_SameTag(t *testing.T) {
-	compare := func(production string) []string {
-		image := func(image string) []*unstructured.Unstructured {
-			return []*unstructured.Unstructured{buildResource("api", "ChoCompute", "x", map[string]any{"image": image})}
+	compare := func(production string, replicas int64) Result {
+		one := func(image string, replicas int64) []*unstructured.Unstructured {
+			return []*unstructured.Unstructured{buildResource("api", "ChoCompute", "x", map[string]any{"image": image, "replicas": replicas})}
 		}
-		return Compare(image("app:1"), image(production)).Diffs[0].Fields
+		return Compare(one("app:1", 1), one(production, replicas))
 	}
-	if got := compare("app:1@sha256:12"); len(got) != 1 || !strings.Contains(got[0], "same tag") {
-		t.Errorf("got %v", got)
+	got := compare("app:1@sha256:12", 1)
+	if len(got.Diffs) != 0 || len(got.SameTag) != 1 || got.SameTag[0] != "ChoCompute/api" {
+		t.Errorf("an unchanged program: %+v", got)
 	}
-	if got := compare("app:10@sha256:12"); len(got) != 1 || got[0] != "spec.image" {
-		t.Errorf("got %v", got)
+	if text := Format(got); !strings.Contains(text, "No differences found.") || !strings.Contains(text, "ChoCompute/api: ") || strings.Contains(text, "Changed") {
+		t.Errorf("got %s", text)
+	}
+	got = compare("app:1@sha256:12", 2)
+	if len(got.Diffs) != 1 || strings.Join(got.Diffs[0].Fields, " ") != "spec.replicas" || len(got.SameTag) != 1 {
+		t.Errorf("another number of pods: %+v", got)
+	}
+	got = compare("app:10@sha256:12", 1)
+	if len(got.Diffs) != 1 || strings.Join(got.Diffs[0].Fields, " ") != "spec.image" || len(got.SameTag) != 0 {
+		t.Errorf("another tag: %+v", got)
+	}
+}
+
+// A promotion copies labels as well, and calls a component changed for them.
+func TestDiff_Labels(t *testing.T) {
+	one := func(team string) []*unstructured.Unstructured {
+		obj := buildResource("api", "ChoCompute", "x", map[string]any{"image": "app:1"})
+		obj.SetLabels(map[string]string{"team": team})
+		return []*unstructured.Unstructured{obj}
+	}
+	if got := Compare(one("a"), one("b")).Diffs; len(got) != 1 || strings.Join(got[0].Fields, " ") != "labels.team" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// What a promotion archived isn't removed by the next one. It comes back if the sandbox has it.
+func TestDiff_Archived(t *testing.T) {
+	db := buildResource("ledger", "ChoDatabase", "x", map[string]any{"size": "small"})
+	archived := db.DeepCopy()
+	_ = unstructured.SetNestedField(archived.Object, "Archived", "status", "lifecycle")
+	if got := Compare(nil, []*unstructured.Unstructured{archived}); len(got.Diffs) != 0 {
+		t.Errorf("without it in the sandbox: %+v", got)
+	}
+	got := Compare([]*unstructured.Unstructured{db}, []*unstructured.Unstructured{archived}).Diffs
+	if len(got) != 1 || got[0].Action != ActionChanged || len(got[0].Fields) != 1 || !strings.Contains(got[0].Fields[0], "archived") {
+		t.Errorf("with it in the sandbox: %+v", got)
 	}
 }
 

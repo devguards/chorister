@@ -123,7 +123,7 @@ func TestE2E_StandardCompliance(t *testing.T) {
 			}
 			// Create sandbox
 			cmd = exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", sandboxName, "--app", appName)
+				"--domain", domain, "--name", sandboxName, "--app", appName, "--owner", "alice@example.com")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("sandbox create: %v: %s", err, out)
 			}

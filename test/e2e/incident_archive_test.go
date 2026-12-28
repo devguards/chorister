@@ -81,7 +81,7 @@ func TestE2E_AdminIsolateDomain(t *testing.T) {
 
 			// Attempt promotion — should be rejected
 			cmd = exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", "iso-test", "--app", appName)
+				"--domain", domain, "--name", "iso-test", "--app", appName, "--owner", "alice@example.com")
 			if cOut, cErr := cmd.CombinedOutput(); cErr != nil {
 				t.Logf("sandbox create during isolation: %v: %s (may be expected)", cErr, cOut)
 			}
@@ -143,7 +143,7 @@ func TestE2E_ArchivedResourceBlocksPromotion(t *testing.T) {
 			}
 			// Create sandbox with database
 			cmd = exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", sandboxName, "--app", appName)
+				"--domain", domain, "--name", sandboxName, "--app", appName, "--owner", "alice@example.com")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("sandbox create: %v: %s", err, out)
 			}
@@ -247,7 +247,7 @@ func TestE2E_ArchivedResourceBlocksPromotion(t *testing.T) {
 
 			// Step 4: Create a new sandbox with a ChoCompute referencing the archived db
 			cmd = exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", depSandboxName, "--app", appName)
+				"--domain", domain, "--name", depSandboxName, "--app", appName, "--owner", "alice@example.com")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("sandbox create dep-test: %v: %s", err, out)
 			}

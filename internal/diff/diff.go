@@ -20,6 +20,7 @@ package diff
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -48,7 +49,10 @@ type ResourceDiff struct {
 
 // Result holds the full diff output and optional compilation revision info.
 type Result struct {
-	Diffs              []ResourceDiff
+	Diffs []ResourceDiff
+	// SameTag names the programs whose image has the same tag as in production, where it runs by the digest that the
+	// tag had. Whether the tag moved since is only known to the registry, which a promotion asks.
+	SameTag            []string
 	SandboxRevision    string
 	ProductionRevision string
 }
@@ -72,6 +76,7 @@ func Compare(sandbox, production []*unstructured.Unstructured) Result {
 	}
 
 	var diffs []ResourceDiff
+	var sameTag []string
 
 	// Check for added or changed resources
 	for key, sObj := range sandboxMap {
@@ -87,6 +92,15 @@ func Compare(sandbox, production []*unstructured.Unstructured) Result {
 
 		// Compare spec fields (ignoring namespace, resourceVersion, etc.)
 		changedFields := compareSpecs(sObj, pObj)
+		if i := slices.Index(changedFields, imagePath); i >= 0 && hasTagOf(sObj, pObj) {
+			changedFields = slices.Delete(changedFields, i, i+1)
+			sameTag = append(sameTag, key)
+		}
+		collectDiffs("labels", labelsOf(sObj), labelsOf(pObj), &changedFields)
+		slices.Sort(changedFields)
+		if archived(pObj) {
+			changedFields = append(changedFields, "archived in production, and comes back")
+		}
 		if len(changedFields) > 0 {
 			diffs = append(diffs, ResourceDiff{
 				Kind:   sObj.GetKind(),
@@ -99,7 +113,7 @@ func Compare(sandbox, production []*unstructured.Unstructured) Result {
 
 	// Check for removed resources
 	for key, pObj := range prodMap {
-		if _, exists := sandboxMap[key]; !exists {
+		if _, exists := sandboxMap[key]; !exists && !archived(pObj) {
 			diffs = append(diffs, ResourceDiff{
 				Kind:   pObj.GetKind(),
 				Name:   pObj.GetName(),
@@ -119,7 +133,31 @@ func Compare(sandbox, production []*unstructured.Unstructured) Result {
 		return diffs[i].Name < diffs[j].Name
 	})
 
-	return Result{Diffs: diffs}
+	slices.Sort(sameTag)
+	return Result{Diffs: diffs, SameTag: sameTag}
+}
+
+const imagePath = "spec.image"
+
+// hasTagOf says whether production runs the image of the sandbox by the digest it had when it was promoted.
+func hasTagOf(sandbox, production *unstructured.Unstructured) bool {
+	tag, _, _ := unstructured.NestedString(sandbox.Object, "spec", "image")
+	image, _, _ := unstructured.NestedString(production.Object, "spec", "image")
+	return tag != "" && strings.HasPrefix(image, tag+"@sha256:")
+}
+
+func labelsOf(obj *unstructured.Unstructured) map[string]any {
+	labels := map[string]any{}
+	for name, value := range obj.GetLabels() {
+		labels[name] = value
+	}
+	return labels
+}
+
+// archived says whether a promotion took obj out of production before, and only its data is still there.
+func archived(obj *unstructured.Unstructured) bool {
+	state, _, _ := unstructured.NestedString(obj.Object, "status", "lifecycle")
+	return state == "Archived" || state == "Deletable"
 }
 
 // CompareWithRevisions performs a diff and attaches revision metadata.
@@ -175,10 +213,6 @@ func collectDiffs(prefix string, a, b map[string]any, changed *[]string) {
 		}
 
 		if !reflect.DeepEqual(aVal, bVal) {
-			tag, _ := aVal.(string)
-			if image, ok := bVal.(string); ok && tag != "" && strings.HasPrefix(image, tag+"@sha256:") {
-				path += " (same tag, production runs the digest it had when it was promoted)"
-			}
 			*changed = append(*changed, path)
 		}
 	}
@@ -186,11 +220,14 @@ func collectDiffs(prefix string, a, b map[string]any, changed *[]string) {
 
 // Format returns a human-readable string of the diff result.
 func Format(result Result) string {
-	if len(result.Diffs) == 0 {
-		return "No differences found."
-	}
-
 	var b strings.Builder
+	if len(result.Diffs) == 0 {
+		b.WriteString("No differences found.")
+		if len(result.SameTag) == 0 {
+			return b.String()
+		}
+		b.WriteString("\n")
+	}
 	for _, d := range result.Diffs {
 		switch d.Action {
 		case ActionAdded:
@@ -200,6 +237,9 @@ func Format(result Result) string {
 		case ActionChanged:
 			fmt.Fprintf(&b, "  Changed: %s/%s (%s)\n", d.Kind, d.Name, redact.Join(d.Fields, ", "))
 		}
+	}
+	for _, name := range result.SameTag {
+		fmt.Fprintf(&b, "  Same tag: %s: its image stays as it is, unless the tag points to another one by now. promote looks that up\n", name)
 	}
 
 	if result.SandboxRevision != "" || result.ProductionRevision != "" {

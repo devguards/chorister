@@ -133,7 +133,7 @@ assert_sandbox_on_sandbox_cluster() {
   echo ""
   echo "── 13.3 Sandbox namespace targets sandbox-role cluster ──"
 
-  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME"
+  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" --owner alice@example.com
 
   # In multi-cluster mode the sandbox namespace should be created on the
   # SANDBOX cluster (sandbox-pool), NOT the home cluster.

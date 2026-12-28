@@ -30,7 +30,7 @@ setup() {
   wait_for_namespace "$PROD_NS" 60
 
   # Create sandbox
-  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME"
+  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" --owner alice@example.com
   wait_for_namespace "$SANDBOX_NS" 60
 }
 

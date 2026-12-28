@@ -1131,6 +1131,7 @@ Resource types: compute, database, queue, cache, storage, network, sandbox, prom
 
 Components need a namespace: use --namespace, or --app and --domain for production if you may read applications.
 A sandbox and a promotion are found by their name. How a promotion is and why comes last, on standard error.
+The table leaves out what may be a secret and some details. With --output yaml or json you get all of it.
 
 ```
 chorister get <type> <name> [flags]
@@ -1300,7 +1301,7 @@ chorister sandbox create [flags]
       --app string      Application name
   -d, --domain string   Target domain
   -n, --name string     Sandbox name
-      --owner string    Who works in it, by the name that Kubernetes knows them by. Without it the owner is cli-user, which is nobody
+      --owner string    Who works in it, by the name that Kubernetes knows them by (required)
 ```
 
 For example:

@@ -520,6 +520,10 @@ with --owner: only the owner, with a membership in the domain, can work in it.`,
 			if name == "" {
 				return fmt.Errorf("--name is required")
 			}
+			if owner == "" {
+				return fmt.Errorf("--owner is required: only the owner can work in a sandbox. " +
+					"Give the name that Kubernetes knows the person by, such as alice@corp.com")
+			}
 
 			c, err := getClient(cmd)
 			if err != nil {
@@ -537,10 +541,6 @@ with --owner: only the owner, with a membership in the domain, can work in it.`,
 				} else {
 					return fmt.Errorf("--app is required when multiple applications exist")
 				}
-			}
-
-			if owner == "" {
-				owner = "cli-user"
 			}
 
 			home, err := q.Home(cmd.Context(), app, domain)
@@ -570,7 +570,7 @@ with --owner: only the owner, with a membership in the domain, can work in it.`,
 	cmd.Flags().StringP("name", "n", "", "Sandbox name")
 	cmd.Flags().String("app", "", "Application name")
 	cmd.Flags().String("owner", "",
-		"Who works in it, by the name that Kubernetes knows them by. Without it the owner is cli-user, which is nobody")
+		"Who works in it, by the name that Kubernetes knows them by (required)")
 	return cmd
 }
 
@@ -4079,7 +4079,8 @@ func newGetCmd() *cobra.Command {
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion
 
 Components need a namespace: use --namespace, or --app and --domain for production if you may read applications.
-A sandbox and a promotion are found by their name. How a promotion is and why comes last, on standard error.`,
+A sandbox and a promotion are found by their name. How a promotion is and why comes last, on standard error.
+The table leaves out what may be a secret and some details. With --output yaml or json you get all of it.`,
 		Example: `  chorister get database ledger --domain payments --app myproduct
   chorister get compute api --domain payments --app myproduct --output yaml
   chorister get compute api --namespace myproduct-payments-sandbox-alice
@@ -4118,11 +4119,13 @@ A sandbox and a promotion are found by their name. How a promotion is and why co
 				return err
 			}
 
-			format := getOutputFormat(cmd)
-			if format == "" {
-				format = "yaml"
+			switch format := getOutputFormat(cmd); format {
+			case "json", "yaml":
+				err = renderOutput(cmd.OutOrStdout(), format, obj, nil)
+			default:
+				err = renderObject(cmd.OutOrStdout(), obj)
 			}
-			if err := renderOutput(cmd.OutOrStdout(), format, obj, nil); err != nil {
+			if err != nil {
 				return err
 			}
 			// Below the object, and not part of it for a program that reads the output.

@@ -72,7 +72,7 @@ cho_output() {
   _cho "" "$@" 2>&1
 }
 
-# cho_sandbox_create <domain> <name> [--app <app>]
+# cho_sandbox_create <domain> <name> --owner <owner> [--app <app>]
 cho_sandbox_create() {
   local domain="$1"
   local name="$2"

@@ -64,7 +64,7 @@ func TestE2E_DeveloperWorkflow(t *testing.T) {
 		}).
 		Assess("sandbox create via CLI", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cmd := exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", sandboxName, "--app", appName)
+				"--domain", domain, "--name", sandboxName, "--app", appName, "--owner", "alice@example.com")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("sandbox create failed: %v: %s", err, out)

@@ -57,6 +57,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -2496,6 +2497,62 @@ func TestCLI_Get_Database(t *testing.T) {
 	}
 }
 
+// The help says that the output is a table. It is for people, so it leaves out what only programs need.
+func TestCLI_Get_Table(t *testing.T) {
+	api := &choristerv1alpha1.ChoCompute{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "myproduct-payments", UID: "uid-1"},
+		Spec: choristerv1alpha1.ChoComputeSpec{Application: "myproduct", Domain: "payments",
+			Image: "registry/api:v1", Replicas: ptr.To[int32](2),
+			Env: []corev1.EnvVar{{Name: "MODE", Value: "fast\x1b[2J"}, {Name: "DB_PASSWORD", Value: "made-up-secret"}}},
+		Status: choristerv1alpha1.ChoComputeStatus{Conditions: []metav1.Condition{
+			{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Starting", Message: "1 of 2 pods run"}}},
+	}
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(api).Build()
+	get := func(args ...string) string {
+		args = append([]string{"get", "compute", "api", "--namespace", "myproduct-payments"}, args...)
+		out, err := executeCmdWithClient(fc, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	out := get()
+	for _, want := range []string{`(?m)^ChoCompute api in myproduct-payments$`,
+		`(?m)^image +registry/api:v1 *$`, `(?m)^replicas +2 *$`,
+		`(?m)^env\[MODE\] +fast\\u?.*1b\[2J *$`, `(?m)^Ready +False +Starting +1 of 2 pods run *$`} {
+		if !regexp.MustCompile(want).MatchString(out) {
+			t.Errorf("no line %s in:\n%s", want, out)
+		}
+	}
+	for _, no := range []string{"{", "uid-1", "\x1b", "made-up-secret"} {
+		if strings.Contains(out, no) {
+			t.Errorf("%q in the table:\n%s", no, out)
+		}
+	}
+	if out := get("--output", "json"); !json.Valid([]byte(out)) || !strings.Contains(out, "uid-1") {
+		t.Errorf("not JSON, or not all of it: %s", out)
+	}
+	out = get("--output", "yaml")
+	if !strings.Contains(out, "\n  image: registry/api:v1\n") || !strings.Contains(out, "uid-1") {
+		t.Errorf("not YAML, or not all of it: %s", out)
+	}
+}
+
+// Nobody can work in a sandbox without a real owner, and it counts for the budget.
+func TestCLI_SandboxCreate_NeedsAnOwner(t *testing.T) {
+	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Active", "essential")
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
+	_, err := executeCmdWithClient(fc,
+		"sandbox", "create", "--app", "myproduct", "--domain", "payments", "--name", "alice")
+	if err == nil || !strings.Contains(err.Error(), "--owner is required") {
+		t.Errorf("want a refusal, got %v", err)
+	}
+	var made choristerv1alpha1.ChoSandboxList
+	if err := fc.List(t.Context(), &made); err != nil || len(made.Items) != 0 {
+		t.Errorf("made %d sandboxes, %v", len(made.Items), err)
+	}
+}
+
 func TestCLI_Get_UnknownType(t *testing.T) {
 	s := testScheme()
 	fc := fake.NewClientBuilder().WithScheme(s).Build()
@@ -2576,7 +2633,7 @@ func TestCLI_ApplicationInAnotherNamespace(t *testing.T) {
 			"--role", "developer"},
 		{"admin", "domain", "create", "orders", "--app", "myproduct"},
 		{"promote", "--app", "myproduct", "--domain", "payments", "--sandbox", "alice"},
-		{"sandbox", "create", "--app", "myproduct", "--domain", "payments", "--name", "alice"},
+		{"sandbox", "create", "--app", "myproduct", "--domain", "payments", "--name", "alice", "--owner", "alice"},
 	} {
 		out, err := executeCmdWithClient(fc, args...)
 		if err != nil {

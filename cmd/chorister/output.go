@@ -20,10 +20,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/spf13/cobra"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
 
@@ -118,6 +126,80 @@ func renderTable(w io.Writer, td *report.TableData) {
 		}
 		fmt.Fprintln(w, strings.Join(parts, "  "))
 	}
+}
+
+// renderObject shows people what somebody declared and how it is: the fields of the spec, the plain
+// ones of the status and the conditions. It leaves out what may be a secret, as for approvers.
+func renderObject(w io.Writer, obj client.Object) error {
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		return err
+	}
+	status, _ := object["status"].(map[string]any)
+	var conditions []metav1.Condition
+	if list, ok := status["conditions"]; ok {
+		data, err := json.Marshal(list)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &conditions); err != nil {
+			return err
+		}
+	}
+	maps.DeleteFunc(status, func(_ string, value any) bool { return !isPlain(value) })
+
+	kind := reflect.TypeOf(obj).Elem().Name()
+	_, err = fmt.Fprintf(w, "%s %s in %s\n", kind, safeText(obj.GetName()), safeText(obj.GetNamespace()))
+	for _, part := range []struct {
+		title  string
+		fields any
+	}{{"DECLARED", object["spec"]}, {"HOW IT IS", status}} {
+		fields, ferr := diff.Fields(nil, part.fields)
+		if ferr != nil {
+			return ferr
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		table := &report.TableData{Headers: []string{part.title, "VALUE"}}
+		for _, field := range fields {
+			table.Rows = append(table.Rows, []string{field.Path, withoutQuotes(field.To)})
+		}
+		_, _ = fmt.Fprintln(w)
+		renderTable(w, table)
+	}
+	if len(conditions) > 0 {
+		table := &report.TableData{Headers: []string{"CONDITION", "STATUS", "REASON", "MESSAGE"}}
+		for _, c := range conditions {
+			table.Rows = append(table.Rows, []string{c.Type, string(c.Status), c.Reason, c.Message})
+		}
+		_, _ = fmt.Fprintln(w)
+		renderTable(w, table)
+	}
+	if pr, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok && pr.Status.Content != nil {
+		_, _ = fmt.Fprintln(w)
+		return printPromotionContent(w, pr)
+	}
+	return err
+}
+
+// isPlain says whether value fits into a cell: it is no object, and no list with one.
+func isPlain(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		return false
+	case []any:
+		return !slices.ContainsFunc(v, func(item any) bool { return !isPlain(item) })
+	}
+	return true
+}
+
+// withoutQuotes is a value as people read it: a text without the quotes of JSON, if it needs none.
+func withoutQuotes(value string) string {
+	if text, ok := strings.CutPrefix(value, `"`); ok && !strings.Contains(text, `\"`) {
+		return strings.TrimSuffix(text, `"`)
+	}
+	return value
 }
 
 // renderStatusSummary renders a StatusSummary as key-value pairs for table mode.

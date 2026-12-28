@@ -608,7 +608,7 @@ chorister login
 
 chorister apply --domain <d> --sandbox <s> --file <f>
 
-chorister sandbox create --domain <d> --name <n>
+chorister sandbox create --domain <d> --name <n> --owner <o>
 chorister sandbox destroy --domain <d> --name <n>
 chorister sandbox list [--domain <d>] [--app <a>] [--output json|yaml|table]
 chorister sandbox status                             # (subcommand exists, check implementation)

@@ -246,7 +246,7 @@ func TestE2E_MultiCluster_SandboxOnSandboxCluster(t *testing.T) {
 		}).
 		Assess("sandbox create targets sandbox cluster", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cmd := exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", sandboxName, "--app", appName)
+				"--domain", domain, "--name", sandboxName, "--app", appName, "--owner", "alice@example.com")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("sandbox create: %v: %s", err, out)
@@ -301,7 +301,7 @@ func TestE2E_MultiCluster_PromotionToProductionCluster(t *testing.T) {
 
 			// Create sandbox and apply resources.
 			cmd = exec.CommandContext(ctx, "chorister", "sandbox", "create",
-				"--domain", domain, "--name", sandboxName, "--app", appName)
+				"--domain", domain, "--name", sandboxName, "--app", appName, "--owner", "alice@example.com")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("sandbox create: %v: %s", err, out)
 			}
