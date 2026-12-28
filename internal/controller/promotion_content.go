@@ -516,16 +516,9 @@ func whereNamed(compute *choristerv1alpha1.ChoCompute, address *regexp.Regexp, s
 	return ""
 }
 
-// removeLeftovers deletes from production what the approvers saw that the promotion removes.
-func (content promotionContent) removeLeftovers(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, goOn func() error) error {
-	production, err := readPromotionContent(ctx, target, namespace)
-	if err != nil {
-		return err
-	}
-	for _, r := range content.leftovers(production) {
-		if !pr.Status.Content.WillRemove(r.kind, r.object.GetName()) {
-			continue
-		}
+// removeOld deletes from production what goes, see goingOut.
+func removeOld(ctx context.Context, target client.Client, goes promotionContent, pr *choristerv1alpha1.ChoPromotionRequest, goOn func() error) error {
+	for _, r := range goes {
 		if err := goOn(); err != nil {
 			return err
 		}
@@ -930,6 +923,9 @@ func readPromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.C
 	}
 	promoted := map[string][]choristerv1alpha1.PromotedResource{}
 	for _, pr := range executing {
+		if isCopied(pr) {
+			continue // It is in the record.
+		}
 		promoted[pr.Spec.Domain] = append(promoted[pr.Spec.Domain], pr.Status.Content.Resources...)
 	}
 	for domain, last := range record {
@@ -942,7 +938,7 @@ func readPromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.C
 	return promoted, nil
 }
 
-// readRecord returns the promotions that copy now, and what the application says about the
+// readRecord returns the promotions that copy now or wait until what they copied runs, and what the application says about the
 // others. A promotion is on record there before it is Copied, so the requests are read first.
 func readRecord(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (executing []*choristerv1alpha1.ChoPromotionRequest, record map[string]choristerv1alpha1.LastPromotion, err error) {
 	var requests choristerv1alpha1.ChoPromotionRequestList
@@ -951,7 +947,7 @@ func readRecord(ctx context.Context, c client.Reader, app *choristerv1alpha1.Cho
 	}
 	for i := range requests.Items {
 		pr := &requests.Items[i]
-		if pr.Spec.Application == app.Name && pr.Status.Content != nil && pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) {
+		if pr.Spec.Application == app.Name && pr.Status.Content != nil && pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
 			executing = append(executing, pr)
 		}
 	}

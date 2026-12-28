@@ -154,9 +154,11 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 	}
 	lost := &componentsLost{losses: map[string]loss{}, changing: map[string]bool{}, volumes: map[string]choristerv1alpha1.PromotedVolume{}, going: map[string]*metav1.Time{}}
 	for _, pr := range executing {
-		for _, r := range pr.Status.Content.Resources {
-			lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
-		}
+		if !isCopied(pr) {
+			for _, r := range pr.Status.Content.Resources {
+				lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
+			}
+		} // What it removes can go after that, see goingOut.
 		for _, r := range pr.Status.Content.Removes {
 			lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
 		}

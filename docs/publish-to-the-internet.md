@@ -8,7 +8,7 @@
 - It is **HTTP**, not HTTPS. What goes through can be read on the way.
 - The host is `<application>-<domain>.chorister.internal`, a name that nobody can look up. Something in front of the cluster has to send it.
 - A path counts exactly as written. No wildcards.
-- A path belongs to one program. If two ChoNetworks of a domain declare the same one, and one of them opens it, chorister refuses the second in the sandbox, and the promotion. To move a path, take it out of the first, apply that, and then add it to the other. If the promotion gives the path to another program, nobody answers there until that one runs: about two seconds when we tried it with a small program, and longer with one that starts slowly.
+- A path belongs to one program. If two ChoNetworks of a domain declare the same one, and one of them opens it, chorister refuses the second in the sandbox, and the promotion. To move a path, take it out of the first, apply that, and then add it to the other. If the promotion gives the path to another program, because you gave yours a new name for example, the old one answers until the new one runs. Then the path goes over, and for a moment nobody answers there.
 - Only production. Nothing in a sandbox can be reached from the internet.
 - Nothing comes into a domain with `sensitivity: restricted`.
 

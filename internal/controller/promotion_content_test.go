@@ -665,6 +665,162 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(made("2026-11-26T14:30:00Z", "")).To(MatchError(ContainSubstring("restoreTime needs restoreFrom")))
 	})
 
+	// envtest runs no programs: the test says in the status of the ChoCompute what its controller would.
+	Context("when a program gets a new name", func() {
+		there := func(obj client.Object, name string) bool {
+			GinkgoHelper()
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: name}, obj)
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			return err == nil && obj.GetDeletionTimestamp() == nil
+		}
+		oldStays := func() bool {
+			GinkgoHelper()
+			program := there(&choristerv1alpha1.ChoCompute{}, "web")
+			Expect(there(&choristerv1alpha1.ChoNetwork{}, "web")).To(Equal(program), "its paths go with it")
+			return program
+		}
+		say := func(obj client.Object, name string, conditions *[]metav1.Condition, ready metav1.ConditionStatus) {
+			GinkgoHelper()
+			Expect(there(obj, name)).To(BeTrue())
+			setCondition(conditions, metav1.Condition{Type: "Ready", Status: ready, Reason: "Test", Message: "it says so", ObservedGeneration: obj.GetGeneration()})
+			Expect(k8sClient.Status().Update(ctx, obj)).To(Succeed())
+		}
+		program := func(ready metav1.ConditionStatus) {
+			GinkgoHelper()
+			c := &choristerv1alpha1.ChoCompute{}
+			say(c, "shop", &c.Status.Conditions, ready)
+		}
+		rolledOut := func() *metav1.Condition { return meta.FindStatusCondition(pr.Status.Conditions, "RolledOut") }
+		ask := func(name string) {
+			GinkgoHelper()
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+		}
+		recorded := func() (names []string) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			for _, c := range app.Status.Promoted["api"].Resources {
+				names = append(names, c.Kind+"/"+c.Name)
+			}
+			return names
+		}
+		way := func(name string) *choristerv1alpha1.ChoNetwork {
+			return &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: compute.Namespace},
+				Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Ingress: &choristerv1alpha1.NetworkIngressSpec{
+					From: "internet", Port: 8080, Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/paid", Auth: "none"}}}}}
+		}
+		BeforeEach(func() {
+			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			putOnRecord(app)
+			compute.Spec.Port = ptr.To(int32(8080))
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			Expect(k8sClient.Create(ctx, way("web"))).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			web := &choristerv1alpha1.ChoNetwork{}
+			say(web, "web", &web.Status.Conditions, metav1.ConditionTrue)
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+
+			r.Client = k8sClient // From here on, nothing runs that the test doesn't say.
+			gone := way("web")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gone), gone)).To(Succeed())
+			Expect(patchFinalizer(ctx, k8sClient, gone, choristerv1alpha1.NetworkFinalizer, controllerutil.RemoveFinalizer)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, gone)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+			compute = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: compute.Namespace}, Spec: compute.Spec}
+			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+			Expect(k8sClient.Create(ctx, way("shop"))).To(Succeed())
+		})
+
+		It("keeps the old one and its path until the new one runs", func() {
+			ask(app.Name + "-2")
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(oldStays()).To(BeTrue(), "nobody would answer")
+			Expect(rolledOut().Message).To(HaveSuffix("Until the new programs run, this stays: ChoCompute/web, ChoNetwork/web"))
+			program(metav1.ConditionFalse)
+			settle()
+			Expect(oldStays()).To(BeTrue())
+			Expect(recorded()).To(ContainElement("ChoCompute/web"), "it is in production as approved")
+			before := pr.ResourceVersion
+			settle()
+			Expect(pr.ResourceVersion).To(Equal(before), "nothing is new")
+
+			program(metav1.ConditionTrue)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(oldStays()).To(BeFalse())
+			Expect(recorded()).To(ContainElement("ChoCompute/web"), "that comes right after")
+			lost, err := findLost(ctx, k8sClient, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(lost.states()).NotTo(HaveKey(ContainSubstring("/web")), "a promotion took it away, and nobody else")
+			settle()
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(rolledOut().Message).To(Equal("ChoNetwork/shop wasn't picked up yet"))
+			network := &choristerv1alpha1.ChoNetwork{}
+			say(network, "shop", &network.Status.Conditions, metav1.ConditionTrue)
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			lost, err = findLost(ctx, k8sClient, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(lost.losses).To(BeEmpty())
+		})
+
+		It("says that the old one is still there if the new one doesn't run, and takes it away with the next one", func() {
+			r.RolloutLimit = time.Nanosecond
+			ask(app.Name + "-2")
+			Expect(failure()).To(ContainSubstring("Still in production, because not every new or changed program runs: ChoCompute/web, ChoNetwork/web. The next promotion"))
+			Expect(oldStays()).To(BeTrue())
+			Expect(recorded()).To(ContainElements("ChoCompute/web", "ChoNetwork/web", "ChoCompute/shop"))
+
+			r.RolloutLimit = 0
+			ask(app.Name + "-3")
+			Expect(pr.Status.Content.Removes).To(HaveLen(2), "its approvers see it")
+			Expect(pr.Status.Content.Changes).To(BeEmpty())
+			Expect(oldStays()).To(BeFalse(), "or it could never go if the new one needs its place")
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+		})
+
+		It("takes the old one away first if the quota has no room for both", func() {
+			one := resource.MustParse("1")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: one}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			putOnRecord(app)
+			for _, of := range []struct{ namespace, name string }{{app.Name + "-api", "web"}, {compute.Namespace, "shop"}} {
+				c := &choristerv1alpha1.ChoCompute{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: of.namespace, Name: of.name}, c)).To(Succeed())
+				c.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("700m")}}
+				Expect(k8sClient.Update(ctx, c)).To(Succeed())
+			}
+			ask(app.Name + "-2")
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(oldStays()).To(BeFalse(), "or the new one could never start")
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+		})
+
+		It("says in the log what stays if somebody deletes the request meanwhile", func() {
+			ask(app.Name + "-2")
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			events := log.GetEvents()
+			Expect(events[len(events)-1].Action).To(Equal("PromotionDeleted"))
+			Expect(events[len(events)-1].Details).To(HaveKeyWithValue("message", HaveSuffix("Still in production, though it removes it: ChoCompute/web, ChoNetwork/web")))
+			Expect(oldStays()).To(BeTrue())
+		})
+	})
+
 	It("removes and archives in production what the approvers saw, and nothing else", func() {
 		put := func(obj client.Object, name string) client.Object {
 			obj.SetName(name)

@@ -388,7 +388,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			case errors.IsConflict(err):
 				return err // Something wrote its status in between. Copying starts over.
 			case goerrors.Is(err, errDomainIsolated):
-				return r.failIsolated(ctx, pr)
+				return r.failIsolated(ctx, pr, nil)
 			}
 			return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, fmt.Sprintf("Failed to %s: %v", what, err))
 		}
@@ -396,11 +396,18 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if err := content.copyTo(ctx, production, prodNs, pr, goOn); goerrors.As(err, new(*notAsRead)) {
 			return r.notAsRead(ctx, pr, err)
 		} else if err != nil {
-			return ctrl.Result{}, end(err, "ExecutionFailed", "copy resources")
+			return ctrl.Result{}, end(err, reasonExecutionFailed, "copy resources")
 		}
 
-		if err := content.removeLeftovers(ctx, production, prodNs, pr, goOn); err != nil {
-			return ctrl.Result{}, end(err, "ExecutionFailed", "remove what the sandbox doesn't have")
+		// What goes stays until what comes runs, see waitForRollout.
+		goes, waitsFor, _, err := goingOut(ctx, production, prodNs, pr, app)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(waitsFor) == 0 {
+			if err := removeOld(ctx, production, goes, pr, goOn); err != nil {
+				return ctrl.Result{}, end(err, reasonExecutionFailed, "remove what the sandbox doesn't have")
+			}
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
@@ -503,7 +510,7 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 	}
 	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApprovalsStand)
 	if app.IsIsolated(pr.Spec.Domain) {
-		return false, ctrl.Result{}, r.failIsolated(ctx, pr)
+		return false, ctrl.Result{}, r.failIsolated(ctx, pr, nil)
 	}
 	// The policy may have been a weaker one when the request was made.
 	if images := withoutDigest(pr.Status.Content); approval.StrictCompliance(app) && len(images) > 0 {

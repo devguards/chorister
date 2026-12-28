@@ -54,6 +54,17 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 			return err
 		}
 		details["message"] = state
+	} else if pr.Status.Phase == choristerv1alpha1.PromotionExecuting && pr.Status.Content != nil {
+		target, err := r.copiedInto(ctx, pr)
+		var goes promotionContent
+		if err == nil {
+			goes, _, _, err = goingOut(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, pr, &choristerv1alpha1.ChoApplication{})
+		}
+		if err != nil {
+			details["message"] = fmt.Sprintf("Whether what it removes is still in production can't be said: %v", err)
+		} else if len(goes) > 0 {
+			details["message"] = "It was deleted before the new programs ran. Still in production, though it removes it: " + goes.text()
+		}
 	}
 	actor, err := endedBy(ctx, r.Client, pr, details)
 	if err != nil {
@@ -95,9 +106,12 @@ func (r *ChoPromotionRequestReconciler) unlessIsolated(ctx context.Context, pr *
 	}
 }
 
-func (r *ChoPromotionRequestReconciler) failIsolated(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) error {
-	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
-		fmt.Sprintf("Domain %q is isolated. Promote again after the isolation", pr.Spec.Domain))
+func (r *ChoPromotionRequestReconciler) failIsolated(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, stays promotionContent) error {
+	message := fmt.Sprintf("Domain %q is isolated. Promote again after the isolation", pr.Spec.Domain)
+	if len(stays) > 0 {
+		message += ". Still in production, though this promotion removes it: " + stays.text()
+	}
+	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated", message)
 }
 
 // leaveHalfway says what a promotion that ends while it copies has done and what not. It

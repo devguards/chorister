@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"slices"
 	"time"
@@ -43,6 +44,8 @@ const (
 	rolloutPoll = 5 * time.Second
 )
 
+const reasonExecutionFailed = "ExecutionFailed"
+
 func isCopied(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	return meta.IsStatusConditionTrue(pr.Status.Conditions, choristerv1alpha1.PromotionCopied)
 }
@@ -67,6 +70,19 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionReplaced, "OvertakenByLater", message)
 	}
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
+	goes, waitsFor, there, err := goingOut(ctx, production, namespace, pr, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(goes) > 0 && len(waitsFor) == 0 {
+		return r.takeOver(ctx, pr, placedFor(production, app), goes)
+	}
+	if err := recordRemoved(ctx, r.Client, app, pr, there); err != nil {
+		return ctrl.Result{}, err
+	}
+	fail := func(reason, message string) error {
+		return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message+whatStays(goes))
+	}
 	replaced, stays, err := replacedBy(ctx, production, namespace, pr)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -74,7 +90,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	if stays != "" {
 		setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionRolledOut, Status: metav1.ConditionFalse,
 			Reason: reasonNotReplaced, Message: stays, ObservedGeneration: pr.Generation})
-		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNotReplaced, "The approved resources are in production, but "+stays)
+		return ctrl.Result{}, fail(reasonNotReplaced, "The approved resources are in production, but "+stays)
 	}
 	waiting, unchecked, closed, paused, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
 	if err != nil {
@@ -108,6 +124,9 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	} else if paused {
 		cond.Status, cond.Reason = metav1.ConditionUnknown, reasonBackupRuns
 	}
+	if len(goes) > 0 {
+		cond.Message += ". Until the new programs run, this stays: " + goes.text()
+	}
 	setCondition(&pr.Status.Conditions, cond)
 	if cond.Status == metav1.ConditionUnknown { // A backup can take hours, and a bucket can be away as long. The time counts from when that is over.
 		return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
@@ -118,10 +137,98 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	}
 	since := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut).LastTransitionTime
 	if time.Since(since.Time) > limit {
-		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "RolloutFailed",
-			fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, cond.Message))
+		return ctrl.Result{}, fail("RolloutFailed", fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, cond.Message))
 	}
 	return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
+}
+
+// goingOut returns what the approvers saw that the promotion removes and that is still in production, for which
+// programs that has to wait, and all that is there. A program that gets a new name goes when the new one runs, and its
+// public paths with it, or nobody would answer in between. So all that goes waits for all programs that the promotion
+// adds or changes. If it changes none, or the quota has no room for both, nothing waits.
+func goingOut(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication) (goes promotionContent, waitsFor []string, there promotionContent, err error) {
+	if len(pr.Status.Content.Removes) == 0 {
+		return nil, nil, nil, nil
+	}
+	if there, err = readPromotionContent(ctx, liveReader{production}, namespace); err != nil {
+		return nil, nil, nil, err
+	}
+	there = slices.DeleteFunc(there, func(r promotedResource) bool { return r.object.GetDeletionTimestamp() != nil })
+	for _, r := range there {
+		if pr.Status.Content.WillRemove(r.kind, r.object.GetName()) {
+			goes = append(goes, r)
+		}
+	}
+	if len(goes) == 0 {
+		return nil, nil, there, nil
+	}
+	if pr.Status.TargetCluster == "" { // chorister makes no quota elsewhere.
+		if over, err := there.overQuota(app, there); err != nil {
+			return nil, nil, nil, err
+		} else if len(over) > 0 {
+			return goes, nil, there, nil
+		}
+	}
+	var programs []choristerv1alpha1.PromotedResource
+	for _, res := range pr.Status.Content.Resources {
+		if res.Kind == "ChoCompute" && slices.ContainsFunc(pr.Status.Content.Changes, func(c choristerv1alpha1.ComponentChange) bool {
+			return c.Kind == res.Kind && c.Name == res.Name
+		}) {
+			programs = append(programs, res)
+		}
+	}
+	waitsFor, _, _, _, err = rolloutState(ctx, production, namespace, programs)
+	return goes, waitsFor, there, err
+}
+
+// text names what is in content.
+func (content promotionContent) text() string {
+	names := make([]string, 0, len(content))
+	for _, r := range content {
+		names = append(names, r.kind+"/"+r.object.GetName())
+	}
+	return redact.Join(names, ", ")
+}
+
+// whatStays says what a promotion that ends leaves in production, though its approvers read that it goes.
+func whatStays(goes promotionContent) string {
+	if len(goes) == 0 {
+		return ""
+	}
+	return ". Still in production, because not every new or changed program runs: " + goes.text() +
+		". The next promotion without it takes it away: once the programs that it adds or changes run, or right away if it changes none"
+}
+
+// takeOver removes what the promotion replaces, now that the new programs run. The time for what still has to
+// become ready, such as a public path that the old one had, begins then.
+func (r *ChoPromotionRequestReconciler) takeOver(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production client.Client, goes promotionContent) (ctrl.Result, error) {
+	err := removeOld(ctx, production, goes, pr, r.unlessIsolated(ctx, pr))
+	switch {
+	case errors.IsConflict(err):
+		return ctrl.Result{}, err // Something wrote its status in between.
+	case goerrors.Is(err, errDomainIsolated):
+		return ctrl.Result{}, r.failIsolated(ctx, pr, goes)
+	case err != nil:
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonExecutionFailed,
+			fmt.Sprintf("The approved resources are in production, but chorister failed to remove what they replace: %v. Look whether this is still there: %s", err, goes.text()))
+	}
+	setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionRolledOut, Status: metav1.ConditionUnknown,
+		Reason: "TakingOver", Message: "The new programs run, so this goes now: " + goes.text(), ObservedGeneration: pr.Generation})
+	return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, pr)
+}
+
+// recordRemoved takes off the record of the application what the promotion removed after it was copied, so that nobody misses it.
+func recordRemoved(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, there promotionContent) error {
+	last := app.Status.Promoted[pr.Spec.Domain]
+	left := slices.DeleteFunc(slices.Clone(last.Resources), func(was choristerv1alpha1.PromotedComponent) bool {
+		return pr.Status.Content.WillRemove(was.Kind, was.Name) && there.get(was.Kind, was.Name) == nil
+	})
+	if last.Request != pr.Name || len(left) == len(last.Resources) {
+		return nil
+	}
+	last.Resources = left
+	app.Status.Promoted[pr.Spec.Domain] = last
+	return c.Status().Update(ctx, app)
 }
 
 // reasonNotReplaced is why a promotion ends when its approvers read that a database begins again, and it can't.

@@ -21,8 +21,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
-- [ ] **A promotion that gives a program a new name takes the old one away before the new one runs** (seen: a public path was away for 1.8 seconds).
-      If the new one starts slowly, or not at all, there is none for as long. It should wait until the new one is ready.
 - [ ] **Nobody is told that a Secret is missing in production** (seen). A program that names a Secret of its own is promoted, and only then waits for
       it and fails after ten minutes. `promote` and `approve` could say so. Who made or changed such a Secret isn't on record either.
 - [ ] **No page explains the conditions** that `kubectl describe` shows, with their reasons and what to do. It needs a list that a test keeps complete.
@@ -120,6 +118,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
+- [ ] **A program that gets a new name in a promotion, with its public path.** Tried with an API server only. The old one should answer until the new one runs, and the path should be away for no more than about two
+      seconds then. With a new one that never starts, the old one should still answer after the promotion failed. An opened rule in a domain that waits to be deleted should close within two seconds.
 - [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs`, `deletedNamespaces` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
 - [ ] **The end of the audit log and the key of the seals.** Emptied, changed and replaced by a short key while two pods of chorister run: tried, and all was put back within a minute. Still open: an owner that isn't there on each

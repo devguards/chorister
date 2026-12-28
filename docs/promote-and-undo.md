@@ -69,6 +69,7 @@ It ends with `Condition "Completed" met on promotion/shop-payments-5ndsp`. In th
 
 - **It waits.** It says for what: an approval, a scan of the images, or the audit log.
 - **It failed.** What was copied before that stays in production. Correct the sandbox and ask again. If the new program doesn't start, the promotion fails after ten minutes. With the reason `WaysChanged`, a link of the domain was approved while the request waited. Nothing was copied then: ask again, so that the approvers see the link too.
+- **You gave a program a new name.** To chorister that is a new program, and the old one goes. The old one runs on, with its paths, until every program that the promotion adds or changes runs. If one of them doesn't, the promotion fails after ten minutes, and its message names what is still there. Correct the sandbox and ask again. If you ask again without a change, the old one goes right away, even if the new one still doesn't run. If the quota of the domain has no room for both, the old one goes first.
 - **The domain is isolated.** Somebody [cut it off](isolate-a-domain.md). Until that is over, nobody can ask for a promotion or approve one, and chorister says why. A request from before stays, and can be approved afterwards.
 
 ## Undo it
