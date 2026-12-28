@@ -365,6 +365,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if inClear, _ = awaitEncryption(ctx, pr, production); inClear {
 			return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
 		}
+		pr.Status.Removals = &choristerv1alpha1.PromotionRemovals{} // From here on, chorister notes what it removes.
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
 			"Started copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
 			return ctrl.Result{}, err
@@ -402,6 +403,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		// Some of it can stay until what comes runs. waitForRollout removes that, and tries again what fails here.
 		goes, _, _, _, err := goingOut(ctx, production, prodNs, pr, app)
 		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.noteRemovals(ctx, pr, goes); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := removeOld(ctx, production, goes, pr, goOn); errors.IsConflict(err) || goerrors.Is(err, errDomainIsolated) {

@@ -473,6 +473,7 @@ Asks to bring a sandbox into production. `chorister promote` writes it: see [Bri
 | `status.contentSeal` | string | contentSeal shows that chorister wrote the content, for this request. Without a good one nobody can approve, and the request fails. |
 | `status.phase` | string | phase is the promotion lifecycle state. One of `Pending`, `Approved`, `Executing`, `Completed`, `Rejected`, `Failed`, `Replaced`. |
 | `status.rejection` | object | rejection says who rejected the request. Empty when the controller did, because of the security scan. |
+| `status.removals` | object | removals says what chorister itself deletes in production for this request. Without it, an earlier version of chorister began to copy, and nobody knows what that deleted. |
 | `status.targetCluster` | string | targetCluster is the name of the registered cluster that production was in when the controller first saw the request. The approvals are for that cluster only. Empty means the home cluster. |
 
 ## ChoOpeningRequest

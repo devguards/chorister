@@ -1091,8 +1091,13 @@ func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1
 			continue
 		case kept != nil:
 			was.DeletableAfter = *lifecycleOf(kept).deletableAfter
-		case there == nil && (reported || pr.Status.Content.WillRemove(was.Kind, was.Name)):
+		case there == nil && reported:
 			continue
+		case pr.Status.Content.WillRemove(was.Kind, was.Name):
+			if gone, says := goneWith(app, pr, was, there, app.Status.CompleteAt); gone {
+				events = append(events, says...)
+				continue
+			}
 		}
 		last.Resources = append(last.Resources, was)
 		known[was.Kind+"/"+was.Name] = true
@@ -1125,6 +1130,11 @@ func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1
 			app.Status.Volumes[key] = volume
 		}
 	}
+	return saveRecord(ctx, c, app, events)
+}
+
+// saveRecord saves the status of app with what it says about production, and the events about that.
+func saveRecord(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, events []audit.Event) error {
 	if len(events) == 0 {
 		return c.Status().Update(ctx, app)
 	}

@@ -28,11 +28,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
@@ -133,18 +136,19 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	if cond.Status == metav1.ConditionUnknown { // A backup can take hours, and a bucket can be away as long. The time counts from when that is over.
 		return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
 	}
-	if limit, over := r.timeIsUp(pr); over {
+	since := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut).LastTransitionTime
+	if limit, over := r.timeIsUp(since); over {
 		return ctrl.Result{}, fail("RolloutFailed", fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, waitsFor))
 	}
 	return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
 }
 
-// timeIsUp says whether what pr put into production had its time to run, and how long that is.
-func (r *ChoPromotionRequestReconciler) timeIsUp(pr *choristerv1alpha1.ChoPromotionRequest) (limit time.Duration, over bool) {
+// timeIsUp says whether the time that production has to get as approved is over if it began at since, and how long that is.
+func (r *ChoPromotionRequestReconciler) timeIsUp(since metav1.Time) (limit time.Duration, over bool) {
 	if limit = r.RolloutLimit; limit == 0 {
 		limit = defaultRolloutLimit
 	}
-	return limit, time.Since(meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut).LastTransitionTime.Time) > limit
+	return limit, time.Since(since.Time) > limit
 }
 
 // goingOut returns what the approvers saw that the promotion removes and that is still in production: what goes now, and
@@ -157,15 +161,16 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 	if err != nil || len(goes) == 0 {
 		return nil, nil, "", there, err
 	}
+	inUse := slices.DeleteFunc(slices.Clone(there), func(r promotedResource) bool { return r.object.GetDeletionTimestamp() != nil })
 	if pr.Status.TargetCluster == "" { // chorister makes no quota elsewhere.
-		if over, err := there.overQuota(app, there); err != nil {
+		if over, err := inUse.overQuota(app, inUse); err != nil {
 			return nil, nil, "", nil, err
 		} else if len(over) > 0 {
 			return goes, nil, "The quota of the domain has no room for the old and the new programs, so this", there, nil
 		}
 	}
 	content := pr.Status.Content
-	comes := slices.DeleteFunc(there.networks(), func(n choristerv1alpha1.ChoNetwork) bool {
+	comes := slices.DeleteFunc(inUse.networks(), func(n choristerv1alpha1.ChoNetwork) bool {
 		return !slices.ContainsFunc(content.Resources, func(r choristerv1alpha1.PromotedResource) bool { return r.Kind == kindNetwork && r.Name == n.Name })
 	})
 	waits := map[string]bool{}
@@ -280,7 +285,8 @@ func (content promotionContent) goesTooEarly(ctx context.Context, target client.
 	return warnings, nil
 }
 
-// yetToGo returns all that is in production and isn't being deleted, and what of that pr removes.
+// yetToGo returns all that is in production, and what of that pr still has to remove. What chorister removed for it already
+// and somebody made again isn't that any more: it goes by what no promotion put there, and the promotion can end.
 func yetToGo(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) (goes, there promotionContent, err error) {
 	if len(pr.Status.Content.Removes) == 0 {
 		return nil, nil, nil
@@ -288,9 +294,10 @@ func yetToGo(ctx context.Context, production client.Client, namespace string, pr
 	if there, err = readPromotionContent(ctx, liveReader{production}, namespace); err != nil {
 		return nil, nil, err
 	}
-	there = slices.DeleteFunc(there, func(r promotedResource) bool { return r.object.GetDeletionTimestamp() != nil })
 	for _, r := range there {
-		if pr.Status.Content.WillRemove(r.kind, r.object.GetName()) {
+		noted := pr.Status.Removals.Of(r.kind, r.object.GetName())
+		if r.object.GetDeletionTimestamp() == nil && pr.Status.Content.WillRemove(r.kind, r.object.GetName()) &&
+			(noted == nil || noted.UID == "" || noted.UID == r.object.GetUID()) {
 			goes = append(goes, r)
 		}
 	}
@@ -317,8 +324,11 @@ func whatStays(stay promotionContent) string {
 
 // takeOver removes what doesn't stay any longer, for the reason why. The time for what still has to
 // become ready, such as a public path that the old one had, begins then. What the cluster refuses to delete is tried
-// again until the time of the rollout is over.
+// again for as long, from the first refusal on.
 func (r *ChoPromotionRequestReconciler) takeOver(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, production client.Client, namespace string, goes promotionContent, why string) (ctrl.Result, error) {
+	if err := r.noteRemovals(ctx, pr, goes); err != nil {
+		return ctrl.Result{}, err
+	}
 	failed := removeOld(ctx, placedFor(production, app), goes, pr, r.unlessIsolated(ctx, pr))
 	// Whatever comes next, what is gone now was taken away by this promotion.
 	stays, err := r.noteRemoved(ctx, production, namespace, pr)
@@ -336,18 +346,43 @@ func (r *ChoPromotionRequestReconciler) takeOver(ctx context.Context, pr *choris
 			Message:            fmt.Sprintf("chorister couldn't remove everything that this promotion takes away, and tries again: %v. Still there: %s", failed, stays.text()),
 			ObservedGeneration: pr.Generation}
 		setCondition(&pr.Status.Conditions, cond)
-		if limit, over := r.timeIsUp(pr); over {
+		if pr.Status.Removals.RefusedAt == nil {
+			pr.Status.Removals.RefusedAt = ptr.To(metav1.Now())
+		}
+		if limit, over := r.timeIsUp(*pr.Status.Removals.RefusedAt); over {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonExecutionFailed,
 				fmt.Sprintf("The approved resources are in production, but after %s chorister still couldn't remove everything that this promotion takes away: %v. %s%s", limit, failed, still, stays.text()))
 		}
 		return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
 	}
+	pr.Status.Removals.RefusedAt = nil // Each thing goes only once, so this can't go on for good.
 	setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionRolledOut, Status: metav1.ConditionUnknown,
 		Reason: "TakingOver", Message: why + " goes now: " + goes.text(), ObservedGeneration: pr.Generation})
 	return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, pr)
 }
 
-// noteRemoved looks at production again, takes off the record what pr removed there, and returns what is still there.
+// noteRemovals puts into the status of pr that chorister deletes goes, before it does.
+func (r *ChoPromotionRequestReconciler) noteRemovals(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, goes promotionContent) error {
+	changed := false
+	if pr.Status.Removals == nil && len(goes) > 0 { // An earlier version began this. It can have deleted anything of it.
+		pr.Status.Removals, changed = &choristerv1alpha1.PromotionRemovals{}, true
+		for _, r := range pr.Status.Content.Removes {
+			pr.Status.Removals.Items = append(pr.Status.Removals.Items, choristerv1alpha1.PromotionRemoval{Kind: r.Kind, Name: r.Name})
+		}
+	}
+	for _, r := range goes {
+		if pr.Status.Removals.Of(r.kind, r.object.GetName()) == nil {
+			pr.Status.Removals.Items = append(pr.Status.Removals.Items, choristerv1alpha1.PromotionRemoval{Kind: r.kind, Name: r.object.GetName(), UID: r.object.GetUID()})
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return r.Status().Update(ctx, pr)
+}
+
+// noteRemoved looks at production again, takes off the record what is gone there, and returns what pr still has to remove.
 func (r *ChoPromotionRequestReconciler) noteRemoved(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
 	reader := r.APIReader // The removal can have taken a while.
 	if reader == nil {
@@ -364,18 +399,64 @@ func (r *ChoPromotionRequestReconciler) noteRemoved(ctx context.Context, product
 	return stays, recordRemoved(ctx, r.Client, app, pr, there)
 }
 
-// recordRemoved takes off the record of the application what the promotion removed after it was copied, so that nobody misses it.
+// recordRemoved takes off the record of the application what is gone since the promotion was copied and what that removes, so
+// that nobody misses it. there is all that is in production.
 func recordRemoved(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, there promotionContent) error {
 	last := app.Status.Promoted[pr.Spec.Domain]
-	left := slices.DeleteFunc(slices.Clone(last.Resources), func(was choristerv1alpha1.PromotedComponent) bool {
-		return pr.Status.Content.WillRemove(was.Kind, was.Name) && there.get(was.Kind, was.Name) == nil
-	})
-	if last.Request != pr.Name || len(left) == len(last.Resources) {
+	if last.Request != pr.Name {
+		return nil
+	}
+	copied := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionCopied).LastTransitionTime // It was there then.
+	var left []choristerv1alpha1.PromotedComponent
+	var events []audit.Event
+	for _, was := range last.Resources {
+		if pr.Status.Content.WillRemove(was.Kind, was.Name) {
+			if gone, says := goneWith(app, pr, was, there.get(was.Kind, was.Name), &copied); gone {
+				events = append(events, says...)
+				continue
+			}
+		}
+		left = append(left, was)
+	}
+	if len(left) == len(last.Resources) {
 		return nil
 	}
 	last.Resources = left
 	app.Status.Promoted[pr.Spec.Domain] = last
-	return c.Status().Update(ctx, app)
+	return saveRecord(ctx, c, app, events)
+}
+
+// goneWith says whether was, which pr removes, is gone. obj is what has its name now, if there is something. If it wasn't
+// chorister that took it away, and nobody has reported that yet, it returns the events about that. after is when it was still there.
+func goneWith(app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, was choristerv1alpha1.PromotedComponent, obj client.Object, after *metav1.Time) (bool, []audit.Event) {
+	one, key := lossOf(was, obj), componentKey(app.Name, pr.Spec.Domain, was.PromotedResource)
+	if one == nil {
+		return false, nil
+	}
+	if app.Status.Missing[key] != "" || tookAway(app, pr, was) {
+		return true, nil
+	}
+	one.domain = pr.Spec.Domain
+	return true, []audit.Event{newLossEvent(app, actionMissing, key, one, after), settledBy(app, key, "promotion "+pr.Name+" removes it too")}
+}
+
+// tookAway says whether chorister itself deleted was for pr. The cluster can have refused that, and somebody else can have done it
+// later. Then the last note of the webhook is about them.
+func tookAway(app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, was choristerv1alpha1.PromotedComponent) bool {
+	if pr.Status.Removals == nil {
+		return true // An earlier version didn't note it.
+	}
+	noted := pr.Status.Removals.Of(was.Kind, was.Name)
+	if noted == nil || noted.UID != "" && was.UID != "" && string(noted.UID) != was.UID {
+		return false
+	}
+	by := edits.Controller
+	for _, d := range edits.InProduction(app) {
+		if d.UID != "" && d.UID == noted.UID {
+			by = d.User
+		}
+	}
+	return by == edits.Controller
 }
 
 // reasonNotReplaced is why a promotion ends when its approvers read that a database begins again, and it can't.

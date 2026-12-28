@@ -957,6 +957,12 @@ var _ = Describe("What was approved is what runs", func() {
 
 		It("accuses nobody if chorister stops after the removal and the request is deleted", func() {
 			ask(app.Name + "-2")
+			for _, kind := range []string{"ChoNetwork", "ChoCompute"} {
+				obj := map[string]client.Object{"ChoNetwork": &choristerv1alpha1.ChoNetwork{}, "ChoCompute": &choristerv1alpha1.ChoCompute{}}[kind]
+				Expect(there(obj, "web")).To(BeTrue())
+				pr.Status.Removals.Items = append(pr.Status.Removals.Items, choristerv1alpha1.PromotionRemoval{Kind: kind, Name: "web", UID: obj.GetUID()})
+			}
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 			for _, obj := range []client.Object{&choristerv1alpha1.ChoNetwork{}, &choristerv1alpha1.ChoCompute{}} { // It came that far.
 				Expect(there(obj, "web")).To(BeTrue())
 				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
@@ -965,6 +971,138 @@ var _ = Describe("What was approved is what runs", func() {
 			look()
 			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
 			Expect(accused()).To(BeEmpty())
+		})
+
+		// told returns what the promotion says about production in the log of the application: action, actor and component.
+		told := func() (events []string) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			if app.Status.Audited == nil {
+				return nil
+			}
+			for _, text := range app.Status.Audited.Pending {
+				event := audit.Event{}
+				Expect(json.Unmarshal([]byte(text), &event)).To(Succeed())
+				events = append(events, event.Action+" "+event.Actor+" "+event.Details["component"])
+			}
+			return events
+		}
+		// deletedBy deletes "web" as the webhook would see it. envtest runs no webhooks here.
+		deletedBy := func(user string, obj client.Object) {
+			GinkgoHelper()
+			Expect(there(obj, "web")).To(BeTrue())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			note := choristerv1alpha1.ProductionDeletion{UID: obj.GetUID(), Object: "ChoCompute/" + app.Name + "-api/web", User: user, At: metav1.Now()}
+			edits.SealProduction(app, &note)
+			app.Status.Deletions = append(app.Status.Deletions, note)
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+		}
+
+		It("puts on record who else takes the old one away while it waits", func() {
+			ask(app.Name + "-2")
+			Expect(told()).To(BeEmpty())
+			deletedBy("mallory@example.com", &choristerv1alpha1.ChoCompute{})
+			look()
+			Expect(told()).To(Equal([]string{"PromotedComponentMissing mallory@example.com ChoCompute " + app.Name + "-api/web", "PromotedComponentSettled system:chorister-controller ChoCompute " + app.Name + "-api/web"}))
+			Expect(recorded()).To(ConsistOf("ChoNetwork/web", "ChoCompute/shop", "ChoNetwork/shop"))
+			look()
+			Expect(told()).To(HaveLen(2), "once is enough")
+			program(metav1.ConditionTrue)
+			look()
+			Expect(there(&choristerv1alpha1.ChoNetwork{}, "web")).To(BeFalse())
+			Expect(told()).To(HaveLen(2), "the promotion took the rest away")
+			Expect(accused()).To(BeEmpty())
+		})
+
+		It("puts on record that somebody else took the old one away if the request is deleted then", func() {
+			ask(app.Name + "-2")
+			Expect(there(&choristerv1alpha1.ChoCompute{}, "web")).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}})).To(Succeed())
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			look()
+			Expect(told()).To(HaveExactElements(HavePrefix("PromotedComponentMissing unknown "), HavePrefix("PromotedComponentSettled ")))
+		})
+
+		It("puts on record that somebody else took the old one away before the promotion copied anything", func() {
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-2", Namespace: ns}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+			Expect(k8sClient.Delete(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}})).To(Succeed())
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(told()).To(HaveExactElements(HavePrefix("PromotedComponentMissing unknown "), HavePrefix("PromotedComponentSettled ")))
+			Expect(recorded()).To(ConsistOf("ChoNetwork/web", "ChoCompute/shop", "ChoNetwork/shop"))
+		})
+
+		It("puts on record who else took away what the cluster refused to chorister", func() {
+			ask(app.Name + "-2")
+			program(metav1.ConditionTrue)
+			r.Client = refuse("ChoCompute")
+			look()
+			Expect(rolledOut().Reason).To(Equal("NotRemoved"))
+			deletedBy("mallory@example.com", &choristerv1alpha1.ChoCompute{})
+			look()
+			Expect(told()).To(HaveExactElements(HavePrefix("PromotedComponentMissing mallory@example.com "), HavePrefix("PromotedComponentSettled ")))
+		})
+
+		It("accuses nobody if an earlier version began the promotion, and didn't note what it removes", func() {
+			ask(app.Name + "-2")
+			pr.Status.Removals = nil
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}})).To(Succeed())
+			look()
+			Expect(recorded()).To(ConsistOf("ChoNetwork/web", "ChoCompute/shop", "ChoNetwork/shop"))
+			program(metav1.ConditionTrue)
+			look()
+			Expect(there(&choristerv1alpha1.ChoNetwork{}, "web")).To(BeFalse())
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(told()).To(BeEmpty())
+		})
+
+		It("removes something once, and ends though somebody makes it again", func() {
+			ask(app.Name + "-2")
+			old := &choristerv1alpha1.ChoCompute{}
+			Expect(there(old, "web")).To(BeTrue())
+			program(metav1.ConditionTrue)
+			look()
+			Expect(oldStays()).To(BeFalse())
+			again := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}, Spec: *old.Spec.DeepCopy()}
+			Expect(k8sClient.Create(ctx, again)).To(Succeed())
+			network := &choristerv1alpha1.ChoNetwork{}
+			say(network, "shop", &network.Status.Conditions, metav1.ConditionTrue)
+			look()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			Expect(there(again, "web")).To(BeTrue())
+			Expect(recorded()).To(ConsistOf("ChoCompute/shop", "ChoNetwork/shop"))
+			Expect(told()).To(BeEmpty())
+			Expect(accused()).To(BeEmpty())
+			found, err := findUnpromoted(ctx, k8sClient, app, []string{app.Name + "-api"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(HaveLen(1), "no promotion put that one there")
+			Expect(found[0].GetName()).To(Equal("web"))
+		})
+
+		It("tries for the whole time again from the first refusal on, however long the new one took", func() {
+			ask(app.Name + "-2")
+			ago := func(at *metav1.Time, d time.Duration) {
+				GinkgoHelper()
+				*at = metav1.NewTime(time.Now().Add(-d))
+				Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			}
+			ago(&rolledOut().LastTransitionTime, 11*time.Minute)
+			program(metav1.ConditionTrue)
+			r.Client = refuse("ChoNetwork")
+			look()
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			ago(pr.Status.Removals.RefusedAt, 9*time.Minute)
+			look()
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			Expect(pr.Status.Removals.RefusedAt.Time).To(BeTemporally("~", time.Now().Add(-9*time.Minute), time.Minute), "the time doesn't begin again")
+			ago(pr.Status.Removals.RefusedAt, 11*time.Minute)
+			look()
+			Expect(failure()).To(ContainSubstring("after 10m0s chorister still couldn't remove everything"))
 		})
 
 		withoutWay := func() { // "shop" gets no public path.

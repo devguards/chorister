@@ -131,6 +131,7 @@ var records = map[string]string{
 	"ChoPromotionRequest.status.approvals":            "seal: package approval. Each is for the request, its content and who approved",
 	"ChoPromotionRequest.status.rejection":            "seal: package approval",
 	"ChoPromotionRequest.status.audited":              "open: see AuditedState",
+	"ChoPromotionRequest.status.removals":             "open: what chorister deletes in production. Whoever writes there, or takes it out as if an earlier version had begun, hides that somebody else deleted that. So does whoever writes in status.promoted of the application",
 	"ChoPromotionRequest.status.compiledWithRevision": "none: which version",
 	"ChoPromotionRequest.status.targetCluster":        "none: compared with where production is before anything is copied",
 

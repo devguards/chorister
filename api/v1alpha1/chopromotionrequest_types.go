@@ -24,6 +24,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/chorister-dev/chorister/internal/redact"
 )
@@ -567,6 +568,44 @@ func (r PromotedResource) String() string {
 	return r.Kind + "/" + r.Name + " " + r.Image
 }
 
+// PromotionRemovals says what chorister deletes in production for a promotion.
+type PromotionRemovals struct {
+	// items are noted before chorister deletes them, each once. If somebody makes one again, that
+	// is another one, and stays.
+	// +listType=atomic
+	// +optional
+	Items []PromotionRemoval `json:"items,omitempty"`
+
+	// refusedAt is since when the cluster refuses to delete one of them.
+	// +optional
+	RefusedAt *metav1.Time `json:"refusedAt,omitempty"`
+}
+
+// PromotionRemoval is something in production that chorister deletes for a promotion.
+type PromotionRemoval struct {
+	// kind is its kind.
+	Kind string `json:"kind"`
+
+	// name is its name.
+	Name string `json:"name"`
+
+	// uid is its UID. It is empty if an earlier version of chorister may have deleted it.
+	// +optional
+	UID types.UID `json:"uid,omitempty"`
+}
+
+// Of returns the note about the resource with this kind and name, or nil.
+func (r *PromotionRemovals) Of(kind, name string) *PromotionRemoval {
+	if r == nil {
+		return nil
+	}
+	i := slices.IndexFunc(r.Items, func(one PromotionRemoval) bool { return one.Kind == kind && one.Name == name })
+	if i < 0 {
+		return nil
+	}
+	return &r.Items[i]
+}
+
 // ChoPromotionRequestStatus defines the observed state of ChoPromotionRequest.
 type ChoPromotionRequestStatus struct {
 	// conditions represent the current state of the promotion request.
@@ -602,6 +641,11 @@ type ChoPromotionRequestStatus struct {
 	// because of the security scan.
 	// +optional
 	Rejection *PromotionRejection `json:"rejection,omitempty"`
+
+	// removals says what chorister itself deletes in production for this request. Without it, an earlier version of
+	// chorister began to copy, and nobody knows what that deleted.
+	// +optional
+	Removals *PromotionRemovals `json:"removals,omitempty"`
 
 	// compiledWithRevision is the controller revision used during execution.
 	// +optional
