@@ -59,19 +59,38 @@ func CompileIngressCiliumPolicy(network *choristerv1alpha1.ChoNetwork) *unstruct
 // for one stays off the gateway. That also goes for an open path with a wildcard, because
 // it can cover one that asks for a login.
 func PublicPaths(ingress *choristerv1alpha1.NetworkIngressSpec) []string {
-	open := func(route choristerv1alpha1.NetworkRouteSpec) bool {
-		return route.Auth == "none" && !route.HMAC && len(route.Claims) == 0
-	}
 	var paths []string
 	for _, route := range ingress.Routes {
-		if open(route) && plainPath.MatchString(route.Path) && path.Clean(route.Path) == route.Path &&
+		if asksNobody(route) && plainPath.MatchString(route.Path) && path.Clean(route.Path) == route.Path &&
 			!slices.ContainsFunc(ingress.Routes, func(other choristerv1alpha1.NetworkRouteSpec) bool {
-				return other.Path == route.Path && !open(other)
+				return other.Path == route.Path && !asksNobody(other)
 			}) {
 			paths = append(paths, route.Path)
 		}
 	}
 	return paths
+}
+
+func asksNobody(route choristerv1alpha1.NetworkRouteSpec) bool {
+	return route.Auth == "none" && !route.HMAC && len(route.Claims) == 0
+}
+
+// ClosedPaths returns the declared paths of an ingress that chorister doesn't publish, whoever approves
+// them: those that somebody would have to check something for, and those that aren't exact.
+func ClosedPaths(ingress *choristerv1alpha1.NetworkIngressSpec) (asking, inexact []string) {
+	public := PublicPaths(ingress)
+	for _, route := range ingress.Routes {
+		switch {
+		case slices.Contains(public, route.Path) || slices.Contains(asking, route.Path) || slices.Contains(inexact, route.Path):
+		case slices.ContainsFunc(ingress.Routes, func(other choristerv1alpha1.NetworkRouteSpec) bool {
+			return other.Path == route.Path && !asksNobody(other)
+		}):
+			asking = append(asking, route.Path)
+		default:
+			inexact = append(inexact, route.Path)
+		}
+	}
+	return asking, inexact
 }
 
 var plainPath = regexp.MustCompile(`^/[-/A-Za-z0-9_.~]*$`)

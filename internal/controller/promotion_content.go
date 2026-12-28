@@ -258,6 +258,19 @@ func (content promotionContent) unseen(production promotionContent, shown *chori
 	return unseen, nil
 }
 
+// closedPaths says which paths stay closed though the promotion brings their ChoNetwork into production.
+func (content promotionContent) closedPaths() (warnings []string) {
+	for _, r := range content {
+		if network, ok := r.object.(*choristerv1alpha1.ChoNetwork); ok {
+			if closed := staysClosed(network); closed != "" {
+				warnings = append(warnings, redact.Sprintf("ChoNetwork/%s: these paths stay closed to the internet also after the promotion. %s", network.Name, closed))
+			}
+		}
+	}
+	slices.Sort(warnings)
+	return warnings
+}
+
 func contentHash(content any) (string, error) {
 	data, err := json.Marshal(content)
 	if err != nil {

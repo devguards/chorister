@@ -106,7 +106,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("wildcard egress"))
 		})
 
-		It("Should deny internet ingress where all routes have auth=none", func() {
+		It("Should admit internet ingress where all routes have auth=none, if the application allows those", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
 				ObjectMeta: metav1.ObjectMeta{Namespace: homeOf("default", "myapp", "payments"), Name: "all-routes-none"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
@@ -129,8 +129,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 				},
 			}
 			_, err := validator.ValidateCreate(ctx, obj)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("all routes override auth"))
+			Expect(err).To(MatchError(And(ContainSubstring("allowAnonymousRoutes"), Not(ContainSubstring("all routes")))))
 		})
 
 		It("Should let the application decide about routes with auth=none", func() {

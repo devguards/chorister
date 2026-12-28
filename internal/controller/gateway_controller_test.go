@@ -62,6 +62,12 @@ var _ = Describe("The gateway to the internet", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "api"}, found)).To(Succeed())
 		return meta.FindStatusCondition(found.Status.Conditions, "Ready").Message
 	}
+	readyReason := func(namespace string) string {
+		GinkgoHelper()
+		found := &choristerv1alpha1.ChoNetwork{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "api"}, found)).To(Succeed())
+		return meta.FindStatusCondition(found.Status.Conditions, "Ready").Reason
+	}
 	open, private := choristerv1alpha1.NetworkRouteSpec{Path: "/open", Auth: "none"}, choristerv1alpha1.NetworkRouteSpec{Path: "/private"}
 
 	BeforeEach(func() {
@@ -130,6 +136,47 @@ var _ = Describe("The gateway to the internet", func() {
 		say(made.GetGeneration(), "False")
 		Expect(ready(production)).To(ContainSubstring("isn't Programmed. no address yet"))
 		say(made.GetGeneration(), "True")
+		Expect(ready(production)).To(ContainSubstring("the Gateway hasn't accepted the route api-ingress"))
+		sayRoute := func(generation int64, accepted, resolved string) {
+			GinkgoHelper()
+			route := &unstructured.Unstructured{}
+			route.SetGroupVersionKind(httpRouteKind)
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "api-ingress"}, route)).To(Succeed())
+			condition := func(kind, status string) any {
+				return map[string]any{"type": kind, "status": status, "reason": "Test", "message": "says " + kind, "lastTransitionTime": "2026-01-01T00:00:00Z",
+					"observedGeneration": route.GetGeneration() + generation}
+			}
+			route.Object["status"] = map[string]any{"parents": []any{map[string]any{"controllerName": "test.example/gateway",
+				"parentRef":  map[string]any{"name": "chorister-internet-gateway"},
+				"conditions": []any{condition("Accepted", accepted), condition("ResolvedRefs", resolved)}}}}
+			Expect(k8sClient.Status().Update(ctx, route)).To(Succeed())
+			reconcileBoth(production, "api")
+		}
+		sayRoute(0, "False", "True")
+		Expect(ready(production)).To(ContainSubstring("says Accepted"))
+		sayRoute(0, "True", "False")
+		Expect(ready(production)).To(ContainSubstring("says ResolvedRefs"))
+		sayRoute(-1, "True", "True")
+		Expect(ready(production)).To(ContainSubstring("hasn't accepted the route"), "that was about an older route")
+		sayRoute(0, "True", "True")
+		Expect(readyReason(production)).To(Equal("PathsStayClosed"))
+		Expect(ready(production)).To(ContainSubstring("Closed, because chorister can't check a login, claims or a signature yet: /private"))
+
+		By("being ready when every path is open, also without naming a login")
+		bare := &choristerv1alpha1.ChoNetwork{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "api"}, bare)).To(Succeed())
+		bare.Spec.Ingress.Routes, bare.Spec.Ingress.Auth = []choristerv1alpha1.NetworkRouteSpec{open}, nil
+		Expect(k8sClient.Update(ctx, bare)).To(Succeed())
+		reconcileBoth(production, "api")
+		Expect(readyReason(production)).To(Equal("Reconciled"))
+		change(production, open, choristerv1alpha1.NetworkRouteSpec{Path: "/files/*", Auth: "none"})
+		reconcileBoth(production, "api")
+		Expect(readyReason(production)).To(Equal("PathsStayClosed"))
+		Expect(ready(production)).To(ContainSubstring("Closed, because chorister publishes only exact paths: /files/*"))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "api"}, bare)).To(Succeed())
+		bare.Spec.Ingress = network(production, "api", open, private).Spec.Ingress
+		Expect(k8sClient.Update(ctx, bare)).To(Succeed())
+		reconcileBoth(production, "api")
 		Expect(ready(production)).To(ContainSubstring("Published through the Gateway chorister-internet-gateway, not encrypted"))
 
 		By("undoing what others change")

@@ -457,6 +457,47 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(failure()).To(And(HavePrefix("Promotion blocked: "), ContainSubstring(`"other.example"`), Not(ContainSubstring(`"good.example"`))))
 	})
 
+	// envtest has no gateway: the test says in the status of the ChoNetwork what its controller would.
+	It("completes although paths that ask for a login stay closed, and has told the approvers", func() {
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
+			AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		putOnRecord(app)
+		r.Client = k8sClient
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{
+			ObjectMeta: metav1.ObjectMeta{Name: "pay", Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Ingress: &choristerv1alpha1.NetworkIngressSpec{
+				From: "internet", Port: 8080, Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/paid", Auth: "none"}, {Path: "/admin"}},
+				Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/keys", Issuer: "https://idp.example"}}}},
+		})).To(Succeed())
+		settle()
+		Expect(pr.Status.Content.Warnings).To(ContainElement(
+			"ChoNetwork/pay: these paths stay closed to the internet also after the promotion. Closed, because chorister can't check a login, claims or a signature yet: /admin"))
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		web, pay := &choristerv1alpha1.ChoCompute{}, &choristerv1alpha1.ChoNetwork{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "web"}, web)).To(Succeed())
+		setCondition(&web.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Test", ObservedGeneration: web.Generation})
+		Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
+		say := func(reason, message string) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "pay"}, pay)).To(Succeed())
+			setCondition(&pay.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: pay.Generation})
+			Expect(k8sClient.Status().Update(ctx, pay)).To(Succeed())
+			settle()
+		}
+		say("WaitingForGateway", "no address yet")
+		Expect(pr.Status.Phase).To(Equal("Executing"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "RolledOut").Message).To(Equal("ChoNetwork/pay: no address yet"))
+		say("JWTNotEnforced", "a chorister from before says this also without an address")
+		Expect(pr.Status.Phase).To(Equal("Executing"))
+		say("PathsStayClosed", "Closed: /admin")
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "RolledOut").Message).To(Equal("The promoted resources run in production. ChoNetwork/pay: Closed: /admin"))
+	})
+
 	It("an event has all changes of a promotion, and one with more than its approvers can see is refused", func() {
 		content := &choristerv1alpha1.PromotionContent{Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web", NotShown: 2}}}
 		for i := range 1000 {

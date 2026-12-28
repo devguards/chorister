@@ -46,7 +46,7 @@ Y
 }
 # says <name> <auth>: what the webhook says to it
 says() { network "$@" | chorister_kctl create -n "$PAY" -f - 2>&1 || true; }
-assert_contains "$(says open "")" "requires an auth block" "a way in from the internet that names no login is refused"
+assert_contains "$(says open "")" "requires an auth block" "a path that asks for a login is refused if none is named"
 assert_contains "$(says other 'auth: {jwt: {issuer: "https://evil.example.com", jwksUri: "https://evil.example.com/keys"}}')" \
   "https://evil.example.com" "so is one with an identity provider that the application doesn't allow"
 

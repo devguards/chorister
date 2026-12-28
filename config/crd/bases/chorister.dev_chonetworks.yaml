@@ -66,7 +66,8 @@ spec:
                 description: ingress defines inbound traffic rules.
                 properties:
                   auth:
-                    description: auth defines authentication requirements.
+                    description: auth defines authentication requirements. It isn't
+                      needed if every route has auth "none".
                     properties:
                       jwt:
                         description: jwt defines JWT-based authentication.

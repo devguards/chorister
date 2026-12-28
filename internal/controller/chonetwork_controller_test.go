@@ -732,7 +732,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: network.Name, Namespace: network.Namespace}, network)).To(Succeed())
 			Expect(network.Status.Ready).To(BeFalse())
 			ready := meta.FindStatusCondition(network.Status.Conditions, "Ready")
-			Expect(ready.Reason).To(Equal("JWTNotEnforced"))
+			Expect(ready.Reason).To(Equal("PathsStayClosed"))
 			enforced := meta.FindStatusCondition(network.Status.Conditions, "JWTEnforced")
 			Expect(enforced).NotTo(BeNil())
 			Expect(enforced.Status).To(Equal(metav1.ConditionFalse))
@@ -795,7 +795,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(readyCondition.Message).To(ContainSubstring("wildcard egress"))
 		})
 
-		It("should reject internet ingress where all routes have auth=none", func() {
+		It("should reject internet ingress where all routes have auth=none if the application does not allow that", func() {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-allnone-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/guardrail-allnone-payments/guardrail-allnone"}}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
@@ -844,7 +844,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(readyCondition).NotTo(BeNil())
 			Expect(readyCondition.Status).To(Equal(metav1.ConditionFalse))
 			Expect(readyCondition.Reason).To(Equal("ValidationFailed"))
-			Expect(readyCondition.Message).To(ContainSubstring("all routes override auth"))
+			Expect(readyCondition.Message).To(And(ContainSubstring("allowAnonymousRoutes"), Not(ContainSubstring("all routes"))))
 		})
 	})
 

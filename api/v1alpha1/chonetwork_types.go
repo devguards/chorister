@@ -49,7 +49,7 @@ type NetworkIngressSpec struct {
 	// +kubebuilder:validation:Maximum=65535
 	Port int `json:"port"`
 
-	// auth defines authentication requirements.
+	// auth defines authentication requirements. It isn't needed if every route has auth "none".
 	// +optional
 	Auth *NetworkAuthSpec `json:"auth,omitempty"`
 

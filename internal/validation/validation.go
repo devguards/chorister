@@ -150,7 +150,7 @@ func ValidateCycleDetection(app *choristerv1alpha1.ChoApplication) error {
 // ValidateNetwork checks a ChoNetwork against the application it belongs to, nil if it
 // has none. An error in one direction says nothing about the other.
 func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) (ingress, egress []string) {
-	ingress = slices.Concat(ValidateIngressSource(network), ValidateIngressAuth(network), ValidateIngressAuthNoneAllRoutes(network))
+	ingress = slices.Concat(ValidateIngressSource(network), ValidateIngressAuth(network))
 	egress = ValidateEgressWildcard(network)
 	if app == nil {
 		// Without an application there is nobody who approves anything.
@@ -204,7 +204,8 @@ func ValidateIngressSource(network *choristerv1alpha1.ChoNetwork) []string {
 	)}
 }
 
-// ValidateIngressAuth checks that internet-facing ingress has an auth block.
+// ValidateIngressAuth checks that an ingress from the internet names a login, unless each of its paths
+// is declared open to everybody. ValidateIngressAnonymous says whether the application allows those.
 func ValidateIngressAuth(network *choristerv1alpha1.ChoNetwork) []string {
 	if network.Spec.Ingress == nil {
 		return nil
@@ -212,9 +213,13 @@ func ValidateIngressAuth(network *choristerv1alpha1.ChoNetwork) []string {
 	if network.Spec.Ingress.From != fromInternet {
 		return nil
 	}
+	asks := func(route choristerv1alpha1.NetworkRouteSpec) bool { return route.Auth != "none" }
+	if routes := network.Spec.Ingress.Routes; len(routes) > 0 && !slices.ContainsFunc(routes, asks) {
+		return nil
+	}
 	if network.Spec.Ingress.Auth == nil || network.Spec.Ingress.Auth.JWT == nil {
 		return []string{fmt.Sprintf(
-			"ChoNetwork %q: internet ingress on port %d requires an auth block with JWT configuration",
+			"ChoNetwork %q: internet ingress on port %d requires an auth block with JWT configuration, unless every path has auth \"none\"",
 			network.Name, network.Spec.Ingress.Port,
 		)}
 	}
@@ -266,32 +271,6 @@ func ValidateIngressAnonymous(network *choristerv1alpha1.ChoNetwork, appPolicy c
 		}
 	}
 	return errs
-}
-
-// ValidateIngressAuthNoneAllRoutes checks that not all routes override auth to "none".
-// If every declared route sets auth = "none", the network effectively has no authentication,
-// which violates the guardrail in §10 of ARCHITECTURE_DECISIONS.md.
-func ValidateIngressAuthNoneAllRoutes(network *choristerv1alpha1.ChoNetwork) []string {
-	if network.Spec.Ingress == nil {
-		return nil
-	}
-	if network.Spec.Ingress.From != fromInternet {
-		return nil
-	}
-	if len(network.Spec.Ingress.Routes) == 0 {
-		return nil // no per-route overrides; top-level auth governs
-	}
-
-	for _, route := range network.Spec.Ingress.Routes {
-		if route.Auth != "none" {
-			return nil // at least one route requires auth
-		}
-	}
-
-	return []string{fmt.Sprintf(
-		"ChoNetwork %q: all routes override auth to \"none\"; at least one internet-facing route must require authentication",
-		network.Name,
-	)}
 }
 
 // ValidateEgressWildcard checks that egress allowlist does not contain wildcards.

@@ -23,7 +23,7 @@ Here is only what somebody would notice, the most important first. Finished line
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
 - [ ] **People removed from a group of the identity provider keep their access** until their membership ends. Nothing asks the provider.
 - [ ] **Internet ingress has no login and no encryption.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
-      ChoNetwork with one is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
+      ChoNetwork with one is never Ready, though its promotion completes. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
       takes a listener of our own (CiliumEnvoyConfig), or another gateway. The rest is published on port 80 as
       `<application>-<domain>.chorister.internal`, a name that nobody can look up. HTTPS has to come before any path with a login.
       The host names and certificates are those of whoever installs chorister, so they are settings: a base domain and a cert-manager issuer

@@ -302,7 +302,7 @@ Not covered: traffic to the internet (the API server and the unknown namespace s
 Nothing in chorister can check a login yet. The scenario tests what has to hold until then. When a gateway can check
 a JWT, a path that asks for one has to answer 401 without a token and with a wrong one, and 200 with a right one.
 
-- [x] **05-refused** — A ChoNetwork open to the internet that names no login, or an identity provider the application
+- [x] **05-refused** — A ChoNetwork with a path that asks for a login and that names none, or an identity provider the application
   doesn't allow, is refused
 - [x] **05-anonymous** — A path with `auth: none` answers through the gateway. The component is a ChoCompute with the
   Service that chorister makes

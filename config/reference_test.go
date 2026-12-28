@@ -123,7 +123,7 @@ var notes = map[string]map[string]note{
 		"status.credentialsSecretRef": notBuilt("Always empty."),
 	},
 	"ChoNetwork": {
-		"spec.ingress.auth.jwt":        notBuilt("Nobody checks a login. You have to name one, and a path that asks for it stays closed: see [Publish a path](../publish-to-the-internet.md)."),
+		"spec.ingress.auth.jwt":        notBuilt("Nobody checks a login. You have to name one unless every path has `auth: none`. A path that asks for it stays closed: see [Publish a path](../publish-to-the-internet.md)."),
 		"spec.ingress.routes[].auth":   partly("Only paths with `none` are published."),
 		"spec.ingress.routes[].claims": notBuilt("Such a path stays closed."),
 		"spec.ingress.routes[].hmac":   notBuilt("Such a path stays closed."),

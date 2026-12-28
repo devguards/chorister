@@ -36,7 +36,9 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/requirements"
 )
 
@@ -167,9 +169,33 @@ func gatewayOf(ctx context.Context, c client.Client, namespace string) (*unstruc
 	return gateway, err
 }
 
+// reasonPathsStayClosed is why a ChoNetwork isn't Ready if all is as it should be, except for paths that chorister
+// publishes for nobody. A promotion doesn't wait for those.
+const reasonPathsStayClosed = "PathsStayClosed"
+
+// staysClosed says which declared paths of a ChoNetwork stay closed whoever approves them, or nothing.
+func staysClosed(network *choristerv1alpha1.ChoNetwork) string {
+	ingress := network.Spec.Ingress
+	if ingress == nil {
+		return ""
+	}
+	if len(ingress.Routes) == 0 {
+		return "Nothing is open to the internet, because no path is declared"
+	}
+	var why []string
+	asking, inexact := compiler.ClosedPaths(ingress)
+	if len(asking) > 0 {
+		why = append(why, "Closed, because chorister can't check a login, claims or a signature yet: "+opening.Some(asking, ", "))
+	}
+	if len(inexact) > 0 {
+		why = append(why, "Closed, because chorister publishes only exact paths: "+opening.Some(inexact, ", "))
+	}
+	return redact.Join(why, ". ")
+}
+
 // gatewayCondition says for the condition Ready of a ChoNetwork with a route whether anybody
 // can get to it from the internet: that takes a gateway that its operator says is set up.
-func gatewayCondition(ctx context.Context, c client.Client, namespace string) (metav1.ConditionStatus, string, string, error) {
+func gatewayCondition(ctx context.Context, c client.Client, namespace, routeName string) (metav1.ConditionStatus, string, string, error) {
 	home := &corev1.Namespace{}
 	if err := c.Get(ctx, types.NamespacedName{Name: namespace}, home); err != nil {
 		return "", "", "", err
@@ -190,21 +216,58 @@ func gatewayCondition(ctx context.Context, c client.Client, namespace string) (m
 			return metav1.ConditionFalse, "WaitingForGateway", fmt.Sprintf("Not reachable from the internet yet: the Gateway %s isn't %s. %s", compiler.GatewayName, kind, message), nil
 		}
 	}
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(httpRouteKind)
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: routeName}, route); client.IgnoreNotFound(err) != nil {
+		return "", "", "", err
+	}
+	if problem := routeProblem(route, routeName); problem != "" {
+		return metav1.ConditionFalse, "WaitingForGateway", "Not reachable from the internet yet: " + problem, nil
+	}
 	return metav1.ConditionTrue, "Reconciled", "Published through the Gateway " + compiler.GatewayName + ", not encrypted (HTTP)", nil
+}
+
+// routeProblem says why the gateway doesn't lead anybody along a route, or nothing.
+func routeProblem(route *unstructured.Unstructured, name string) string {
+	parents, _, _ := unstructured.NestedSlice(route.Object, "status", "parents")
+	for _, item := range parents {
+		parent, _ := item.(map[string]any)
+		if to, _, _ := unstructured.NestedString(parent, "parentRef", "name"); to != compiler.GatewayName {
+			continue
+		}
+		conditions, _, _ := unstructured.NestedSlice(parent, "conditions")
+		accepted, why := conditionOf(conditions, "Accepted", route.GetGeneration())
+		if accepted != string(metav1.ConditionTrue) {
+			return redact.Sprintf("the Gateway hasn't accepted the route %s. %s", name, why)
+		}
+		if resolved, why := conditionOf(conditions, "ResolvedRefs", route.GetGeneration()); resolved == string(metav1.ConditionFalse) {
+			return redact.Sprintf("the route %s leads to nothing. %s", name, why)
+		}
+		return ""
+	}
+	return redact.Sprintf("the Gateway hasn't accepted the route %s. Nobody has said anything about it", name)
 }
 
 func gatewayStatus(gateway *unstructured.Unstructured, kind string) (status, message string) {
 	conditions, _, _ := unstructured.NestedSlice(gateway.Object, "status", "conditions")
+	if status, message = conditionOf(conditions, kind, gateway.GetGeneration()); status == "" {
+		message = "Nobody has said anything about it. Does the GatewayClass exist, and is Cilium's Gateway API on?"
+	}
+	return status, message
+}
+
+// conditionOf returns what a condition says about this generation, or nothing.
+func conditionOf(conditions []any, kind string, generation int64) (status, message string) {
 	for _, item := range conditions {
 		condition, _ := item.(map[string]any)
-		// Until its operator has seen the latest change, a condition is about an older gateway.
-		if seen, _ := condition["observedGeneration"].(int64); condition["type"] == kind && seen >= gateway.GetGeneration() {
+		// Until its operator has seen the latest change, a condition is about an older one.
+		if seen, _ := condition["observedGeneration"].(int64); condition["type"] == kind && seen >= generation {
 			status, _ = condition["status"].(string)
 			message, _ = condition["message"].(string)
 			return status, message
 		}
 	}
-	return "", "Nobody has said anything about it. Does the GatewayClass exist, and is Cilium's Gateway API on?"
+	return "", ""
 }
 
 // SetupWithManager sets up the controller with the Manager.

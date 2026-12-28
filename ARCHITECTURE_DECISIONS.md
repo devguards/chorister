@@ -522,7 +522,7 @@ Adding a new external API requires **two independent flows**: (1) platform admin
 
 ### Ingress: auth-required by default
 
-If `from = "internet"`, JWT auth is mandatory unless a route is explicitly marked `auth = "none"`, which the Application has to allow with `allowAnonymousRoutes: true`. The IdP must be in the Application's `allowedIdPs`.
+If `from = "internet"`, JWT auth is mandatory unless every route is explicitly marked `auth = "none"`, which the Application has to allow with `allowAnonymousRoutes: true`. The IdP must be in the Application's `allowedIdPs`.
 
 ```
 network "api-boundary" {
@@ -541,12 +541,12 @@ network "api-boundary" {
 
 Compiles to: Gateway API HTTPRoute + CiliumNetworkPolicy that lets in the gateway only.
 
-**Not built yet: JWT, claims and HMAC.** Cilium's Gateway API has no setting for them. Until something checks them, only paths with `auth = "none"` are published, without wildcards, and `JWTEnforced` is False.
+**Not built yet: JWT, claims and HMAC.** Cilium's Gateway API has no setting for them. Until something checks them, only paths with `auth = "none"` are published, without wildcards, and `JWTEnforced` is False. A promotion tells its approvers which paths stay closed, and doesn't wait for them.
 
 ### Guardrails (compile errors)
 
-- Internet ingress without auth block
-- `auth = "none"` on all routes, or on any without `allowAnonymousRoutes: true` in the Application
+- Internet ingress without auth block, unless every route has `auth = "none"`
+- `auth = "none"` on any route without `allowAnonymousRoutes: true` in the Application
 - Wildcard egress (`allow = ["*"]`)
 - Egress to unapproved destinations
 

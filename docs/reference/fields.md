@@ -78,7 +78,7 @@ An application: its domains, the links between them, and its rules. An administr
 | `spec.policy.network.egress.allowlist[].port`\* | integer | port is the only TCP port that is opened. A host with several ports has several entries. At least 1. At most 65535. |
 | `spec.policy.network.ingress` | object | ingress defines the application-level ingress policy. |
 | `spec.policy.network.ingress.allowAnonymousRoutes` | boolean | allowAnonymousRoutes permits routes with auth "none", which need no login. Without it a ChoNetwork with such a route is refused, and one that is already there closes. |
-| `spec.policy.network.ingress.allowedIdPs` | list of object | allowedIdPs lists approved identity providers. A ChoNetwork can name no other, so without any it can't ask for a login, and the internet can't be let in. Not enforced yet: nobody checks a login. **Partly.** A ChoNetwork can name no other. With an empty list it can name none. But nobody checks a login. |
+| `spec.policy.network.ingress.allowedIdPs` | list of object | allowedIdPs lists approved identity providers. A ChoNetwork can name no other, so without any it can't ask for a login, and only paths with auth "none" are possible. Not enforced yet: nobody checks a login. **Partly.** A ChoNetwork can name no other. With an empty list it can name none. But nobody checks a login. |
 | `spec.policy.network.ingress.allowedIdPs[].issuer`\* | string | issuer is the address of the identity provider, as its tokens name it. |
 | `spec.policy.network.ingress.allowedIdPs[].jwksUri`\* | string | jwksUri is where the keys are that its tokens are signed with. |
 | `spec.policy.promotion`\* | object | promotion defines the promotion approval policy. |
@@ -422,8 +422,8 @@ Ways out to hosts outside the cluster, and in from the internet. Developers writ
 | `spec.egress` | object | egress defines outbound traffic rules. |
 | `spec.egress.allowlist` | list of string | allowlist names hosts of the application's egress allowlist, which has their ports too. |
 | `spec.ingress` | object | ingress defines inbound traffic rules. |
-| `spec.ingress.auth` | object | auth defines authentication requirements. |
-| `spec.ingress.auth.jwt` | object | jwt defines JWT-based authentication. **Not built.** Nobody checks a login. You have to name one, and a path that asks for it stays closed: see [Publish a path](../publish-to-the-internet.md). |
+| `spec.ingress.auth` | object | auth defines authentication requirements. It isn't needed if every route has auth "none". |
+| `spec.ingress.auth.jwt` | object | jwt defines JWT-based authentication. **Not built.** Nobody checks a login. You have to name one unless every path has `auth: none`. A path that asks for it stays closed: see [Publish a path](../publish-to-the-internet.md). |
 | `spec.ingress.auth.jwt.audience` | list of string | audience is for whom a token has to be made out. |
 | `spec.ingress.auth.jwt.issuer`\* | string | issuer is the address of the identity provider. The application has to name it in allowedIdPs. |
 | `spec.ingress.auth.jwt.jwksUri`\* | string | jwksUri is where the keys are that the tokens are signed with. |

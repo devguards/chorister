@@ -2744,7 +2744,7 @@ var _ = Describe("A database with StackGres", func() {
 				cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"})
 				Expect(err).NotTo(HaveOccurred())
 				restart, _, _ := unstructured.NestedString(cluster.(*unstructured.Unstructured).Object, "spec", "pods", "updateStrategy", "type")
-				waiting, _, paused, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
+				waiting, _, _, paused, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
 				Expect(err).NotTo(HaveOccurred())
 				return []any{db.Status.Ready, reason, restart, len(waiting) > 0, paused}
 			}
@@ -3378,7 +3378,7 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 				Expect(result.RequeueAfter).To(Equal(notRunningRetry))
 			}
-			waiting, unchecked, _, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
+			waiting, unchecked, _, _, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(waiting).To(HaveLen(map[bool]int{true: 0, false: 1}[db.Status.Ready]), "a promotion waits for it")
 			Expect(unchecked).To(BeEmpty())

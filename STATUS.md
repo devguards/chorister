@@ -248,7 +248,9 @@ means:
   What goes through the gateway isn't encrypted (HTTP).
   Nothing checks a JWT, a claim or a signature yet. So only paths with `auth: none` are
   published, exactly as written; not one with a wildcard, because it could cover a path that
-  asks for a login. `JWTEnforced` is False and so is `Ready`, and both say what is open.
+  asks for a login. While a declared path stays closed, `Ready` is False with the reason `PathsStayClosed` and names it.
+  A promotion warns its approvers of that, and completes all the same once the gateway has an address and has accepted
+  the route. If every path has `auth: none`, no login has to be named, and `Ready` becomes True.
   Such paths need `policy.network.ingress.allowAnonymousRoutes: true` in the application.
   Without it the webhook and `chorister apply` refuse them. The issuer of the JWT has to be in
   `allowedIdPs` there: an empty list allows none, so the ingress stays closed. Setting

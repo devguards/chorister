@@ -76,7 +76,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 			Reason: reasonNotReplaced, Message: stays, ObservedGeneration: pr.Generation})
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNotReplaced, "The approved resources are in production, but "+stays)
 	}
-	waiting, unchecked, paused, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
+	waiting, unchecked, closed, paused, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -90,6 +90,9 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	}
 	if len(unchecked) > 0 {
 		cond.Message += ". Not checked, because chorister can't tell: " + redact.Join(unchecked, ", ")
+	}
+	if len(closed) > 0 {
+		cond.Message += ". " + redact.Join(closed, ". ")
 	}
 	if len(waiting) == 0 {
 		if err := r.forgetEditors(ctx, pr); err != nil {
@@ -147,9 +150,10 @@ func replacedBy(ctx context.Context, production client.Client, namespace string,
 }
 
 // rolloutState looks at the promoted resources in production. It returns those that
-// aren't ready with the reason, and those of which nobody checks whether they run. paused says that a
+// aren't ready with the reason, those of which nobody checks whether they run, and what stays closed, as the
+// approvers read, although the rest of its ChoNetwork is ready. paused says that a
 // database takes no change now because of a backup.
-func rolloutState(ctx context.Context, production client.Client, namespace string, resources []choristerv1alpha1.PromotedResource) (waiting, unchecked []string, paused bool, err error) {
+func rolloutState(ctx context.Context, production client.Client, namespace string, resources []choristerv1alpha1.PromotedResource) (waiting, unchecked, closed []string, paused bool, err error) {
 	for _, res := range resources {
 		name := res.Kind + "/" + res.Name
 		obj := &unstructured.Unstructured{}
@@ -158,7 +162,7 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			waiting = append(waiting, name+" isn't in production anymore")
 			continue
 		} else if err != nil {
-			return nil, nil, false, err
+			return nil, nil, nil, false, err
 		}
 		var status struct {
 			Status struct {
@@ -166,7 +170,7 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			} `json:"status"`
 		}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &status); err != nil {
-			return nil, nil, false, fmt.Errorf("read the status of %s: %w", name, err)
+			return nil, nil, nil, false, fmt.Errorf("read the status of %s: %w", name, err)
 		}
 		ready := meta.FindStatusCondition(status.Status.Conditions, "Ready")
 		applied := meta.FindStatusCondition(status.Status.Conditions, conditionApplied)
@@ -177,6 +181,8 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			waiting = append(waiting, name+" has another image by now: "+image)
 		case ready == nil || ready.ObservedGeneration < obj.GetGeneration():
 			waiting = append(waiting, name+" wasn't picked up yet")
+		case ready.Status == metav1.ConditionFalse && ready.Reason == reasonPathsStayClosed && res.Kind == "ChoNetwork":
+			closed = append(closed, name+": "+ready.Message)
 		case ready.Status != metav1.ConditionTrue:
 			waiting = append(waiting, name+": "+ready.Message)
 		case applied != nil && applied.Status == metav1.ConditionFalse:
@@ -186,5 +192,5 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			unchecked = append(unchecked, name)
 		}
 	}
-	return waiting, unchecked, paused, nil
+	return waiting, unchecked, closed, paused, nil
 }

@@ -205,13 +205,16 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ObservedGeneration: network.Generation,
 	}
 	if slices.ContainsFunc(wanted, isRoute) {
-		if ready.Status, ready.Reason, ready.Message, err = gatewayCondition(ctx, r.Client, network.Namespace); err != nil {
+		if ready.Status, ready.Reason, ready.Message, err = gatewayCondition(ctx, r.Client, network.Namespace, network.Name+"-ingress"); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	jwt := jwtCondition(open, wanted)
-	if jwt != nil {
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message+". "+ready.Message
+	if closed := staysClosed(network); closed != "" {
+		if ready.Status == metav1.ConditionTrue { // Otherwise the gateway is what is missing, and that can still come.
+			ready.Status, ready.Reason = metav1.ConditionFalse, reasonPathsStayClosed
+		}
+		ready.Message = closed + ". " + ready.Message
 	}
 	if len(unapproved) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "NotApproved"
