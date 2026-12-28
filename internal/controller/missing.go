@@ -835,6 +835,12 @@ func (r *ChoApplicationReconciler) letGo(ctx context.Context, app *choristerv1al
 	if !promoted && app.Status.NamespaceUIDs[domain] == "" {
 		return nil
 	}
+	if uid := app.Status.NamespaceUIDs[domain]; uid != "" {
+		if app.Status.DeletedNamespaces == nil {
+			app.Status.DeletedNamespaces = map[string]string{}
+		}
+		app.Status.DeletedNamespaces[domain] = uid
+	}
 	delete(app.Status.Promoted, domain)
 	delete(app.Status.NamespaceUIDs, domain)
 	delete(app.Status.NamespaceSeals, domain)

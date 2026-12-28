@@ -441,6 +441,11 @@ type ChoApplicationStatus struct {
 	// +optional
 	NamespaceUIDs map[string]string `json:"namespaceUIDs,omitempty"`
 
+	// deletedNamespaces maps domain names to the UID of the namespace that chorister deleted, until that is gone. The
+	// network rules in there go with it. Another namespace with the same name never had them.
+	// +optional
+	DeletedNamespaces map[string]string `json:"deletedNamespaces,omitempty"`
+
 	// namespaceSeals show that chorister itself noted these UIDs, at a look at which the namespace said whose it is. Only
 	// then chorister puts that back on it when somebody took it off.
 	// +optional

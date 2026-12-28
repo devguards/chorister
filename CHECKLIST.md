@@ -115,7 +115,7 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
-- [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs` and `rules`. Whoever
+- [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs`, `deletedNamespaces` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
 - [ ] **The end of the audit log and the key of the seals.** Emptied, changed and replaced by a short key while two pods of chorister run: tried, and all was put back within a minute. Still open: an owner that isn't there on each
       with the binding of `chorister-own-namespace` away, and all of it without a ChoCluster. Then scale chorister to 0, delete the Secret and scale it up: is `SealKeyKept` False with `AnotherKey` and the time of the new Secret, and does no

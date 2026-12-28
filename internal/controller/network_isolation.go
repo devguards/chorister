@@ -499,12 +499,13 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		}
 		return !slices.Contains(unseen, namespace) && mine[strings.TrimPrefix(namespace, app.Name+"-")] != namespace
 	})
-	for domain := range app.Status.DomainNamespaces {
+	for _, domain := range slices.Sorted(maps.Keys(app.Status.DomainNamespaces)) { // Sorted, or Ready changes at each look.
 		if !declared[domain] {
 			errs = append(errs, r.deleteNamespace(ctx, app, domain))
 		}
 	}
-	for domain, namespace := range mine {
+	for _, domain := range slices.Sorted(maps.Keys(mine)) {
+		namespace := mine[domain]
 		if err := ensureIsolatedNamespace(ctx, r.Client, r.Client, app, claimOf(app, domain)); err != nil {
 			errs = append(errs, err)
 			delete(mine, domain)

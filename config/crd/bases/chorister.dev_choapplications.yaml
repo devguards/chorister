@@ -784,6 +784,13 @@ spec:
                   databases says which instance of each database in production takes writes, by "domain/name", from when
                   one first did. The audit log has an event about each time when none did, and about each other one.
                 type: object
+              deletedNamespaces:
+                additionalProperties:
+                  type: string
+                description: |-
+                  deletedNamespaces maps domain names to the UID of the namespace that chorister deleted, until that is gone. The
+                  network rules in there go with it. Another namespace with the same name never had them.
+                type: object
               deletions:
                 description: |-
                   deletions are notes of a webhook about who deletes a component or a volume claim in

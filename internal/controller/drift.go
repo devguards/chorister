@@ -384,6 +384,7 @@ func (k *ruleKeeper) upToDate(ctx context.Context) error {
 func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstructured, namespaces []string, changes ...ruleChange) error {
 	before := k.obj.DeepCopyObject()
 	k.recall()
+	deletedErr := k.forgetDeleted(ctx)
 	rules := k.rules()
 	for key, entry := range rules.Written {
 		rules.Written[key] = strings.TrimSuffix(entryNow(k.obj.GetUID(), key, entry), ownEntry)
@@ -394,7 +395,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	if errors.IsConflict(err) {
 		return err
 	}
-	err = goerrors.Join(forgetErr, err)
+	err = goerrors.Join(deletedErr, forgetErr, err)
 	changes = append(changes, repaired...)
 	var gone []audit.Event
 	var missing, elsewhere []string
@@ -563,6 +564,36 @@ func (k *ruleKeeper) isUnseen(key string) bool {
 
 func (k *ruleKeeper) notSeen() string {
 	return "chorister doesn't look into these namespaces, as Ready says: " + redact.Join(k.unseen, ", ")
+}
+
+// forgetDeleted empties the entries of the rules in each namespace that chorister deleted, once it is gone. They went with it, and nobody
+// deleted them, also if there is another namespace with its name by now.
+func (k *ruleKeeper) forgetDeleted(ctx context.Context) error {
+	app, ok := k.obj.(*choristerv1alpha1.ChoApplication)
+	if !ok {
+		return nil
+	}
+	var errs []error
+	written := k.rules().Written
+	for domain, uid := range app.Status.DeletedNamespaces {
+		namespace := app.Name + "-" + domain
+		ns, err := liveNamespace(ctx, k.target, namespace)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if string(ns.UID) == uid {
+			continue
+		}
+		for key := range written {
+			if strings.Split(key, "/")[1] == namespace {
+				written[key] = ""
+				emptiedEntries.Delete(entryKey{app.UID, key})
+			}
+		}
+		delete(app.Status.DeletedNamespaces, domain)
+	}
+	return goerrors.Join(errs...)
 }
 
 // forget drops the entries of rules that chorister was about to remove and that are gone,

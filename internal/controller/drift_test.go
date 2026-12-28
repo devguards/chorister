@@ -2386,7 +2386,9 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		namespace, refuses := app.Name+"-auth", true
 		c = interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
-			if _, ok := o.(*corev1.Namespace); ok && refuses {
+			says := &client.DeleteOptions{} // The rule lets a dry run pass. If it doesn't, chorister doesn't let go.
+			says.ApplyOptions(options)
+			if _, ok := o.(*corev1.Namespace); ok && refuses && len(says.DryRun) == 0 {
 				return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, o.GetName(), fmt.Errorf("a rule of somebody else"))
 			}
 			return inner.Delete(ctx, o, options...)
@@ -2420,6 +2422,113 @@ var _ = Describe("Changes by others", func() {
 		}
 		Expect(said()).NotTo(ContainElement(ContainSubstring("was deleted")))
 	})
+
+	// takeOut takes every domain but the first out of app.
+	takeOut := func(app *choristerv1alpha1.ChoApplication) {
+		GinkgoHelper()
+		app.Spec.Domains = app.Spec.Domains[:1]
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+	}
+	It("leave the status alone while two domains wait for a last backup", func() {
+		app := newApp()
+		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "web"})
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		settle(app)
+		for _, domain := range []string{"auth", "web"} { // StackGres makes such a volume, and envtest has no StackGres.
+			Expect(k8sClient.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-" + domain, Name: "data", Labels: map[string]string{"stackgres.io/cluster-name": domain + "-main"}},
+				Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}})).To(Succeed())
+		}
+		takeOut(app)
+		for range 4 {
+			Expect(reconcileOnce(app)).To(MatchError(And(ContainSubstring("auth"), ContainSubstring("web"))))
+		}
+		version := app.ResourceVersion
+		for range 12 { // The order of a map is another one each time.
+			Expect(reconcileOnce(app)).NotTo(Succeed())
+			Expect(app.ResourceVersion).To(Equal(version), "each change wakes chorister again")
+		}
+	})
+
+	It("don't make what a promotion brought look like somebody's own work after a rule refused to delete the namespace", func() {
+		app := newApp()
+		settle(app)
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: app.Name + "-auth"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "a:1"}}
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		content, err := promotionContent{{"ChoCompute", compute}}.summary()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"auth": {Request: "r1", Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: content.Resources[0], UID: string(compute.UID)}}}}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		settle(app)
+		said()
+		refuses := true
+		c = interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+			if _, ok := o.(*corev1.Namespace); ok && refuses {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, o.GetName(), fmt.Errorf("a rule of somebody else"))
+			}
+			return inner.Delete(ctx, o, options...)
+		}})
+		before := app.Spec.DeepCopy()
+		takeOut(app)
+		for range 3 {
+			Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("a rule of somebody else")))
+		}
+		version := app.ResourceVersion
+		Expect(reconcileOnce(app)).NotTo(Succeed())
+		Expect(app.ResourceVersion).To(Equal(version))
+		Expect(said()).To(BeEmpty())
+
+		app.Spec, refuses = *before, false
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		for range 3 {
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
+		Expect(said()).To(BeEmpty())
+		Expect(meta.FindStatusCondition(app.Status.Conditions, onlyPromoted.condition)).To(HaveField("Status", metav1.ConditionTrue))
+	})
+
+	DescribeTable("aren't what went with a namespace that chorister deleted, when there is another one with its name", func(declaredAgain bool) {
+		app := newApp()
+		settle(app)
+		said()
+		namespace, was, before := app.Name+"-auth", &corev1.Namespace{}, app.Spec.DeepCopy()
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, was)).To(Succeed())
+		takeOut(app)
+		Expect(reconcileOnce(app)).To(Succeed())
+
+		// envtest has nothing that empties a namespace and ends it.
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).NotTo(BeNil())
+		Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(namespace))).To(Succeed())
+		ns.Spec.Finalizers = nil
+		Expect(k8sClient.SubResource("finalize").Update(ctx, ns)).To(Succeed())
+		if declaredAgain {
+			app.Spec = *before
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+		}
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Labels: was.Labels, Annotations: was.Annotations}})).To(Succeed())
+		for range 3 {
+			_ = reconcileOnce(app)
+		}
+		Expect(said()).To(BeEmpty())
+		if !declaredAgain {
+			return
+		}
+		By("but what somebody deletes in the new one is")
+		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "default-deny"}})).To(Succeed())
+		Expect(reconcileOnce(app)).To(Succeed())
+		Expect(said()).To(ConsistOf(ContainSubstring("default-deny was deleted")))
+	},
+		Entry("made from a copy", false),
+		Entry("made from a copy, and the domain is declared again", true))
 
 	opens := func(policy *networkingv1.NetworkPolicy) error {
 		policy.Spec.Egress = append(policy.Spec.Egress, networkingv1.NetworkPolicyEgressRule{})
@@ -2894,6 +3003,120 @@ var _ = Describe("Changes by others", func() {
 			Expect(isConflict).To(Equal(what == "conflict"))
 			Expect(changes()).To(ConsistOf(And(byMallory, HaveKeyWithValue("changed", HavePrefix("NetworkPolicy "+namespace+"/allow-same-namespace was changed.")))))
 		}, Entry("also if saving that has to be tried again", "conflict"), Entry("also if somebody deletes the namespace at that moment", "gone"))
+
+		It("don't keep a namespace that chorister deletes, if one can't be read just before", func() {
+			app := newApp()
+			settle(app)
+			said()
+			namespace, failed := app.Name+"-auth", 0
+			takeOut(app)
+			isLetGo := false
+			c = interceptor.NewClient(c, interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+					err := inner.SubResource(sub).Update(ctx, o, options...)
+					app, is := o.(*choristerv1alpha1.ChoApplication)
+					isLetGo = isLetGo || err == nil && is && app.Status.NamespaceUIDs["auth"] == ""
+					return err
+				},
+				Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+					if _, is := o.(*unstructured.Unstructured); is && isLetGo && key == keyOf(namespace, "allow-same-namespace") {
+						failed++
+						return noWebhook
+					}
+					return inner.Get(ctx, key, o, options...)
+				}})
+			_ = lookAt(app)
+			Expect(failed).To(BeNumerically(">", 0))
+			ns := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+			Expect(ns.DeletionTimestamp).NotTo(BeNil())
+		})
+
+		It("are on record with who opened them when a sandbox needs them no more", func() {
+			reached := 0
+			for nth := 1; nth <= 2; nth++ {
+				run++
+				app := newApp()
+				settle(app)
+				sandbox := newSandbox(app.Name)
+				settle(sandbox)
+				namespace := app.Name + "-pay-sandbox-al"
+				// Without StackGres nothing runs for it. The policies come with the object.
+				db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "main"},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "pay", Engine: "postgres"}}
+				Expect(k8sClient.Create(ctx, db)).To(Succeed())
+				settle(sandbox)
+				policy := cilium("CiliumNetworkPolicy", "", "")
+				Expect(k8sClient.Get(ctx, keyOf(namespace, compiler.DatabasePolicy), policy)).To(Succeed())
+				log.Events = nil
+				Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+				aPast()
+				undo := c
+				done := changesAt(nth, sandbox, func() bool {
+					if k8sClient.Get(ctx, keyOf(namespace, compiler.DatabasePolicy), policy) != nil {
+						return false
+					}
+					policy.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"all"}}}
+					return k8sClient.Update(ctx, policy, client.FieldOwner("mallory")) == nil
+				})
+				_ = reconcileOnce(sandbox) // Perhaps it has to look again.
+				c = undo
+				for range 3 {
+					_ = reconcileOnce(sandbox)
+				}
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, keyOf(namespace, compiler.DatabasePolicy), policy))).To(BeTrue())
+				if *done {
+					reached++
+					Expect(changes()).To(ConsistOf(And(byMallory, HaveKeyWithValue("changed", ContainSubstring(compiler.DatabasePolicy+" was changed")))), "after save %d", nth)
+				}
+			}
+			Expect(reached).To(BeNumerically(">", 0))
+		})
+
+		It("are on record with who opened the one that isolated a domain that waits for its end", func() {
+			reached := 0
+			for nth := 1; nth <= 3; nth++ {
+				run++
+				app := newApp()
+				app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "auth": "true"}
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+				approved(app)
+				settle(app)
+				namespace, name := app.Name+"-auth", compiler.CompileIsolated(app, "auth").GetName()
+				Expect(k8sClient.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "data", Labels: map[string]string{"stackgres.io/cluster-name": "auth-main"}},
+					Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}})).To(Succeed())
+				takeOut(app)
+				for range 3 {
+					Expect(reconcileOnce(app)).NotTo(Succeed(), "it waits for its last backup")
+				}
+				policy := cilium("CiliumNetworkPolicy", "", "")
+				Expect(k8sClient.Get(ctx, keyOf(namespace, name), policy)).To(Succeed())
+				log.Events = nil
+				app.Annotations = nil
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+				aPast()
+				undo := c
+				done := changesAt(nth, app, func() bool {
+					if k8sClient.Get(ctx, keyOf(namespace, name), policy) != nil {
+						return false
+					}
+					policy.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"all"}}}
+					return k8sClient.Update(ctx, policy, client.FieldOwner("mallory")) == nil
+				})
+				_ = reconcileOnce(app)
+				c = undo
+				for range 3 {
+					_ = reconcileOnce(app)
+				}
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, keyOf(namespace, name), policy))).To(BeTrue())
+				if *done {
+					reached++
+					Expect(changes()).To(ConsistOf(And(byMallory, HaveKeyWithValue("changed", ContainSubstring(name+" was changed")))), "after save %d", nth)
+				}
+			}
+			Expect(reached).To(BeNumerically(">", 0))
+		})
 	})
 
 	It("call a binding chorister's own from the moment chorister makes it", func() {

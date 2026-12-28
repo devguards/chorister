@@ -589,7 +589,8 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 	if _, err := lastbackup.Of(ctx, r.live(), app, slices.Sorted(maps.Keys(app.Status.DomainNamespaces))...); err != nil { // Sorted, or Ready changes at each look.
 		return err
 	}
-	for domainName, nsName := range app.Status.DomainNamespaces {
+	for _, domainName := range slices.Sorted(maps.Keys(app.Status.DomainNamespaces)) {
+		nsName := app.Status.DomainNamespaces[domainName]
 		if err := r.deleteNamespace(ctx, app, domainName); err != nil {
 			return err
 		}
@@ -654,6 +655,10 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 			return err
 		}
+		// If a rule of somebody refuses the deletion, the namespace stays, and so does the record of what has to be there.
+		if err := r.Delete(ctx, ns.DeepCopy(), client.Preconditions{UID: &ns.UID}, client.DryRunAll); client.IgnoreNotFound(err) != nil {
+			return err
+		}
 		before = app.Status.DeepCopy()
 		if err := r.letGo(ctx, app, domainName); err != nil {
 			return err
@@ -662,6 +667,7 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 	})
 	if errors.IsConflict(err) && before != nil { // Somebody deleted it first, after all. Back on the record with it, so that the next look says so.
 		app.Status.Promoted, app.Status.NamespaceUIDs, app.Status.NamespaceSeals = before.Promoted, before.NamespaceUIDs, before.NamespaceSeals
+		app.Status.DeletedNamespaces = before.DeletedNamespaces
 		return goerrors.Join(err, saveLast(ctx, r.Client, app))
 	}
 	if err == nil {
