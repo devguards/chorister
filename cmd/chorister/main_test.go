@@ -518,7 +518,9 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 		Archived: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}},
 		Ways: []string{"may reach api in domain auth, port 8080: ChoCompute cart of domain web",
 			"may reach main in domain pay of application bank, port 5432: all programs of domain web"}}
-	pr.Status.Conditions = []metav1.Condition{{Type: "TrafficEncrypted", Status: metav1.ConditionFalse, Message: "it begins only when every node encrypts"}}
+	pr.Status.Conditions = []metav1.Condition{{
+		Type: "TrafficEncrypted", Status: metav1.ConditionFalse, Message: "it begins only when every node encrypts",
+	}}
 	var out bytes.Buffer
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)

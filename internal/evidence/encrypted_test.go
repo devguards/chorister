@@ -26,21 +26,26 @@ import (
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
+const inClear = "Not every node encrypted what goes to other nodes"
+
+func aboutNodes(action string, day int, details ...string) audit.Event {
+	e := logged("unknown", action, "ChoCluster/default", details...)
+	e.Timestamp = firstDay.AddDate(0, 0, day)
+	return e
+}
+
+func nodesEncrypt(day int) audit.Event {
+	return aboutNodes(actionEncrypted, day, "found", "nodes that encrypt: a (WireGuard)", "notBefore", "2026-01-01T00:00:00Z")
+}
+
+func nodesInClear(day int) audit.Event {
+	return aboutNodes(actionNotEncrypted, day, "found", "nodes that don't encrypt: b", "notBefore", "2026-01-01T00:00:00Z")
+}
+
 // TestEncryptionOverThePeriod verifies that the summary says for each moment of the period whether the nodes encrypted, that it
 // isn't known where the log doesn't say it, and that only a time in clear is a finding.
 func TestEncryptionOverThePeriod(t *testing.T) {
-	const cluster = "ChoCluster/default"
-	about := func(action string, day int, details ...string) audit.Event {
-		e := logged("unknown", action, cluster, details...)
-		e.Timestamp = firstDay.AddDate(0, 0, day)
-		return e
-	}
-	on := func(day int) audit.Event {
-		return about(actionEncrypted, day, "found", "nodes that encrypt: a (WireGuard)", "notBefore", "2026-01-01T00:00:00Z")
-	}
-	off := func(day int) audit.Event {
-		return about(actionNotEncrypted, day, "found", "nodes that don't encrypt: b", "notBefore", "2026-01-01T00:00:00Z")
-	}
+	about, on, off := aboutNodes, nodesEncrypt, nodesInClear
 	stamp := func(day, minutes int) string {
 		return firstDay.AddDate(0, 0, day).Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
 	}
@@ -57,7 +62,6 @@ func TestEncryptionOverThePeriod(t *testing.T) {
 		e.Timestamp = firstDay.AddDate(0, 0, day).Add(2 * time.Minute)
 		return e
 	}
-	const inClear = "Not every node encrypted what goes to other nodes"
 	for name, c := range map[string]struct {
 		days         int
 		events       []audit.Event
@@ -146,6 +150,23 @@ func TestEncryptionOverThePeriod(t *testing.T) {
 		}
 	})
 
+	t.Run("what the bundle keeps from before the period", func(t *testing.T) {
+		log := chainOf(t, 10, off(1), on(2), about("ClusterCreated", 3))
+		log.Earlier = append(log.Earlier, log.Lines...)
+		log.Lines = nil
+		if needed := neededFrom(log, shop, nil); needed[1] || !needed[2] {
+			t.Errorf("got %v, want only the last one about encryption", needed)
+		}
+		log = chainOf(t, 10, on(1), about("ClusterDeleted", 2), away(3, 4), on(5), about("ClusterDeleted", 6), away(7, 8))
+		if needed := neededFrom(log, shop, nil); needed[2] || needed[3] || !needed[4] || !needed[5] || !needed[6] {
+			t.Errorf("got %v, want the last one and what ends it", needed)
+		}
+	})
+}
+
+// TestEncryptionInALogThatIsNotWhole verifies that where events are missing, were changed or were added, nobody claims to know.
+func TestEncryptionInALogThatIsNotWhole(t *testing.T) {
+	about, on, off := aboutNodes, nodesEncrypt, nodesInClear
 	t.Run("a log that isn't whole", func(t *testing.T) {
 		says := func(log *audit.Excerpt) string {
 			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
@@ -194,19 +215,6 @@ func TestEncryptionOverThePeriod(t *testing.T) {
 		log.Earlier = append(log.Earlier, forged.Lines[1])
 		if f := foundIn(log, &content{}); named(f.ended, inClear, "") || named(f.holds, inClear, "") {
 			t.Error("nothing shows that chorister wrote it")
-		}
-	})
-
-	t.Run("what the bundle keeps from before the period", func(t *testing.T) {
-		log := chainOf(t, 10, off(1), on(2), about("ClusterCreated", 3))
-		log.Earlier = append(log.Earlier, log.Lines...)
-		log.Lines = nil
-		if needed := neededFrom(log, shop, nil); needed[1] || !needed[2] {
-			t.Errorf("got %v, want only the last one about encryption", needed)
-		}
-		log = chainOf(t, 10, on(1), about("ClusterDeleted", 2), away(3, 4), on(5), about("ClusterDeleted", 6), away(7, 8))
-		if needed := neededFrom(log, shop, nil); needed[2] || needed[3] || !needed[4] || !needed[5] || !needed[6] {
-			t.Errorf("got %v, want the last one and what ends it", needed)
 		}
 	})
 }

@@ -174,6 +174,31 @@ func parseEncryptionRecord(fact string) (e encryptionRecord) {
 	return e
 }
 
+// lastEncryption returns the last event about encryption, and what else is in status.audited.
+func lastEncryption(cluster *choristerv1alpha1.ChoCluster) (last encryptionRecord, others []string) {
+	for _, fact := range auditedFacts(cluster.Status.Audited) {
+		if strings.HasPrefix(fact, encryptionFact) {
+			last = parseEncryptionRecord(fact)
+		} else {
+			others = append(others, fact)
+		}
+	}
+	return last, others
+}
+
+// encryptionAction is the event for an answer of the nodes.
+func encryptionAction(found encryption.Transit) string {
+	switch {
+	case found.OneNode:
+		return actionOneNode
+	case found.Status == metav1.ConditionTrue:
+		return actionEncrypted
+	case found.Status == metav1.ConditionFalse:
+		return actionNotEncrypted
+	}
+	return actionEncryptionUnknown
+}
+
 // checkEncryption says in the status of the ChoCluster whether the nodes of the cluster of production encrypt, and puts on
 // record when that changed, when nobody asked for long, and from time to time that it is still so. The events are saved
 // for the next deliverAudit.
@@ -190,24 +215,8 @@ func (r *ChoClusterReconciler) checkEncryption(ctx context.Context, cluster *cho
 	before := slices.Clone(cluster.Status.Conditions)
 	setCondition(&cluster.Status.Conditions, encryptedCondition(found, name, cluster.Generation))
 
-	state := actionEncryptionUnknown
-	switch {
-	case found.OneNode:
-		state = actionOneNode
-	case found.Status == metav1.ConditionTrue:
-		state = actionEncrypted
-	case found.Status == metav1.ConditionFalse:
-		state = actionNotEncrypted
-	}
-	last := encryptionRecord{}
-	var facts []string
-	for _, fact := range auditedFacts(cluster.Status.Audited) {
-		if strings.HasPrefix(fact, encryptionFact) {
-			last = parseEncryptionRecord(fact)
-		} else {
-			facts = append(facts, fact)
-		}
-	}
+	state := encryptionAction(found)
+	last, facts := lastEncryption(cluster)
 	record := func(e encryptionRecord) []string {
 		return slices.Sorted(slices.Values(append(slices.Clone(facts), e.fact())))
 	}
