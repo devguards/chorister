@@ -388,6 +388,8 @@ type lookedAt struct {
 	last   metav1.ManagedFieldsEntry
 	// did is what somebody else did, or empty.
 	did string
+	// why is for whose owner Kubernetes deleted it, if it did.
+	why cause
 	// write says that chorister has to write it.
 	write bool
 	// meanwhile says that something else is declared than chorister wrote last.
@@ -588,13 +590,13 @@ func saysThen(look lookedAt, there client.Object) string {
 
 // putRightEvent is about what somebody did to an object. there is nil if nothing says who wrote it.
 func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionKind, look lookedAt, then string) audit.Event {
-	doubt := ""
 	if there == nil && look.did == wasDeleted {
-		if last, foreign := trapped(kind.Kind, declared, ""); len(foreign) > 0 { // Kubernetes was faster than chorister with that owner.
+		last, why := trapped(kind.Kind, declared, "")
+		if look.why = why; len(why.owners) > 0 { // Kubernetes was faster than chorister with that owner.
 			look.fields = []changedField{{path: ownersPath, was: shownOwners(declared.GetOwnerReferences()), is: shownOwners(last.meta.GetOwnerReferences())}}
-			if by := ownerWriter(last.meta, foreign); by != nil {
-				look.last, doubt = *by, doubtful(last.meta, by.Time, nil)
-			}
+		}
+		if doubt := why.doubt(); doubt != "" {
+			then += ". " + doubt
 		}
 	}
 	name := strings.TrimPrefix(declared.GetNamespace()+"/"+declared.GetName(), "/")
@@ -617,7 +619,11 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 			details[heldDetail] = held
 		}
 	}
-	if there != nil {
+	if len(look.why.by) > 0 { // Kubernetes deleted it for an owner, and these wrote one.
+		if details["client"] = redact.Join(look.why.clients(), "; "); look.why.from() != nil {
+			details["from"] = look.why.from().UTC().Format(time.RFC3339)
+		}
+	} else if there != nil {
 		fields := look.fields
 		if len(fields) == 1 && fields[0].path == ownersPath {
 			fields = nil // Who wrote the owner that doesn't belong there is known already.
@@ -626,14 +632,6 @@ func putRightEvent(obj, declared, there client.Object, kind schema.GroupVersionK
 			if details["client"] = by; from != nil {
 				details["from"] = from.UTC().Format(time.RFC3339)
 			}
-		}
-	} else if at := look.last.Time; at != nil { // Kubernetes deleted it for an owner, and this one wrote that.
-		written := at.UTC().Format(time.RFC3339)
-		if details["client"] = clientOf(look.last, doubt); look.last.Manager == ourName() {
-			details["client"] = "somebody " + underOurName + " at " + written + doubt
-		}
-		if doubt == "" {
-			details["from"] = written
 		}
 	}
 	event := newAuditEvent(obj, actionPutRight, auditActorUnknown, auditResultSuccess, details)

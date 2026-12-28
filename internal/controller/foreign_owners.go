@@ -461,6 +461,9 @@ func (s *ownersSeen) finding(kind string, there client.Object, foreign, kept, ow
 	switch {
 	case len(foreign) > 0:
 		one.By, one.From = whoWroteOwners(there, foreign, nil)
+		if why := stateOf(there).causeOf(foreign); len(why.by) > 0 && len(why.later) > 0 { // It is being deleted, and not for those.
+			one.By, one.From = why.names(), why.from()
+		}
 		one.By = s.explain(kind, there, foreign, one.By)
 	case s.db != nil:
 		one.By = ownerTakenOff
@@ -809,12 +812,12 @@ func (r *ChoClusterReconciler) checkOwnPart(ctx context.Context, cluster *choris
 		named := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: part.name}}
 		if look.did == wasDeleted {
 			last := deleted.of(ctx, kind, Namespace(), part.name, strings.TrimPrefix(known, part.prefix))
-			text, foreign := last.goneText(nobody)
+			text, why := last.goneText(nobody)
 			how = text + ". "
-			if len(foreign) > 0 {
-				look.fields = []changedField{{path: ownersPath, is: shownOwners(foreign)}}
-				if by := ownerWriter(last.meta, foreign); by != nil {
-					look.last, named.CreationTimestamp = *by, last.meta.CreationTimestamp
+			if look.why = why; len(why.owners) > 0 {
+				look.fields = []changedField{{path: ownersPath, is: shownOwners(why.owners)}}
+				if doubt := why.doubt(); doubt != "" {
+					how += doubt + ". "
 				}
 			}
 		}

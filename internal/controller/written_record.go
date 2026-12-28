@@ -583,10 +583,8 @@ func (m *maker) cameBack(record *choristerv1alpha1.WrittenObject, there client.O
 
 // noteDeleted keeps that somebody deleted an object, after chorister has made it again.
 func (m *maker) noteDeleted(ctx context.Context, kind schema.GroupVersionKind, record *choristerv1alpha1.WrittenObject, there client.Object) error {
-	by := somebodyDeleted()
-	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
-		by = last.whoTrapped(foreign)
-	}
+	_, why := trapped(kind.Kind, there, record.UID)
+	by := why.who(somebodyDeleted())
 	if last := m.last(kind.Kind, record.Name); last != nil && isGoneFinding(*last, record.UID) { // chorister saw it while it made nothing.
 		by = last.By
 	}

@@ -1586,7 +1586,7 @@ func addDeleted(f *findings, e *episode, isCluster bool, where string) {
 		text += ". Somebody had written an owner on it that isn't there, with " + client + ", and Kubernetes deletes what only has such owners"
 	}
 	if later := e.detail(writtenAfter); later != "" {
-		text += ". An owner was also written on it with " + later + ", but only when it was being deleted already, so that isn't why it went"
+		text += ". An owner was also written on it with " + later + " when it was being deleted already. That doesn't say whether it was there before"
 	}
 	text += stillOn(e.detail)
 	what := "The volume of a component"

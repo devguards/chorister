@@ -1090,7 +1090,7 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	switch {
 	case isDeletionFinding(one):
 		state = ". " + beingDeleted(one.Kind, one.Name) + ". " + takeFinalizerOff
-	case one.PutBack && isOwnerFinding(one) && strings.Contains(one.By, deletedFor):
+	case one.PutBack && isOwnerFinding(one) && (strings.Contains(one.By, deletedFor) || strings.Contains(one.By, severalOwners)):
 	case isOwnerFinding(one) && strings.HasSuffix(one.By, staysOn):
 		if one.PutBack {
 			state = ". It is gone now"

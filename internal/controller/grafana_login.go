@@ -271,13 +271,16 @@ func thenOfGrafanaLogin(changed []changedField, there *corev1.Secret) string {
 // grafanaLoginGone is about the login with this UID.
 func grafanaLoginGone(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, namespace, uid, then string) audit.Event {
 	last := deleted.of(ctx, kindSecret, namespace, grafanaLoginSecret, uid)
-	how, foreign := last.goneText(nobody)
+	how, why := last.goneText(nobody)
 	details := map[string]string{"namespace": namespace, "changed": redact.Sprintf("Secret %s/%s was deleted. %s", namespace, grafanaLoginSecret, then), "went": how,
 		actorUnknownDetail: actorNotSeenReason}
-	if len(foreign) > 0 {
-		details["values.Secret."+grafanaLoginSecret] = valuesText([]changedField{{path: ownersPath, is: shownOwners(foreign)}})
-		if by := ownerWriter(last.meta, foreign); by != nil {
-			details["client"] = clientOf(*by, doubtful(last.meta, by.Time, nil))
+	if len(why.owners) > 0 {
+		details["values.Secret."+grafanaLoginSecret] = valuesText([]changedField{{path: ownersPath, is: shownOwners(why.owners)}})
+		if by := why.clients(); len(by) > 0 {
+			details["client"] = redact.Join(by, "; ")
+		}
+		if doubt := why.doubt(); doubt != "" {
+			details["went"] += ". " + doubt
 		}
 	}
 	return newAuditEvent(cluster, "GrafanaLoginDeleted", auditActorUnknown, auditResultSuccess, details, loginFact+uid)

@@ -1555,7 +1555,7 @@ var _ = Describe("What promotions put into production", func() {
 		time.Sleep(1100 * time.Millisecond)
 		writes("second-tool", foreignOwner)
 		Expect(lost()).To(And(Not(HaveKey("client")), Not(HaveKey("owners")), HaveKeyWithValue("ownerWrittenAfter", HavePrefix("second-tool at ")),
-			HaveKeyWithValue("went", ContainSubstring("so it wasn't deleted for that one"))))
+			HaveKeyWithValue("went", ContainSubstring("isn't known whether that owner was there before"))))
 		gone()
 		Expect(lost()).To(And(Not(HaveKey("client")), HaveKeyWithValue("ownerWrittenAfter", HavePrefix("second-tool at "))))
 		letGo(claimOf(claim.Name))
@@ -1659,9 +1659,9 @@ var _ = Describe("What promotions put into production", func() {
 		By("one that was written after somebody had asked to delete it")
 		claim = made()
 		freed(claim, "innocent")
-		last, foreign := deleted.freedLate(string(claim.UID), time.Now().Add(-3*time.Second), nobody)
+		last, why := deleted.freedLate(string(claim.UID), time.Now().Add(-3*time.Second), nobody)
 		Expect(last).To(BeNil())
-		Expect(foreign).To(BeEmpty())
+		Expect(why.owners).To(BeEmpty())
 
 		By("one that chorister couldn't take off")
 		deleted.takesOff(claim)()

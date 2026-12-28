@@ -516,26 +516,25 @@ func noteWent(ctx context.Context, event *audit.Event, key string, one *loss) {
 		last, first = deleted.of(ctx, object[0], object[1], object[2], details["uid"]), deleted.atFirstLook(details["uid"])
 	}
 	may := ownersOfLost(object[0], one)
-	how, foreign := last.goneText(may)
-	var by, later []string
-	if last != nil {
-		by, later = last.writers(foreign, true), last.writers(foreignOwners(last.meta, may), false)
-	}
+	how, why := last.goneText(may)
+	later := clientTexts(why.later)
 	if first != nil {
-		if then, owners := first.goneText(may); len(owners) > 0 { // Somebody can have written there since.
-			how, foreign, by = then, owners, first.writers(owners, true)
+		if then, before := first.goneText(may); len(before.owners) > 0 { // Somebody can have written there since.
+			how, why = then, before
 		}
 	}
-	if len(by) > 1 {
-		how += ". More than one had written an owner there, and it isn't known for whose it was deleted"
+	foreign, by := why.owners, why.clients()
+	// If the garbage collector asked, it was for an owner that was there.
+	if doubt := why.doubt(); len(foreign) > 0 && doubt != "" && (event.Actor != garbageCollector || !why.unsure) {
+		how += ". " + doubt
 	}
 	going := goingSince(last, details)
 	if before, off := deleted.freedLate(details["uid"], going, may); before != nil && len(foreign) == 0 {
-		foreign, by = off, before.writers(off, true)
+		foreign, by = off.owners, off.clients()
 		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, but Kubernetes deletes an object when all its owners are gone, "+
 			"and can have begun with that before", before.at.UTC().Format(time.RFC3339))
 	} else if before != nil && !cmp.Or(first, last).writtenBefore(foreign, going) {
-		foreign, by = append(off, foreign...), append(before.writers(off, true), by...)
+		foreign, by = append(off.owners, foreign...), append(off.clients(), by...)
 		how = redact.Sprintf("It had an owner that somebody wrote there. chorister took that one off at %s, and then it had another one. Kubernetes deletes an object when all its owners are gone, "+
 			"and it isn't known for which of them it did", before.at.UTC().Format(time.RFC3339))
 	}

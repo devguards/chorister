@@ -720,11 +720,11 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-memo-0, with the data of ChoCache shop-web/memo. " +
 				"Somebody asked to delete it at 2026-01-01 00:59:56, and chorister noticed at 2026-01-01 00:59:57. It was deleted, and another one has its name. " +
 				"Somebody had written an owner on it that isn't there, with first-tool at 2026-01-01T00:59:56Z, and Kubernetes deletes what only has such owners. " +
-				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z, but only when it was being deleted already, so that isn't why it went. " +
+				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z when it was being deleted already. That doesn't say whether it was there before. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see events 1 and 2)",
 			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
 				"Somebody asked to delete it at 2026-01-01 00:59:56, and chorister noticed at 2026-01-01 03:00:00. It was deleted. " +
-				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z, but only when it was being deleted already, so that isn't why it went. " +
+				"An owner was also written on it with second-tool at 2026-01-01T00:59:59Z when it was being deleted already. That doesn't say whether it was there before. " +
 				"chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 03:00:00 (see event 3)",
 			"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-other-0, with the data of ChoQueue shop-web/other. " +
 				"It went before 2026-01-01 00:59:57. It was deleted. " +

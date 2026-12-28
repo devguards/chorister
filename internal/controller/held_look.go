@@ -539,10 +539,8 @@ func (m *maker) noteGone(ctx context.Context, kind schema.GroupVersionKind, reco
 	}
 	there.SetNamespace(m.component.GetNamespace())
 	there.SetName(record.Name)
-	by := somebodyDeleted()
-	if last, foreign := trapped(kind.Kind, there, record.UID); len(foreign) > 0 {
-		by = last.whoTrapped(foreign)
-	}
+	_, why := trapped(kind.Kind, there, record.UID)
+	by := why.who(somebodyDeleted())
 	return m.note(ctx, kind, record.Name, []changedField{{path: uidPath, was: record.UID}}, there, metav1.Now(), doubt{by: by})
 }
 

@@ -450,9 +450,7 @@ func (r *ChoDatabaseReconciler) whoDeletedSecret(ctx context.Context, db *choris
 		may = only(r.Scheme, db)
 	}
 	if last := deleted.of(ctx, kindSecret, gone.Namespace, gone.Name, uid); last != nil {
-		if foreign := foreignOwners(last.meta, may); len(foreign) > 0 {
-			return last.whoTrapped(foreign)
-		}
+		return last.causeOf(foreignOwners(last.meta, may)).who(nameless)
 	}
 	return nameless
 }
