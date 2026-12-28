@@ -738,7 +738,8 @@ means:
     if the last backup from before is still there and the bucket was taken out only after the database was archived. While there is no bucket, `status.unseen` has that last one, so that chorister
     sees if somebody deletes it meanwhile, and `status.lostBackup` keeps what was lost before. If the bucket is back and doesn't answer, `BackedUp` stays `False` and says that chorister couldn't look and why.
     Until it could, no backup counts as the last one, however complete StackGres says it is, and a deletion in production waits (or an administrator gives the data up). The same
-    when one was lost and chorister can't look for the next one.
+    for each new one: it counts only once chorister saw it in the bucket that the ChoCluster names now, so also after that named another one for a while. As long as the bucket doesn't answer about
+    a new one, `BackedUp` goes by the last one that chorister saw, and says so. chorister needs its own way to the bucket for that, not only the databases.
   - If the API server or StackGres refuses the request for a backup that is due, for example because of a quota, `BackedUp` is `False` with `NotAsked` and what was answered. Before, it stayed as it was. Tested with a fake StackGres.
   - **What says so:** `BackedUp` and `Ready` have the last complete backup and where it lies, that one failed and why (the last error of wal-g that says something), that it is older than two days,
     or that there are none. While a database is left alone because its volume isn't encrypted, its backups go on (seen on 2026-12-26 for the last

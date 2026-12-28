@@ -147,6 +147,9 @@ func (c noBackups) List(ctx context.Context, list client.ObjectList, opts ...cli
 	return c.Client.List(ctx, list, opts...)
 }
 
+// nobodyListens is the endpoint of a bucket that doesn't answer.
+const nobodyListens = "http://127.0.0.1:1"
+
 // StackGres is a fake client here: it takes objects of its kinds and changes nothing in them.
 var _ = Describe("What chorister itself writes for a database of which it changes nothing else", func() {
 	var db *choristerv1alpha1.ChoDatabase
@@ -780,11 +783,16 @@ var _ = Describe("What chorister itself writes for a database of which it change
 	)
 
 	It("says neither that the last backup is there nor that it went while the bucket doesn't answer after it is back", func() {
-		cluster.Spec.DatabaseBackups.Endpoint = "http://127.0.0.1:1"
+		cluster.Spec.DatabaseBackups.Endpoint = nobodyListens
 		Expect(c.Update(ctx, cluster)).To(Succeed())
-		completes("pay-main-1", 2*time.Hour, "base_1")
+		completes("pay-main-1", 2*time.Hour, "") // It has its name in the bucket only later, so this one counts as seen.
 		look()
 		Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+		one := ofStackGres(db, sgBackupGVK, nil)
+		one.SetName("pay-main-1")
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(one), one)).To(Succeed())
+		Expect(unstructured.SetNestedField(one.Object, "base_1", "status", "internalName")).To(Succeed())
+		Expect(c.Update(ctx, one)).To(Succeed())
 		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
 		aPast()
 		noBucket()
@@ -806,7 +814,7 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		// answers has the bucket be one that answers with what is in it, or nowhere if that is nil. Somebody deleted what isn't in it.
 		answers := func(there func() bool) {
 			GinkgoHelper()
-			url := "http://127.0.0.1:1"
+			url := nobodyListens
 			if there != nil {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 					w.Header().Set("Content-Type", "application/xml")
@@ -962,6 +970,85 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			Entry("if it got complete while there was none", false, true, false),
 			Entry("if one was lost, and the bucket doesn't answer about the next one", true, false, false),
 		)
+
+		// For what is in the bucket, it is all the same whether chorister was told of no bucket or of another one for a while, or whether the bucket only
+		// didn't answer when the backup got complete.
+		DescribeTable("goes by no backup that chorister never saw in the bucket", func(lost, elsewhere, deleted bool) {
+			answers(func() bool { return !lost })
+			fresh()
+			if deleted {
+				Expect(c.Delete(ctx, db)).To(Succeed())
+				fresh()
+				time.Sleep(1100 * time.Millisecond)
+			}
+			other := func() {
+				if elsewhere {
+					Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+					cluster.Spec.DatabaseBackups.Bucket, cluster.Spec.DatabaseBackups.Endpoint = "for-a-while", nobodyListens
+					Expect(c.Update(ctx, cluster)).To(Succeed())
+				} else {
+					answers(nil)
+				}
+				fresh()
+			}
+			if lost {
+				completes("pay-main-1", 0, "base_1")
+				fresh()
+				Expect(db.Status.LostBackup).To(HaveField("Name", "pay-main-1"))
+				other()
+			} else {
+				other()
+				completes("pay-main-1", 0, "base_1")
+				fresh()
+			}
+			answers(nil)
+			for range 4 {
+				fresh()
+				_, err := read(sgClusterGVK)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(db.Status.LastBackup).To(BeNil())
+				Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring("couldn't look whether it is still there"))))
+			}
+			was := db.Status.DeepCopy()
+			time.Sleep(1100 * time.Millisecond)
+			fresh()
+			Expect(db.Status).To(Equal(*was))
+
+			answers(yes)
+			for range 3 {
+				if _, err := read(sgClusterGVK); err == nil {
+					fresh()
+				}
+			}
+			_, err := read(sgClusterGVK)
+			Expect(apierrors.IsNotFound(err)).To(Equal(deleted), "a deletion doesn't hang for good")
+			if !deleted {
+				Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "Recent")))
+			}
+		},
+			Entry("if it was lost before the ChoCluster named another bucket for a while", true, true, false),
+			Entry("if it was lost before that, and the database is being deleted", true, true, true),
+			Entry("if it got complete while there was another bucket", false, true, false),
+			Entry("if it got complete while there was another bucket, and the database is being deleted", false, true, true),
+			Entry("if the bucket never answered about it", false, false, false),
+			Entry("if the bucket never answered about it, and the database is being deleted", false, false, true),
+		)
+
+		It("still goes by the last one that it saw while the bucket doesn't answer about the next one", func() {
+			answers(yes)
+			completes("pay-main-1", 26*time.Hour, "base_1")
+			fresh()
+			Expect(condition(conditionBackedUp).Status).To(Equal(metav1.ConditionTrue))
+			answers(nil)
+			completes("pay-main-2", time.Hour, "base_2")
+			fresh()
+			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-1"))
+			Expect(condition(conditionBackedUp)).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", ContainSubstring("couldn't look whether it is still there"))))
+			answers(yes)
+			fresh()
+			Expect(db.Status.LastBackup).To(HaveField("Name", "pay-main-2"))
+			Expect(events(actionNotBackedUp)).To(BeEmpty())
+		})
 
 		Context("and no promotion put the database there like this", func() {
 			var before map[string]any

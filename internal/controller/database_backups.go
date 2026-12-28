@@ -422,9 +422,9 @@ func (b *backups) use(one *sgBackup) {
 }
 
 // lookForBackup has have.last be the backup that a restored database would begin with. StackGres says of a backup that it is
-// complete for ever, also when somebody deleted it in the bucket. chorister looks when it looks for the changes, and goes
-// by what it saw last until then, or while it can't look. That is never better than what it knew: after one was lost or there was no bucket,
-// a backup counts only once chorister has seen it, because a deletion in production goes by that.
+// complete for ever, also when somebody deleted it in the bucket. chorister looks when there is a new one and when it looks for the changes, and goes
+// by what it saw last until then, or while it can't look. A backup counts only once chorister has seen it in the bucket that the ChoCluster names,
+// because a deletion in production goes by that.
 func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, have *backups) {
 	have.unseen = unseenOf(db)
 	last, lost, seen := db.Status.LastBackup, db.Status.LostBackup, false
@@ -437,7 +437,10 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 	after := func(one *sgBackup, other *choristerv1alpha1.DatabaseBackup) bool {
 		return one.Status.Process.Timing.Start.Truncate(time.Second).After(other.StartedAt.Time) // As it is saved.
 	}
-	looks := looksAgain(db.Status.Changes) || have.unseen != nil || lost != nil && len(have.complete) > 0 && after(&have.complete[0], lost)
+	isNew := func(one *sgBackup) bool {
+		return (last == nil || after(one, last)) && (lost == nil || after(one, lost))
+	}
+	looks := looksAgain(db.Status.Changes) || have.unseen != nil || len(have.complete) > 0 && isNew(&have.complete[0])
 	have.last, have.lastStart = nil, ""
 	defer func() {
 		if seen && looks {
@@ -450,18 +453,17 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 		if looks {
 			listed, whole, err = r.inBucket(ctx, plan, one)
 			if looks, seen = err == nil, true; !looks {
-				have.unread = redact.Item(ownPort.ReplaceAllString(err.Error(), "->"))
+				have.unread = redact.Item(eachTime.ReplaceAllString(err.Error(), "$1"))
 			}
 		}
 		if !looks {
-			known, later := last != nil && !after(one, last), lost == nil || after(one, lost)
-			if known && have.unseen != nil || later && !known && (have.unseen != nil || lost != nil) {
+			whole = last != nil && !after(one, last)
+			if whole && have.unseen != nil || isNew(one) {
 				if have.unsure == nil {
 					have.unsure = one.noted()
 				}
 				continue
 			}
-			whole = known || later
 		}
 		if whole {
 			have.use(one)
@@ -476,8 +478,9 @@ func (r *ChoDatabaseReconciler) lookForBackup(ctx context.Context, db *chorister
 	}
 }
 
-// ownPort is the port of chorister's side of a connection. It is another one each time, and a status isn't to change with every look.
-var ownPort = regexp.MustCompile(`:\d+->`)
+// eachTime is what is another one each time in why chorister couldn't look: the port of its side of a connection, and the time now where a
+// certificate is over. A status isn't to change with every look.
+var eachTime = regexp.MustCompile(`:\d+(->)|current time \S+ is `)
 
 // unseenOf returns what the status of db says about backups that nobody could look at. An older version noted no such thing: it had the newest one in
 // lostBackup while there was no bucket, whether somebody had lost it or not. So here it counts as one that nobody has seen since.
@@ -899,7 +902,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	if one := have.unsure; one != nil {
 		of := one.StartedAt.UTC().Format(time.RFC3339)
 		switch {
-		case have.lost == nil:
+		case have.lost == nil && have.last == nil:
 			last = fmt.Sprintf("Its last backup is of %s, in %s", of, one.Path)
 		case have.last == nil:
 			last = fmt.Sprintf("Its backup of %s isn't there any more, or not all of it. There is one of %s, in %s", have.lost.StartedAt.UTC().Format(time.RFC3339), of, one.Path)
@@ -976,7 +979,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 			have.failed.CreationTimestamp.UTC().Format(time.RFC3339), why))
 	case have.lost != nil:
 		return say(metav1.ConditionFalse, reasonBackupMissing, last+". Somebody or something deleted it. While the database runs, chorister starts another one because of that, at most one an hour")
-	case have.unsure != nil:
+	case have.unsure != nil && have.last == nil:
 		return say(metav1.ConditionFalse, reasonNoBackups, last)
 	case have.last == nil && time.Since(db.CreationTimestamp.Time) < backupTooOld:
 		return say(metav1.ConditionUnknown, "FirstBackup", last)

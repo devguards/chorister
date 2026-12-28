@@ -704,7 +704,7 @@ spec:
                 type: integer
               lastBackup:
                 description: |-
-                  lastBackup is the last one that is complete in the bucket. The condition BackedUp says whether
+                  lastBackup is the last one that chorister saw complete in the bucket. The condition BackedUp says whether
                   it is recent enough.
                 properties:
                   finishedAt:

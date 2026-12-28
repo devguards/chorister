@@ -232,7 +232,7 @@ type ChoDatabaseStatus struct {
 	// +optional
 	Consumers []DatabaseConsumer `json:"consumers,omitempty"`
 
-	// lastBackup is the last one that is complete in the bucket. The condition BackedUp says whether
+	// lastBackup is the last one that chorister saw complete in the bucket. The condition BackedUp says whether
 	// it is recent enough.
 	// +optional
 	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
