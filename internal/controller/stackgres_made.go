@@ -419,6 +419,9 @@ func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1
 		if !open {
 			settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		}
+		if !known {
+			delete(db.Status.StackGresFields, key+lostKey)
+		}
 		noteLost(db, key)
 		setMade(db, key, hash+" "+version, content)
 		return
@@ -427,6 +430,7 @@ func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1
 	changed := changedSince(db.Status.StackGresFields[key], content)
 	others := slices.DeleteFunc(slices.Clone(changed), func(field changedField) bool { return field.is == nil && declares(declared, field.path) })
 	if len(changed) > 0 && len(others) == 0 { // It is chorister that says these now, since an update of its own.
+		noteLost(db, key)
 		setMade(db, key, hash+" "+version, content)
 		settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		return
@@ -442,34 +446,101 @@ func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1
 	}
 	changed = inOrder(changed)
 	altered.Fields, altered.Values, altered.By = namesOf(changed), valuesOf(changed), whoWrote(one, changed)
+	doubt := open || slices.ContainsFunc(changed, func(field changedField) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Keys(db.Status.StackGresFields[key+lostKey])), func(lost string) bool { return isPartOf(field.path, lost) })
+	})
 	if version != wasVersion {
 		altered.By += ". It may have been StackGres, which has version " + version + " since and had " + wasVersion
+		delete(db.Status.StackGresFields, key+lostKey) // From now on, right is what this version made.
+		noteLost(db, key)
 		setMade(db, key, hash+" "+version, content)
 	}
-	if open || slices.ContainsFunc(changed, func(field changedField) bool {
-		_, lost := db.Status.StackGresFields[key+lostKey][field.path]
-		return lost
-	}) { // As lookAtMade does.
+	if doubt { // As lookAtMade does.
 		altered.By = cutTo(altered.By, maxBy-len(perhapsRight)) + perhapsRight
 	}
 	noteAltered(ctx, r.Client, db, altered)
 }
 
 // lostKey is the key of status.stackGresFields for the fields of which nobody knows whether they are as StackGres made them: chorister got another key
-// before it compared them, and took what they said then.
-const lostKey = " (taken over with another key)"
+// before it compared them, and took what they said then. A field says notSaid there until recordTakenOver has put that on record.
+const (
+	lostKey = " (taken over with another key)"
+	notSaid = "not on record yet"
+)
 
 // noteLost has to come before setMade, which gives these fields hashes with the key of now.
 func noteLost(db *choristerv1alpha1.ChoDatabase, key string) {
-	for field, noted := range db.Status.StackGresFields[key] {
-		if !hasLost(noted) {
+	noted := db.Status.StackGresFields[key]
+	if hash, _, _ := strings.Cut(db.Status.StackGres[key], " "); noted == nil && hasLost(hash) {
+		noted = map[string]string{"spec": hash} // They needed too much room.
+	}
+	for field, hash := range noted {
+		if !hasLost(hash) {
 			continue
+		}
+		if db.Status.StackGresFields == nil {
+			db.Status.StackGresFields = map[string]map[string]string{}
 		}
 		if db.Status.StackGresFields[key+lostKey] == nil {
 			db.Status.StackGresFields[key+lostKey] = map[string]string{}
 		}
-		db.Status.StackGresFields[key+lostKey][field] = ""
+		db.Status.StackGresFields[key+lostKey][field] = notSaid
 	}
+}
+
+// recordTakenOver writes to the audit log which fields that StackGres filled in chorister took over without comparing them. Somebody can have changed
+// them just before chorister got another key, and nothing else would ever show that. The caller saves the status.
+func (r *ChoDatabaseReconciler) recordTakenOver(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase) error {
+	var objects []string
+	id := []string{string(db.UID), lostKey}
+	for _, key := range slices.Sorted(maps.Keys(db.Status.StackGresFields)) {
+		of, is := strings.CutSuffix(key, lostKey)
+		if !is {
+			continue
+		}
+		var fields []changedField
+		for field, state := range db.Status.StackGresFields[key] {
+			if state == notSaid {
+				fields = append(fields, changedField{path: field})
+				db.Status.StackGresFields[key][field] = ""
+			}
+		}
+		if len(fields) == 0 || app == nil {
+			continue
+		}
+		fields = inOrder(fields)
+		one, err := r.readMade(ctx, db, of)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		says := []string{of + ": " + redact.Join(namesOf(fields), " ")}
+		if err == nil {
+			says = append(says, "last written by "+whoWrote(one, fields))
+		}
+		objects, id = append(objects, redact.Join(says, ", ")), append(id, of, db.Status.StackGres[of])
+	}
+	if len(objects) == 0 {
+		return nil
+	}
+	domain := strings.TrimPrefix(db.Namespace, app.Name+"-")
+	details := map[string]string{databaseDetail: domain + "/" + db.Name, "objects": redact.Join(objects, "; "),
+		"state": "chorister got another key for its hashes before it compared these fields, so it can't tell whether somebody changed them since its last look. " +
+			"Look at what they say: that counts as what StackGres made from now on, and only later changes are found"}
+	event := newAuditEvent(app, "DatabaseNotCompared", auditActorController, auditResultSuccess, details, id...)
+	event.Domain = domain
+	return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
+}
+
+// readMade reads the object that a key of status.stackGres is about.
+func (r *ChoDatabaseReconciler) readMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, key string) (*unstructured.Unstructured, error) {
+	kind, name, _ := strings.Cut(key, "/")
+	one := &unstructured.Unstructured{}
+	one.SetGroupVersionKind(roleKind)
+	if at := slices.IndexFunc(stackGresKinds, func(k schema.GroupVersionKind) bool { return k.Kind == kind }); at >= 0 {
+		one.SetGroupVersionKind(stackGresKinds[at])
+	}
+	object, _, _ := strings.Cut(name, " ")
+	return one, r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: object}, one)
 }
 
 // readPastCache reads a ChoDatabase from the API server itself. When a kind gets new fields, a watch
@@ -494,14 +565,8 @@ func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choris
 		if _, there := known[key]; there || !strings.Contains(value, " ") {
 			continue
 		}
-		kind, name, _ := strings.Cut(key, "/")
-		one := &unstructured.Unstructured{}
-		one.SetGroupVersionKind(roleKind)
-		if at := slices.IndexFunc(stackGresKinds, func(k schema.GroupVersionKind) bool { return k.Kind == kind }); at >= 0 {
-			one.SetGroupVersionKind(stackGresKinds[at])
-		}
-		object, _, _ := strings.Cut(name, " ")
-		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: object}, one); err != nil {
+		one, err := r.readMade(ctx, db, key)
+		if err != nil {
 			return err
 		}
 		says := []string{key, "made at " + one.GetCreationTimestamp().UTC().Format(time.RFC3339)}

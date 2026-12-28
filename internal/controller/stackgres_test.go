@@ -66,6 +66,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // withStackGres returns a client that does with an SGCluster what StackGres 1.19.8 did on a
@@ -915,6 +916,51 @@ var _ = Describe("A database with StackGres", func() {
 			look()
 			Expect(firsts()).To(HaveLen(len(seen) + 2))
 			Expect(firsts()[len(seen)+1]).To(HavePrefix("pay Role/pay-main-patroni, made at 20"))
+
+			By("a field that can be a secret, changed right before chorister gets another key: nobody can compare that, and that is on record once")
+			DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+			says := func(password string) {
+				GinkgoHelper()
+				cluster := &list(w, sgClusterGVK)[0]
+				cluster.Object["spec"].(map[string]any)["pods"].(map[string]any)["customContainers"] = []any{map[string]any{"name": "x", "env": []any{map[string]any{"name": "DATABASE_PASSWORD", "value": password}}}}
+				Expect(w.client.Update(ctx, cluster)).To(Succeed())
+			}
+			says("made-up-1")
+			forgetMade(w.db, "SGCluster/pay-main") // as if StackGres had filled that in
+			w.db.Status.Altered = nil
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			look()
+			Expect(w.db.Status.Altered).NotTo(ContainElement(HaveField("Kind", "SGCluster")))
+			unsure := func() (all []map[string]string) {
+				for _, e := range log.GetEvents() {
+					if e.Action == "DatabaseNotCompared" {
+						Expect(e.Actor).To(Equal(auditActorController), "nobody is accused")
+						all = append(all, e.Details)
+					}
+				}
+				return all
+			}
+			Expect(unsure()).To(BeEmpty())
+			for i, key := range []string{"made up for this test, 32 bytes long", "another one made up for it, 32 bytes"} {
+				says(fmt.Sprint("made-up-again-", i))
+				vouch.Use([]byte(key))
+				log.broken = i == 1
+				if log.broken {
+					r := &ChoDatabaseReconciler{Client: behind, APIReader: w.client, Scheme: scheme.Scheme, AuditLogger: log}
+					_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+					Expect(err).To(MatchError(ContainSubstring("loki is down")))
+					log.broken = false
+				}
+				look()
+				Expect(unsure()).To(HaveLen(i + 1))
+				Expect(unsure()[i]).To(And(HaveKeyWithValue("database", "pay/main"), HaveKeyWithValue("state", ContainSubstring("another key")),
+					HaveKeyWithValue("objects", And(HavePrefix("SGCluster/pay-main"), ContainSubstring("spec.pods.customContainers"), Not(ContainSubstring("made-up"))))))
+				was := w.db.Status.DeepCopy()
+				time.Sleep(1100 * time.Millisecond)
+				look()
+				Expect(&w.db.Status).To(Equal(was))
+				Expect(unsure()).To(HaveLen(i + 1))
+			}
 		})
 
 		It("doesn't count the backup of a database that had its name before", func() {

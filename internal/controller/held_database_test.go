@@ -1505,7 +1505,8 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(&db.Status).To(Equal(was))
 	})
 
-	DescribeTable("says of what StackGres filled in, too, that whoever changes it after another key may have put it right", func(isFound bool) {
+	DescribeTable("says of what StackGres filled in, too, that whoever changes it after another key may have put it right", func(isFound, isNew bool) {
+		version := "1"
 		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "main"}}
 		look := func(by, password string, instances int64) {
 			sg := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"instances": instances, "pods": map[string]any{
@@ -1513,7 +1514,7 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			sg.SetGroupVersionKind(sgClusterGVK)
 			sg.SetName("pay-main")
 			sg.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: by, Time: ptr.To(metav1.Unix(1700000000, 0)), FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:instances":{},"f:pods":{"f:customContainers":{}}}}`)}}})
-			r.compareMade(ctx, db, sg, sg.GetName()+filledInKey, "1", map[string]any{"spec": sg.Object["spec"]}, nil)
+			r.compareMade(ctx, db, sg, sg.GetName()+filledInKey, version, map[string]any{"spec": sg.Object["spec"]}, nil)
 		}
 		about := func(by string, doubt bool) {
 			GinkgoHelper()
@@ -1538,15 +1539,32 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			look("anna", "made-up-2", 1)
 			Expect(db.Status.Altered).To(ConsistOf(HaveField("PutBack", true)))
 		}
+		if isNew {
+			version = "2"
+			look("stackgres", "made-up-2", 3)
+			about("stackgres", false)
+			look("stackgres", "made-up-2", 3)
+			Expect(db.Status.Altered).To(ConsistOf(HaveField("PutBack", true)))
+			look("dora", "made-up-1", 3)
+			about("dora", false) // What the new version made is right since then.
+			return
+		}
 		look("carl", "made-up-1", 1)
 		about("carl", true)
 		was := db.Status.DeepCopy()
 		aPast()
 		look("carl", "made-up-1", 1)
 		Expect(&db.Status).To(Equal(was))
+		forgetMade(db, sgClusterGVK.Kind+"/pay-main")
+		Expect(db.Status.StackGresFields).To(BeEmpty())
+		db.Status.Altered = nil
+		look("stackgres", "made-up-4", 1)
+		look("dora", "made-up-1", 1)
+		about("dora", false)
 	},
-		Entry("when it was found before", true),
-		Entry("when chorister had not looked yet", false),
+		Entry("when it was found before, until chorister makes another one", true, false),
+		Entry("when chorister had not looked yet, until it makes another one", false, false),
+		Entry("when chorister had not looked yet, until there is another version of StackGres", false, true),
 	)
 
 	It("says that nobody knows what somebody changed in a field that can be a secret before chorister looked with another key", func() {

@@ -445,6 +445,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err := r.recordFirstLook(ctx, production.app, db, known); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.recordTakenOver(ctx, production.app, db); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	r.settleDropped(ctx, db)
 	made := &maker{Client: r.Client}

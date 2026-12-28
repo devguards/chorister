@@ -686,7 +686,7 @@ func staysOpen(db *choristerv1alpha1.ChoDatabase, key, kind, name string) bool {
 
 // forgetMade forgets an object that chorister doesn't want any more. Whoever deletes it now, or did, that is no change.
 func forgetMade(db *choristerv1alpha1.ChoDatabase, key string) {
-	for _, of := range []string{"", leftKey, goesKey, labelsKey, unknownKey} {
+	for _, of := range []string{"", leftKey, goesKey, labelsKey, unknownKey, filledInKey, filledInKey + lostKey} {
 		delete(db.Status.StackGres, key+of)
 		delete(db.Status.StackGresFields, key+of)
 	}
