@@ -508,6 +508,11 @@ func TestFindingsFromEvents(t *testing.T) {
 		e.Domain, e.Timestamp = domain, began.Add(at)
 		return e
 	}
+	changedWith := func(at time.Duration, details ...string) audit.Event {
+		e := event("NetworkRulesChanged", append([]string{"changed", "NetworkPolicy shop-web/link was changed. chorister put it back"}, details...)...)
+		e.Timestamp = began.Add(at)
+		return e
+	}
 	for name, c := range map[string]struct {
 		rows         []access.Row
 		events       []audit.Event
@@ -539,6 +544,12 @@ func TestFindingsFromEvents(t *testing.T) {
 			"from", "2026-01-01T00:59:55Z", "client", "kubectl-patch at 2026-01-01T00:59:55Z", "found.NetworkPolicy.link", everybody)}, ended: []string{
 			"From 2026-01-01 00:59:55 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once. " +
 				"As it was changed, NetworkPolicy shop-web/link lets in namespace outside, any port. Changed with kubectl-patch at 2026-01-01T00:59:55Z (see event 1)"}},
+		"a rule that many changed": {events: []audit.Event{
+			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back", "client", "tool-a at 2026-01-01T00:59:28Z; tool-b at 2026-01-01T00:59:29Z"),
+			changedWith(time.Hour+20*time.Second, "client", "tool-a at 2026-01-01T00:59:48Z", "repeated", "5 times since 2026-01-01T00:50:00Z",
+				"repeated.clients", "tool-c at 2026-01-01T00:59:40Z; tool-d at 2026-01-01T00:59:41Z")}, ended: []string{
+			"From 2026-01-01 01:00:00 to 01:00:20: **The network rules of chorister were changed**: NetworkPolicy shop-web/link and NetworkPolicy shop-web/link in domain web. chorister put this right. It came again at least 5 times after 2026-01-01 00:50:00. " +
+				"Changed with tool-a at 2026-01-01T00:59:28Z (and 1 more time), tool-b at 2026-01-01T00:59:29Z, tool-c at 2026-01-01T00:59:40Z and tool-d at 2026-01-01T00:59:41Z (see events 1 and 2)"}},
 		"a rule that stayed wider for a while": {events: []audit.Event{event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back",
 			"from", "2026-01-01T00:59:28Z", "client", "kubectl-patch at 2026-01-01T00:59:28Z")}, ended: []string{
 			"From 2026-01-01 00:59:28 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right within 32 seconds. " +
@@ -1656,4 +1667,32 @@ func TestAnInventedEventWithoutNeighbours(t *testing.T) {
 		expectText(t, findingsOf(log, nil), []string{"**Whether chorister wrote what the audit log has from before a gap**: a line after event 5 is missing"}, []string{why})
 		expectText(t, findingsOf(chainOf(t, 200, real...), nil), nil, []string{"from before a gap"})
 	})
+}
+
+func TestClients_AreAllNamed(t *testing.T) {
+	many := make([]string, 0, 12)
+	for i := range cap(many) {
+		many = append(many, fmt.Sprintf("tool-%d at 2026-01-01T00:59:%02dZ", i, i))
+	}
+	for want, clients := range map[string][]string{
+		"":                          nil,
+		"a at 2026-01-01T00:00:01Z": {"a at 2026-01-01T00:00:01Z", "a at 2026-01-01T00:00:01Z"}, // one write that two events name
+		"a and others that the log had no room for":                                                                    {"a", "and others"},
+		strings.Join(many[:10], ", ") + " and 2 others who are in audit-log.json":                                      many,
+		strings.Join(many[:10], ", ") + ", 2 others who are in audit-log.json and others that the log had no room for": append([]string{"and others"}, many...),
+	} {
+		if got := clientNames(clients); got != want {
+			t.Errorf("clientNames(%q)\n got %q\nwant %q", clients, got, want)
+		}
+	}
+
+	said := newDetailer().of(&audit.Record{Event: audit.Event{Action: "NetworkRulesChanged", Resource: "ChoApplication/shop", Details: map[string]string{
+		"changed": strings.Repeat("NetworkPolicy shop-web/allow-same-namespace was changed and chorister put it back ", 3), "client": "tool-a at 2026-01-01T00:59:28Z",
+		"altered.NetworkPolicy.allow-same-namespace": strings.Repeat("spec.ingress and so on ", 10),
+		"repeated": "5 times since 2026-01-01T00:50:00Z", "repeated.clients": strings.Join(many[:10], "; ") + "; and others"}}})
+	for _, want := range append(many[:10], "client: tool-a", "and others that the log had no room for") {
+		if !strings.Contains(said, want) {
+			t.Errorf("part 7 lacks %q: %s", want, said)
+		}
+	}
 }

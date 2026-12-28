@@ -1738,8 +1738,9 @@ func TestCLI_Approve_ShowsWhatIsApprovedFirst(t *testing.T) {
 		WithObjects(pr, testApproverMembership(testUsername, "domain-admin"), testApprovalApp("domain-admin")).Build()
 
 	out, err := executeCmdWithClient(fc, "approve", "pr-1")
-	if err == nil || !strings.Contains(err.Error(), "--confirm") {
-		t.Fatalf("want a refusal that names --confirm, got %v", err)
+	const want = "nothing is approved yet. If this is what should go into production, run it again with --confirm"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want the same words as for a link, got %v", err)
 	}
 	for _, want := range []string{
 		`image: "good:0" -> "good:1"`, "ChoDatabase/main", "abc123", "someone-else@chorister.dev"} {

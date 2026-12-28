@@ -209,6 +209,45 @@ func some[T any](items []T, most int) string {
 	return strings.Join(names, "")
 }
 
+// maxClients is how many clients the summary names of one thing: as many as one event has.
+const maxClients = 10
+
+// moreClients is what an event says instead of the names that it had no room for.
+const moreClients = "and others"
+
+// clientNames says who wrote something, as events name them: each name once, with its first time, or where the others are.
+func clientNames(clients []string) string {
+	var names, said, seen []string
+	times := map[string]int{}
+	noRoom := false
+	for _, client := range clients {
+		if client == moreClients {
+			noRoom = true
+			continue
+		}
+		if client == "" || slices.Contains(seen, client) { // One write can be in several events.
+			continue
+		}
+		seen = append(seen, client)
+		name := whenWritten.ReplaceAllString(client, "")
+		if times[name]++; times[name] == 1 {
+			names, said = append(names, name), append(said, client)
+		}
+	}
+	for i, name := range names {
+		if more := times[name] - 1; more > 0 {
+			said[i] += fmt.Sprintf(" (and %s)", number(more, "more time", "more times"))
+		}
+	}
+	if more := len(said) - maxClients; more > 0 {
+		said = append(said[:maxClients], number(more, "other who is", "others who are")+" in "+auditLogFile)
+	}
+	if noRoom {
+		said = append(said, "others that the log had no room for")
+	}
+	return some(said, len(said))
+}
+
 func (s *summary) find() *findings {
 	f := &findings{}
 	if s.m.Deleted != nil {
@@ -2376,7 +2415,7 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 		}
 	}
 	if len(with) > 0 {
-		one.detail += ". Changed with " + some(with, 5)
+		one.detail += ". Changed with " + clientNames(with)
 	}
 	one.advice = advice + ". " + whoDidIt // Without what it is about, together says what the first was.
 	e.asTold(&one)
@@ -2458,7 +2497,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record, action, title 
 			what += ". As it was changed, " + some(said, 2)
 		}
 		if len(with) > 0 {
-			what += ". Changed with " + some(with, 2)
+			what += ". Changed with " + clientNames(with)
 		}
 		last.detail, last.about, last.again = what, changed, repeated
 		f.add(*last)

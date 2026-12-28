@@ -892,8 +892,16 @@ func newDetailer() *detailer { return &detailer{said: map[string]string{}} }
 
 func (d *detailer) of(e *audit.Record) string {
 	var all []string
-	size := 0
+	size, full := 0, false
 	for _, key := range slices.Sorted(maps.Keys(e.Details)) {
+		// Who did it is never cut: another reader wouldn't know that there was somebody else.
+		if clients := clientNames(strings.Split(e.Details[key], "; ")); clients != "" && (key == "client" || key == repeatedClients) {
+			all = append(all, map[bool]string{true: "client: ", false: "the same before that, by: "}[key == "client"]+clients)
+			continue
+		}
+		if full {
+			continue
+		}
 		if notShown.MatchString(key) || e.Details[key] == "" || key == "reason" && e.Details["message"] != "" {
 			continue
 		}
@@ -930,8 +938,8 @@ func (d *detailer) of(e *audit.Record) string {
 			}
 		}
 		if size += len(key) + len(value); size > 2*maxDetails {
-			all = append(all, "more in the file")
-			break
+			all, full = append(all, "more in the file"), true
+			continue
 		}
 		all = append(all, words(key)+": "+value)
 	}

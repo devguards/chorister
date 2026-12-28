@@ -1153,7 +1153,7 @@ You need an active membership in the domain with one of the roles that the appli
 				return err
 			}
 			if confirm, _ := cmd.Flags().GetBool("confirm"); !confirm {
-				return fmt.Errorf("approval requires --confirm flag. Review the resources above and re-run with --confirm")
+				return fmt.Errorf("nothing is approved yet. If this is what should go into production, run it again with --confirm")
 			}
 			if err := approval.Save(cmd.Context(), c, pr, approve); err != nil {
 				return fmt.Errorf("update ChoPromotionRequest status: %w", err)

@@ -51,6 +51,8 @@ chorister approve shop-payments-5ndsp
 chorister approve shop-payments-5ndsp --confirm
 ```
 
+The first `approve` only shows what would change, and ends with `nothing is approved yet`. The second one approves it.
+
 If they don't want it: `chorister reject shop-payments-5ndsp`.
 
 ## How you see that it worked
