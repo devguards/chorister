@@ -678,7 +678,8 @@ func deleteClaimed(ctx context.Context, c client.Client, claim ownership.Claim, 
 	if err := record(ns); err != nil {
 		return err
 	}
-	return client.IgnoreNotFound(c.Delete(ctx, ns))
+	// Somebody can have made another one with its name meanwhile, and that isn't chorister's.
+	return client.IgnoreNotFound(c.Delete(ctx, ns, client.Preconditions{UID: &ns.UID}))
 }
 
 // maxMessage is how many characters the API accepts in the message of a condition.

@@ -221,6 +221,39 @@ var _ = Describe("What chorister writes into a namespace", func() {
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox))).To(BeTrue())
 	})
 
+	It("isn't deleted with one that somebody else made just before chorister deleted its own", func() {
+		log := &switchLogger{}
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "placed-goes", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"ann@example.com"}, Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}}}}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
+		Expect(err).NotTo(HaveOccurred())
+		var theirs *corev1.Namespace
+		c := interceptor.NewClient(direct, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+			if ns, ok := o.(*corev1.Namespace); ok && theirs == nil {
+				_, theirs = another(ns.Name)
+			}
+			return c.Delete(ctx, o, options...)
+		}})
+		apps := &ChoApplicationReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		look := func() {
+			_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			Expect(err == nil || errors.IsConflict(err)).To(BeTrue(), "%v", err)
+		}
+		for range 4 {
+			look()
+		}
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		for range 4 {
+			look()
+		}
+		Expect(theirs).NotTo(BeNil())
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(theirs), theirs)).To(Succeed())
+		Expect(theirs.DeletionTimestamp).To(BeNil())
+	})
+
 	It("is taken back when somebody made the other one just before chorister wrote", func() {
 		app := newApp()
 		apps := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: &switchLogger{}}
