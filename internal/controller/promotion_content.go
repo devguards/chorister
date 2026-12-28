@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -38,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -51,6 +53,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
+	"github.com/chorister-dev/chorister/internal/validation"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -324,6 +327,52 @@ func (content promotionContent) closedPaths() (warnings []string) {
 	}
 	slices.Sort(warnings)
 	return warnings
+}
+
+// withoutSecrets says which Secrets and keys that a program names aren't in production. The promotion would wait for them,
+// and fail in the end. It only speaks of what the program names. One that is there and that the program may not have counts as
+// missing, or whoever asks for a promotion could find out by guessing that it is there. The login or the address of
+// something in chorister comes by itself.
+func (content promotionContent) withoutSecrets(ctx context.Context, target client.Client, app *choristerv1alpha1.ChoApplication, namespace string) (warnings []string, err error) {
+	if err := ownership.RequireOwner(ctx, target, namespace, ownership.ApplicationOwner(app)); ownership.IsRefused(err) {
+		return nil, nil // It isn't there, or belongs to somebody else. Then the promotion fails anyway.
+	} else if err != nil {
+		return nil, err
+	}
+	secrets := map[string]*corev1.Secret{} // nil for one that isn't there
+	for _, compute := range content.computes() {
+		for _, env := range compute.Spec.Env {
+			if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil {
+				continue
+			}
+			ref := env.ValueFrom.SecretKeyRef
+			if ptr.Deref(ref.Optional, false) || validation.IsLogin(compute.Spec.Domain, ref.Name) || validation.CheckSecretName(compute.Spec.Domain, ref.Name) != nil {
+				continue
+			}
+			secret, looked := secrets[ref.Name]
+			if !looked {
+				found := &corev1.Secret{}
+				if err := liveGet(ctx, target, client.ObjectKey{Namespace: namespace, Name: ref.Name}, found); err == nil {
+					if validation.CheckSecret(compute.Spec.Domain, found) == nil {
+						secret = found
+					}
+				} else if !apierrors.IsNotFound(err) {
+					warnings = append(warnings, redact.Sprintf("ChoCompute %s names Secret %s, and chorister couldn't look whether production has it: %s", compute.Name, ref.Name, apierrors.ReasonForError(err)))
+					continue
+				}
+				secrets[ref.Name] = secret
+			}
+			needs := redact.Sprintf("ChoCompute %s needs Secret %s with the key %s, and production had none of that name that it may use", compute.Name, ref.Name, strconv.Quote(ref.Key))
+			if secret != nil {
+				if _, has := secret.Data[ref.Key]; has {
+					continue
+				}
+				needs = redact.Sprintf("ChoCompute %s needs the key %s in Secret %s, and production had that Secret without this key", compute.Name, strconv.Quote(ref.Key), ref.Name)
+			}
+			warnings = append(warnings, needs+redact.Sprintf(" when this was asked for. Until an administrator adds it in %s, the program can't start there, and the promotion waits and then fails", namespace))
+		}
+	}
+	return warnings, nil
 }
 
 func contentHash(content any) (string, error) {

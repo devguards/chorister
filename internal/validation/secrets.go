@@ -39,10 +39,10 @@ func SecretsOf(compute *choristerv1alpha1.ChoCompute) map[string]string {
 	return secrets
 }
 
-// isLogin tells whether a Secret has the name that chorister gives to the login or the address
+// IsLogin tells whether a Secret has the name that chorister gives to the login or the address
 // of a database, queue or cache of domain, or to the login it has to a database of another one. No Secret of StackGres can be called that, as the
 // name of a database doesn't start with a hyphen.
-func isLogin(domain, name string) bool {
+func IsLogin(domain, name string) bool {
 	rest, ok := strings.CutPrefix(name, domain+"--")
 	return ok && strings.HasSuffix(rest, "-credentials") && slices.ContainsFunc([]string{"database--", "queue--", "cache--", "from--"},
 		func(kind string) bool { return strings.HasPrefix(rest, kind) })
@@ -53,7 +53,7 @@ func isLogin(domain, name string) bool {
 // of all its Secrets with that of the database, <domain>-<name>: the login of the superuser, and
 // what opens the backups. Chorister does the same with what isn't for computes.
 func CheckSecretName(domain, name string) error {
-	if !strings.HasPrefix(name, domain+"-") || isLogin(domain, name) {
+	if !strings.HasPrefix(name, domain+"-") || IsLogin(domain, name) {
 		return nil
 	}
 	return fmt.Errorf("secret %s may belong to a database itself, such as the login of its superuser: names that start with %s- are kept for those. "+
@@ -63,7 +63,7 @@ func CheckSecretName(domain, name string) error {
 // CheckSecret says why a compute of domain may not have what is in a Secret, or returns nil. What
 // somebody made for the application is fine, and so is what chorister made for computes.
 func CheckSecret(domain string, secret *corev1.Secret) error {
-	if isLogin(domain, secret.Name) {
+	if IsLogin(domain, secret.Name) {
 		return nil
 	}
 	if secret.Type == corev1.SecretTypeServiceAccountToken {

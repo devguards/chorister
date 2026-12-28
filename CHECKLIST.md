@@ -21,8 +21,7 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
-- [ ] **Nobody is told that a Secret is missing in production** (seen). A program that names a Secret of its own is promoted, and only then waits for
-      it and fails after ten minutes. `promote` and `approve` could say so. Who made or changed such a Secret isn't on record either.
+- [ ] **Who made or changed a Secret of a program in production isn't on record.** That is only for Secrets that people make themselves.
 - [ ] **No page explains the conditions** that `kubectl describe` shows, with their reasons and what to do. It needs a list that a test keeps complete.
 - [ ] **People removed from a group of the identity provider keep their access** until their membership ends. Nothing asks the provider.
 - [ ] **Internet ingress has no login and no encryption.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a

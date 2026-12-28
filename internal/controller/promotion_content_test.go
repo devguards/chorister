@@ -665,6 +665,40 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(made("2026-11-26T14:30:00Z", "")).To(MatchError(ContainSubstring("restoreTime needs restoreFrom")))
 	})
 
+	It("tells the approvers which Secrets and keys production lacks, and nothing else about its Secrets", func() {
+		production := app.Name + "-api"
+		secret := func(name, key string, labels map[string]string) {
+			GinkgoHelper()
+			Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production, Labels: labels},
+				StringData: map[string]string{key: "made-up-value"}})).To(Succeed())
+		}
+		secret("complete", "token", nil)
+		secret("half", "other-name", nil)
+		secret("somebodys", "token", map[string]string{"stackgres.io/cluster": "true"})
+		from := func(variable, name, key string, optional bool) corev1.EnvVar {
+			return corev1.EnvVar{Name: variable, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key, Optional: &optional}}}
+		}
+		compute.Spec.Env = []corev1.EnvVar{from("A", "complete", "token", false), from("B", "half", "token", false), from("C", "absent", "token", false),
+			from("D", "somebodys", "token", false), from("E", "maybe", "token", true), from("F", "api--database--main-credentials", "uri", false)}
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		settle()
+		then := " when this was asked for. Until an administrator adds it in " + production + ", the program can't start there, and the promotion waits and then fails"
+		var about []string
+		for _, warning := range pr.Status.Content.Warnings {
+			Expect(warning).NotTo(ContainSubstring("made-up"))
+			if strings.Contains(warning, "Secret") {
+				about = append(about, warning)
+			}
+		}
+		Expect(about).To(Equal([]string{
+			`ChoCompute web needs the key "token" in Secret half, and production had that Secret without this key` + then,
+			`ChoCompute web needs Secret absent with the key "token", and production had none of that name that it may use` + then,
+			`ChoCompute web needs Secret somebodys with the key "token", and production had none of that name that it may use` + then, // It may not have that one, and nobody learns by guessing that it is there.
+		}))
+		Expect(pr.Status.Phase).To(Equal("Pending"), "it is a warning")
+	})
+
 	// envtest runs no programs: the test says in the status of the ChoCompute what its controller would.
 	Context("when a program gets a new name", func() {
 		there := func(obj client.Object, name string) bool {
