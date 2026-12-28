@@ -2419,6 +2419,10 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).NotTo(ContainElement(ContainSubstring("was deleted")))
 	})
 
+	opens := func(policy *networkingv1.NetworkPolicy) error {
+		policy.Spec.Egress = append(policy.Spec.Egress, networkingv1.NetworkPolicyEgressRule{})
+		return k8sClient.Update(ctx, policy, client.FieldOwner("mallory"))
+	}
 	DescribeTable("name who did it, also when that comes while chorister looks at something else", func(name string) {
 		app := newApp()
 		settle(app)
@@ -2460,6 +2464,66 @@ var _ = Describe("Changes by others", func() {
 	},
 		Entry("in a policy within the domain", "allow-same-namespace"),
 		Entry("in one of a declared way", "allow-egress-to-auth-8080"))
+
+	DescribeTable("name who did it, also when that comes right before chorister deletes the namespace", func(what string, change func(*networkingv1.NetworkPolicy) error, then string) {
+		app := newApp()
+		settle(app)
+		said()
+		namespace := app.Name + "-auth"
+		if what == "application" {
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		} else {
+			app.Spec.Domains = app.Spec.Domains[:1]
+			app.Spec.Domains[0].Consumes = nil
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+		}
+		times := 0
+		Expect(app.Status.NamespaceUIDs).To(HaveKey("auth"))
+		aPast() // The API server notes only the second in which chorister wrote that, and mallory did.
+		c = interceptor.NewClient(c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, inner client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+			err := inner.SubResource(sub).Update(ctx, o, options...)
+			if app, ok := o.(*choristerv1alpha1.ChoApplication); ok && err == nil && app.Status.NamespaceUIDs["auth"] == "" && times < 9 { // Next is the deletion.
+				policy := &networkingv1.NetworkPolicy{}
+				if k8sClient.Get(ctx, keyOf(namespace, "default-deny"), policy) == nil {
+					times++
+					log.broken = times == 1
+					Expect(change(policy)).To(Succeed())
+				}
+			}
+			return err
+		}})
+		ns := &corev1.Namespace{}
+		look := func() { // Its error says that it waits for the namespaces, which stay for good in envtest.
+			apps.Client = SavesStatus(c)
+			_, _ = apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		}
+		look()
+		Expect(times).To(BeNumerically(">", 0))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).NotTo(BeNil(), "whoever goes on changing it doesn't keep it")
+		Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(namespace))).To(Succeed()) // as the controller of namespaces does
+		log.broken = false
+		look()
+
+		var all []map[string]string
+		for _, e := range log.GetEvents() {
+			if e.Action == actionRulesChanged {
+				Expect(e.Domain).To(Equal("auth"))
+				all = append(all, e.Details)
+			}
+		}
+		Expect(all).NotTo(BeEmpty())
+		if then == "was changed" {
+			Expect(all[0]).To(And(HaveKeyWithValue("client", HavePrefix("mallory at ")), HaveKeyWithValue("found.NetworkPolicy.default-deny", ContainSubstring(`"egress":[{}]`))))
+		}
+		for _, one := range said() {
+			Expect(one).To(HavePrefix("auth: NetworkPolicy " + namespace + "/default-deny " + then + "."))
+		}
+	},
+		Entry("of a domain that was taken out", "domain", opens, "was changed"),
+		Entry("of an application that is being deleted", "application", opens, "was changed"),
+		Entry("and is the end of the policy", "domain", func(policy *networkingv1.NetworkPolicy) error { return k8sClient.Delete(ctx, policy) }, "was deleted"))
 
 	It("call a binding chorister's own from the moment chorister makes it", func() {
 		app := newApp()

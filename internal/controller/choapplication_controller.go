@@ -656,7 +656,10 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 			return err
 		}
 		before = app.Status.DeepCopy()
-		return r.letGo(ctx, app, domainName)
+		if err := r.letGo(ctx, app, domainName); err != nil {
+			return err
+		}
+		return r.keeper(app).inspectLast(ctx, r.AuditLogger, ns.Name)
 	})
 	if errors.IsConflict(err) && before != nil { // Somebody deleted it first, after all. Back on the record with it, so that the next look says so.
 		app.Status.Promoted, app.Status.NamespaceUIDs, app.Status.NamespaceSeals = before.Promoted, before.NamespaceUIDs, before.NamespaceSeals

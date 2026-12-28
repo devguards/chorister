@@ -673,6 +673,60 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 	return changes, goerrors.Join(errs...)
 }
 
+// inspectLast puts on record what others did since the last look to the rules in namespace, which chorister deletes next. After that nobody could find it
+// any more. The log gets that with the next events, if it is down now. It puts nothing back and asks for no other look, because whoever goes on changing them would keep the namespace for good.
+func (k *ruleKeeper) inspectLast(ctx context.Context, logger audit.Logger, namespace string) error {
+	var changes []ruleChange
+	written := k.rules().Written
+	for _, key := range slices.Sorted(maps.Keys(written)) {
+		_, state, known := strings.Cut(written[key], "/")
+		if !known || strings.Split(key, "/")[1] != namespace {
+			continue
+		}
+		found, err := k.readRule(ctx, key)
+		if err != nil { // The last look said so, too. That is no reason to keep the namespace.
+			logf.FromContext(ctx).Error(err, "Could not compare a network policy before the deletion of its namespace", "policy", key)
+			continue
+		}
+		if found != nil && sameState(state, ruleState(found)) {
+			continue
+		}
+		change := newRuleChange(key, "was changed", "chorister deletes its namespace", found)
+		if found == nil {
+			change.What = "was deleted"
+			if ns, err := liveNamespace(ctx, k.target, namespace); err != nil {
+				return err
+			} else if ns.UID == "" || !ns.DeletionTimestamp.IsZero() {
+				break // This one and the rest go with it. What was changed before that still counts.
+			}
+		}
+		written[key] = ""
+		changes = append(changes, change)
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := k.upToDate(ctx); err != nil {
+		return err
+	}
+	specs := make([]*string, len(changes))
+	for i := range changes {
+		specs[i] = &changes[i].Spec
+	}
+	limitTexts(specs, roomForFound(k.obj))
+	var next choristerv1alpha1.AuditedState
+	if audited := *auditSubjectOf(k.obj).audited; audited != nil {
+		next = *audited.DeepCopy()
+	}
+	events := k.changeEvents(changes)
+	if err := saveChange(ctx, k.home, k.obj, next, events...); leavesNoRoom(k.obj, err) {
+		return writeAudit(ctx, k.home, logger, k.obj, events...)
+	} else if err != nil {
+		return err
+	}
+	return k.remember(nil)
+}
+
 // isOursLast says whether nobody wrote something that counts into a rule after chorister.
 func isOursLast(rule *unstructured.Unstructured) bool {
 	last := lastWriteOf(rule, noteOfFields.hasState)
