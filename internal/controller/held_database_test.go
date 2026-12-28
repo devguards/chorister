@@ -42,6 +42,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -1142,7 +1143,7 @@ var _ = Describe("What chorister itself writes for a database of which it change
 				Expect(db.Status).To(Equal(was.Status))
 			}
 
-			DescribeTable("backs it up all the same, and writes nothing else of it", func(away, removed bool) {
+			DescribeTable("backs it up all the same, and writes nothing else of it", func(away, removed, goes bool) {
 				if away {
 					noBucket()
 					fresh()
@@ -1152,10 +1153,15 @@ var _ = Describe("What chorister itself writes for a database of which it change
 				}
 				app := &choristerv1alpha1.ChoApplication{}
 				Expect(c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "bank"}, app)).To(Succeed())
-				if removed {
+				switch {
+				case goes:
+					Expect(patchFinalizer(ctx, c, app, applicationFinalizerName, controllerutil.AddFinalizer)).To(Succeed())
+					Expect(c.Delete(ctx, app)).To(Succeed())
+					Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				case removed:
 					app.Spec.Domains = nil
 					Expect(c.Update(ctx, app)).To(Succeed())
-				} else if !away {
+				case !away:
 					old := ofStackGres(db, sgBackupGVK, nil)
 					old.SetName("pay-main-1")
 					Expect(c.Delete(ctx, old)).To(Succeed())
@@ -1189,7 +1195,11 @@ var _ = Describe("What chorister itself writes for a database of which it change
 				if !removed {
 					return
 				}
-				Expect(condition("Ready").Message).To(And(ContainSubstring("no promotion puts that right"), Not(ContainSubstring("The next promotion"))))
+				why := "no promotion puts that right"
+				if goes {
+					why = "Its application is being deleted"
+				}
+				Expect(condition("Ready").Message).To(And(ContainSubstring(why), Not(ContainSubstring("The next promotion"))))
 				Expect(condition(conditionBackedUp).Message).To(ContainSubstring("StackGres was asked for a last one"))
 				_, err := lastbackup.Of(ctx, c, app, "pay")
 				Expect(err).To(HaveOccurred(), "the removal of the domain waits for it")
@@ -1202,10 +1212,12 @@ var _ = Describe("What chorister itself writes for a database of which it change
 				Expect(there).To(ConsistOf(HaveField("Saved", true)))
 				Expect(withoutBackups()).To(Equal(before))
 			},
-				Entry("while it runs on", false, false),
-				Entry("once there is a bucket again", true, false),
-				Entry("when its domain was taken out of the application", false, true),
-				Entry("when its domain was taken out, and there was no bucket for a while", true, true),
+				Entry("while it runs on", false, false, false),
+				Entry("once there is a bucket again", true, false, false),
+				Entry("when its domain was taken out of the application", false, true, false),
+				Entry("when its domain was taken out, and there was no bucket for a while", true, true, false),
+				Entry("when its application is deleted", false, true, true),
+				Entry("when its application is deleted, and there was no bucket for a while", true, true, true),
 			)
 
 			It("says what is wrong when StackGres doesn't let chorister write the bucket, and doesn't write that again and again", func() {

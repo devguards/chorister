@@ -1009,16 +1009,20 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 	}
 	slices.Sort(names)
 	var wrong []string
+	away, kept := "The next promotion makes new ones or leaves them out. A new one has only the data that is still on a volume claim: ", what.wrong
+	if what == onlyPromoted && k.obj.GetDeletionTimestamp() != nil {
+		away = "The application is being deleted, so no promotion makes new ones: "
+		kept = "No promotion on record put these components into production like this. chorister starts and changes nothing because of them, and they go with the application: "
+	}
 	if len(missing) > 0 {
 		condition.Reason = "Missing"
-		wrong = append(wrong, "No promotion took these away, but they aren't there as it left them. The next promotion makes new ones or "+
-			"leaves them out. A new one has only the data that is still on a volume claim: "+joinMessages(missing))
+		wrong = append(wrong, "No promotion took these away, but they aren't there as it left them. "+away+joinMessages(missing))
 	}
 	if len(names) > 0 {
 		if len(missing) == 0 {
 			condition.Reason = what.reason
 		}
-		wrong = append(wrong, what.wrong+joinMessages(names))
+		wrong = append(wrong, kept+joinMessages(names))
 	}
 	if len(altered) > 0 {
 		if len(wrong) == 0 {

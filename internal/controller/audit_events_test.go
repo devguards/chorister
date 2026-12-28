@@ -829,10 +829,11 @@ var _ = Describe("Audit events", func() {
 		log.Events = nil
 		edit(app, "frank", edits.Deletion, func() {})
 		settle(r, app)
-		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by frank", "DomainNamespaceDeleted by frank"}))
+		// The test made the database itself, without a promotion.
+		Expect(events()).To(Equal([]string{"UnpromotedComponentFound by " + auditActorUnknown, "DomainNamespaceDeleted by frank", "DomainNamespaceDeleted by frank"}))
 		goes(db, secret)
 		settle(r, app)
-		Expect(events()).To(Equal([]string{"DatabaseLoginGone by " + auditActorController, "ApplicationDeleted by frank"}))
+		Expect(events()).To(Equal([]string{"DatabaseLoginGone by " + auditActorController, "UnpromotedComponentGone by " + auditActorUnknown, "ApplicationDeleted by frank"}))
 	})
 
 	It("takes along what names a deleted application, and tells who deleted that and why each one went", func() {

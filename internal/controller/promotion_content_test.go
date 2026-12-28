@@ -48,6 +48,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -2324,6 +2325,109 @@ var _ = Describe("What was approved is what runs", func() {
 				Expect(meta.LenList(list)).To(BeZero(), "%T", list)
 			}
 			Expect(ciliumPolicyNames(inProd)).To(BeEmpty())
+		})
+
+		It("while the application is being deleted, which can wait for days", func() {
+			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "allowed.example", Port: 443}, {Host: "other.example", Port: 443}}}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			putOnRecord(app)
+			egress := func(hosts ...string) choristerv1alpha1.ChoNetworkSpec {
+				return choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: hosts}}
+			}
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace}, Spec: egress("allowed.example")})).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			computes := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			networks := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: inProd}}
+			out := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: inProd}}
+			ready := func(conditions []metav1.Condition) *metav1.Condition {
+				return meta.FindStatusCondition(conditions, "Ready")
+			}
+			runs := func(name string) string {
+				GinkgoHelper()
+				deploy := &appsv1.Deployment{}
+				if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: inProd, Name: name}, deploy); apierrors.IsNotFound(err) {
+					return ""
+				} else {
+					Expect(err).NotTo(HaveOccurred())
+				}
+				return deploy.Spec.Template.Spec.Containers[0].Image
+			}
+			open := func() string {
+				GinkgoHelper()
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicyList"})
+				Expect(k8sClient.List(ctx, list, client.InNamespace(inProd))).To(Succeed())
+				hosts := make([]string, 0, len(list.Items))
+				for _, policy := range list.Items {
+					hosts = append(hosts, fmt.Sprint(policy.Object["spec"]))
+				}
+				return strings.Join(hosts, " ")
+			}
+			look(computes, web)
+			look(networks, out)
+			Expect(ready(out.Status.Conditions).Status).To(Equal(metav1.ConditionTrue), ready(out.Status.Conditions).Message)
+			image := runs("web")
+			Expect(image).To(HavePrefix("good:1"))
+
+			// As ChoApplicationReconciler does it: the requests go first, and the application stays until all has gone.
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			Expect(patchFinalizer(ctx, k8sClient, app, applicationFinalizerName, controllerutil.AddFinalizer)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(patchFinalizer(ctx, k8sClient, app, applicationFinalizerName, controllerutil.RemoveFinalizer)).To(Succeed())
+			})
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			settled := func() {
+				GinkgoHelper()
+				for range 2 {
+					_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr))).To(BeTrue())
+			}
+			settled()
+
+			By("going on with what a promotion put there")
+			Expect(look(computes, web)).NotTo(Equal("NotPromoted"))
+			look(networks, out)
+			Expect(ready(out.Status.Conditions).Message).To(ContainSubstring("is being deleted, so nothing of this ChoNetwork is open"))
+			Expect(open()).To(BeEmpty(), "each path is closed with the application")
+
+			By("starting and opening nothing that somebody writes there")
+			web.Spec.Image = "evil:1"
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+			Expect(look(computes, web)).To(Equal("NotPromoted"))
+			Expect(ready(web.Status.Conditions).Message).To(And(ContainSubstring("Its application is being deleted"), Not(ContainSubstring("next promotion"))))
+			Expect(runs("web")).To(Equal(image))
+			out.Spec = egress("allowed.example", "other.example")
+			Expect(k8sClient.Update(ctx, out)).To(Succeed())
+			look(networks, out)
+			Expect(open()).To(BeEmpty())
+			second := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "byhand", Namespace: inProd},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "evil:1"}}
+			Expect(k8sClient.Create(ctx, second)).To(Succeed())
+			Expect(look(computes, second)).To(Equal("NotPromoted"))
+			Expect(runs("byhand")).To(BeEmpty())
+			version := second.ResourceVersion
+			aPast()
+			look(computes, second)
+			Expect(second.ResourceVersion).To(Equal(version))
+
+			By("accusing nobody once the record goes too, right before the namespace")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			Expect((&ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}).letGo(ctx, app, "api")).To(Succeed())
+			Expect(look(computes, web)).To(Equal("NotPromoted"))
+			Expect(ready(web.Status.Conditions).Message).To(And(ContainSubstring("Its application is being deleted"), Not(ContainSubstring("Somebody"))))
+			Expect(runs("web")).To(Equal(image))
+			look(networks, out)
+			Expect(open()).To(BeEmpty())
 		})
 	})
 })

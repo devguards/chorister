@@ -35,14 +35,15 @@ import (
 // component without an edit. So each controller compares, right before it writes a workload.
 
 // notPromoted returns why obj is held if it isn't as a promotion put it there, or as one that runs now does, for its condition Ready. It returns
-// nothing for everything outside of production, and while the application goes away: the requests go first then.
+// nothing for everything outside of production. While the application goes away, which can take days, the requests are gone, and what they put there
+// is still on record in the application until its namespace goes.
 func notPromoted(ctx context.Context, c client.Client, obj client.Object) (string, error) {
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
 		return "", err
 	}
 	app, domain, err := promotedInto(ctx, c, ns)
-	if err != nil || app == nil || app.DeletionTimestamp != nil {
+	if err != nil || app == nil {
 		return "", err
 	}
 	now, err := promotionContent{{reflect.TypeOf(obj).Elem().Name(), obj}}.summary()
@@ -59,8 +60,15 @@ func notPromoted(ctx context.Context, c client.Client, obj client.Object) (strin
 			return "", nil
 		}
 	}
+	goes := "It goes with the application, once each database has its last backup"
+	if _, known := app.Status.Promoted[domain]; !known && app.DeletionTimestamp != nil { // letGo takes that off, too.
+		return "Its application is being deleted, and has nothing on record about this, so chorister starts and changes nothing because of it. " + goes, nil
+	}
 	says := "This isn't what a promotion put into production, so chorister starts and changes nothing because of it. " +
 		"What ran before goes on running. Somebody changed it or its kind by hand. "
+	if app.DeletionTimestamp != nil {
+		return says + "Its application is being deleted, so no promotion puts that right. " + goes, nil
+	}
 	if !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain }) {
 		return says + "Its domain isn't in the application any more, so no promotion puts that right. It is deleted with its domain, once each database of that has its last backup. " +
 			"If somebody still needs it, put the domain back into the application, and promote it", nil

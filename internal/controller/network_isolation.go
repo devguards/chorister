@@ -545,9 +545,11 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 		}},
 	}
 	keeper.complete = func(ctx context.Context) ([]audit.Event, []string, []string, error) { return r.checkComplete(ctx, app) }
-	// The promotion requests go with the application. Without them, everything in
-	// production would look as if nobody had promoted it.
-	if app.DeletionTimestamp.IsZero() {
+	forgotten, err := isForgotten(ctx, app, namespaces, keeper.goes)
+	if err != nil {
+		return err
+	}
+	if !forgotten {
 		keeper.checks = append(keeper.checks,
 			foreignCheck{onlyWritten, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 				return findAltered(ctx, r.Client, all)
@@ -569,6 +571,20 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)
+}
+
+// isForgotten says that app is being deleted, and that letGo took one of its domains off the record already, but its namespace doesn't go yet. Everything
+// there would look as if nobody had promoted it.
+func isForgotten(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces []string, goes func(context.Context, string) (bool, error)) (bool, error) {
+	for _, namespace := range namespaces {
+		if app.DeletionTimestamp.IsZero() || app.Status.NamespaceUIDs[strings.TrimPrefix(namespace, app.Name+"-")] != "" {
+			continue
+		}
+		if going, err := goes(ctx, namespace); err != nil || !going {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // leftWithFindings returns the namespaces that something on record is in, that still belong to the application and that it

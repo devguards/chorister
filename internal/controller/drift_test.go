@@ -1137,6 +1137,64 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentGone ChoCompute " + app.Name + "-auth/api"}))
 	})
 
+	It("show what somebody puts into production while the application is being deleted", func() {
+		app := newApp()
+		settle(app)
+		network := newNetwork(app.Name)
+		settle(network)
+		settle(app)
+		// There is no StackGres here. The volume of a database without a backup is enough for the deletion to wait.
+		volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-auth", Name: "auth-main-data-auth-main-0", Labels: map[string]string{"stackgres.io/cluster-name": "auth-main"}},
+			Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+		Expect(k8sClient.Create(ctx, volume)).To(Succeed())
+		said()
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		waits := func() {
+			GinkgoHelper()
+			for range 3 {
+				Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("auth/main")))
+			}
+		}
+		promoted := func() *metav1.Condition { return meta.FindStatusCondition(app.Status.Conditions, "AsPromoted") }
+		waits()
+		Expect(said()).NotTo(ContainElement(ContainSubstring("UnpromotedComponent")), "what a promotion put there is still known")
+
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-pay", Name: "byhand"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "pay", Image: "evil:1"}}
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		waits()
+		Expect(said()).To(Equal([]string{"pay: UnpromotedComponentFound ChoCompute " + compute.Namespace + "/byhand"}))
+		Expect(promoted()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(ContainSubstring("byhand"), Not(ContainSubstring("next"))))))
+		version := app.ResourceVersion
+		time.Sleep(1100 * time.Millisecond)
+		waits()
+		Expect(app.ResourceVersion).To(Equal(version))
+		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+		waits()
+		Expect(said()).To(Equal([]string{"pay: UnpromotedComponentGone ChoCompute " + compute.Namespace + "/byhand"}))
+
+		By("accusing nobody when chorister took it off the record and couldn't delete the namespace yet")
+		noted := app.DeepCopy()
+		Expect(apps.letGo(ctx, app, "pay")).To(Succeed())
+		waits()
+		Expect(said()).To(BeEmpty())
+		app.Status.Promoted, app.Status.NamespaceUIDs, app.Status.NamespaceSeals = noted.Status.Promoted, noted.Status.NamespaceUIDs, noted.Status.NamespaceSeals
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+
+		By("and the deletion goes through, without a word against what goes with it")
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: compute.Namespace, Name: "again"}, Spec: compute.Spec})).To(Succeed())
+		waits()
+		said()
+		volume.Finalizers = nil
+		Expect(k8sClient.Update(ctx, volume)).To(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, volume))).To(Succeed())
+		_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
+		Expect(said()).To(BeEmpty())
+	})
+
 	It("show when a pod in production comes from no component", func() {
 		app := newApp()
 		settle(app)
