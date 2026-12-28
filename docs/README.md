@@ -20,6 +20,14 @@
 
 | Page | What it answers |
 |---|---|
+| [Bring a change into production, and undo it](promote-and-undo.md) | It works in my sandbox. How does it get out, and how do I get it back? |
+| [Connect two domains](connect-two-domains.md) | How does a program call one in another domain? |
+| [Give another domain access to a database](share-a-database.md) | How do others read my tables, without my password? |
+| [Let a program call an outside API](call-an-outside-api.md) | How does it reach a host outside the cluster? |
+| [Publish a path to the internet](publish-to-the-internet.md) | How does somebody outside reach a program, and what is missing for that? |
+| [Add and remove people](people.md) | Somebody joins or leaves. What do I do? |
+| [Cut off a domain in an emergency](isolate-a-domain.md) | Somebody broke in. How do I stop it now? |
+| [Prepare for an audit](prepare-for-an-audit.md) | What do I do in the months before, and what on the day? |
 | [Approve a link](approve-a-link.md) | Who has to agree before something opens, and how does that go? |
 | [See who can reach what](access.md) | Which ways are open, and is that what was declared? |
 | [Turn on encryption](encryption.md) | How do I encrypt between machines and on disks, and how do I see that it is on? |

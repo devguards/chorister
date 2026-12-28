@@ -347,5 +347,6 @@ The first command deletes the shop with everything in it: domains, sandboxes, me
 
 - [What a domain is, and where to draw the line](domains.md), before you plan your own application
 - [How it works](how-it-works.md), for the other ideas and all words
+- [Bring a change into production, and undo it](promote-and-undo.md), and [all other guides](README.md#how-to)
 - [Who approves a link](approve-a-link.md), also between two applications
 - [All pages](README.md)

@@ -29,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
 // Somebody copies the first example they see. The API server has to take each as it is, with no field that it doesn't know.
@@ -38,6 +40,12 @@ var _ = Describe("The examples in the documents", func() {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 		}
+		home := homeOf("readme", "readers", "payments")
+		readers := &choristerv1alpha1.ChoApplication{} // One page publishes a path, which its application has to allow.
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "readme", Name: "readers"}, readers)).To(Succeed())
+		readers.Spec.Policy.Network.Ingress = &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
+			AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://login.example.com"}}}
+		Expect(k8sClient.Update(ctx, readers)).To(Succeed())
 		files := make([]string, 0, 32)
 		for _, pattern := range []string{"../../../README.md", "../../../docs/*.md", "../../../docs/*/*.md"} {
 			found, err := filepath.Glob(pattern)
@@ -79,7 +87,7 @@ var _ = Describe("The examples in the documents", func() {
 				switch obj.GetKind() {
 				case applicationKind, "ChoCluster", "ChoDomainMembership", "ChoSandbox", "ChoPromotionRequest":
 				default: // `chorister apply` adds these.
-					obj.SetNamespace(homeOf("readme", "readers", "payments"))
+					obj.SetNamespace(home)
 					Expect(unstructured.SetNestedField(obj.Object, "readers", "spec", "application")).To(Succeed())
 					Expect(unstructured.SetNestedField(obj.Object, "payments", "spec", "domain")).To(Succeed())
 				}
