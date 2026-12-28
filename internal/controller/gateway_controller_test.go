@@ -138,6 +138,7 @@ var _ = Describe("The gateway to the internet", func() {
 		}
 		say(made.GetGeneration(), "False")
 		Expect(ready(production)).To(ContainSubstring("isn't Programmed. no address yet"))
+		Expect(readyReason(production)).To(Equal("WaitingForGateway"), "a promotion waits for the address, but not for paths that stay closed")
 		say(made.GetGeneration(), "True")
 		Expect(ready(production)).To(ContainSubstring("the Gateway hasn't accepted the route api-ingress"))
 		sayRoute := func(generation int64, accepted, resolved string) {
@@ -214,6 +215,9 @@ var _ = Describe("The gateway to the internet", func() {
 			reconcileBoth(production, "api", "docs")
 		}
 		isolate(`"true"`)
+		reconcileBoth(sandbox, "api")
+		Expect(readyReason(production)).To(Equal("DomainIsolated"))
+		Expect(readyReason(sandbox)).To(Equal("PathsStayClosed"), "sandboxes aren't isolated")
 		route := &unstructured.Unstructured{}
 		route.SetGroupVersionKind(httpRouteKind)
 		Expect(client.IgnoreNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "api-ingress"}, route))).To(Succeed())

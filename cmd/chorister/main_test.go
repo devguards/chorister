@@ -3502,7 +3502,8 @@ func TestCLI_AdminIsolateSaysWhatStops(t *testing.T) {
 	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Active", "essential")
 	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
 	out, err := executeCmdWithClient(fc, "admin", "isolate", "--app", "shop", "--domain", "pay", "--timeout", "100ms")
-	if err == nil || !strings.Contains(out, "ITS NETWORK MAY STILL BE OPEN") || !strings.Contains(out, "Break-glass") {
+	if err == nil || !strings.Contains(out, "After 20ms, domain pay is blocked for promotions, "+
+		"but ITS NETWORK MAY STILL BE OPEN") || !strings.Contains(out, "Break-glass") {
 		t.Errorf("%v, %s", err, out)
 	}
 }
