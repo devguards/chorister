@@ -361,7 +361,7 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 	if len(events) == 0 { // Or they would say so if they have to be made again.
 		r.complete.Store(app.UID, seen)
 	}
-	if app.Status.CompleteAt == nil || seen.Sub(app.Status.CompleteAt.Time) > completeSaveInterval {
+	if at := app.Status.CompleteAt; at == nil || isAhead(*at) || seen.Sub(at.Time) > completeSaveInterval {
 		app.Status.CompleteAt = &seen
 	}
 	return events, missing, lost.elsewhere, nil
@@ -371,6 +371,9 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 // reported since. This process may know it better than the status does.
 func (r *ChoApplicationReconciler) lastComplete(app *choristerv1alpha1.ChoApplication) *metav1.Time {
 	last := app.Status.CompleteAt
+	if last != nil && isAhead(*last) {
+		last = nil // Nothing was seen then.
+	}
 	if at, ok := r.complete.Load(app.UID); ok {
 		if at := at.(metav1.Time); last.Before(&at) {
 			last = &at

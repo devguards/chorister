@@ -78,7 +78,7 @@ func TestWhatNobodyComparedIsNamed(t *testing.T) {
 	mine := ownership.ForDomain(app, web)
 	sandbox := ownership.SandboxNamespace(shop, web, "anna")
 	database := func(namespace, name string, status metav1.ConditionStatus, reason string, since, archived time.Duration) *choristerv1alpha1.ChoDatabase {
-		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, CreationTimestamp: ago(100 * time.Hour)}}
 		db.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Message: name + " is left alone."}}
 		if status != "" {
 			db.Status.Conditions = append(db.Status.Conditions, metav1.Condition{Type: "AsWritten", Status: status, Reason: reason, LastTransitionTime: ago(since)})
@@ -92,6 +92,8 @@ func TestWhatNobodyComparedIsNamed(t *testing.T) {
 	compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: mine.Namespace}}
 	compute.Status.Conditions = []metav1.Condition{{Type: "AsWritten", Status: metav1.ConditionUnknown, Reason: "NotCompared", LastTransitionTime: ago(time.Hour)}}
 	const unknown, notCompared = metav1.ConditionUnknown, "NotCompared"
+	young := database(mine.Namespace, "new", "", "", 0, 0)
+	young.CreationTimestamp = ago(4 * time.Minute)
 	cluster := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(app, compute,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: mine.Namespace, Labels: mine.Labels, Annotations: map[string]string{ownership.Annotation: mine.Owner}}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandbox, Labels: map[string]string{ownership.LabelApplication: shop, ownership.LabelDomain: web, ownership.LabelSandbox: "anna"},
@@ -100,7 +102,9 @@ func TestWhatNobodyComparedIsNamed(t *testing.T) {
 		database(mine.Namespace, "silent", "", "", 0, 48*time.Hour),
 		database(mine.Namespace, "just-made", unknown, notCompared, time.Minute, 48*time.Hour),
 		database(mine.Namespace, "right", metav1.ConditionTrue, "AsLeft", time.Hour, 48*time.Hour),
-		database(mine.Namespace, "new", "", "", 0, 0),
+		young,
+		database(mine.Namespace, "held", "", "", 0, 0),                                // An earlier version made it, and this one changes nothing of it.
+		database(mine.Namespace, "to-come", unknown, notCompared, -1000*time.Hour, 0), // Somebody wrote that into its status.
 		database(sandbox, "trial", unknown, notCompared, time.Hour, 48*time.Hour),
 	).Build()
 	doubts := func(cluster client.Client) (lines []string) {
@@ -127,9 +131,12 @@ func TestWhatNobodyComparedIsNamed(t *testing.T) {
 	const so = ". So a change of it can be missing in the audit log and in this summary"
 	want := []string{
 		"ChoCompute shop-web/api: since " + at(ago(time.Hour).Time) + " chorister can't compare it. It has no complete record of what it made for it, or can't read what is there" + so,
+		"ChoDatabase shop-web/held: nothing says that chorister ever compared it" + so + ". What the component says about itself: held is left alone",
 		"ChoDatabase shop-web/main, archived since " + at(ago(48*time.Hour).Time) + ": since " + at(ago(24*time.Hour).Time) +
 			" chorister can't compare it. It has no complete record of what it made for it, or can't read what is there" + so + ". What the component says about itself: main is left alone",
-		"ChoDatabase shop-web/silent, archived since " + at(ago(48*time.Hour).Time) + ": chorister has never said that it compared it" + so + ". What the component says about itself: silent is left alone",
+		"ChoDatabase shop-web/silent, archived since " + at(ago(48*time.Hour).Time) + ": nothing says that chorister ever compared it" + so + ". What the component says about itself: silent is left alone",
+		"ChoDatabase shop-web/to-come: chorister can't compare it, and nobody knows since when: its status names " + at(ago(-1000*time.Hour).Time) +
+			", which was still to come. It has no complete record of what it made for it, or can't read what is there" + so + ". What the component says about itself: to-come is left alone",
 	}
 	if got := doubts(cluster); !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)

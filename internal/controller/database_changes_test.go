@@ -243,6 +243,28 @@ var _ = Describe("The changes of a database since its last backup", func() {
 		Expect(until()).To(Equal(archiveTimeout + known))
 	})
 
+	It("are looked for also after somebody wrote a time that is still to come", func() {
+		for name, forge := range map[string]func(is *choristerv1alpha1.SavedChanges, at metav1.Time){
+			"CheckedAt":    func(is *choristerv1alpha1.SavedChanges, at metav1.Time) { is.CheckedAt = at },
+			"Until":        func(is *choristerv1alpha1.SavedChanges, at metav1.Time) { is.Until = at },
+			"AsOf":         func(is *choristerv1alpha1.SavedChanges, at metav1.Time) { is.AsOf = &at },
+			"Waits":        func(is *choristerv1alpha1.SavedChanges, at metav1.Time) { is.Waits.Since = at },
+			"Slow":         func(is *choristerv1alpha1.SavedChanges, at metav1.Time) { is.Slow = &at },
+			"MissingSince": func(is *choristerv1alpha1.SavedChanges, at metav1.Time) { is.MissingSince = &at },
+		} {
+			By(name)
+			db.Status.Changes, names = nil, []string{"000000010000000000000002.lz4"}
+			look(3, 600, 0)
+			forge(db.Status.Changes, ago(-1000*time.Hour))
+			Expect(looksAgain(db.Status.Changes)).To(BeTrue())
+			Expect(r.saveChanges(ctx, db, plan, begins)).To(Succeed())
+			Expect(isForged(db.Status.Changes)).To(BeFalse())
+			Expect(db.Status.Changes.Until.Time).To(BeTemporally("==", db.Status.LastBackup.StartedAt.Time), "that is certain, and the next look says more")
+			look(3, 600, 0)
+			Expect(until()).To(Equal(archiveTimeout + known))
+		}
+	})
+
 	It("are missing when the bucket is away, which goes on record once", func() {
 		names = []string{"000000010000000000000002.lz4"}
 		look(3, 600, 0)

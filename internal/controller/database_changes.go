@@ -225,7 +225,7 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 
 	folder := strings.TrimPrefix(last.Path, "s3://"+plan.bucket.Bucket+"/") + "/wal_005/"
 	is := db.Status.Changes
-	if is == nil || path.Dir(is.File)+"/" != folder { // Another folder is of the database before it was restored.
+	if is == nil || isForged(is) || path.Dir(is.File)+"/" != folder { // Another folder is of the database before it was restored.
 		is = &choristerv1alpha1.SavedChanges{}
 	}
 	if is.File != "" && !looksAgain(is) {
@@ -264,7 +264,17 @@ func (r *ChoDatabaseReconciler) saveChanges(ctx context.Context, db *choristerv1
 
 // looksAgain says whether it is time to look into the bucket once more.
 func looksAgain(is *choristerv1alpha1.SavedChanges) bool {
-	return is == nil || time.Since(is.CheckedAt.Time) >= changesCheck
+	return is == nil || isForged(is) || time.Since(is.CheckedAt.Time) >= changesCheck
+}
+
+// isForged says whether is has a time that hasn't come yet. By it, chorister would never look again, or call changes saved that nobody has made.
+func isForged(is *choristerv1alpha1.SavedChanges) bool {
+	for _, at := range []*metav1.Time{&is.CheckedAt, &is.Until, is.AsOf, is.MissingSince, is.Slow} {
+		if at != nil && isAhead(*at) {
+			return true
+		}
+	}
+	return is.Waits != nil && isAhead(is.Waits.Since)
 }
 
 // lookForChanges brings is up to date with what is in the folder of the bucket after the file base. All of it is counted each time,

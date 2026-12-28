@@ -430,6 +430,7 @@ func TestFindingsWithoutTheController(t *testing.T) {
 	}{
 		"it runs":           {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(time.Hour)}, ""},
 		"it doesn't run":    {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(3 * time.Hour)}, "its last sign of life is from 2026-01-01 21:00:00"},
+		"it says so":        {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(-1000 * time.Hour)}, "nobody knows when it gave its last sign of life"},
 		"it hasn't started": {choristerv1alpha1.ChoApplicationStatus{}, "it has not compared anything yet"},
 		"it couldn't look": {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(0),
 			Conditions: []metav1.Condition{{Type: "RightsFromMemberships", Status: metav1.ConditionUnknown, Message: "no answer"}}}, "no answer"},

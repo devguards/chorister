@@ -1933,7 +1933,9 @@ func (s *summary) findUnsure(f *findings) {
 		f.doubtPath(title, "it has not compared anything yet. "+about)
 	} else if status.Access == nil { // The first comparison takes a minute or two.
 		return
-	} else if last := status.Access.CheckedAt.Time; last.Before(s.m.CollectedAt.Add(-maxSilence)) {
+	} else if last := status.Access.CheckedAt.Time; last.Sub(s.m.CollectedAt) > maxSilence {
+		f.doubtPath(title, "nobody knows when it gave its last sign of life: its status names "+at(last)+", which was still to come. "+about)
+	} else if last.Before(s.m.CollectedAt.Add(-maxSilence)) {
 		f.doubtPath(title, "its last sign of life is from "+at(last)+", and there should be one every hour. "+about)
 	}
 }

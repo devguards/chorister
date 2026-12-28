@@ -461,6 +461,12 @@ var _ = Describe("Access monitor", func() {
 		Expect(app.Status.Access.CheckedAt.Time).To(BeTemporally("==", checked))
 		round()
 		Expect(app.Status.Access.CheckedAt.Time).To(BeTemporally("==", now))
+
+		By("somebody who writes a time that is still to come, by which the comparison would look alive for good")
+		app.Status.Access.CheckedAt.Time = now.Add(1000 * time.Hour)
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		round()
+		Expect(app.Status.Access.CheckedAt.Time).To(BeTemporally("==", now))
 		Expect(said()).To(BeEmpty())
 	})
 

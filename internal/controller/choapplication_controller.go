@@ -693,17 +693,20 @@ func setCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
 	condition.LastTransitionTime = now
 	for i, existing := range *conditions {
 		if existing.Type == condition.Type {
-			if existing.Status != condition.Status {
-				(*conditions)[i] = condition
-			} else {
-				// Keep existing transition time if status hasn't changed
+			// One that hasn't come yet is wrong, and would stay so for good.
+			if existing.Status == condition.Status && !isAhead(existing.LastTransitionTime) {
 				condition.LastTransitionTime = existing.LastTransitionTime
-				(*conditions)[i] = condition
 			}
+			(*conditions)[i] = condition
 			return
 		}
 	}
 	*conditions = append(*conditions, condition)
+}
+
+// isAhead says whether at, which is from a status, hasn't come yet by more than clocks differ. Then chorister didn't write it.
+func isAhead(at metav1.Time) bool {
+	return at.After(time.Now().Add(clocksDiffer))
 }
 
 // ---------------------------------------------------------------------------

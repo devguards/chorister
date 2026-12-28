@@ -372,7 +372,7 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 
 	conditions := slices.Clone(app.Status.Conditions)
 	setCondition(&app.Status.Conditions, accessConditionOf(next, app.Generation, readErr))
-	if app.Status.Access != nil && now.Sub(last.CheckedAt.Time) < accessSaveInterval &&
+	if age := now.Sub(last.CheckedAt.Time); app.Status.Access != nil && age >= -clocksDiffer && age < accessSaveInterval &&
 		equality.Semantic.DeepEqual(conditions, app.Status.Conditions) {
 		same := *next
 		same.CheckedAt = last.CheckedAt

@@ -205,6 +205,10 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(said()).To(BeEmpty())
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 		Expect(app.Status.CompleteAt).NotTo(BeNil())
+		app.Status.CompleteAt = &metav1.Time{Time: time.Now().Add(1000 * time.Hour)} // Somebody else wrote that.
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		reconcileApp()
+		Expect(app.Status.CompleteAt.Time).To(BeTemporally("~", time.Now(), 2*time.Minute))
 
 		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
 		reconcileApp()

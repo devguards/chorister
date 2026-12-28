@@ -921,6 +921,9 @@ func changesSaved(db *choristerv1alpha1.ChoDatabase) (says string, problem bool)
 		return "chorister hasn't looked yet which changes after that are in the bucket", false
 	case said.Status == metav1.ConditionFalse:
 		return said.Message, true
+	case time.Until(changes.CheckedAt.Time) >= changesOld:
+		return fmt.Sprintf("Nobody knows when chorister last looked which changes after that are in the bucket: the status names %s, which is still to come",
+			changes.CheckedAt.UTC().Format(time.RFC3339)), true
 	case time.Since(changes.CheckedAt.Time) >= changesOld:
 		return fmt.Sprintf("All changes up to %s were in the bucket at %s, and chorister hasn't looked since",
 			changes.Until.UTC().Format(time.RFC3339), changes.CheckedAt.UTC().Format(time.RFC3339)), true

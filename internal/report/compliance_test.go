@@ -482,6 +482,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"changes in the bucket", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionTrue, time.Minute)}, CheckPass, "in s3://safe/x. changes up to noon)"},
 		{"changes that didn't arrive", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionFalse, time.Minute)}, CheckFail, "in s3://safe/x. changes up to noon)"},
 		{"changes that nobody looked for since", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionTrue, time.Hour)}, CheckFail, "chorister hasn't looked since"},
+		{"a look at the changes that is still to come", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionTrue, -1000*time.Hour)}, CheckFail, "Nobody knows when chorister last looked"},
 		{"no backup yet", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionUnknown, 0, false)}, CheckUnknown, "chorister says how it is"},
 		{"nobody looked at the backups", "databases-backed-up", []client.Object{ns, backedUp("", 0, false)}, CheckUnknown, "hasn't said anything"},
 		{"archived database", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, time.Hour, true)}, CheckPass, "archived"},

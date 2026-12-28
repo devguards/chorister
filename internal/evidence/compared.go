@@ -39,8 +39,9 @@ import (
 type notCompared struct {
 	// Name is as "kind namespace/name", or the namespace if Problem says that nobody could read what is in it.
 	Name string `json:"name"`
-	// Since is when chorister began to say so. Without it, chorister has never said anything about that.
+	// Since is when chorister began to say so. Without it, chorister says nothing about that, and Created is when somebody made the component.
 	Since    *metav1.Time `json:"since,omitempty"`
+	Created  *metav1.Time `json:"created,omitempty"`
 	Archived *metav1.Time `json:"archived,omitempty"`
 	// Ready is what the component says about itself, so also why chorister leaves it alone.
 	Ready   string `json:"ready,omitempty"`
@@ -60,14 +61,15 @@ func collectNotCompared(ctx context.Context, c client.Client, application string
 			all = append(all, notCompared{Name: ns.Name, Problem: redact.Text(err.Error())})
 			continue
 		}
-		add := func(kind, name string, conditions []metav1.Condition, archived *metav1.Time) {
-			one := notCompared{Name: kind + " " + ns.Name + "/" + name, Archived: archived}
+		add := func(kind string, o client.Object, conditions []metav1.Condition, archived *metav1.Time) {
+			one := notCompared{Name: kind + " " + ns.Name + "/" + o.GetName(), Archived: archived}
 			switch says := meta.FindStatusCondition(conditions, "AsWritten"); {
-			case says == nil && archived == nil:
-				return // Most likely chorister made nothing for it yet.
-			case says != nil && (says.Status != metav1.ConditionUnknown || says.Reason != "NotCompared"):
+			case says == nil:
+				created := o.GetCreationTimestamp()
+				one.Created = &created
+			case says.Status != metav1.ConditionUnknown || says.Reason != "NotCompared":
 				return
-			case says != nil:
+			default:
 				one.Since = &says.LastTransitionTime
 			}
 			if ready := meta.FindStatusCondition(conditions, "Ready"); ready != nil {
@@ -77,23 +79,23 @@ func collectNotCompared(ctx context.Context, c client.Client, application string
 		}
 		for i := range components.Computes {
 			o := &components.Computes[i]
-			add("ChoCompute", o.Name, o.Status.Conditions, nil)
+			add("ChoCompute", o, o.Status.Conditions, nil)
 		}
 		for i := range components.Databases {
 			o := &components.Databases[i]
-			add("ChoDatabase", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+			add("ChoDatabase", o, o.Status.Conditions, o.Status.ArchivedAt)
 		}
 		for i := range components.Queues {
 			o := &components.Queues[i]
-			add("ChoQueue", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+			add("ChoQueue", o, o.Status.Conditions, o.Status.ArchivedAt)
 		}
 		for i := range components.Caches {
 			o := &components.Caches[i]
-			add("ChoCache", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+			add("ChoCache", o, o.Status.Conditions, o.Status.ArchivedAt)
 		}
 		for i := range components.Storages {
 			o := &components.Storages[i]
-			add("ChoStorage", o.Name, o.Status.Conditions, o.Status.ArchivedAt)
+			add("ChoStorage", o, o.Status.Conditions, o.Status.ArchivedAt)
 		}
 	}
 	slices.SortFunc(all, func(a, b notCompared) int { return cmp.Compare(a.Name, b.Name) })
@@ -103,6 +105,8 @@ func collectNotCompared(ctx context.Context, c client.Client, application string
 // soonCompared is how long chorister may need until it has compared what it has just made. It looks once a minute, and can say only at the
 // look after the one that made something that it is right.
 const soonCompared = 5 * time.Minute
+
+const cannotCompare = "It has no complete record of what it made for it, or can't read what is there"
 
 // findNotCompared names what chorister can't judge, or whoever reads the bundle takes it that nobody changed anything there.
 func (s *summary) findNotCompared(f *findings) {
@@ -116,15 +120,22 @@ func (s *summary) findNotCompared(f *findings) {
 			name += ", archived since " + at(one.Archived.Time)
 		}
 		var text string
-		switch since := cmp.Or(one.Since, one.Archived); {
+		// Only a time that has come leaves something out: anybody who writes the status can put one there that is still to come.
+		age := time.Duration(-1)
+		if since := cmp.Or(one.Since, one.Created); since != nil {
+			age = s.m.CollectedAt.Sub(since.Time)
+		}
+		switch {
 		case one.Problem != "":
 			text = fmt.Sprintf("namespace %s: nobody could read here which components are in it and what chorister says about them: %s", name, one.Problem)
-		case since == nil || s.m.CollectedAt.Sub(since.Time) < soonCompared:
+		case age >= 0 && age < soonCompared:
 			continue
 		case one.Since == nil:
-			text = name + ": chorister has never said that it compared it"
+			text = name + ": nothing says that chorister ever compared it"
+		case age < 0:
+			text = fmt.Sprintf("%s: chorister can't compare it, and nobody knows since when: its status names %s, which was still to come. "+cannotCompare, name, at(one.Since.Time))
 		default:
-			text = fmt.Sprintf("%s: since %s chorister can't compare it. It has no complete record of what it made for it, or can't read what is there", name, at(since.Time))
+			text = fmt.Sprintf("%s: since %s chorister can't compare it. "+cannotCompare, name, at(one.Since.Time))
 		}
 		text += ". So a change of it can be missing in the audit log and in this summary"
 		if ready := strings.TrimSuffix(one.Ready, "."); ready != "" {
