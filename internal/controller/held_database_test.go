@@ -403,12 +403,29 @@ var _ = Describe("What chorister itself writes for a database of which it change
 			Expect(c.Update(ctx, cluster)).To(Succeed())
 		}
 		look()
-		Expect(alteredEntry(db, "SGObjectStorage", sgClusterName(db))).To(HaveValue(And(HaveField("Fields", ConsistOf("spec.type")), HaveField("PutBack", true))))
+		Expect(db.Status.Altered).To(ConsistOf(And(HaveField("Kind", "SGObjectStorage"), HaveField("Fields", ConsistOf("spec.type")), HaveField("PutBack", true))))
 		Expect(db.Status.StackGres).NotTo(HaveKey("SGObjectStorage/" + sgClusterName(db) + goesKey))
 	},
 		Entry("in the archive", false),
 		Entry("when the ChoCluster names a bucket again", true),
 	)
+
+	It("doesn't take what chorister took away itself for a change of somebody else when the database is wanted again", func() {
+		bucket := cluster.Spec.DatabaseBackups.DeepCopy()
+		noBucket()
+		look()
+		edit("bert", sgClusterGVK, set("instances", int64(7)))
+		db.Status.Lifecycle, db.Status.ArchivedAt, db.Status.DeletableAfter = lifecycleActive, nil, nil
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		cluster.Spec.DatabaseBackups = bucket
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		look()
+		Expect(db.Status.Altered).To(ConsistOf(changedIt("bert", true, "spec.instances")))
+		sg, err := read(sgClusterGVK)
+		Expect(err).NotTo(HaveOccurred())
+		_, has, _ := unstructured.NestedSlice(sg.Object, "spec", "configurations", "backups")
+		Expect(has).To(BeTrue())
+	})
 
 	DescribeTable("says of what somebody took away whether it can have been chorister", func(err error, by string) {
 		noBucket()

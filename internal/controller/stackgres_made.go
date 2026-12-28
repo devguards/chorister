@@ -160,6 +160,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	there, err := r.writeOwnFields(ctx, own, keep, func(before, after *unstructured.Unstructured) error {
 		// If chorister can't save what it writes now, the next look must not take that for something that somebody else wrote.
 		_, wasLeft := db.Status.StackGres[key+leftKey]
+		isOwn := ownChanges(db, key, before)
 		delete(db.Status.StackGres, key+leftKey)
 		_, isMine := db.Status.StackGres[key+goesKey]
 		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: own.GetName(), Written: metav1.Now()}
@@ -171,7 +172,9 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string, was, is any) {
 				changed = append(changed, changedField{path: field, was: was, is: is})
 			})
-			if len(changed) == 0 && !equality.Semantic.DeepEqual(spelledAs("spec", after.Object["spec"], before.Object["spec"]), before.Object["spec"]) {
+			all := len(changed)
+			changed = slices.DeleteFunc(changed, isOwn)
+			if all == 0 && !equality.Semantic.DeepEqual(spelledAs("spec", after.Object["spec"], before.Object["spec"]), before.Object["spec"]) {
 				changed = []changedField{{path: "spec", was: after.Object["spec"], is: before.Object["spec"]}}
 			}
 			for _, name := range slices.Sorted(maps.Keys(after.GetLabels())) {
@@ -209,6 +212,21 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 		r.compareMade(ctx, db, there, there.GetName()+filledInKey, there.GetAnnotations()[versionAnnotation], filledIn(there, declared), declared)
 	}
 	return nil
+}
+
+// ownChanges returns a function that says of a field in which before differs from what chorister declares whether chorister left it so itself. It took the
+// bucket out of the SGCluster of an archived database, for example, and now there is a bucket again.
+func ownChanges(db *choristerv1alpha1.ChoDatabase, key string, before *unstructured.Unstructured) func(changedField) bool {
+	hashes := db.Status.StackGresFields[key+leftKey]
+	if _, known := db.Status.StackGres[key+leftKey]; !known || hashes == nil || before == nil {
+		return func(changedField) bool { return false }
+	}
+	others := changedSince(hashes, map[string]any{"spec": before.Object["spec"]})
+	return func(field changedField) bool {
+		return !slices.ContainsFunc(others, func(other changedField) bool {
+			return isPartOf(field.path, other.path) || isPartOf(other.path, field.path)
+		})
+	}
 }
 
 const (
