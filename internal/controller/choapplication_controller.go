@@ -633,6 +633,7 @@ func (r *ChoApplicationReconciler) forgetAllowed(ctx context.Context, app *chori
 // deleteNamespace records and deletes the namespace of a domain if it exists and
 // belongs to it. It returns a *lastbackup.Error if that has production data to lose.
 func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName string) error {
+	var before *choristerv1alpha1.ChoApplicationStatus
 	err := deleteClaimed(ctx, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
 		databases, err := lastbackup.Of(ctx, r.live(), app, domainName)
 		if err != nil {
@@ -654,8 +655,13 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 			return err
 		}
+		before = app.Status.DeepCopy()
 		return r.letGo(ctx, app, domainName)
 	})
+	if errors.IsConflict(err) && before != nil { // Somebody deleted it first, after all. Back on the record with it, so that the next look says so.
+		app.Status.Promoted, app.Status.NamespaceUIDs, app.Status.NamespaceSeals = before.Promoted, before.NamespaceUIDs, before.NamespaceSeals
+		return goerrors.Join(err, saveLast(ctx, r.Client, app))
+	}
 	if err == nil {
 		err = r.letAlone(ctx, app, domainName)
 	}
@@ -668,9 +674,15 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 // deleteClaimed deletes the namespace of a claim, unless it belongs to somebody else.
 // record is called first, once per deletion.
 func deleteClaimed(ctx context.Context, c client.Client, claim ownership.Claim, record func(*corev1.Namespace) error) error {
-	ns := &corev1.Namespace{}
-	if err := c.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns); err != nil {
-		return client.IgnoreNotFound(err)
+	ns, err := liveNamespace(ctx, c, claim.Namespace)
+	if err != nil {
+		return err
+	}
+	if claim.UID != "" && lostNamespace(claim.Namespace, string(claim.UID), ns, nil) != nil { // Whoever did that comes on record first, at the next look.
+		return replaced(claim.Namespace, "somebody deleted it just now")
+	}
+	if ns.UID == "" {
+		return nil
 	}
 	if err := claim.Check(ns); err != nil {
 		logf.FromContext(ctx).Info("Left a namespace alone", "namespace", claim.Namespace, "reason", err.Error())

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -221,38 +222,93 @@ var _ = Describe("What chorister writes into a namespace", func() {
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox))).To(BeTrue())
 	})
 
-	It("isn't deleted with one that somebody else made just before chorister deleted its own", func() {
-		log := &switchLogger{}
-		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "placed-goes", Namespace: "default"},
-			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"ann@example.com"}, Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
-				Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}}}}
-		Expect(k8sClient.Create(ctx, app)).To(Succeed())
-		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
-		Expect(err).NotTo(HaveOccurred())
-		var theirs *corev1.Namespace
-		c := interceptor.NewClient(direct, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
-			if ns, ok := o.(*corev1.Namespace); ok && theirs == nil {
-				_, theirs = another(ns.Name)
-			}
-			return c.Delete(ctx, o, options...)
-		}})
-		apps := &ChoApplicationReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
-		look := func() {
-			_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
-			Expect(err == nil || errors.IsConflict(err)).To(BeTrue(), "%v", err)
+	for _, moment := range []string{"before the log says so", "before the log says so, and the cache doesn't know", "after the log says so"} {
+		for _, isCopy := range []bool{false, true} {
+			It(fmt.Sprintf("isn't said to be deleted by chorister when somebody else made another %s (with chorister's annotation: %v)", moment, isCopy), func() {
+				log := &switchLogger{}
+				app := newApp()
+				app.Spec.Domains = app.Spec.Domains[:1]
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+				namespace := app.Name + "-pay"
+				direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
+				Expect(err).NotTo(HaveOccurred())
+				var theirs, behind *corev1.Namespace
+				replace := func() {
+					GinkgoHelper()
+					var stale staleNamespace
+					stale, theirs = another(namespace)
+					if isCopy {
+						theirs.Annotations = map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}
+						Expect(k8sClient.Update(ctx, theirs)).To(Succeed())
+					}
+					behind = stale.old
+				}
+				goes := false
+				live := interceptor.NewClient(direct, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+					if goes && theirs == nil && strings.HasPrefix(moment, "before") { // The question whether there is something to lose comes last.
+						replace()
+					}
+					return c.List(ctx, list, options...)
+				}})
+				cached := interceptor.NewClient(direct, interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+						if ns, ok := o.(*corev1.Namespace); ok && behind != nil && key.Name == namespace && strings.Contains(moment, "cache") {
+							behind.DeepCopyInto(ns)
+							return nil
+						}
+						return c.Get(ctx, key, o, options...)
+					},
+					Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+						if _, ok := o.(*corev1.Namespace); ok && theirs == nil {
+							replace()
+						}
+						return c.Delete(ctx, o, options...)
+					},
+				})
+				apps := &ChoApplicationReconciler{Client: cached, APIReader: live, Scheme: k8sClient.Scheme(), AuditLogger: log}
+				look := func() {
+					GinkgoHelper()
+					_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+					Expect(err == nil || errors.IsConflict(err)).To(BeTrue(), "%v", err)
+				}
+				for range 4 {
+					look()
+				}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				own := app.Status.NamespaceUIDs["pay"]
+				Expect(own).NotTo(BeEmpty())
+				log.Events = nil
+				Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+				goes = true
+				look()
+				Expect(theirs).NotTo(BeNil())
+				behind = nil // The cache knows it a moment later.
+				for range 4 {
+					look()
+				}
+				said := []string{}
+				for _, e := range log.GetEvents() {
+					if strings.HasPrefix(e.Action, "DomainNamespace") {
+						said = append(said, e.Action+" by "+e.Actor)
+						if e.Action == actionNamespaceGone {
+							Expect(e.Details).To(And(HaveKeyWithValue("uid", own), HaveKeyWithValue("state", missingReplaced)))
+						}
+					}
+				}
+				expected := []string{"DomainNamespaceGone by unknown"}
+				if moment == "after the log says so" {
+					expected = append([]string{"DomainNamespaceDeleted by unknown"}, expected...)
+				}
+				Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue(), "its deletion ends")
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(theirs), theirs)).To(Succeed())
+				if isCopy { // It says that it is chorister's, so it goes with the application, and that is on record.
+					expected = append(expected, "DomainNamespaceDeleted by unknown")
+				}
+				Expect(theirs.DeletionTimestamp != nil).To(Equal(isCopy))
+				Expect(said).To(Equal(expected))
+			})
 		}
-		for range 4 {
-			look()
-		}
-		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
-		for range 4 {
-			look()
-		}
-		Expect(theirs).NotTo(BeNil())
-		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(theirs), theirs)).To(Succeed())
-		Expect(theirs.DeletionTimestamp).To(BeNil())
-	})
+	}
 
 	It("is taken back when somebody made the other one just before chorister wrote", func() {
 		app := newApp()
