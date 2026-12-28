@@ -4173,7 +4173,8 @@ Resource types: compute, database, queue, cache, storage, network, sandbox, prom
 
 Components need a namespace: use --namespace, or --app and --domain for production if you may read applications.
 A sandbox and a promotion are found by their name. How a promotion is and why comes last, on standard error.
-The table leaves out what may be a secret and some details. With --output yaml or json you get all of it.`,
+The table leaves out some details, and what looks like a secret. It shows the values of ordinary variables, so a key
+belongs into a Secret. With --output yaml or json you get all of it.`,
 		Example: `  chorister get database ledger --domain payments --app myproduct
   chorister get compute api --domain payments --app myproduct --output yaml
   chorister get compute api --namespace myproduct-payments-sandbox-alice

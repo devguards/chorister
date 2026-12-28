@@ -15,7 +15,7 @@ For the login of a database, a queue or a cache in chorister you need none of th
 
 - **The example** is `payments-api` of the shop from [Getting started](getting-started.md). If you don't have it, [make it](example-shop.md#make-the-shop). That page also says [how to type something as Dana or as Olga](example-shop.md#who-types-what).
 - **Choose a name for the Secret** that doesn't begin with the name of the domain and a hyphen, so not `payments-stripe`. Those names are kept for databases, and chorister refuses them. Put a number or a date at the end, such as `stripe-1`. That helps when the key changes.
-- Never write a key into the file of a program, as an ordinary variable or in a command. The approvers see that file.
+- Never write a key into the file of a program, as an ordinary variable or in a command. The approvers see that file. chorister hides what looks like a secret, but it can't know that the value of an ordinary variable is one: `chorister get` shows it too.
 
 ## Steps
 

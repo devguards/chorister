@@ -44,7 +44,7 @@ policy:
 
 Leave the rest of `policy` as it is. [Somebody else has to approve it](approve-a-link.md#step-by-step).
 
-**2. Write the program, and name the path.** The ChoNetwork has to have **the same name as the program**, here `hook`. Dana writes both to `hook.yaml`:
+**2. Write the program, and name the path.** The ChoNetwork has to have **the same name as the program**, here `hook`. Its `port` is the `port` of the program, or the promotion is refused. Dana writes both to `hook.yaml`:
 
 ```yaml
 apiVersion: chorister.dev/v1alpha1
