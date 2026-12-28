@@ -820,7 +820,8 @@ means:
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace
     goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the
-    database doesn't run, it waits for as long as it takes, and starts again five minutes after one failed. A database that can get none, for example without a
+    database doesn't run, it waits for as long as it takes, and starts again five minutes after one failed. The way of the database to the bucket follows the ChoCluster meanwhile, also to
+    one that is named again or for the first time (tested with an API server only). A database that can get none, for example without a
     bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. They name the last backup that chorister made, and a later one that somebody made
     by hand, which doesn't count: anybody could have written that it is complete. An administrator gives a database up by name, in the
     annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. That

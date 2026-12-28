@@ -229,11 +229,7 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	var errs []error
 	keeper := r.keeper(app)
 	before := keeper.rules().DeepCopy()
-	for _, rule := range closingRules(declared, domains, owners) {
-		if err := keeper.write(ctx, []*unstructured.Unstructured{rule}); !namespaceGoes(err) {
-			errs = append(errs, err)
-		}
-	}
+	errs = append(errs, writeLeft(ctx, keeper, closingRules(declared, domains, owners)))
 	handed, err := r.handedOver(ctx, declared, neighbours, owners, dns, databases, metrics)
 	errs = append(errs, err, keeper.write(ctx, handed))
 	if !equality.Semantic.DeepEqual(before, keeper.rules()) {
@@ -243,6 +239,45 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	for _, domain := range domains {
 		if owners.HasDomain(declared, domain.Name) {
 			errs = append(errs, r.pruneDomain(ctx, declared, domain, neighbours, owners, dns, databases, metrics, true))
+		}
+	}
+	return goerrors.Join(errs...)
+}
+
+// keepRunning writes the policies that are still wanted while app is being deleted and that closePaths leaves out, because they open something: the way
+// of a database to the bucket, if the ChoCluster names one only now, or again. Without it that never gets the last backup for which the deletion waits.
+func (r *ChoApplicationReconciler) keepRunning(ctx context.Context, app *choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
+	dns, err := compiler.ClusterDNS(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	databases, err := compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	metrics, err := compiler.ReadMetrics(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	rules, _ := wantedRules(stillDeclared(app), nil, owners, dns, databases, metrics)
+	keeper := r.keeper(app)
+	if err := keeper.prepare(ctx, rules); err != nil {
+		return err
+	}
+	before := keeper.rules().DeepCopy()
+	err = writeLeft(ctx, keeper, rules)
+	if !equality.Semantic.DeepEqual(before, keeper.rules()) {
+		err = goerrors.Join(err, r.Status().Update(ctx, app))
+	}
+	return err
+}
+
+// writeLeft writes rules in domains that are about to go. It doesn't matter if one is gone already.
+func writeLeft(ctx context.Context, keeper *ruleKeeper, rules []*unstructured.Unstructured) error {
+	var errs []error
+	for _, rule := range rules {
+		if err := keeper.write(ctx, []*unstructured.Unstructured{rule}); !namespaceGoes(err) {
+			errs = append(errs, err)
 		}
 	}
 	return goerrors.Join(errs...)
@@ -461,7 +496,8 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	keeper := r.keeper(app)
 	keeper.unseen = unseen
 	rules, others := wantedRules(app, neighbours, owners, dns, databases, metrics)
-	if err := keeper.prepare(ctx, append(slices.Clone(rules), leftRules(app, owners, dns, databases)...)); err != nil {
+	left := leftRules(app, owners, dns, databases)
+	if err := keeper.prepare(ctx, append(slices.Clone(rules), left...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
 	for _, domain := range app.Spec.Domains {
@@ -469,7 +505,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, databases, metrics, false))
 		}
 	}
-	errs = append(errs, keeper.write(ctx, rules))
+	errs = append(errs, keeper.write(ctx, rules), writeLeft(ctx, keeper, left))
 	for _, object := range others {
 		if err := ensureUnstructured(ctx, r.Client, object); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))

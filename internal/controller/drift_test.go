@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	goerrors "errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1192,6 +1193,88 @@ var _ = Describe("Changes by others", func() {
 		_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
+		Expect(said()).To(BeEmpty())
+	})
+
+	It("leave a database its way to the bucket while its deletion waits for a last backup, also to one that is there again", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "with-bucket"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		bucket := func(host string) {
+			GinkgoHelper()
+			cluster.Spec.DatabaseBackups = nil
+			if host != "" {
+				cluster.Spec.DatabaseBackups = &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://" + host, CredentialsSecret: "bucket"}
+			}
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+		}
+		app := newApp()
+		settle(app)
+		// There is no StackGres here. The volume of each database without a backup is enough for the deletion to wait.
+		for _, domain := range []string{"auth", "pay"} {
+			namespace := app.Name + "-" + domain
+			for _, o := range []client.Object{
+				&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: namespace},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: domain, Engine: "postgres"}},
+				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: domain + "-main-data-" + domain + "-main-0", Labels: map[string]string{"stackgres.io/cluster-name": domain + "-main"}},
+					Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}},
+			} {
+				Expect(k8sClient.Create(ctx, o)).To(Succeed())
+			}
+		}
+		settle(app)
+		goes := func(domain string) string {
+			GinkgoHelper()
+			policy := cilium("CiliumNetworkPolicy", "", "")
+			err := k8sClient.Get(ctx, keyOf(app.Name+"-"+domain, compiler.BackupPolicy), policy)
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			if err != nil {
+				return ""
+			}
+			ways, _, _ := unstructured.NestedSlice(policy.Object, "spec", "egress")
+			return fmt.Sprint(ways)
+		}
+		waits := func(domain string) {
+			GinkgoHelper()
+			for range 3 {
+				Expect(reconcileOnce(app)).To(MatchError(ContainSubstring(domain + "/main")))
+			}
+		}
+		// follows says that the way of the database in domain leads where the bucket is.
+		follows := func(domain string) {
+			GinkgoHelper()
+			for _, host := range []string{"one.example", "", "one.example", "two.example", "", "two.example"} {
+				bucket(host)
+				waits(domain)
+				if host == "" {
+					Expect(goes(domain)).To(BeEmpty())
+				} else {
+					Expect(goes(domain)).To(ContainSubstring("matchName:" + host))
+				}
+			}
+			version := app.ResourceVersion
+			time.Sleep(1100 * time.Millisecond)
+			waits(domain)
+			Expect(app.ResourceVersion).To(Equal(version))
+		}
+
+		By("somebody taking its domain out of the application")
+		app.Spec.Domains = slices.DeleteFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == "auth" })
+		for i := range app.Spec.Domains {
+			app.Spec.Domains[i].Consumes = nil
+		}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		follows("auth")
+
+		By("somebody deleting the application")
+		bucket("")
+		waits("auth")
+		said()
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		follows("auth")
+		follows("pay")
 		Expect(said()).To(BeEmpty())
 	})
 

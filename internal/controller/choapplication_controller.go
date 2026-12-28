@@ -150,6 +150,11 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if err := r.recordDeletions(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 			}
+			keepErr := r.keepRunning(ctx, app, owners)
+			if errors.IsConflict(keepErr) {
+				return ctrl.Result{}, keepErr
+			}
+			closeErr = goerrors.Join(closeErr, keepErr)
 			left, dependentsErr := r.deleteDependents(ctx, app)
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, goerrors.Join(closeErr, dependentsErr), err)
@@ -578,7 +583,7 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 		return err
 	}
 	// Before the first one goes, all have to be settled.
-	if _, err := lastbackup.Of(ctx, r.live(), app, slices.Collect(maps.Keys(app.Status.DomainNamespaces))...); err != nil {
+	if _, err := lastbackup.Of(ctx, r.live(), app, slices.Sorted(maps.Keys(app.Status.DomainNamespaces))...); err != nil { // Sorted, or Ready changes at each look.
 		return err
 	}
 	for domainName, nsName := range app.Status.DomainNamespaces {
