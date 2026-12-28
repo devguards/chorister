@@ -1505,6 +1505,50 @@ var _ = Describe("What chorister itself writes for a database of which it change
 		Expect(&db.Status).To(Equal(was))
 	})
 
+	DescribeTable("says of what StackGres filled in, too, that whoever changes it after another key may have put it right", func(isFound bool) {
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "main"}}
+		look := func(by, password string, instances int64) {
+			sg := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"instances": instances, "pods": map[string]any{
+				"customContainers": []any{map[string]any{"name": "x", "env": []any{map[string]any{"name": "DATABASE_PASSWORD", "value": password}}}}}}}}
+			sg.SetGroupVersionKind(sgClusterGVK)
+			sg.SetName("pay-main")
+			sg.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: by, Time: ptr.To(metav1.Unix(1700000000, 0)), FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:instances":{},"f:pods":{"f:customContainers":{}}}}`)}}})
+			r.compareMade(ctx, db, sg, sg.GetName()+filledInKey, "1", map[string]any{"spec": sg.Object["spec"]}, nil)
+		}
+		about := func(by string, doubt bool) {
+			GinkgoHelper()
+			Expect(db.Status.Altered).To(ConsistOf(And(HaveField("PutBack", false), HaveField("By", And(ContainSubstring(`"`+by+`"`), WithTransform(func(by string) bool { return strings.HasSuffix(by, perhapsRight) }, Equal(doubt)))))))
+		}
+		DeferCleanup(func() { vouch.Use([]byte("the key of the tests")) })
+		look("stackgres", "made-up-1", 1)
+		Expect(db.Status.Altered).To(BeEmpty())
+		if isFound {
+			look("anna", "made-up-2", 1)
+			about("anna", false)
+		}
+		vouch.Use([]byte("made up for this test, 32 bytes long"))
+		look("anna", "made-up-2", 1)
+		look("anna", "made-up-2", 1)
+		if isFound {
+			about("anna", true)
+		} else {
+			Expect(db.Status.Altered).To(BeEmpty())
+			look("bert", "made-up-2", 2)
+			about("bert", false) // Nothing has to be a secret for that.
+			look("anna", "made-up-2", 1)
+			Expect(db.Status.Altered).To(ConsistOf(HaveField("PutBack", true)))
+		}
+		look("carl", "made-up-1", 1)
+		about("carl", true)
+		was := db.Status.DeepCopy()
+		aPast()
+		look("carl", "made-up-1", 1)
+		Expect(&db.Status).To(Equal(was))
+	},
+		Entry("when it was found before", true),
+		Entry("when chorister had not looked yet", false),
+	)
+
 	It("says that nobody knows what somebody changed in a field that can be a secret before chorister looked with another key", func() {
 		containers := func(password string) func(map[string]any) {
 			return func(spec map[string]any) {

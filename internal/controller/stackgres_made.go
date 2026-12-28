@@ -414,10 +414,12 @@ func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1
 	key := one.GetKind() + "/" + name
 	hash := wholeHash(one.GetKind(), content)
 	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
+	open := staysOpen(db, key, one.GetKind(), name)
 	if !known || isHashOfAll(was, db.Status.StackGresFields[key], content) {
-		if !staysOpen(db, key, one.GetKind(), name) {
+		if !open {
 			settleAltered(ctx, r.Client, db, one.GetKind(), name)
 		}
+		noteLost(db, key)
 		setMade(db, key, hash+" "+version, content)
 		return
 	}
@@ -444,7 +446,30 @@ func (r *ChoDatabaseReconciler) compareMade(ctx context.Context, db *choristerv1
 		altered.By += ". It may have been StackGres, which has version " + version + " since and had " + wasVersion
 		setMade(db, key, hash+" "+version, content)
 	}
+	if open || slices.ContainsFunc(changed, func(field changedField) bool {
+		_, lost := db.Status.StackGresFields[key+lostKey][field.path]
+		return lost
+	}) { // As lookAtMade does.
+		altered.By = cutTo(altered.By, maxBy-len(perhapsRight)) + perhapsRight
+	}
 	noteAltered(ctx, r.Client, db, altered)
+}
+
+// lostKey is the key of status.stackGresFields for the fields of which nobody knows whether they are as StackGres made them: chorister got another key
+// before it compared them, and took what they said then.
+const lostKey = " (taken over with another key)"
+
+// noteLost has to come before setMade, which gives these fields hashes with the key of now.
+func noteLost(db *choristerv1alpha1.ChoDatabase, key string) {
+	for field, noted := range db.Status.StackGresFields[key] {
+		if !hasLost(noted) {
+			continue
+		}
+		if db.Status.StackGresFields[key+lostKey] == nil {
+			db.Status.StackGresFields[key+lostKey] = map[string]string{}
+		}
+		db.Status.StackGresFields[key+lostKey][field] = ""
+	}
 }
 
 // readPastCache reads a ChoDatabase from the API server itself. When a kind gets new fields, a watch
