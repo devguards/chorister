@@ -94,7 +94,8 @@ func ownNamespaces(in *Input) (mine map[string]string, missing []string) {
 }
 
 // left says whether a namespace is that of a domain that was taken out of the application. It goes
-// after a last backup of its databases, and until then only what these need to run is declared.
+// after a last backup of its databases. Until then what these need to run is declared, and so are the ways within
+// the domain and the lookups of names, for which chorister leaves its policies there.
 func left(app *choristerv1alpha1.ChoApplication, namespace, domain string) bool {
 	return namespace == app.Name+"-"+domain && !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain })
 }
@@ -204,9 +205,7 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		if strings.Contains(owners(in)[name], "ChoSandbox/") {
 			what = "same sandbox"
 		}
-		if !left(app, name, mine[name]) {
-			declared = append(declared, declaration{from: pods(name), to: pods(name), by: what})
-		}
+		declared = append(declared, declaration{from: pods(name), to: pods(name), by: what})
 		lookups[name] = []string{lookupOf("*." + in.DNS.ClusterDomain)}
 	}
 
@@ -297,9 +296,6 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 	}
 
 	for _, name := range sortedKeys(mine) {
-		if left(app, name, mine[name]) && len(in.Databases.AccountsIn(name)) == 0 {
-			continue
-		}
 		suspended := ""
 		if name == app.Name+"-"+mine[name] {
 			suspended = isolated(app, mine[name])

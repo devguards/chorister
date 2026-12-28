@@ -320,7 +320,7 @@ func TestWayToTheBucketIsDeclared(t *testing.T) {
 	}
 }
 
-// While chorister makes the last backup of a database, its domain is closed but for what the database needs.
+// While chorister makes the last backup of a database, its domain is closed but for what the database needs and what is within it.
 func TestDomainThatWasTakenOut(t *testing.T) {
 	in := shop(t, nil)
 	in.App.Spec.Domains, in.App.Spec.Links = in.App.Spec.Domains[:2], nil // without web
@@ -332,7 +332,7 @@ func TestDomainThatWasTakenOut(t *testing.T) {
 		Spec: corev1.PodSpec{ServiceAccountName: "web-main-patroni"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
 	in.NetworkPolicies = slices.DeleteFunc(in.NetworkPolicies, func(p networkingv1.NetworkPolicy) bool { return p.Namespace == "shop-web" })
 	in.CiliumPolicies = slices.DeleteFunc(in.CiliumPolicies, func(p unstructured.Unstructured) bool { return p.GetNamespace() == "shop-web" })
-	in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny("shop-web", nil))
+	in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny("shop-web", nil), *compiler.CompileAllowSameNamespace("shop-web", nil))
 	for _, o := range append(compiler.CompileDatabaseAccess("shop-web", nil, in.Databases, in.DNS), compiler.CompileAllowDNS("shop-web", nil, in.DNS)) {
 		in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
 	}
@@ -341,7 +341,7 @@ func TestDomainThatWasTakenOut(t *testing.T) {
 	}
 	m := Compare(in)
 	open := strings.Join(ofWeb(m, Open), "\n")
-	for _, way := range []string{"s3.example.com TCP 443", "the Kubernetes API server TCP 6443", "kube-system/kube-dns TCP 53"} {
+	for _, way := range []string{"s3.example.com TCP 443", "the Kubernetes API server TCP 6443", "kube-system/kube-dns TCP 53", "shop-web (all pods) everything"} {
 		if !strings.Contains(open, way) {
 			t.Errorf("no way to %s in:\n%s", way, open)
 		}
@@ -354,6 +354,21 @@ func TestDomainThatWasTakenOut(t *testing.T) {
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}, Ingress: []networkingv1.NetworkPolicyIngressRule{{}}}})
 	if got := ofWeb(Compare(in), NotDeclared); len(got) == 0 {
 		t.Error("somebody opened the domain that was taken out, and the matrix doesn't have it")
+	}
+}
+
+// Chorister leaves the policies within the domain and for the lookups there, too, until the namespace has gone.
+func TestDomainWithoutADatabaseThatWasTakenOut(t *testing.T) {
+	in := shop(t, nil)
+	in.App.Spec.Domains, in.App.Spec.Links = in.App.Spec.Domains[:2], nil // without web
+	in.App.Status.DomainNamespaces = map[string]string{"payments": "shop-payments", "auth": "shop-auth", "web": "shop-web"}
+	in.Applications[0] = *in.App
+	in.NetworkPolicies = slices.DeleteFunc(in.NetworkPolicies, func(p networkingv1.NetworkPolicy) bool { return p.Namespace == "shop-web" })
+	in.CiliumPolicies = slices.DeleteFunc(in.CiliumPolicies, func(p unstructured.Unstructured) bool { return p.GetNamespace() == "shop-web" })
+	in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny("shop-web", nil), *compiler.CompileAllowSameNamespace("shop-web", nil))
+	in.CiliumPolicies = append(in.CiliumPolicies, *compiler.CompileAllowDNS("shop-web", nil, in.DNS).(*unstructured.Unstructured))
+	if m := Compare(in); m.Count().NotDeclared+m.Count().Closed+m.Count().Unknown != 0 {
+		t.Errorf("differences: %v", m.Differences())
 	}
 }
 
