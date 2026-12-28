@@ -179,6 +179,18 @@ const reasonPathsStayClosed = "PathsStayClosed"
 // reasonPathTaken is why a ChoNetwork isn't Ready if another one in its domain has the same path.
 const reasonPathTaken = "PathTaken"
 
+// reasonWrongPort is why a ChoNetwork isn't Ready if it publishes a port that its program doesn't have.
+const reasonWrongPort = "WrongPort"
+
+// wrongPort says so, see compiler.WrongPort, or returns nothing.
+func wrongPort(ctx context.Context, c client.Client, network *choristerv1alpha1.ChoNetwork) (string, error) {
+	compute := &choristerv1alpha1.ChoCompute{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(network), compute); err != nil {
+		return "", client.IgnoreNotFound(err) // The gateway says that there is no such Service.
+	}
+	return compiler.WrongPort(network, compute), nil
+}
+
 // samePaths names the ChoNetworks that have these paths, see compiler.OwnPaths, or returns nothing.
 func samePaths(others map[string]string) string {
 	of := map[string][]string{}

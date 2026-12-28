@@ -72,6 +72,20 @@ func StillOpen(network *choristerv1alpha1.ChoNetwork, others []choristerv1alpha1
 	return open
 }
 
+// WrongPort says that network publishes a port that the program of its name doesn't have, or returns nothing. The route
+// leads to the Service of that program, which has the port of the ChoCompute and no other. A gateway can call such a route fine.
+func WrongPort(network *choristerv1alpha1.ChoNetwork, compute *choristerv1alpha1.ChoCompute) string {
+	ingress := network.Spec.Ingress
+	if ingress == nil || len(PublicPaths(ingress)) == 0 || compute.Spec.Port != nil && int(*compute.Spec.Port) == ingress.Port {
+		return ""
+	}
+	has := "no port"
+	if compute.Spec.Port != nil {
+		has = fmt.Sprintf("port %d", *compute.Spec.Port)
+	}
+	return fmt.Sprintf("ingress.port of ChoNetwork %s is %d, but ChoCompute %s has %s, so nothing answers there", network.Name, ingress.Port, compute.Name, has)
+}
+
 // SharedPaths returns the paths that two ChoNetworks of one domain both declare, if at least one of them would publish them.
 // They have the same host, so both would answer for such a path, and one that asks for a login there would be passed by.
 // chorister publishes only exact paths: two different ones, such as /a and /a/b, never meet the same request.

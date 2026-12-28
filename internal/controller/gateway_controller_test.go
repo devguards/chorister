@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -163,6 +164,18 @@ var _ = Describe("The gateway to the internet", func() {
 		sayRoute(0, "True", "True")
 		Expect(readyReason(production)).To(Equal("PathsStayClosed"))
 		Expect(ready(production)).To(ContainSubstring("Closed, because chorister can't check a login, claims or a signature yet: /private"))
+
+		By("not calling published what leads to a port that the program doesn't have")
+		program := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: production},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "gate", Domain: "web", Image: "x:1", Port: ptr.To[int32](9191)}}
+		Expect(k8sClient.Create(ctx, program)).To(Succeed())
+		reconcileBoth(production, "api")
+		Expect(readyReason(production)).To(Equal("WrongPort"))
+		Expect(ready(production)).To(And(ContainSubstring("ChoCompute api has port 9191, so nothing answers there"), Not(ContainSubstring("Published"))))
+		program.Spec.Port = ptr.To[int32](8080)
+		Expect(k8sClient.Update(ctx, program)).To(Succeed())
+		reconcileBoth(production, "api")
+		Expect(readyReason(production)).To(Equal("PathsStayClosed"))
 
 		By("being ready when every path is open, also without naming a login")
 		bare := &choristerv1alpha1.ChoNetwork{}

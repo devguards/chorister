@@ -503,6 +503,20 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(meta.FindStatusCondition(pr.Status.Conditions, "RolledOut").Message).To(Equal("The promoted resources run in production. ChoNetwork/pay: Closed: /admin"))
 	})
 
+	It("is refused if it publishes a port that the program doesn't have", func() {
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		putOnRecord(app)
+		compute.Spec.Port = ptr.To[int32](8080)
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: compute.Name, Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Ingress: &choristerv1alpha1.NetworkIngressSpec{
+				From: "internet", Port: 9090, Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/paid", Auth: "none"}}}}})).To(Succeed())
+		settle()
+		Expect(failure()).To(Equal("Promotion blocked: ingress.port of ChoNetwork web is 9090, but ChoCompute web has port 8080, so nothing answers there. Correct one of them in the sandbox, and ask again"))
+	})
+
 	It("is refused while two ChoNetworks have the same path, with their names, and says of none that it stays closed", func() {
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
 			AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}

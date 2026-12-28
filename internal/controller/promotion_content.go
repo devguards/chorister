@@ -295,6 +295,20 @@ func (content promotionContent) samePath(production promotionContent, shown *cho
 	return ""
 }
 
+// wrongPort says which ChoNetwork publishes a port that its program doesn't have, or nothing.
+func (content promotionContent) wrongPort() string {
+	for _, network := range content.networks() {
+		for _, r := range content {
+			if compute, ok := r.object.(*choristerv1alpha1.ChoCompute); ok && compute.Name == network.Name {
+				if wrong := compiler.WrongPort(&network, compute); wrong != "" {
+					return wrong
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // closedPaths says which paths stay closed though the promotion brings their ChoNetwork into production. A path that
 // another one opens isn't among them.
 func (content promotionContent) closedPaths() (warnings []string) {

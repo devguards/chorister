@@ -6,6 +6,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -62,5 +63,31 @@ func TestAPathBelongsToOneNetwork(t *testing.T) {
 	b = onRecord(b, "/a")
 	if got := StillOpen(&a, []choristerv1alpha1.ChoNetwork{a, b}, []string{"internet to shop/web:8080/a without a login", "internet to shop/web:8080/b without a login", "shop/web to a.example:443"}); !slices.Equal(got, []string{"/a through ChoNetwork b"}) {
 		t.Errorf("still open: %v", got)
+	}
+}
+
+func TestWrongPort(t *testing.T) {
+	compute := func(port *int32) *choristerv1alpha1.ChoCompute {
+		return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: choristerv1alpha1.ChoComputeSpec{Port: port}}
+	}
+	for name, tt := range map[string]struct {
+		auth    string
+		port    int
+		compute *choristerv1alpha1.ChoCompute
+		want    string
+	}{
+		"as the program has it":    {"none", 8080, compute(ptr.To[int32](8080)), ""},
+		"another one":              {"none", 9090, compute(ptr.To[int32](8080)), "ingress.port of ChoNetwork web is 9090, but ChoCompute web has port 8080, so nothing answers there"},
+		"none":                     {"none", 8080, compute(nil), "ingress.port of ChoNetwork web is 8080, but ChoCompute web has no port, so nothing answers there"},
+		"nothing published anyway": {"", 9090, compute(ptr.To[int32](8080)), ""},
+	} {
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Ingress: &choristerv1alpha1.NetworkIngressSpec{Port: tt.port, Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/a", Auth: tt.auth}}}}}
+		if got := WrongPort(network, tt.compute); got != tt.want {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+	}
+	if got := WrongPort(&choristerv1alpha1.ChoNetwork{}, compute(nil)); got != "" {
+		t.Errorf("without ingress: %q", got)
 	}
 }

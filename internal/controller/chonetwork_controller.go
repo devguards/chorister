@@ -214,6 +214,11 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if ready.Status, ready.Reason, ready.Message, err = gatewayCondition(ctx, r.Client, network.Namespace, network.Name+"-ingress"); err != nil {
 			return ctrl.Result{}, err
 		}
+		if wrong, err := wrongPort(ctx, r.Client, network); err != nil {
+			return ctrl.Result{}, err
+		} else if wrong != "" {
+			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonWrongPort, wrong
+		}
 	}
 	jwt := jwtCondition(open, wanted)
 	if closed := staysClosed(network, beside.Items, slices.Collect(maps.Keys(others))...); closed != "" {
@@ -443,6 +448,9 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord, comesInForce))).
 		// Two can declare the same path, and one gets it when the other gives it up.
 		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.networksOfGateway),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// The port of a program decides whether anything answers on its paths.
+		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.networksOfGateway),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// The paths of a sandbox close when it is being deleted, which counts as a new generation.
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.networksOfSandbox),

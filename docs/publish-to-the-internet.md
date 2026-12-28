@@ -109,6 +109,7 @@ kubectl describe chonetwork hook -n shop-callbacks
 | `WaitingForGateway`, with something else | The message says what: Cilium's Gateway API may be off, or the gateway didn't accept the path |
 | `NotApproved` | Step 1 waits for somebody: `chorister requests --app shop` |
 | `ValidationFailed` | The message says what doesn't fit |
+| `WrongPort` | `ingress.port` isn't the `port` of the ChoCompute with the same name, so nothing answers. Correct it in the sandbox and promote again |
 | `PathTaken` | Another ChoNetwork in this domain has the same path, and the message names it. Only that one decides whether the path is open. Take it out of one of them |
 | `PathsStayClosed` | The rest is open. The paths that it names stay closed, because they ask for a login or have a wildcard. The approvers were warned of them, and the promotion doesn't wait for them |
 
