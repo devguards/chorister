@@ -987,6 +987,27 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(oldStays()).To(BeFalse())
 		})
 
+		It("says that the quota is why the old one goes, if somebody lowers it meanwhile", func() {
+			limits := &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("700m")}}
+			web := &choristerv1alpha1.ChoCompute{}
+			Expect(there(web, "web")).To(BeTrue())
+			for _, c := range []*choristerv1alpha1.ChoCompute{web, compute} {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(c), c)).To(Succeed())
+				c.Spec.Resources = limits
+				Expect(k8sClient.Update(ctx, c)).To(Succeed())
+			}
+			ask(app.Name + "-2")
+			Expect(oldStays()).To(BeTrue())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("1")}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			approved(app)
+			putOnRecord(app)
+			look()
+			Expect(oldStays()).To(BeFalse())
+			Expect(rolledOut().Message).To(Equal("The quota of the domain has no room for the old and the new programs, so this goes now: ChoCompute/web, ChoNetwork/web"))
+		})
+
 		It("says in the log what stays if somebody deletes the request meanwhile", func() {
 			ask(app.Name + "-2")
 			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())

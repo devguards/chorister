@@ -71,12 +71,12 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionReplaced, "OvertakenByLater", message)
 	}
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
-	goes, stay, there, err := goingOut(ctx, production, namespace, pr, app)
+	goes, stay, why, there, err := goingOut(ctx, production, namespace, pr, app)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if len(goes) > 0 {
-		return r.takeOver(ctx, pr, app, production, namespace, goes)
+		return r.takeOver(ctx, pr, app, production, namespace, goes, why)
 	}
 	if err := recordRemoved(ctx, r.Client, app, pr, there); err != nil {
 		return ctrl.Result{}, err
@@ -149,17 +149,18 @@ func (r *ChoPromotionRequestReconciler) timeIsUp(pr *choristerv1alpha1.ChoPromot
 // goingOut returns what the approvers saw that the promotion removes and that is still in production: what goes now, and
 // what stays for a while. Closing never waits. Only if all that a ChoNetwork opens goes over to others do it and its
 // program stay until the programs of those run, or nobody would answer at its public paths in between. If the promotion
-// changes none of these programs, or the quota has no room for both, nothing stays. there is all that is in production.
-func goingOut(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication) (goes, stay, there promotionContent, err error) {
+// changes none of these programs, or the quota has no room for both, nothing stays. why says so
+// if something goes that could have stayed. there is all that is in production.
+func goingOut(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication) (goes, stay promotionContent, why string, there promotionContent, err error) {
 	goes, there, err = yetToGo(ctx, production, namespace, pr)
 	if err != nil || len(goes) == 0 {
-		return nil, nil, there, err
+		return nil, nil, "", there, err
 	}
 	if pr.Status.TargetCluster == "" { // chorister makes no quota elsewhere.
 		if over, err := there.overQuota(app, there); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, "", nil, err
 		} else if len(over) > 0 {
-			return goes, nil, there, nil
+			return goes, nil, "The quota of the domain has no room for the old and the new programs, so this", there, nil
 		}
 	}
 	content := pr.Status.Content
@@ -167,6 +168,7 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 		return !slices.ContainsFunc(content.Resources, func(r choristerv1alpha1.PromotedResource) bool { return r.Kind == kindNetwork && r.Name == n.Name })
 	})
 	waits := map[string]bool{}
+	run := true // all that goes now had to wait for a program
 	for _, old := range goes.networks() {
 		by := takenOver(&old, comes)
 		var programs []choristerv1alpha1.PromotedResource
@@ -179,9 +181,10 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 		}
 		waitsFor, _, _, _, err := rolloutState(ctx, production, namespace, programs)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, "", nil, err
 		}
 		waits[old.Name] = len(waitsFor) > 0
+		run = run && len(programs) > 0
 	}
 	for _, r := range goes {
 		if waits[r.object.GetName()] {
@@ -189,7 +192,13 @@ func goingOut(ctx context.Context, production client.Client, namespace string, p
 		}
 	}
 	goes = slices.DeleteFunc(goes, func(r promotedResource) bool { return waits[r.object.GetName()] })
-	return goes, stay, there, nil
+	for _, r := range goes { // Or a program without a public path, or whose ChoNetwork is gone already.
+		run = run && slices.ContainsFunc(goes.networks(), func(n choristerv1alpha1.ChoNetwork) bool { return n.Name == r.object.GetName() })
+	}
+	if why = "This"; run {
+		why = "The new programs run, so this"
+	}
+	return goes, stay, why, there, nil
 }
 
 // takenOver returns which of the ChoNetworks that come take over the public paths of old, or nothing if old has none or
@@ -256,10 +265,10 @@ func whatStays(stay promotionContent) string {
 		". The next promotion without it takes it away: once that runs, or right away if the promotion doesn't change it"
 }
 
-// takeOver removes what the promotion replaces, now that the new programs run. The time for what still has to
+// takeOver removes what doesn't stay any longer, for the reason why. The time for what still has to
 // become ready, such as a public path that the old one had, begins then. What the cluster refuses to delete is tried
 // again until the time of the rollout is over.
-func (r *ChoPromotionRequestReconciler) takeOver(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, production client.Client, namespace string, goes promotionContent) (ctrl.Result, error) {
+func (r *ChoPromotionRequestReconciler) takeOver(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, production client.Client, namespace string, goes promotionContent, why string) (ctrl.Result, error) {
 	failed := removeOld(ctx, placedFor(production, app), goes, pr, r.unlessIsolated(ctx, pr))
 	// Whatever comes next, what is gone now was taken away by this promotion.
 	stays, err := r.noteRemoved(ctx, production, namespace, pr)
@@ -284,7 +293,7 @@ func (r *ChoPromotionRequestReconciler) takeOver(ctx context.Context, pr *choris
 		return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
 	}
 	setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionRolledOut, Status: metav1.ConditionUnknown,
-		Reason: "TakingOver", Message: "The new programs run, so this goes now: " + goes.text(), ObservedGeneration: pr.Generation})
+		Reason: "TakingOver", Message: why + " goes now: " + goes.text(), ObservedGeneration: pr.Generation})
 	return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, pr)
 }
 

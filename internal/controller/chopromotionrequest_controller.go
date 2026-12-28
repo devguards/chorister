@@ -400,7 +400,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		// Some of it can stay until what comes runs. waitForRollout removes that, and tries again what fails here.
-		goes, _, _, err := goingOut(ctx, production, prodNs, pr, app)
+		goes, _, _, _, err := goingOut(ctx, production, prodNs, pr, app)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
