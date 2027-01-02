@@ -79,6 +79,7 @@ called without arguments (`check.sh` and `gate.sh` in their first lines). They f
 - "SURVIVED" from `mutate.sh` is about the tests you named, not about all tests.
 - `STATUS.md` is very long. Search it (`grep -n WORD STATUS.md | cut -c1-300`), don't read it through.
 - If a step is missing here and you do it a third time, add it here instead of writing a script of your own elsewhere.
+- To work through several items of `CHECKLIST.md` with separate author and reviewer sessions, follow the skill `.claude/skills/parallel-lanes/SKILL.md`.
 
 ## After Making Changes
 

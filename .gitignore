@@ -26,6 +26,9 @@ go.work.sum
 .DS_Store
 
 bin/
+# A worktree has a link to the bin/ of the main checkout
+/bin
+/.claude/worktrees/
 /chorister
 /manager
 /cmd/chorister/chorister
