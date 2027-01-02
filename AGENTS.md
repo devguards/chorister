@@ -63,7 +63,7 @@ called without arguments (`check.sh` and `gate.sh` in their first lines). They f
 
 | To | Run |
 |---|---|
-| read a function or type | `hack/dev/sym.sh takenOver` or `hack/dev/sym.sh Type.Method` |
+| read a function or type | `hack/dev/sym.sh takenOver` or `hack/dev/sym.sh ChoNetworkReconciler.Reconcile` |
 | see who uses it | `hack/dev/sym.sh -u takenOver` |
 | see what is in a file or package | `hack/dev/sym.sh -l internal/compiler` |
 | find a test by its text | `hack/dev/sym.sh -t 'closes at once'` |
@@ -79,6 +79,7 @@ called without arguments (`check.sh` and `gate.sh` in their first lines). They f
 - "SURVIVED" from `mutate.sh` is about the tests you named, not about all tests.
 - `STATUS.md` is very long. Search it (`grep -n WORD STATUS.md | cut -c1-300`), don't read it through.
 - If a step is missing here and you do it a third time, add it here instead of writing a script of your own elsewhere.
+- `hack/dev/test.sh` runs or looks up each command of this section and of the skills, and `check.sh` runs it. If you rename what an example names, or add a script, it is red until this page is right again.
 - To work through several items of `CHECKLIST.md` with separate author and reviewer sessions, follow the skill `.claude/skills/parallel-lanes/SKILL.md`.
 
 ## After Making Changes
@@ -298,6 +299,8 @@ kubectl apply -f https://raw.githubusercontent.com/<org>/<repo>/<tag>/dist/insta
 kubebuilder edit --plugins=helm/v2-alpha                      # Generates dist/chart/ (default)
 kubebuilder edit --plugins=helm/v2-alpha --output-dir=charts  # Generates charts/chart/
 ```
+
+There is no chart in this repository yet. The `make helm-*` targets come with it.
 
 **For development:**
 ```bash

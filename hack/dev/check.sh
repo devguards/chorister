@@ -26,6 +26,7 @@ check gofmt formatted || bad=1
 check vet go vet -tags=docker,e2e ./... || bad=1
 check lint lint || bad=1
 check quick-start bash test/quick-start.sh --check || bad=1
+check instructions bash hack/dev/test.sh || bad=1
 check lanes bash .claude/skills/parallel-lanes/test.sh || bad=1
 if [ -z "$QUICK" ]; then # the gate runs these packages anyway
   # All sources and pages go through these, so a change anywhere can break them.
