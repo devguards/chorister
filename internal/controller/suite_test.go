@@ -106,6 +106,8 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 	k8sClient = asWebhook{k8sClient}
+	// chorister runs in this namespace, so it is there before anything else.
+	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-system"}})).To(Succeed())
 })
 
 // newAPIServer returns an API server of our kinds that isn't running yet.

@@ -63,7 +63,6 @@ var _ = Describe("Work for a second cluster", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		kubeconfig, err = user.KubeConfig()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-system"}}))).To(Succeed())
 	})
 
 	// secret saves the kubeconfig under a name, or one with another address of the API server.
