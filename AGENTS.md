@@ -56,6 +56,30 @@ Always use `kubebuilder create api` and `kubebuilder create webhook` to scaffold
 The e2e tests are designed to validate the solution in an isolated environment (similar to GitHub Actions CI).
 Ensure you run them against a dedicated [Kind](https://kind.sigs.k8s.io/) cluster (not your “real” dev/prod cluster).
 
+## Helper Scripts (use these first)
+
+They print a few lines instead of a whole log, and name the log for when you need more. Each one explains itself when
+called without arguments (`check.sh` and `gate.sh` in their first lines). They find the envtest binaries on their own, in a worktree too.
+
+| To | Run |
+|---|---|
+| read a function or type | `hack/dev/sym.sh takenOver` or `hack/dev/sym.sh Type.Method` |
+| see who uses it | `hack/dev/sym.sh -u takenOver` |
+| see what is in a file or package | `hack/dev/sym.sh -l internal/compiler` |
+| find a test by its text | `hack/dev/sym.sh -t 'closes at once'` |
+| run a few specs | `hack/dev/spec.sh controller 'closes at once'` |
+| run plain Go tests of a package | `hack/dev/spec.sh evidence '' TestSummary` |
+| see whether a test notices a broken line | `hack/dev/mutate.sh FILE 'OLD' 'NEW' PACKAGE FOCUS [RUN]` |
+| wait for a cluster, a log or a file | `hack/dev/until.sh 120 kubectl get pod web -n shop-web` |
+| check before a commit | `hack/dev/check.sh` |
+| check before a push to main | `hack/dev/gate.sh`, in the background |
+
+- Don't read Go code by `grep -n 'func X'` and then `sed -n` with guessed line numbers: `sym.sh X` is one call and ends where the function ends.
+- Don't read a log from the top. The scripts print each failure once. Search the named log only if that isn't enough.
+- "SURVIVED" from `mutate.sh` is about the tests you named, not about all tests.
+- `STATUS.md` is very long. Search it (`grep -n WORD STATUS.md | cut -c1-300`), don't read it through.
+- If a step is missing here and you do it a third time, add it here instead of writing a script of your own elsewhere.
+
 ## After Making Changes
 
 **After editing `*_types.go` or markers:**
