@@ -9,7 +9,11 @@
 [ $# -ge 2 ] || { sed -n '2,/^[^#]/s/^# \?//p' "$0"; exit 64; }
 pkg=$1 focus=$2 run=$3
 [ -d "$pkg" ] || pkg=./internal/$pkg
+case $pkg in /* | ./*) ;; *) pkg=./$pkg ;; esac
 [ -d "$pkg" ] || { echo "no package $pkg"; exit 64; }
+if [ -n "$focus" ] && ! grep -qs 'RunSpecs(' "$pkg"/*_test.go; then
+  echo "$pkg has no Ginkgo specs: give '' and then the name of a test"; exit 64
+fi
 name=${NAME:-$(echo "${pkg#./}" | tr / _)}
 bin=$LOGS/$name.test log=$LOGS/$name.log
 go test -c ${OVERLAY:+-overlay "$OVERLAY"} -o "$bin" "$pkg" > "$log" 2>&1 || { echo "DOESN'T BUILD"; grep -v '^#' "$log" | head -15 | cut -c1-300; exit 2; }
@@ -37,7 +41,7 @@ case $code in
   124) echo "STOPPED after ${LIMIT:-110} s. Narrow it down, or set LIMIT"; exit 4 ;;
   137) echo "KILLED after $((SECONDS - begin)) s: it didn't stop when asked, or something else killed it"; exit 4 ;;
 esac
-if [[ $ran == "Ran 0 of"* || $ran == "0 passed, 0 failed" ]]; then echo "NOTHING RAN: no test matches"; exit 3; fi
+if [[ $ran == "Ran 0 of"* || $ran == "0 passed, 0 failed" ]] && [ $code = 0 ]; then echo "NOTHING RAN: no test matches"; exit 3; fi
 [ $code = 0 ] && { echo PASSED; exit 0; }
 if [ -n "$focus" ]; then
   grep -aE '^ +\[(FAIL|PANICKED|TIMEDOUT|INTERRUPTED)\]' "$log" | sort -u | cut -c1-250 | head -20
@@ -46,5 +50,7 @@ if [ -n "$focus" ]; then
 else
   grep -aE '^ *--- FAIL|^ +\S+_test\.go:[0-9]+:|^panic:' "$log" | cut -c1-500 | head -30
 fi
+# Something before the tests failed, such as an API server that doesn't start.
+grep -qaE '^ *--- FAIL: |^ +\[(FAIL|PANICKED|TIMEDOUT|INTERRUPTED)\] .*\[It\]' "$log" || tail -12 "$log" | cut -c1-300
 echo FAILED
 exit 1

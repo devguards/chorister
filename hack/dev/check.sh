@@ -15,16 +15,18 @@ check() { # name, command...
 }
 formatted() { local out; out=$(gofmt -l api cmd config internal test hack); [ -z "$out" ] || { echo "$out"; return 1; }; }
 lint() { GOTOOLCHAIN=go1.25.5 "$BIN/golangci-lint" run -j 2 --new-from-rev="$base"; }
+state() { git ls-files -co --exclude-standard config api docs/reference | xargs sha1sum 2> /dev/null; }
 generated() {
-  git diff -- config api docs/reference > "$LOGS/before.diff"
-  make manifests generate docs && git diff -- config api docs/reference > "$LOGS/after.diff" || return 1
-  cmp -s "$LOGS/before.diff" "$LOGS/after.diff" || { echo "these were out of date and are written now:"; git diff --stat -- config api docs/reference; return 1; }
+  state > "$LOGS/before"
+  make manifests generate docs && state > "$LOGS/after" || return 1
+  cmp -s "$LOGS/before" "$LOGS/after" || { echo "these were out of date and are written now:"; diff "$LOGS/before" "$LOGS/after" | awk '/^>/ {print $3}'; return 1; }
 }
 check generated generated || bad=1
 check gofmt formatted || bad=1
 check vet go vet -tags=docker,e2e ./... || bad=1
 check lint lint || bad=1
 check quick-start bash test/quick-start.sh --check || bad=1
+check lanes bash .claude/skills/parallel-lanes/test.sh || bad=1
 if [ -z "$QUICK" ]; then # the gate runs these packages anyway
   # All sources and pages go through these, so a change anywhere can break them.
   # The tests of how long internal/redact takes need two minutes, and only a change in there can break them.

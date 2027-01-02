@@ -22,7 +22,7 @@ const (
 	maxWidth = 260
 
 	// specs is how a line begins that names a test.
-	specs = `^\s*(Describe|Context|When|It|Entry|DescribeTable|func Test\w*|t\.Run)\b.*`
+	specs = `^\s*(?:(?:Describe|Context|When|It|Entry|DescribeTable|t\.Run)\b.*|func (?:Test\w*?)?)`
 )
 
 // definition is a function, a type, or a group of constants or variables.

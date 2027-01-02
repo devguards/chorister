@@ -24,7 +24,8 @@ if docker info > /dev/null 2>&1; then
   part logins '^(FAIL|--- FAIL)' go test -tags docker -count=1 -timeout 10m ./internal/controller -run '^TestImageLogins$'
 else
   echo "SKIPPED logins: no docker"
+  without=" WITHOUT logins"
 fi
 part controller '^Ran |^  \[(FAIL|PANICKED|TIMEDOUT)' go run github.com/onsi/ginkgo/v2/ginkgo --no-color --procs=4 --timeout=60m ./internal/controller
-[ $bad = 0 ] && echo GREEN || echo RED
+[ $bad = 0 ] && echo "GREEN$without" || echo RED
 exit $bad
