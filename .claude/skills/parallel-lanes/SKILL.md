@@ -28,7 +28,7 @@ Below, `lane.sh` and `ship.sh` are `.claude/skills/parallel-lanes/lane.sh` and `
    yourself. If a fix changes behaviour, let a reviewer look at the fixes alone.
 6. **Combine.** Cherry-pick the lanes onto the newest `origin/main` in one worktree, one commit for each item.
    Finished lines leave CHECKLIST.md in the same commit.
-7. **Ship.** `ship.sh COMMIT` runs the whole gate on exactly that commit, in the background (25 to 40 minutes).
+7. **Ship.** `ship.sh COMMIT` runs the whole gate on exactly that commit, in the background (about 25 minutes).
    `ship.sh COMMIT --push` also pushes it to `main` when it is green. Use `--push` only if the user has allowed pushing
    to `main`.
 8. **Tidy.** `lane.sh remove NAME` takes the worktree away. It refuses if anything in it is in no commit, or a commit is on

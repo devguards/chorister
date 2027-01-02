@@ -66,9 +66,12 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	bash test/scenarios/lib/traffic_test.sh
 	bash test/quick-start.sh --check
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout 30m $$(go list ./... | grep -v -e /e2e -e /internal/controller$$) -coverprofile cover.out
-	$(MAKE) test-controller
-	tail -n +2 cover-controller.out >> cover.out
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -timeout 30m -skip '$(SUITES)' $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	$(MAKE) test-controller test-webhook
+	tail -q -n +2 cover-controller.out cover-webhook.out >> cover.out
+
+# The two suites with an API server. The other tests in their packages need none and run once, with those of all packages.
+SUITES = ^(TestControllers|TestAPIs)$$
 
 # go test runs these tests one after the other. ginkgo spreads them over processes, each with an API server of its own.
 # To stop them press Ctrl-C once and wait: a second one skips the cleanup, and etcd and kube-apiserver go on running.
@@ -77,8 +80,12 @@ TEST_PROCS ?= 4
 TEST_ARGS ?=
 
 .PHONY: test-controller
-test-controller: setup-envtest ## Run only the tests of internal/controller, which take the longest, in TEST_PROCS processes.
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(TEST_PROCS) --timeout=30m --coverprofile=cover-controller.out $(TEST_ARGS) ./internal/controller
+test-controller: setup-envtest ## Run only the suite of internal/controller, which takes the longest, in TEST_PROCS processes.
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(TEST_PROCS) --timeout=30m --coverprofile=cover-controller.out $(TEST_ARGS) ./internal/controller -- -test.run='$(SUITES)'
+
+.PHONY: test-webhook
+test-webhook: setup-envtest ## Run only the suite of internal/webhook, in TEST_PROCS processes.
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(TEST_PROCS) --timeout=30m --coverprofile=cover-webhook.out $(TEST_ARGS) ./internal/webhook/v1alpha1 -- -test.run='$(SUITES)'
 
 KIND_CLUSTER ?= chorister-test-e2e
 TEST_CLUSTER_SETUP ?= ./hack/setup-test-cluster.sh
